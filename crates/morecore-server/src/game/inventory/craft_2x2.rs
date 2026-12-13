@@ -168,6 +168,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_block")) => ("bone_meal", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("gold_ingot")) => ("gold_nugget", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("iron_ingot")) => ("iron_nugget", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("iron_block")) => ("iron_ingot", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("gold_block")) => ("gold_ingot", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("hay_block")) => ("wheat", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("coal_block")) => ("coal", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("melon_slice")) => ("melon_seeds", 1),
@@ -700,6 +702,21 @@ mod tests {
             assert_eq!(out.output, item("iron_nugget", 9));
             grid[(slot + 1) % 4] = Some(item("charcoal", 1));
             assert!(plan(grid).is_none());
+        }
+    }
+
+    #[test]
+    fn exact_metal_blocks_unpack_in_any_personal_cell_and_refuse_mixed_grid() {
+        for (block, ingot) in [("iron_block", "iron_ingot"), ("gold_block", "gold_ingot")] {
+            for slot in 0..4 {
+                let mut grid = [None; 4];
+                grid[slot] = Some(item(block, 2));
+                let out = plan(grid).unwrap();
+                assert_eq!(out.output, item(ingot, 9));
+                assert_eq!(out.remaining[slot], Some(item(block, 1)));
+                grid[(slot + 1) % 4] = Some(item(ingot, 1));
+                assert_eq!(plan(grid), None);
+            }
         }
     }
 

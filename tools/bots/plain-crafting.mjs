@@ -38,7 +38,12 @@ const testWorkbenchRedSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_RED_SANDSTO
 const testWorkbenchBread = process.env.MC_PLAIN_WORKBENCH_BREAD === '1'
 const testWorkbenchPaper = process.env.MC_PLAIN_WORKBENCH_PAPER === '1'
 const testWorkbenchHay = process.env.MC_PLAIN_WORKBENCH_HAY === '1'
-const testWorkbenchCoalBlock = process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
+const fixtureStorageMetal = process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null
+assert.ok(fixtureStorageMetal === null || ['iron', 'gold'].includes(fixtureStorageMetal),
+  'Choose iron or gold for storage crafting')
+// The metal variants use the same material tracking and compact/unpack fixture.
+const testWorkbenchCoalBlock = fixtureStorageMetal !== null ||
+  process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
 const testCauldronOffhand = process.env.MC_PLAIN_SURVIVAL_CAULDRON_OFFHAND === '1'
@@ -1628,8 +1633,8 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchCoalBlock || testWorkbenchHay) {
-      const source = testWorkbenchHay ? 'wheat' : 'coal'
-      const block = testWorkbenchHay ? 'hay_block' : 'coal_block'
+      const source = fixtureStorageMetal ? `${fixtureStorageMetal}_ingot` : testWorkbenchHay ? 'wheat' : 'coal'
+      const block = fixtureStorageMetal ? `${fixtureStorageMetal}_block` : testWorkbenchHay ? 'hay_block' : 'coal_block'
       const blockStack = block + ':1'
       await receiveFurnaceMaterial(source, 10, 37, true)
       const stage = async (window, cells) => {

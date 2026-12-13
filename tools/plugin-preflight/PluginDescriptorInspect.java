@@ -72,44 +72,74 @@ public final class PluginDescriptorInspect {
     private record DescriptorText(String text, boolean legacyPresent) { }
     private record PaperDependency(String phase, String name, String order, boolean required, boolean joinClasspath) { }
 
-    private static DescriptorText descriptor(Path path, boolean reportPaper) throws Exception {
+    private static ZipFile openArchive(Path path) throws Exception {
         // Intended for a stable, caller-supplied fixture path, not a watched directory.
         var attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         require(attributes.isRegularFile() && attributes.size() <= MAX_JAR, "jar-not-regular-or-too-large");
-        try (var jar = new ZipFile(path.toFile(), StandardCharsets.UTF_8)) {
-            require(jar.size() <= MAX_ENTRIES, "too-many-zip-entries");
-            ZipEntry legacy = null, paper = null;
-            var iter = jar.entries();
-            while (iter.hasMoreElements()) {
-                var entry = iter.nextElement();
-                switch (entry.getName()) {
-                    case "plugin.yml" -> {
-                        require(legacy == null && !entry.isDirectory(), "duplicate-or-invalid-plugin-yml");
-                        legacy = entry;
-                    }
-                    case "paper-plugin.yml" -> {
-                        require(paper == null && !entry.isDirectory(), "duplicate-or-invalid-paper-plugin-yml");
-                        paper = entry;
-                    }
-                    default -> { } // No other entry is opened or extracted.
+        return new ZipFile(path.toFile(), StandardCharsets.UTF_8);
+    }
+
+    private static DescriptorText descriptor(ZipFile jar, boolean reportPaper) throws Exception {
+        require(jar.size() <= MAX_ENTRIES, "too-many-zip-entries");
+        ZipEntry legacy = null, paper = null;
+        var iter = jar.entries();
+        while (iter.hasMoreElements()) {
+            var entry = iter.nextElement();
+            switch (entry.getName()) {
+                case "plugin.yml" -> {
+                    require(legacy == null && !entry.isDirectory(), "duplicate-or-invalid-plugin-yml");
+                    legacy = entry;
                 }
+                case "paper-plugin.yml" -> {
+                    require(paper == null && !entry.isDirectory(), "duplicate-or-invalid-paper-plugin-yml");
+                    paper = entry;
+                }
+                default -> { } // No other entry is opened or extracted.
             }
-            require(reportPaper || paper == null, "paper-descriptor-requires-report-mode");
-            ZipEntry chosen = reportPaper ? paper : legacy;
-            require(chosen != null, "missing-requested-root-descriptor");
-            long declared = chosen.getSize();
-            require(declared >= 0 && declared <= MAX_DESCRIPTOR, "descriptor-size");
-            byte[] bytes;
-            try (var input = jar.getInputStream(chosen)) {
-                bytes = input.readNBytes(MAX_DESCRIPTOR + 1);
-            }
-            require(bytes.length == declared, "descriptor-size-mismatch");
-            var crc = new CRC32();
-            crc.update(bytes);
-            require(crc.getValue() == chosen.getCrc(), "descriptor-crc-mismatch");
-            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-            return new DescriptorText(text, legacy != null);
         }
+        require(reportPaper || paper == null, "paper-descriptor-requires-report-mode");
+        ZipEntry chosen = reportPaper ? paper : legacy;
+        require(chosen != null, "missing-requested-root-descriptor");
+        long declared = chosen.getSize();
+        require(declared >= 0 && declared <= MAX_DESCRIPTOR, "descriptor-size");
+        byte[] bytes;
+        try (var input = jar.getInputStream(chosen)) {
+            bytes = input.readNBytes(MAX_DESCRIPTOR + 1);
+        }
+        require(bytes.length == declared, "descriptor-size-mismatch");
+        var crc = new CRC32();
+        crc.update(bytes);
+        require(crc.getValue() == chosen.getCrc(), "descriptor-crc-mismatch");
+        String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        return new DescriptorText(text, legacy != null);
+    }
+
+    private static void reportEntrypoint(ZipFile jar, Metadata metadata) throws Exception {
+        // This is the base entry only. Do not select multi-release variants or define a class.
+        String wanted = metadata.main().replace('.', '/') + ".class";
+        ZipEntry chosen = null;
+        var entries = jar.entries();
+        while (entries.hasMoreElements()) {
+            var entry = entries.nextElement();
+            if (entry.getName().equals(wanted)) {
+                require(chosen == null && !entry.isDirectory(), "duplicate-or-invalid-base-main-class");
+                chosen = entry;
+            }
+        }
+        require(chosen != null, "missing-base-main-class");
+        require(chosen.getSize() >= 8, "truncated-main-class-header");
+        byte[] bytes;
+        try (var input = jar.getInputStream(chosen)) {
+            bytes = input.readNBytes(8);
+        }
+        require(bytes.length == 8, "truncated-main-class-header");
+        var header = ByteBuffer.wrap(bytes);
+        require(header.getInt() == 0xcafebabe, "invalid-main-class-magic");
+        int minor = Short.toUnsignedInt(header.getShort());
+        int major = Short.toUnsignedInt(header.getShort());
+        require(major >= 45, "invalid-main-class-major");
+        System.out.printf("base-entrypoint=%s%nclassfile-major=%d%nclassfile-minor=%d%n",
+            metadata.main(), major, minor);
     }
 
     private static String scalar(Node node, Pattern pattern, int maxLength, boolean numericVersion)
@@ -387,17 +417,22 @@ public final class PluginDescriptorInspect {
 
     public static void main(String[] args) {
         boolean reportPaper = args.length == 2 && args[0].equals("--paper");
-        if (args.length != 1 && !reportPaper) {
-            System.err.println("Usage: PluginDescriptorInspect.java [--paper] <jar>");
+        boolean entrypoint = args.length == 2 && args[0].equals("--entrypoint");
+        if (args.length != 1 && !reportPaper && !entrypoint) {
+            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --entrypoint] <jar>");
             System.exit(2);
         }
-        try {
-            var descriptor = descriptor(Path.of(args[reportPaper ? 1 : 0]), reportPaper);
+        try (var jar = openArchive(Path.of(args[reportPaper || entrypoint ? 1 : 0]))) {
+            var descriptor = descriptor(jar, reportPaper);
             if (reportPaper) {
                 reportPaper(descriptor);
                 return;
             }
             var m = parse(descriptor.text());
+            if (entrypoint) {
+                reportEntrypoint(jar, m);
+                return;
+            }
             System.out.printf("name=%s%nmain=%s%nversion=%s%napi-version=%s%ndepend=%s%nsoftdepend=%s%nloadbefore=%s%n",
                 m.name(), m.main(), m.version(), m.api(), String.join(",", m.depend()),
                 String.join(",", m.softdepend()), String.join(",", m.loadbefore()));

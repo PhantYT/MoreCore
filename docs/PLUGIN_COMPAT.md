@@ -5,7 +5,7 @@
 
 ## Проверить отдельный архив
 
-Инспектор читает только корневой `plugin.yml` в указанном обычном JAR,
+По умолчанию инспектор читает только корневой `plugin.yml` в указанном обычном JAR,
 ничего не распаковывает на диск и не открывает классы. Нужен JDK 17+ и
 уже доверенная локальная копия SnakeYAML 2.6. Не указывайте сам
 проверяемый JAR в classpath.
@@ -26,6 +26,17 @@ java -cp /trusted/snakeyaml-2.6.jar \
 
 ```sh
 python3 tools/plugin-preflight/test-inspector.py /trusted/snakeyaml-2.6.jar
+```
+
+Отдельный режим `--entrypoint` для `plugin.yml` сверяет точное имя
+основного класса с базовой записью JAR и читает только её восьмибайтный
+заголовок. Отчёт содержит числовые major/minor версии class-файла.
+Он не загружает класс, не читает методы, не выбирает multi-release
+вариант и не гарантирует, что архив можно запускать. Обычный экспорт
+для планировщика от этого режима не меняется.
+
+```bash
+java -cp /trusted/snakeyaml-2.6.jar tools/plugin-preflight/PluginDescriptorInspect.java --entrypoint /path/to/fixture.jar
 ```
 
 ## Порядок зависимостей

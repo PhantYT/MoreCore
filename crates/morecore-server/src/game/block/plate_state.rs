@@ -8,17 +8,10 @@ const VERTICAL: std::ops::RangeInclusive<f64> = 0.0..=0.188;
 
 pub(in crate::game) fn is_plate(state: BlockState) -> bool {
     state.is_valid()
-        && matches!(
+        && (matches!(
             state.block().name,
-            "stone_pressure_plate"
-                | "polished_blackstone_pressure_plate"
-                | "oak_pressure_plate"
-                | "spruce_pressure_plate"
-                | "birch_pressure_plate"
-                | "jungle_pressure_plate"
-                | "acacia_pressure_plate"
-                | "dark_oak_pressure_plate"
-        )
+            "stone_pressure_plate" | "polished_blackstone_pressure_plate"
+        ) || morecore_data::block_has_tag(state.block_id(), "wooden_pressure_plates"))
 }
 
 pub(in crate::game) fn powered(state: BlockState) -> Option<bool> {
@@ -170,6 +163,29 @@ mod tests {
     }
 
     #[test]
+    fn exact_vanilla_wood_tag_keeps_nether_and_new_plates_boolean() {
+        for name in [
+            "crimson_pressure_plate",
+            "warped_pressure_plate",
+            "mangrove_pressure_plate",
+            "bamboo_pressure_plate",
+            "cherry_pressure_plate",
+            "pale_oak_pressure_plate",
+        ] {
+            let at_rest = BlockState::default_of(name).unwrap();
+            let pressed = set_pressed(at_rest, true).unwrap();
+            assert_eq!(pressed.block_id(), at_rest.block_id());
+            assert_eq!(powered(at_rest), Some(false));
+            assert_eq!(powered(pressed), Some(true));
+            assert_eq!(set_pressed(pressed, false), Some(at_rest));
+            assert!(powers_mount(pressed, Direction::Down));
+            assert!(!powers_mount(pressed, Direction::Up));
+            assert!(!powers_mount(at_rest, Direction::Down));
+            assert_eq!(weighted_power(pressed), None);
+        }
+    }
+
+    #[test]
     fn supported_boolean_pressure_plates_only() {
         for name in [
             "stone_pressure_plate",
@@ -195,7 +211,7 @@ mod tests {
         for state in [
             BlockState::default_of("light_weighted_pressure_plate").unwrap(),
             BlockState::default_of("heavy_weighted_pressure_plate").unwrap(),
-            BlockState::default_of("cherry_pressure_plate").unwrap(),
+            BlockState::default_of("cherry_planks").unwrap(),
             BlockState::default_of("stone_button").unwrap(),
             BlockState(u16::MAX),
         ] {

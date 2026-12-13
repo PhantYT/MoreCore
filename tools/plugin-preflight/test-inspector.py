@@ -37,11 +37,13 @@ def run(library, jdk):
                     jar.writestr(*entry)
             return path
 
-        def expect(path, lines=None, paper=False):
-            p = subprocess.run(command + (["--paper"] if paper else []) + [str(path)], capture_output=True, text=True, timeout=10)
+        def expect(path, lines=None, paper=False, entrypoint=False, reason=None):
+            mode = ["--paper"] if paper else ["--entrypoint"] if entrypoint else []
+            p = subprocess.run(command + mode + [str(path)], capture_output=True, text=True, timeout=10)
             if lines is None:
                 assert p.returncode == 1 and not p.stdout and p.stderr.startswith(
                     "Plugin descriptor refused:"), (path.name, p.stdout, p.stderr, p.returncode)
+                assert reason is None or reason in p.stderr, (path.name, p.stderr, reason)
             else:
                 assert p.returncode == 0 and not p.stderr and p.stdout.splitlines() == lines, (
                     path.name, p.stdout, p.stderr, p.returncode)
@@ -50,6 +52,30 @@ def run(library, jdk):
         expect(archive("deflated", [root_yml, ("nested/plugin.yml", b"ignored"),
                                     ("net/acme/LogicNet.class", b"not a class")]), OUTPUT)
         expect(archive("stored", [root_yml], zipfile.ZIP_STORED), OUTPUT)
+        entry_name = "net/acme/LogicNet.class"
+        source = root / "LogicNet.java"
+        source.write_text("package net.acme; public final class LogicNet {}", encoding="utf-8")
+        for release, major in ((8, 52), (17, 61)):
+            destination = root / f"target-{release}"
+            destination.mkdir()
+            subprocess.run([javac, "--release", str(release), "-d", str(destination), str(source)],
+                           check=True, timeout=30)
+            compiled = (destination / entry_name).read_bytes()
+            expect(archive(f"real-class-release-{release}", [root_yml, (entry_name, compiled),
+                           (f"META-INF/versions/21/{entry_name}", b"not inspected")]),
+                   ["base-entrypoint=net.acme.LogicNet", f"classfile-major={major}", "classfile-minor=0"],
+                   entrypoint=True)
+        for label, files, reason in [
+            ("missing-main", [(f"META-INF/versions/21/{entry_name}", compiled)], "missing-base-main-class"),
+            ("duplicate-main", [(entry_name, compiled), (entry_name, compiled)], "duplicate-or-invalid-base-main-class"),
+            ("short-main", [(entry_name, b"\xca\xfe\xba\xbe")], "truncated-main-class-header"),
+            ("wrong-magic", [(entry_name, b"plain data")], "invalid-main-class-magic"),
+            ("wrong-major", [(entry_name, bytes.fromhex("cafebabe0000002c"))], "invalid-main-class-major"),
+        ]:
+            expect(archive(label, [root_yml] + files), entrypoint=True, reason=reason)
+        expect(archive("class-preview-header-only", [root_yml, (entry_name, bytes.fromhex("cafebabeffff0041"))]),
+               ["base-entrypoint=net.acme.LogicNet", "classfile-major=65", "classfile-minor=65535"],
+               entrypoint=True)
         legacy = VALID.replace(b"api-version: 1.21\n", b"")
         expect(archive("legacy", [("plugin.yml", legacy)]),
                [value if not value.startswith("api-version=") else "api-version=LEGACY" for value in OUTPUT])
@@ -199,7 +225,7 @@ dependencies:
         ]
         for name, entries in paper_cases:
             expect(archive(name, entries), paper=True)
-        print(f"Plugin descriptor inspector: {11 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {19 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":
