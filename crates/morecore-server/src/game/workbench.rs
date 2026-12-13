@@ -138,6 +138,8 @@ enum Ingredient {
     Plank,
     WoodenSlab,
     Book,
+    Leather,
+    Wool,
     Obsidian,
     Diamond,
     Bookshelf,
@@ -247,6 +249,7 @@ impl Ingredient {
             "dried_kelp" => Some(Self::DriedKelp),
             "obsidian" => Some(Self::Obsidian),
             "diamond" => Some(Self::Diamond),
+            "leather" => Some(Self::Leather),
             "book" => Some(Self::Book),
             "bookshelf" => Some(Self::Bookshelf),
             "chest" => Some(Self::Chest),
@@ -262,6 +265,11 @@ impl Ingredient {
                 && block_by_name(name).is_some_and(|id| block_has_tag(id, "wooden_slabs")) =>
             {
                 Some(Self::WoodenSlab)
+            }
+            name if name.ends_with("_wool")
+                && block_by_name(name).is_some_and(|id| block_has_tag(id, "wool")) =>
+            {
+                Some(Self::Wool)
             }
             // These canonical plank blocks share names with the matching vanilla
             // item tag. The caller has already checked the client's real item IDs.
@@ -503,6 +511,29 @@ impl Workbench {
             m if m.count_ones() == 1 && uniform(Plank) => {
                 let name = self.exact_material(&materials, |ingredient| ingredient == Plank)?;
                 (wooden_controls(name)?.0, 1)
+            }
+            CELLS
+                if materials[4] == Some(Ingredient::Diamond)
+                    && [0, 1, 2, 3, 5, 6, 7, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Plank)) =>
+            {
+                ("jukebox", 1)
+            }
+            CELLS
+                if matches!(materials[4], Some(Ingredient::Leather | Ingredient::Wool))
+                    && [0, 1, 2, 3, 5, 6, 7, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Stick)) =>
+            {
+                (
+                    if materials[4] == Some(Ingredient::Leather) {
+                        "item_frame"
+                    } else {
+                        "painting"
+                    },
+                    1,
+                )
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
@@ -2260,6 +2291,41 @@ mod tests {
                     plan.backpack[28],
                     Some(item("chest", if chest_pos.is_some() { 1 } else { 2 }))
                 );
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_display_and_music_crafts_use_their_own_rings() {
+        for (outer, center, output) in [
+            ("stick", "leather", Some("item_frame")),
+            ("stick", "white_wool", Some("painting")),
+            ("stick", "blue_wool", Some("painting")),
+            ("oak_planks", "diamond", Some("jukebox")),
+            ("oak_planks", "white_wool", None),
+            ("stick", "diamond", None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(outer, 9));
+            backpack[28] = Some(item(center, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in [1, 2, 3, 4, 6, 7, 8, 9] {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(5, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.result(), output.map(|name| item(name, 1)));
+            if let Some(output) = output {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                assert_eq!(plan.backpack[27], Some(item(outer, 1)));
+                assert_eq!(plan.backpack[28], Some(item(center, 1)));
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);

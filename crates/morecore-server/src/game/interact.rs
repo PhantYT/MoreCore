@@ -2781,8 +2781,9 @@ impl Region {
         ctx: &Shared<'_>,
         pos: BlockPos,
         state: BlockState,
-        neighbors: [Option<BlockState>; 6],
+        mut neighbors: [Option<BlockState>; 6],
     ) -> Option<BlockState> {
+        let allow_observers = self.admit_direct_observer_inputs(ctx, pos, &mut neighbors);
         let replacement = block::toggle_use::direct_copper_bulb_power(
             state,
             neighbors,
@@ -2791,6 +2792,7 @@ impl Region {
                 ordinary_plates: ctx.config.experimental_pressure_plates,
                 weighted_plates: ctx.config.experimental_weighted_plates,
                 torches: ctx.config.experimental_redstone_torches,
+                observers: allow_observers,
                 comparator: self.direct_comparator_power(ctx, pos, neighbors),
             },
         )?;
@@ -2999,18 +3001,18 @@ impl Region {
         self.publish_block_change(ctx, upper, old_top, top, None);
     }
 
-    fn refresh_direct_note_at(
-        &mut self,
+    /// Only a live, owned release slot may present observer output to a receiver.
+    fn admit_direct_observer_inputs(
+        &self,
         ctx: &Shared<'_>,
         pos: BlockPos,
-        state: BlockState,
-        mut neighbors: [Option<BlockState>; 6],
-    ) {
+        neighbors: &mut [Option<BlockState>; 6],
+    ) -> bool {
         let allow_observers = ctx.config.experimental_observer_pulses
             && ctx.world.dimension == morecore_types::Dimension::Overworld
             && block::observer_state::interior_receiver(pos);
         if allow_observers {
-            for (side, neighbor) in Direction::ALL.into_iter().zip(&mut neighbors) {
+            for (side, neighbor) in Direction::ALL.into_iter().zip(neighbors) {
                 if neighbor.is_some_and(|source| {
                     block::observer_state::output(source).is_some()
                         && !self.observers.owes_fall(pos.relative(side), source)
@@ -3019,6 +3021,17 @@ impl Region {
                 }
             }
         }
+        allow_observers
+    }
+
+    fn refresh_direct_note_at(
+        &mut self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+        mut neighbors: [Option<BlockState>; 6],
+    ) {
+        let allow_observers = self.admit_direct_observer_inputs(ctx, pos, &mut neighbors);
         let Some((replacement, rising)) = block::toggle_use::direct_note_power(
             state,
             neighbors,
@@ -4597,11 +4610,12 @@ impl Region {
             }
         }
         self.observers = observers;
-        // The entire note neighborhood is in the observer chunk retained by
+        // The entire receiver neighborhood is in the observer chunk retained by
         // its active pulse. Process both committed edges after restoring the
         // queue, before this region can unload or transfer any chunk.
         receivers.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
         receivers.dedup();
+        let mut bulbs = Vec::new();
         for pos in receivers {
             if !self.may_use(pos.chunk()) {
                 continue;
@@ -4613,7 +4627,8 @@ impl Region {
                 self.try_hold_observer_lamp(ctx, pos, state);
                 continue;
             }
-            if state.block().name != "note_block" {
+            let bulb = block::toggle_use::is_copper_bulb(state);
+            if !bulb && state.block().name != "note_block" {
                 continue;
             }
             let neighbors = Direction::ALL.map(|side| {
@@ -4624,7 +4639,16 @@ impl Region {
                     Some(BlockState::AIR)
                 }
             });
-            self.refresh_direct_note_at(ctx, pos, state, neighbors);
+            if bulb {
+                if let Some(replacement) = self.refresh_direct_bulb_at(ctx, pos, state, neighbors) {
+                    bulbs.push((pos, replacement));
+                }
+            } else {
+                self.refresh_direct_note_at(ctx, pos, state, neighbors);
+            }
+        }
+        for batch in bulbs.chunks(32) {
+            self.refresh_comparators(ctx, batch);
         }
         // Straight, same-facing chains are acyclic. Only the leading edge
         // arms one new pulse, after the current due batch; no generic power

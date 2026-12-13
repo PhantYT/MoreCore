@@ -133,6 +133,10 @@ try {
     /Saved Overworld spawn 3, 79, 3 has a fully generated chunk.*Landing safety.*not checked/)
   assert.match(spawnCheck('overworld', 79, 1).stderr, /feet are blocked/)
   await writeFile(join(source, 'level.dat'), level)
+  assert.match(run(['world-check-spawn', '--column', 'overworld', '3', '3', source], 0).stdout,
+    /Highest supported spawn in this column: 3 80 3.*No files written/)
+  assert.match(run(['world-check-spawn', '--column', 'overworld', '-1', '3', source], 1).stderr,
+    /not in a fully generated chunk/)
   const implicit = join(root, 'implicit')
   assert.match(run(['world-import', '--pregen-only', source, implicit], 1).stderr, /not in a fully generated chunk/)
   await absent(implicit)

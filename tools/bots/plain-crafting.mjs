@@ -68,7 +68,8 @@ const testWorkbenchUtilityStone = process.env.MC_PLAIN_WORKBENCH_UTILITY_STONE =
 const testWorkbenchDaylight = process.env.MC_PLAIN_WORKBENCH_DAYLIGHT === '1'
 const testWorkbenchLectern = process.env.MC_PLAIN_WORKBENCH_LECTERN === '1'
 const testWorkbenchEnchanting = process.env.MC_PLAIN_WORKBENCH_ENCHANTING === '1'
-const testWorkbenchCoalBlock = testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchDisplays = process.env.MC_PLAIN_WORKBENCH_DISPLAYS === '1'
+const testWorkbenchCoalBlock = testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1667,6 +1668,35 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchDisplays) {
+      for (const [ingredient, count, slot] of [
+        ['stick', 17, 37], ['leather', 2, 38], ['white_wool', 2, 39], ['oak_planks', 9, 40], ['diamond', 2, 41]
+      ]) await receiveFurnaceMaterial(ingredient, count, slot, true)
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      const ring = [1, 2, 3, 4, 6, 7, 8, 9]
+      let live = await stage(await open(), 38, ring)
+      live = await stage(live, 42, [5])
+      assert.equal(itemName(live.items[0]), null, 'sticks and a diamond cannot substitute for a jukebox')
+      await close(await action(live, 0, 1, 0, false))
+      for (const [source, center, output] of [
+        [38, 39, 'item_frame:1'], [38, 40, 'painting:1'], [41, 42, 'jukebox:1']
+      ]) {
+        live = await stage(await open(), source, ring)
+        live = await stage(live, center, [5])
+        assert.equal(itemName(live.items[0]), output)
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'stick:1', 38: 'leather:1', 39: 'white_wool:1',
+        40: 'oak_planks:1', 41: 'diamond:1', 42: 'jukebox:1', 43: 'painting:1', 44: 'item_frame:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: frame, painting and jukebox each consume precisely their own materials.`)
       return
     }
 

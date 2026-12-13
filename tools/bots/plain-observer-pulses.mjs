@@ -16,6 +16,7 @@ import { versions } from './local-client.mjs'
 
 const lampHandoffFixture = process.env.MC_PLAIN_OBSERVER_LAMP_HANDOFF === '1'
 const lampFixture = process.env.MC_PLAIN_OBSERVER_LAMP === '1'
+const bulbFixture = process.env.MC_PLAIN_OBSERVER_COPPER_BULB === '1'
 const noteFixture = process.env.MC_PLAIN_OBSERVER_NOTE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-observers-'))
 const binary = process.env.MC_PLAIN_OBSERVERS_BINARY
@@ -277,6 +278,55 @@ async function check (server, actor, viewer, enabled, persistent) {
     await wait(() => prop(back, 'lit', false), 'lamp did not release after final source removal')
     for (const events of seen) assert.deepEqual(events.slice(4), first, 'lamp emitted duplicate transitions')
     console.log(`PASS ${actor.version}: rear observer lamp delays darkness; continued direct source cancels off until removed.`)
+    return
+  }
+  if (bulbFixture) {
+    const item = 'waxed_oxidized_copper_bulb'
+    const hasBulb = !!actor.bot.registry.itemsByName[item]
+    if (hasBulb) {
+      await place(item, back)
+      await place(item, side)
+    } else assert.equal(actor.version, '1.16.5')
+    await place('observer', observer)
+    assert.ok(prop(observer, 'facing', 'south') && prop(observer, 'powered', false))
+    const events = states.map(() => [])
+    for (const [i, state] of states.entries()) state.bot.on('blockUpdate', (_old, next) => {
+      if (!next) return
+      const part = next.position.equals(observer) && next.name === 'observer' ? 'observer'
+        : next.position.equals(back) && next.name === item ? 'rear'
+        : next.position.equals(side) && next.name === item ? 'side' : undefined
+      if (part) {
+        const { powered, lit } = next.getProperties()
+        events[i].push(part === 'observer' ? [part, powered] : [part, powered, lit])
+      }
+    })
+    await place('stone', unrelated)
+    await sleep(350)
+    assert.ok(events.every(e => e.length === 0), 'side edit armed observer')
+    await place('stone', front)
+    if (!enabled) {
+      await sleep(400)
+      assert.ok(events.every(e => e.length === 0), 'disabled or persistent observer reached a bulb')
+      console.log(`PASS ${actor.version}: unset or persistent pulse leaves copper bulbs untouched.`)
+      return
+    }
+    const observerEdges = n => events.every(e => e.filter(([part]) => part === 'observer').length >= n)
+    await wait(() => observerEdges(2), 'native observer did not finish its first pulse')
+    await fence()
+    await sleep(120)
+    console.log(`CONTROL ${actor.version}: real observer completed both edges toward the rear cell.`)
+    const pair = lit => hasBulb
+      ? [['observer', true], ['rear', true, lit], ['observer', false], ['rear', false, lit]]
+      : [['observer', true], ['observer', false]]
+    for (const applied of events) assert.deepEqual(applied, pair(true), 'only rear bulb should latch and retain light after first pulse')
+    dig(front)
+    await wait(() => observerEdges(4), 'native observer did not finish its second pulse')
+    await fence()
+    await sleep(120)
+    for (const applied of events) assert.deepEqual(applied, [...pair(true), ...pair(false)], 'second pulse should turn off retained rear light only')
+    if (hasBulb) assert.ok(prop(back, 'lit', false) && prop(back, 'powered', false) &&
+      prop(side, 'lit', false) && prop(side, 'powered', false), 'rear or side bulb did not settle to dark/idle')
+    console.log(`PASS ${actor.version}: exactly the rear copper bulb responds once per confirmed observer pulse.`)
     return
   }
   if (noteFixture) {

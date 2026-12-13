@@ -655,6 +655,7 @@ pub(in crate::game) struct BulbPowerSources {
     pub ordinary_plates: bool,
     pub weighted_plates: bool,
     pub torches: bool,
+    pub observers: bool,
     /// None means an aimed comparator's committed analog sample is unknown.
     pub comparator: Option<bool>,
 }
@@ -685,9 +686,14 @@ pub(in crate::game) fn direct_copper_bulb_power(
         && Direction::ALL.into_iter().zip(neighbors).any(|(side, neighbor)| {
             neighbor.is_some_and(|source| super::torch_state::emits_towards(source, side.opposite()))
         });
+    let observer_powers = sources.observers
+        && Direction::ALL.into_iter().zip(neighbors).any(|(side, neighbor)| {
+            neighbor.and_then(super::observer_state::output) == Some(side.opposite())
+        });
     let next = if repeater_powers
         || switch_powers
         || torch_powers
+        || observer_powers
         || sources.comparator == Some(true)
         || adjacent_redstone_block(neighbors)?
     {
@@ -907,6 +913,7 @@ mod tests {
         ordinary_plates: false,
         weighted_plates: false,
         torches: false,
+        observers: false,
         comparator: Some(false),
     };
     const BULB_REPEATER: BulbPowerSources = BulbPowerSources {
@@ -921,6 +928,36 @@ mod tests {
         weighted_plates: true,
         ..BULB_PLATE
     };
+
+    #[test]
+    fn exact_observer_output_drives_copper_bulb_only_on_rear_pulse_edges() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let dark = parse("copper_bulb[powered=false,lit=false]");
+        let latched_on = dark.with("powered", "true").unwrap().with("lit", "true").unwrap();
+        let light = latched_on.with("powered", "false").unwrap();
+        let observer_only = BulbPowerSources {
+            observers: true,
+            ..BULB_BASIC
+        };
+        let mut cells = [Some(BlockState::AIR); 6];
+        let north = Direction::North.id() as usize;
+        cells[north] = Some(parse("observer[facing=north,powered=true]"));
+        assert_eq!(direct_copper_bulb_power(dark, cells, BULB_BASIC), None);
+        assert_eq!(
+            direct_copper_bulb_power(dark, cells, observer_only),
+            Some(latched_on)
+        );
+        assert_eq!(direct_copper_bulb_power(latched_on, cells, observer_only), None);
+        cells[north] = Some(parse("observer[facing=north,powered=false]"));
+        assert_eq!(
+            direct_copper_bulb_power(latched_on, cells, observer_only),
+            Some(light)
+        );
+        cells[north] = Some(parse("observer[facing=east,powered=true]"));
+        assert_eq!(direct_copper_bulb_power(dark, cells, observer_only), None);
+        cells[north] = Some(parse("observer[facing=south,powered=true]"));
+        assert_eq!(direct_copper_bulb_power(dark, cells, observer_only), None);
+    }
 
     #[test]
     fn sampled_comparator_bulb_power_preserves_edges_when_analog_is_unknown() {

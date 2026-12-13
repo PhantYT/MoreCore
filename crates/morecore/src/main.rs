@@ -131,7 +131,7 @@ fn main() {
             })
         }
         Some("world-check-spawn") => {
-            const HELP: &str = "Usage: morecore world-check-spawn [--saved | <overworld|nether|end> <X> <Y> <Z>] <source-world>";
+            const HELP: &str = "Usage: morecore world-check-spawn [--saved | --column <overworld|nether|end> <X> <Z> | <overworld|nether|end> <X> <Y> <Z>] <source-world>";
             fn usage() -> ! {
                 eprintln!("{HELP}");
                 std::process::exit(2)
@@ -149,6 +149,27 @@ fn main() {
                     usage();
                 };
                 Some(world_import::check_saved_spawn(Path::new(&source)))
+            } else if dimension == "--column" {
+                let mut next = || {
+                    args.next()
+                        .and_then(|s| s.into_string().ok())
+                        .unwrap_or_else(|| usage())
+                };
+                let dimension = next();
+                if !matches!(dimension.as_str(), "overworld" | "nether" | "end") {
+                    usage();
+                }
+                let x = next().parse::<i32>().unwrap_or_else(|_| usage());
+                let z = next().parse::<i32>().unwrap_or_else(|_| usage());
+                let (Some(source), None) = (args.next(), args.next()) else {
+                    usage();
+                };
+                Some(world_import::find_spawn_column(
+                    Path::new(&source),
+                    &dimension,
+                    x,
+                    z,
+                ))
             } else {
                 if !matches!(dimension.as_str(), "overworld" | "nether" | "end") {
                     usage();

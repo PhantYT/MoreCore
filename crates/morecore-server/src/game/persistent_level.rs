@@ -1252,12 +1252,44 @@ pub fn check_pregen_spawn(source: &Path, selected: &str, spawn: [i32; 3]) -> Res
     ))
 }
 
-fn check_source_spawn_record(
+fn highest_import_spawn_y(dimension: Dimension, mut safe: impl FnMut(i32) -> bool) -> Option<i32> {
+    let bottom = dimension.min_y();
+    // Nether roof is outside the playable logical height and isn't a suggested spawn.
+    let top = bottom + dimension.logical_height() as i32;
+    (bottom + 1..=top - 2).rev().find(|&y| safe(y))
+}
+
+/// Search one column of one pregenerated chunk for a point accepted by explicit spawn import.
+pub fn find_pregen_spawn_column(source: &Path, selected: &str, x: i32, z: i32) -> Result<String, String> {
+    let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
+    let (source, metadata) = read_pregen_spawn_source(source)?;
+    let base = BlockPos::new(x, dimension.min_y() + 1, z);
+    checked_import_spawn_metadata(metadata, base, dimension)?;
+    let (compression, encoded) = read_source_spawn_record(&source, dimension, base)?;
+    let verified = decode_source_spawn_payload(
+        compression,
+        encoded,
+        dimension,
+        base,
+        true,
+        import_default_biome(dimension, FlatSettings::default().biome),
+    )?
+    .ok_or("spawn column terrain could not be decoded")?;
+    let y = highest_import_spawn_y(dimension, |y| {
+        validate_import_spawn(verified.chunk(), BlockPos::new(x, y, z)).is_ok()
+    })
+    .ok_or_else(|| format!("No supported landing in column {x}, {z} in {}", dimension.key()))?;
+    Ok(format!(
+        "Highest supported spawn in this column: {x} {y} {z} ({}). No files written; other columns were not checked.\n",
+        dimension.key()
+    ))
+}
+
+fn read_source_spawn_record(
     source: &Path,
     dimension: Dimension,
     spawn: BlockPos,
-    explicit: bool,
-) -> Result<(), String> {
+) -> Result<(morecore_world::anvil::Compression, Vec<u8>), String> {
     use morecore_world::anvil::{ChunkPayload, RegionFile, RegionPos};
 
     let chunk = spawn.chunk();
@@ -1300,8 +1332,18 @@ fn check_source_spawn_record(
             read_import_sidecar(&from, &revision).map_err(|e| at_spawn(&e))?
         }
     };
+    Ok((record.compression, encoded))
+}
+
+fn check_source_spawn_record(
+    source: &Path,
+    dimension: Dimension,
+    spawn: BlockPos,
+    explicit: bool,
+) -> Result<(), String> {
+    let (compression, encoded) = read_source_spawn_record(source, dimension, spawn)?;
     verify_source_spawn_payload(
-        record.compression,
+        compression,
         encoded,
         dimension,
         spawn,
@@ -1580,14 +1622,14 @@ fn import_default_biome(dimension: Dimension, overworld: u16) -> u16 {
     }
 }
 
-fn verify_source_spawn_payload(
+fn decode_source_spawn_payload(
     compression: morecore_world::anvil::Compression,
     encoded: Vec<u8>,
     dimension: Dimension,
     spawn: BlockPos,
     explicit: bool,
     default_biome: u16,
-) -> Result<(), String> {
+) -> Result<Option<morecore_world::chunk_nbt::ChunkNbt>, String> {
     use super::world_disk::inflate;
     use morecore_world::chunk_nbt::ChunkNbt;
 
@@ -1609,7 +1651,23 @@ fn verify_source_spawn_payload(
             dimension,
         )
         .map_err(|e| at_spawn(&e))?;
-        check_requested_import_spawn(verified.chunk(), spawn, dimension)?;
+        return Ok(Some(verified));
+    }
+    Ok(None)
+}
+
+fn verify_source_spawn_payload(
+    compression: morecore_world::anvil::Compression,
+    encoded: Vec<u8>,
+    dimension: Dimension,
+    spawn: BlockPos,
+    explicit: bool,
+    default_biome: u16,
+) -> Result<(), String> {
+    if let Some(decoded) =
+        decode_source_spawn_payload(compression, encoded, dimension, spawn, explicit, default_biome)?
+    {
+        check_requested_import_spawn(decoded.chunk(), spawn, dimension)?;
     }
     Ok(())
 }
