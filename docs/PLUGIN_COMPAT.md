@@ -39,6 +39,14 @@ python3 tools/plugin-preflight/test-inspector.py /trusted/snakeyaml-2.6.jar
 указанного Java и отсутствие preview-заголовка. Это не проверка всей
 структуры класса, зависимостей или фактической загрузки.
 
+Опция `--effective-java N` вместо `--target-java N` дополнительно читает
+манифест (до 64 КиБ). При `Multi-Release: true` и Java 9+ она проверяет
+заголовок из самой высокой подходящей папки `META-INF/versions/`;
+без объявления остаётся базовая запись. Отчёт показывает выбранную
+версию записи. Базовый класс должен присутствовать; дубли
+соответствующих записей отклоняются. Это проверка раскладки JAR,
+не обещание, что конкретный загрузчик плагинов выберет те же классы.
+
 ```bash
 java -cp /trusted/snakeyaml-2.6.jar tools/plugin-preflight/PluginDescriptorInspect.java --entrypoint /path/to/fixture.jar
 ```

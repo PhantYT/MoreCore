@@ -37,7 +37,8 @@ const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
 const wetWallHangingSignFixture = process.env.MC_PLAIN_WET_WALL_HANGING_SIGN_SUPPORT === '1'
 const wetStandingSignFixture = wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
 const wetLadderFixture = process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
-const wetAmethystFixture = process.env.MC_PLAIN_WET_AMETHYST_SUPPORT === '1'
+const wetAmethystSlab = process.env.MC_PLAIN_WET_AMETHYST_SLAB_SUPPORT === '1'
+const wetAmethystFixture = wetAmethystSlab || process.env.MC_PLAIN_WET_AMETHYST_SUPPORT === '1'
 const scaffoldSlabPillarFixture = process.env.MC_PLAIN_SCAFFOLDING_SLAB_PILLAR === '1'
 const scaffoldPillarFixture = scaffoldSlabPillarFixture || process.env.MC_PLAIN_SCAFFOLDING_STONE_PILLAR === '1'
 const scaffoldArmRiseFixture = process.env.MC_PLAIN_SCAFFOLDING_ARM_RISE === '1'
@@ -3022,7 +3023,16 @@ async function check (server, actor, viewer, enabled) {
       console.log('PASS 1.16.5: modern amethyst absent and source-water control preserved.')
       return
     }
-    await place('stone', 0, west)
+    if (wetAmethystSlab) {
+      await place('stone_slab', 0, west)
+      assert.ok(prop(west, 'type', 'bottom'), 'initial known western slab did not have lower geometry')
+      select(0)
+      use(west, 1, [0.5, 1, 0.5])
+      await wait(() => prop(west, 'type', 'double') && prop(west, 'waterlogged', false),
+        'native slab did not combine into a dry full face')
+    } else {
+      await place('stone', 0, west)
+    }
     await place('stone', 0, opposite)
     await mine(below)
     await place('stone', 0, below)
@@ -3044,12 +3054,12 @@ async function check (server, actor, viewer, enabled) {
       const [, pos, support] = fixture
       await mine(support)
       await sendFence()
-      if (i === 0) console.log(`CONTROL ${actor.version}: all three real wet orientations placed; exact wall support removed after opposite control.`)
+      if (i === 0) console.log(`CONTROL ${actor.version}: all three real wet orientations placed; exact ${wetAmethystSlab ? 'double slab' : 'stone'} wall support removed after opposite control.`)
       await wait(() => enabled ? has(pos, 'water') && prop(pos, 'level', 0) : unchanged(fixture),
-        'wet amethyst did not release its source at the exact stone backing')
+        'wet amethyst did not release its source at the exact known backing')
       assert.ok(standalone.slice(i + 1).every(unchanged), 'exact backing break affected an unrelated crystal')
     }
-    console.log(`PASS ${actor.version}: exact wet wall/floor/ceiling amethyst stone support loss (flag ${enabled}).`)
+    console.log(`PASS ${actor.version}: exact wet wall/floor/ceiling amethyst known support loss (flag ${enabled}).`)
     return
   }
   if (wetLadderFixture) {

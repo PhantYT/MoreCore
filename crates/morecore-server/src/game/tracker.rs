@@ -176,6 +176,9 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
                 if p.game_mode == GameMode::Spectator
                     || p.conn.is_closed()
                     || !p.vitals.is_alive()
+                    // A visual fallback may be seen by old clients, but must
+                    // not turn a modern-only stack into an uneditable slot.
+                    || morecore_data::remap::item_substituted(p.version, stack.item)
                     || !item.has_viewer(p.id)
                     || !super::pickup_range::touches(p.pos, p.sneaking, item.pos)
                 {

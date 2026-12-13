@@ -11,7 +11,7 @@ pub mod tool;
 
 use morecore_data::{BlockState, block_has_tag, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
-use morecore_types::BlockPos;
+use morecore_types::{BlockPos, ProtocolVersion};
 
 const MAX_BREAK_TICKS: u64 = 600;
 const FINISH_GRACE_TICKS: u64 = 40;
@@ -342,6 +342,24 @@ pub struct PickaxeMiningOutcome {
 }
 
 impl PickaxeMiningOutcome {
+    /// Ordinary iron ore stayed a block in 1.16.5. Newer clients share the raw
+    /// iron item; a legacy client cannot commit a break of its substituted
+    /// deepslate iron state.
+    pub(super) fn ground_drop_for_version(
+        self,
+        version: ProtocolVersion,
+        bonus: impl FnOnce(i32) -> i32,
+    ) -> Option<ItemStack> {
+        if version == ProtocolVersion::V1_16_5 {
+            match self.state.block().name {
+                "iron_ore" => return Some(ItemStack::new(item_by_name("iron_ore")?, 1)),
+                "deepslate_iron_ore" => return None,
+                _ => {}
+            }
+        }
+        Some(self.ground_drop(bonus))
+    }
+
     /// Sample a bounded uniform bonus only once, on commit. Fixed loot does
     /// not request entropy, and neither authorization nor the base drop uses it.
     pub(super) fn ground_drop(self, bonus: impl FnOnce(i32) -> i32) -> ItemStack {
@@ -665,6 +683,41 @@ mod tests {
             position: s.position,
             tool,
             on_ground: s.on_ground,
+        }
+    }
+
+    #[test]
+    fn iron_ore_uses_legacy_block_or_modern_raw_drop_after_exact_stone_tier_timing() {
+        for (ore, budget, legacy_drop) in [
+            ("iron_ore", 23, Some("iron_ore")),
+            ("deepslate_iron_ore", 34, None),
+        ] {
+            let state = BlockState::default_of(ore).unwrap();
+            let stone = PickaxeIdentity::from_trusted_slot(8, 41, pickaxe("stone_pickaxe", 0)).unwrap();
+            let gold = PickaxeIdentity::from_trusted_slot(8, 42, pickaxe("golden_pickaxe", 0)).unwrap();
+            let mut mining = PickaxeMiningState::default();
+            let sample = PickaxeMiningSample {
+                state,
+                ..pickaxe_sample(stone)
+            };
+            assert!(!mining.start(10, Some(PickaxeMiningSample { tool: gold, ..sample })));
+            assert!(mining.start(20, Some(sample)));
+            assert_eq!(mining.finish(20 + budget - 1, Some(sample)), None);
+            assert!(mining.start(100, Some(sample)));
+            let plan = mining.finish(100 + budget, Some(sample)).unwrap();
+            assert_eq!(plan.tool_after, Some(stone.stack().with_damage(1)));
+            let expect = legacy_drop.map(|name| ItemStack::new(item_by_name(name).unwrap(), 1));
+            assert_eq!(
+                plan.ground_drop_for_version(ProtocolVersion::V1_16_5, |_| unreachable!()),
+                expect
+            );
+            for version in [ProtocolVersion::V1_21_4, ProtocolVersion::V1_21_11] {
+                assert_eq!(
+                    plan.ground_drop_for_version(version, |_| unreachable!()),
+                    Some(ItemStack::new(item_by_name("raw_iron").unwrap(), 1))
+                );
+            }
+            assert_eq!(mining.finish(100 + budget + 1, Some(sample)), None);
         }
     }
 

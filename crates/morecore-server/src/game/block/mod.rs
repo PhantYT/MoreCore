@@ -77,7 +77,7 @@ pub(super) use place::{
     powered_button_uses_known_face, powered_lever_uses_stone_face, pressure_plate_uses_support,
     sea_pickle_after_wet_support_loss, single_wall_bell_after_support_gain, single_wall_bell_uses_support,
     spore_blossom_uses_ceiling, standing_torch_uses_support, vertical_bell_uses_support,
-    wall_hanging_sign_end, wall_torch_uses_face, wet_amethyst_after_stone_loss,
+    wall_hanging_sign_end, wall_torch_uses_face, wet_amethyst_after_full_face_loss,
     wet_floor_candle_after_support_loss, wet_ladder_after_support_loss, wet_lantern_after_support_loss,
     wet_sign_after_stone_loss, wet_wall_hanging_sign_after_stone_loss, wool_carpet_uses_support,
 };

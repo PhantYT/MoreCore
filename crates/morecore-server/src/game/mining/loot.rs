@@ -23,6 +23,7 @@ pub fn resolve(
         "stone" => "cobblestone",
         "coal_ore" => "coal",
         "diamond_ore" => "diamond",
+        "iron_ore" | "deepslate_iron_ore" => "raw_iron",
         "nether_quartz_ore" => "quartz",
         "nether_gold_ore" => return Some(ItemStack::new(item_by_name("gold_nugget")?, 2)),
         "emerald_ore" => "emerald",

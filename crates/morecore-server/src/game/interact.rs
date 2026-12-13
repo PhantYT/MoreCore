@@ -1218,11 +1218,16 @@ impl Region {
                 f64::from(pos.y) + 0.125,
                 f64::from(pos.z) + 0.5,
             ];
+            let Some(drop) = plan.ground_drop_for_version(self.players[i].version, |max| {
+                rand::thread_rng().gen_range(0..=max)
+            }) else {
+                return false;
+            };
             let Some(entity) = super::ground_item::GroundItem::new(
                 id,
                 rand::random::<u128>().max(1),
                 drop_pos,
-                plan.ground_drop(|max| rand::thread_rng().gen_range(0..=max)),
+                drop,
                 ctx.tick,
                 ctx.world.min_y(),
                 ctx.world.max_y(),
@@ -2065,8 +2070,9 @@ impl Region {
                         && self.may_build_at(ctx, player, pos)
                     {
                         changes.push((pos, BlockState::AIR));
-                    } else if let Some(water) = block::wet_amethyst_after_stone_loss(attachment, before, face)
-                        .or_else(|| block::wet_floor_candle_after_support_loss(attachment, before, face))
+                    } else if let Some(water) =
+                        block::wet_amethyst_after_full_face_loss(attachment, before, face)
+                            .or_else(|| block::wet_floor_candle_after_support_loss(attachment, before, face))
                         && !changes.iter().any(|&(changed, _)| changed == pos)
                         && self.may_build_at(ctx, player, pos)
                     {
@@ -2115,7 +2121,7 @@ impl Region {
                 } else if !full_backing {
                     None
                 } else if pos.chunk() == support.chunk()
-                    && let Some(water) = block::wet_amethyst_after_stone_loss(attachment, before, face)
+                    && let Some(water) = block::wet_amethyst_after_full_face_loss(attachment, before, face)
                 {
                     Some(water)
                 } else if block::wall_torch_uses_face(attachment, face)

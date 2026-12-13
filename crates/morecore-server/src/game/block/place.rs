@@ -1383,15 +1383,15 @@ pub(in crate::game) fn dry_amethyst_uses_face(crystal: BlockState, face: Directi
         && crystal.get("waterlogged") == Some("false")
 }
 
-/// A waterlogged amethyst bud or cluster resting on exact stone releases
-/// its existing source when that backing face is removed, not on side edits.
-pub(in crate::game) fn wet_amethyst_after_stone_loss(
+/// A waterlogged bud releases its existing source when a known dry full
+/// backing face is removed, never on a side edit.
+pub(in crate::game) fn wet_amethyst_after_full_face_loss(
     crystal: BlockState,
     backing: BlockState,
     face: Direction,
 ) -> Option<BlockState> {
-    (backing.is_valid()
-        && backing.block().name == "stone"
+    (known_full_attachment_face(backing, face)
+        && backing.get("waterlogged") != Some("true")
         && crystal.is_valid()
         && is_amethyst_growth(crystal.block().name)
         && crystal.get("waterlogged") == Some("true")
@@ -1952,6 +1952,39 @@ mod soil_tests {
     use morecore_data::item_by_name;
 
     #[test]
+    fn wet_amethyst_on_known_full_dry_slab_and_stair_faces_restores_one_source() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let water = block("water[level=0]");
+        for face in Direction::ALL {
+            let wet = block(&format!(
+                "amethyst_cluster[facing={},waterlogged=true]",
+                face.name()
+            ));
+            for (support, accepted) in [
+                ("stone_slab[type=double,waterlogged=false]", true),
+                ("stone_slab[type=top,waterlogged=false]", face == Up),
+                ("stone_slab[type=bottom,waterlogged=false]", face == Down),
+                (
+                    "oak_stairs[half=top,facing=north,shape=straight]",
+                    matches!(face, Up | North),
+                ),
+                (
+                    "oak_stairs[half=bottom,facing=north,shape=straight]",
+                    matches!(face, Down | North),
+                ),
+                ("oak_slab[type=top,waterlogged=true]", false),
+                ("iron_chain[axis=y]", false),
+            ] {
+                assert_eq!(
+                    wet_amethyst_after_full_face_loss(wet, block(support), face),
+                    accepted.then_some(water),
+                    "{support} {face:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
     fn wet_amethyst_preserves_source_only_when_its_exact_stone_face_is_removed() {
         let block = |s: &str| BlockState::parse(s).unwrap();
         let water = block("water[level=0]");
@@ -1965,12 +1998,12 @@ mod soil_tests {
                 let crystal = block(&format!("{name}[facing={},waterlogged=true]", face.name()));
                 for cut in Direction::ALL {
                     assert_eq!(
-                        wet_amethyst_after_stone_loss(crystal, block("stone"), cut),
+                        wet_amethyst_after_full_face_loss(crystal, block("stone"), cut),
                         (cut == face).then_some(water)
                     );
                 }
                 assert_eq!(
-                    wet_amethyst_after_stone_loss(
+                    wet_amethyst_after_full_face_loss(
                         crystal.with("waterlogged", "false").unwrap(),
                         block("stone"),
                         face
@@ -1978,17 +2011,17 @@ mod soil_tests {
                     None
                 );
                 assert_eq!(
-                    wet_amethyst_after_stone_loss(crystal, block("stone_slab[type=double]"), face),
-                    None
+                    wet_amethyst_after_full_face_loss(crystal, block("stone_slab[type=double]"), face),
+                    Some(water)
                 );
             }
         }
         assert_eq!(
-            wet_amethyst_after_stone_loss(block("ladder[waterlogged=true]"), block("stone"), East),
+            wet_amethyst_after_full_face_loss(block("ladder[waterlogged=true]"), block("stone"), East),
             None
         );
         assert_eq!(
-            wet_amethyst_after_stone_loss(BlockState(u16::MAX), block("stone"), Up),
+            wet_amethyst_after_full_face_loss(BlockState(u16::MAX), block("stone"), Up),
             None
         );
     }

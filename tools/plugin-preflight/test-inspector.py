@@ -37,11 +37,14 @@ def run(library, jdk):
                     jar.writestr(*entry)
             return path
 
-        def expect(path, lines=None, paper=False, entrypoint=False, reason=None, paper_entrypoints=False, target=None):
+        def expect(path, lines=None, paper=False, entrypoint=False, reason=None, paper_entrypoints=False, target=None,
+                   effective=None):
             mode = (["--paper"] if paper else ["--entrypoint"] if entrypoint else
                     ["--paper-entrypoints"] if paper_entrypoints else [])
             if target is not None:
                 mode += ["--target-java", str(target)]
+            if effective is not None:
+                mode += ["--effective-java", str(effective)]
             p = subprocess.run(command + mode + [str(path)], capture_output=True, text=True, timeout=10)
             if lines is None:
                 assert p.returncode == 1 and not p.stdout and p.stderr.startswith(
@@ -72,6 +75,30 @@ def run(library, jdk):
             expect(fixture, headers, entrypoint=True)
             expect(fixture, [f"target-java={release}", *headers], entrypoint=True, target=release)
         expect(fixture, entrypoint=True, target=8, reason="classfile-major-above-target-java")
+        manifest = ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n")
+        version17 = (f"META-INF/versions/17/{entry_name}", class_images[17])
+        base_class = (entry_name, class_images[8])
+        multi = archive("multi-release", [root_yml, manifest, base_class, version17,
+                        (f"META-INF/versions/11/{entry_name}", class_images[8]),
+                        (f"META-INF/versions/017/{entry_name}", b"noncanonical ignored")])
+        without_manifest = archive("versioned-without-manifest", [root_yml, base_class, version17])
+        for file, release, variant, major in [
+            (multi, 8, "base", 52), (multi, 11, "11", 52), (multi, 17, "17", 61),
+            (without_manifest, 17, "base", 52),
+        ]:
+            expect(file, [f"target-java={release}", f"entry-version={variant}", "effective-entrypoint=net.acme.LogicNet",
+                          f"classfile-major={major}", "classfile-minor=0"], entrypoint=True, effective=release)
+        expect(multi, ["target-java=17", "base-entrypoint=net.acme.LogicNet", "classfile-major=52", "classfile-minor=0"],
+               entrypoint=True, target=17)
+        expect(archive("multi-duplicate", [root_yml, manifest, base_class, version17, version17]),
+               entrypoint=True, effective=17, reason="duplicate-or-invalid-versioned-class")
+        expect(archive("multi-missing-base", [root_yml, manifest, version17]),
+               entrypoint=True, effective=17, reason="missing-base-main-class")
+        expect(archive("multi-duplicate-manifest", [root_yml, manifest, base_class,
+                       ("meta-inf/manifest.mf", manifest[1])]), entrypoint=True, effective=17,
+               reason="duplicate-or-invalid-manifest")
+        expect(archive("multi-large-manifest", [root_yml, base_class,
+                       (manifest[0], b"x" * 65_537)]), entrypoint=True, effective=17, reason="manifest-size")
         for arguments in (["--entrypoint", "--target-java", "7", str(fixture)],
                           ["--paper", "--target-java", "17", str(fixture)],
                           ["--entrypoint", "--target-java"]):
@@ -239,6 +266,10 @@ dependencies:
         all_paper = archive("paper-all-base-classes", [paper_yml] + role_classes)
         expect(all_paper, paper_headers, paper_entrypoints=True)
         expect(all_paper, [paper_headers[0], "target-java=17", *paper_headers[1:]], paper_entrypoints=True, target=17)
+        effective_paper = archive("paper-multi-release", [paper_yml, manifest, base_class, version17, *role_classes[1:]])
+        expect(effective_paper, ["format=paper-effective-entrypoints", "target-java=17", paper_headers[1] + ",entry-version:17",
+                                paper_headers[2] + ",entry-version:base", paper_headers[3] + ",entry-version:base"],
+               paper_entrypoints=True, effective=17)
         mixed = ("paper-plugin.yml", VALID[:VALID.index(b"depend:")] + b"loader: net.acme.Loader\n")
         expect(archive("paper-late-loader-too-new", [mixed, (entry_name, class_images[8]), role_classes[2]]),
                paper_entrypoints=True, target=8, reason="loader: classfile-major-above-target-java")
@@ -267,7 +298,7 @@ dependencies:
         ]
         for name, entries in paper_cases:
             expect(archive(name, entries), paper=True)
-        print(f"Plugin descriptor inspector: {34 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {44 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":

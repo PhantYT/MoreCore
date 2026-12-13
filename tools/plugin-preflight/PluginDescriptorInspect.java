@@ -2,6 +2,7 @@
 // JDK 17+ with a trusted SnakeYAML 2.6 JAR already available:
 // java -cp /trusted/snakeyaml-2.6.jar PluginDescriptorInspect.java /fixture/plugin.jar
 import java.io.StringReader;
+import java.io.ByteArrayInputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.jar.Manifest;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -73,7 +75,9 @@ public final class PluginDescriptorInspect {
     private record PaperDependency(String phase, String name, String order, boolean required, boolean joinClasspath) { }
     private record PaperMetadata(String name, String main, String version, String api, String bootstrapper,
                                  String loader, List<PaperDependency> dependencies) { }
-    private record ClassHeader(int major, int minor) { }
+    private record ClassHeader(int major, int minor, int variant) {
+        String variantLabel() { return variant == 0 ? "base" : Integer.toString(variant); }
+    }
     private record PaperEntrypoint(String role, String className, ClassHeader header) { }
 
     private static ZipFile openArchive(Path path) throws Exception {
@@ -118,19 +122,71 @@ public final class PluginDescriptorInspect {
         return new DescriptorText(text, legacy != null);
     }
 
-    private static ClassHeader baseClassHeader(ZipFile jar, String name) throws Exception {
-        // This is the base entry only. Do not select multi-release variants or define a class.
-        String wanted = name.replace('.', '/') + ".class";
+    private static boolean hasMultiReleaseManifest(ZipFile jar) throws Exception {
         ZipEntry chosen = null;
         var entries = jar.entries();
         while (entries.hasMoreElements()) {
             var entry = entries.nextElement();
-            if (entry.getName().equals(wanted)) {
-                require(chosen == null && !entry.isDirectory(), "duplicate-or-invalid-base-main-class");
+            if (entry.getName().equalsIgnoreCase("META-INF/MANIFEST.MF")) {
+                require(chosen == null && !entry.isDirectory(), "duplicate-or-invalid-manifest");
                 chosen = entry;
             }
         }
-        require(chosen != null, "missing-base-main-class");
+        if (chosen == null) return false;
+        long declared = chosen.getSize();
+        require(declared >= 0 && declared <= MAX_DESCRIPTOR, "manifest-size");
+        byte[] bytes;
+        try (var input = jar.getInputStream(chosen)) {
+            bytes = input.readNBytes(MAX_DESCRIPTOR + 1);
+        }
+        require(bytes.length == declared, "manifest-size-mismatch");
+        var crc = new CRC32();
+        crc.update(bytes);
+        require(crc.getValue() == chosen.getCrc(), "manifest-crc-mismatch");
+        var manifest = new Manifest(new ByteArrayInputStream(bytes));
+        return "true".equalsIgnoreCase(manifest.getMainAttributes().getValue("Multi-Release"));
+    }
+
+    private static final String VERSIONS_PREFIX = "META-INF/versions/";
+
+    private static int candidateVariant(String entry, String wanted, int ceiling) {
+        if (ceiling < 9 || !entry.startsWith(VERSIONS_PREFIX)) return 0;
+        int slash = entry.indexOf('/', VERSIONS_PREFIX.length());
+        if (slash < 0 || !entry.substring(slash + 1).equals(wanted)) return 0;
+        var directory = entry.substring(VERSIONS_PREFIX.length(), slash);
+        if (!directory.matches("[1-9][0-9]?")) return 0;
+        int version = Integer.parseInt(directory);
+        return version >= 9 && version <= ceiling ? version : 0;
+    }
+
+    private static ClassHeader classHeader(ZipFile jar, String name, int ceiling) throws Exception {
+        String wanted = name.replace('.', '/') + ".class";
+        ZipEntry base = null;
+        var versions = new ZipEntry[ceiling + 1];
+        var entries = jar.entries();
+        while (entries.hasMoreElements()) {
+            var entry = entries.nextElement();
+            if (entry.getName().equals(wanted)) {
+                require(base == null && !entry.isDirectory(), "duplicate-or-invalid-base-main-class");
+                base = entry;
+            } else {
+                int version = candidateVariant(entry.getName(), wanted, ceiling);
+                if (version != 0) {
+                    require(versions[version] == null && !entry.isDirectory(), "duplicate-or-invalid-versioned-class");
+                    versions[version] = entry;
+                }
+            }
+        }
+        require(base != null, "missing-base-main-class");
+        ZipEntry chosen = base;
+        int variant = 0;
+        for (int version = ceiling; version >= 9; --version) {
+            if (versions[version] != null) {
+                chosen = versions[version];
+                variant = version;
+                break;
+            }
+        }
         require(chosen.getSize() >= 8, "truncated-main-class-header");
         byte[] bytes;
         try (var input = jar.getInputStream(chosen)) {
@@ -142,7 +198,7 @@ public final class PluginDescriptorInspect {
         int minor = Short.toUnsignedInt(header.getShort());
         int major = Short.toUnsignedInt(header.getShort());
         require(major >= 45, "invalid-main-class-major");
-        return new ClassHeader(major, minor);
+        return new ClassHeader(major, minor, variant);
     }
 
     private static void checkJavaTarget(ClassHeader header, Integer release) throws Refused {
@@ -153,17 +209,20 @@ public final class PluginDescriptorInspect {
         require(header.minor() != 65535, "preview-classfile-not-supported-by-target-check");
     }
 
-    private static void reportEntrypoint(ZipFile jar, Metadata metadata, Integer release) throws Exception {
-        var header = baseClassHeader(jar, metadata.main());
+    private static void reportEntrypoint(ZipFile jar, Metadata metadata, Integer release, boolean effective, int ceiling)
+            throws Exception {
+        var header = classHeader(jar, metadata.main(), ceiling);
         checkJavaTarget(header, release);
         if (release != null) System.out.printf("target-java=%d%n", release);
-        System.out.printf("base-entrypoint=%s%nclassfile-major=%d%nclassfile-minor=%d%n",
-            metadata.main(), header.major(), header.minor());
+        if (effective) System.out.printf("entry-version=%s%n", header.variantLabel());
+        System.out.printf("%s-entrypoint=%s%nclassfile-major=%d%nclassfile-minor=%d%n",
+            effective ? "effective" : "base", metadata.main(), header.major(), header.minor());
     }
 
-    private static PaperEntrypoint paperEntrypoint(ZipFile jar, String role, String name, Integer release) throws Exception {
+    private static PaperEntrypoint paperEntrypoint(ZipFile jar, String role, String name, Integer release, int ceiling)
+            throws Exception {
         try {
-            var header = baseClassHeader(jar, name);
+            var header = classHeader(jar, name, ceiling);
             checkJavaTarget(header, release);
             return new PaperEntrypoint(role, name, header);
         } catch (Refused e) {
@@ -172,17 +231,19 @@ public final class PluginDescriptorInspect {
         }
     }
 
-    private static void reportPaperEntrypoints(ZipFile jar, PaperMetadata metadata, Integer release) throws Exception {
+    private static void reportPaperEntrypoints(ZipFile jar, PaperMetadata metadata, Integer release, boolean effective,
+                                               int ceiling) throws Exception {
         var entries = new ArrayList<PaperEntrypoint>(3);
-        entries.add(paperEntrypoint(jar, "main", metadata.main(), release));
-        if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper(), release));
-        if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader(), release));
+        entries.add(paperEntrypoint(jar, "main", metadata.main(), release, ceiling));
+        if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper(), release, ceiling));
+        if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader(), release, ceiling));
         // Validate every declared role before emitting any report.
-        System.out.println("format=paper-base-entrypoints");
+        System.out.println(effective ? "format=paper-effective-entrypoints" : "format=paper-base-entrypoints");
         if (release != null) System.out.printf("target-java=%d%n", release);
         for (var entry : entries) {
-            System.out.printf("%s=%s,major:%d,minor:%d%n", entry.role(), entry.className(),
-                entry.header().major(), entry.header().minor());
+            String variant = effective ? ",entry-version:" + entry.header().variantLabel() : "";
+            System.out.printf("%s=%s,major:%d,minor:%d%s%n", entry.role(), entry.className(),
+                entry.header().major(), entry.header().minor(), variant);
         }
     }
 
@@ -469,11 +530,12 @@ public final class PluginDescriptorInspect {
         boolean entrypoint = args.length >= 2 && args[0].equals("--entrypoint");
         boolean paperEntrypoints = args.length >= 2 && args[0].equals("--paper-entrypoints");
         boolean readHeaders = entrypoint || paperEntrypoints;
-        boolean target = readHeaders && args.length == 4 && args[1].equals("--target-java");
+        boolean effective = readHeaders && args.length == 4 && args[1].equals("--effective-java");
+        boolean target = effective || (readHeaders && args.length == 4 && args[1].equals("--target-java"));
         boolean singleArchive = args.length == 1 && !args[0].startsWith("--");
-        boolean plainHeader = readHeaders && args.length == 2 && !args[1].equals("--target-java");
+        boolean plainHeader = readHeaders && args.length == 2 && !Set.of("--target-java", "--effective-java").contains(args[1]);
         if (!(singleArchive || reportPaper || plainHeader || target)) {
-            System.err.println("Usage: PluginDescriptorInspect.java [--paper | (--entrypoint | --paper-entrypoints) [--target-java <8..99>]] <jar>");
+            System.err.println("Usage: PluginDescriptorInspect.java [--paper | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
             System.exit(2);
         }
         Integer release = null;
@@ -486,15 +548,16 @@ public final class PluginDescriptorInspect {
         }
         try (var jar = openArchive(Path.of(args[args.length - 1]))) {
             var descriptor = descriptor(jar, reportPaper || paperEntrypoints);
+            int ceiling = effective && release != null && release >= 9 && hasMultiReleaseManifest(jar) ? release : 0;
             if (reportPaper || paperEntrypoints) {
                 var metadata = parsePaper(descriptor.text());
-                if (paperEntrypoints) reportPaperEntrypoints(jar, metadata, release);
+                if (paperEntrypoints) reportPaperEntrypoints(jar, metadata, release, effective, ceiling);
                 else reportPaper(descriptor, metadata);
                 return;
             }
             var m = parse(descriptor.text());
             if (entrypoint) {
-                reportEntrypoint(jar, m, release);
+                reportEntrypoint(jar, m, release, effective, ceiling);
                 return;
             }
             System.out.printf("name=%s%nmain=%s%nversion=%s%napi-version=%s%ndepend=%s%nsoftdepend=%s%nloadbefore=%s%n",

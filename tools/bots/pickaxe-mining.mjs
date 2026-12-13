@@ -22,15 +22,15 @@ const testCoalTorch = process.env.MC_PICKAXE_MINING_COAL_TORCH === '1'
 const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? (testCoalTorch ? 'coal_ore' : 'stone')
 assert.ok(!testCoalTorch || mineTarget === 'coal_ore', 'Torch progression requires an actual coal ore block')
 const tierRocks = ['obsidian', 'crying_obsidian', 'ancient_debris', 'netherite_block']
-const stoneTierStorage = ['iron_block', 'lapis_block', 'lapis_ore'].includes(mineTarget)
+const stoneTierStorage = ['iron_block', 'lapis_block', 'lapis_ore', 'iron_ore', 'deepslate_iron_ore'].includes(mineTarget)
 const ironTierTargets = ['gold_block', 'diamond_block', 'emerald_block', 'diamond_ore', 'emerald_ore', 'redstone_ore'].includes(mineTarget)
 const highTierRock = tierRocks.includes(mineTarget)
 const quartzRocks = ['quartz_block', 'quartz_bricks', 'quartz_pillar', 'chiseled_quartz_block', 'smooth_quartz']
 const modernRocks = [
-  'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles'
+  'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles', 'deepslate_iron_ore'
 ]
 assert.ok([
-  'stone', 'coal_ore', 'diamond_ore', 'emerald_ore', 'redstone_ore', 'lapis_ore', 'nether_quartz_ore', 'nether_gold_ore', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
+  'stone', 'coal_ore', 'diamond_ore', 'iron_ore', 'emerald_ore', 'redstone_ore', 'lapis_ore', 'nether_quartz_ore', 'nether_gold_ore', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
   'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks',
   'prismarine', 'prismarine_bricks', 'dark_prismarine',
   'polished_blackstone', 'polished_blackstone_bricks',
@@ -41,10 +41,12 @@ assert.ok([
   ...modernRocks, ...tierRocks, ...quartzRocks
 ].includes(mineTarget), 'unsupported fixture target')
 const newerRock = modernRocks.includes(mineTarget)
-const minedDrop = new Map([
+const canonicalMinedDrop = new Map([
   ['stone', 'cobblestone'],
   ['coal_ore', 'coal'],
   ['diamond_ore', 'diamond'],
+  ['iron_ore', 'raw_iron'],
+  ['deepslate_iron_ore', 'raw_iron'],
   ['emerald_ore', 'emerald'],
   ['redstone_ore', 'redstone'],
   ['lapis_ore', 'lapis_lazuli'],
@@ -404,6 +406,7 @@ async function craftTorchFromMinedCoal (server, state) {
 
 async function checkOptIn (server, state) {
   const { bot, first, second } = state
+  const minedDrop = state.legacy && mineTarget === 'iron_ore' ? 'iron_ore' : canonicalMinedDrop
   const fail = () => problem(server, state)
   const toolSlot = 38 // Hotbar index 2, empty and selected by setup.
   const label = state.version + ': '
