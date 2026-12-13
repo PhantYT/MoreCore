@@ -1494,6 +1494,57 @@ pub(in crate::game) fn plain_pale_carpet_uses_floor(
         && moss_carpet_floor(support)
 }
 
+/// A low-sided base with no upper block can lose its own floor atomically.
+pub(in crate::game) fn low_pale_carpet_uses_floor(
+    carpet: BlockState,
+    support: BlockState,
+    face: Direction,
+    cap: impl FnOnce() -> Option<BlockState>,
+) -> bool {
+    face == Up
+        && simple_pale_carpet_base(carpet)
+        && moss_carpet_floor(support)
+        && cap().is_some_and(|s| s.is_valid() && s.is_air())
+}
+
+fn simple_pale_carpet_base(carpet: BlockState) -> bool {
+    carpet.is_valid()
+        && carpet.block().name == "pale_moss_carpet"
+        && carpet.get("bottom") == Some("true")
+        && [North, South, East, West]
+            .into_iter()
+            .all(|side| matches!(carpet.get(side.name()), Some("none" | "low")))
+}
+
+/// Narrow vanilla-style side growth on a base ring of exact stone and air.
+/// No upper sprig is placed, inferred, or removed.
+pub(in crate::game) fn pale_moss_low_sides(
+    carpet: BlockState,
+    floor: Option<BlockState>,
+    cap: Option<BlockState>,
+    neighbors: [Option<BlockState>; 4],
+) -> Option<BlockState> {
+    if !simple_pale_carpet_base(carpet)
+        || !floor.is_some_and(moss_carpet_floor)
+        || !cap.is_some_and(|s| s.is_valid() && s.is_air())
+    {
+        return None;
+    }
+    let mut next = carpet;
+    for (side, nearby) in [North, East, South, West].into_iter().zip(neighbors) {
+        let nearby = nearby.filter(|s| s.is_valid())?;
+        let new = if nearby.block().name == "stone" {
+            "low"
+        } else if nearby.is_air() {
+            "none"
+        } else {
+            return None;
+        };
+        next = next.with(side.name(), new)?;
+    }
+    (next != carpet).then_some(next)
+}
+
 /// Wool carpets survive on any known non-air block directly beneath them.
 /// Other carpet-like blocks have different neighbor rules.
 pub(in crate::game) fn wool_carpet_uses_support(
@@ -4024,6 +4075,52 @@ mod soil_tests {
             block("stone"),
             Down
         ));
+    }
+
+    #[test]
+    fn exact_pale_carpet_base_updates_low_stone_faces_without_growing_upper_sprigs() {
+        let read = |s| BlockState::parse(s).unwrap();
+        let base = read("pale_moss_carpet[bottom=true]");
+        let north = base.with("north", "low").unwrap();
+        let both = north.with("south", "low").unwrap();
+        let south = base.with("south", "low").unwrap();
+        let stone_block = read("stone");
+        let stone = Some(stone_block);
+        let air = Some(BlockState::AIR);
+        assert_eq!(
+            pale_moss_low_sides(base, stone, air, [stone, air, air, air]),
+            Some(north)
+        );
+        assert_eq!(
+            pale_moss_low_sides(north, stone, air, [stone, air, stone, air]),
+            Some(both)
+        );
+        assert_eq!(
+            pale_moss_low_sides(both, stone, air, [air, air, stone, air]),
+            Some(south)
+        );
+        assert_eq!(
+            pale_moss_low_sides(both, stone, air, [stone, air, stone, air]),
+            None
+        );
+        for unknown in [None, Some(read("stone_slab[type=bottom]"))] {
+            assert_eq!(
+                pale_moss_low_sides(base, stone, air, [unknown, air, stone, air]),
+                None
+            );
+        }
+        let tall = north.with("north", "tall").unwrap();
+        assert_eq!(
+            pale_moss_low_sides(tall, stone, air, [stone, air, air, air]),
+            None
+        );
+        assert_eq!(
+            pale_moss_low_sides(base, stone, None, [stone, air, air, air]),
+            None
+        );
+        assert!(!low_pale_carpet_uses_floor(tall, stone_block, Up, || air));
+        assert!(!low_pale_carpet_uses_floor(north, stone_block, Up, || Some(base)));
+        assert!(low_pale_carpet_uses_floor(north, stone_block, Up, || air));
     }
 
     #[test]

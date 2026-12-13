@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::Path;
 
 use morecore_server::plugin_preflight::{
-    PluginMetadata, PluginPhase, fixed_library_coordinate, plan_plugins,
+    PluginMetadata, PluginPhase, PluginPreflight, fixed_library_coordinate, plan_plugins,
 };
 
 pub(super) const MAX_EXPORT: u64 = 16384;
@@ -22,7 +22,7 @@ const KEYS: [&str; 7] = [
     "softdepend",
     "loadbefore",
 ];
-pub const USAGE: &str = "Usage: morecore plugin-plan [--explain] [--library-versions] [--target-api <major.minor[.patch]>] <descriptor-export> [<descriptor-export> ...]";
+pub const USAGE: &str = "Usage: morecore plugin-plan [--dot | [--explain] [--library-versions]] [--target-api <major.minor[.patch]>] <descriptor-export> [<descriptor-export> ...]";
 
 struct Export<'a> {
     identity: &'a str,
@@ -251,10 +251,37 @@ fn append_library_version_differences(out: &mut String, declarations: &[(&str, &
     }
 }
 
+fn graphviz(plan: &PluginPreflight<'_>) -> String {
+    let mut out = String::from("digraph plugin_order {\n  rankdir=LR;\n");
+    let (startup, postworld) = plan.order.split_at(plan.startup_count);
+    for (phase, names) in [("STARTUP", startup), ("POSTWORLD", postworld)] {
+        if names.is_empty() {
+            continue;
+        }
+        out.push_str(&format!(
+            "  subgraph cluster_{phase} {{\n    label=\"{phase}\";\n"
+        ));
+        for name in names {
+            // The typed planner has already validated names as restricted ASCII identifiers.
+            out.push_str(&format!("    \"{name}\";\n"));
+        }
+        out.push_str("  }\n");
+    }
+    for edge in &plan.ordering {
+        let (before, after, kind, declared) = (edge.before, edge.after, edge.kind.label(), edge.declared);
+        out.push_str(&format!(
+            "  \"{before}\" -> \"{after}\" [label=\"{kind}: {declared}\"];\n"
+        ));
+    }
+    out.push_str("}\n");
+    out
+}
+
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let mut args = args.peekable();
     let mut library_versions = false;
     let mut explain = false;
+    let mut dot = false;
     let mut target_api = None;
     loop {
         if args.next_if(|arg| arg == "--library-versions").is_some() {
@@ -267,6 +294,11 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
                 return Err(USAGE.to_owned());
             }
             explain = true;
+        } else if args.next_if(|arg| arg == "--dot").is_some() {
+            if dot {
+                return Err(USAGE.to_owned());
+            }
+            dot = true;
         } else if args.next_if(|arg| arg == "--target-api").is_some() {
             if target_api.is_some() {
                 return Err(USAGE.to_owned());
@@ -283,7 +315,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
         }
     }
     let paths: Vec<_> = args.take(MAX_INPUTS + 1).collect();
-    if paths.is_empty() || paths.len() > MAX_INPUTS {
+    if paths.is_empty() || paths.len() > MAX_INPUTS || dot && (explain || library_versions) {
         return Err(USAGE.to_owned());
     }
     let mut pages = Vec::with_capacity(paths.len());
@@ -308,6 +340,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     }
     let metadata: Vec<_> = parsed.iter().map(Export::metadata).collect();
     let plan = plan_plugins(&metadata).map_err(|e| format!("Dependency plan refused: {e:?}"))?;
+    if dot {
+        return Ok(graphviz(&plan));
+    }
     let mut out = String::from("Offline order (metadata only; no plugins loaded):\n");
     if plan.startup_count > 0 {
         out.push_str("STARTUP:\n");

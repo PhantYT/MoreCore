@@ -2037,6 +2037,7 @@ impl Region {
                         || block::wool_carpet_uses_support(attachment, before, face)
                         || block::moss_carpet_uses_support(attachment, before, face)
                         || block::plain_pale_carpet_uses_floor(attachment, before, face)
+                        || block::low_pale_carpet_uses_floor(attachment, before, face, dripstone_cap)
                         || block::vertical_bell_uses_support(attachment, before, face)
                         || block::cake_uses_known_floor(attachment, before, face)
                         || block::diode_uses_stone_floor(attachment, before, face)
@@ -4445,6 +4446,22 @@ impl Region {
                 continue;
             };
             let name = state.block().name;
+            if name == "pale_moss_carpet" {
+                let read = |at: BlockPos| {
+                    (at.chunk() == pos.chunk() && (ctx.world.min_y()..=ctx.world.max_y()).contains(&at.y))
+                        .then(|| self.chunks.loaded_terrain_block(at))
+                        .flatten()
+                };
+                if let Some(new) = block::pale_moss_low_sides(
+                    state,
+                    read(pos.relative(Direction::Down)),
+                    read(pos.relative(Direction::Up)),
+                    SIDES.map(|direction| read(pos.relative(direction))),
+                ) {
+                    self.change_blocks_raw(ctx, &[(pos, new)], None);
+                }
+                continue;
+            }
             let is_fence = name.ends_with("_fence");
             let is_pane = block::pane_connections::is_pane_or_bars(state);
             let is_stair = name.ends_with("_stairs");

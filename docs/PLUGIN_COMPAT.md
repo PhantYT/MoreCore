@@ -110,7 +110,9 @@ morecore plugin-plan fixture.txt other-fixture.txt
 при запуске. `plugin-plan --explain` показывает фактические связи порядка
 и исходное имя зависимости, включая псевдонимы. При цикле зависимостей
 ошибка включает замкнутый путь по реальным связям, без плагинов, которые
-лишь ожидают завершения цикла.
+лишь ожидают завершения цикла. Если нужна схема,
+`morecore plugin-plan --dot a.txt b.txt > order.dot` экспортирует Graphviz DOT
+с фазами и фактическими связями. Graphviz команда сама не запускает.
 [Механизм libraries в Paper](https://docs.papermc.io/paper/dev/plugin-yml/#libraries)
 
 ## Отдельный отчёт Paper

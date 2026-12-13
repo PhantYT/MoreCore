@@ -108,6 +108,24 @@ def run(binary, yaml, jdk):
         late = export("BLate", b"depend: [BootAlias]\nload: POSTWORLD\n")
         distinct = export("AIndependent")
         execute([distinct, late, early], [EXPECTED[0], "STARTUP:", "ZEarly", "POSTWORLD:", "AIndependent", "BLate"])
+        execute(["--dot", "--target-api", "1.21.4", distinct, late, early], [
+            "digraph plugin_order {",
+            "  rankdir=LR;",
+            "  subgraph cluster_STARTUP {",
+            '    label="STARTUP";',
+            '    "ZEarly";',
+            "  }",
+            "  subgraph cluster_POSTWORLD {",
+            '    label="POSTWORLD";',
+            '    "AIndependent";',
+            '    "BLate";',
+            "  }",
+            '  "ZEarly" -> "BLate" [label="depend: BootAlias"];',
+            "}",
+        ])
+        execute(["--dot", "--explain", distinct])
+        execute(["--dot", "--library-versions", distinct])
+        execute(["--dot", cycle_first, cycle_second])
         opposite = export("EarlyBad", b"softdepend: [BLate]\nload: STARTUP\n")
         assert "ReversePhaseEdge" in execute([early, late, opposite]).stderr
         opposite = export("WrongBefore", b"loadbefore: [ZEarly]\n")

@@ -78,7 +78,8 @@ const testWorkbenchHarvestBuild = process.env.MC_PLAIN_WORKBENCH_HARVEST_BUILD =
 const testWorkbenchClassicStairs = process.env.MC_PLAIN_WORKBENCH_CLASSIC_STAIRS === '1'
 const testWorkbenchStoneBricks = process.env.MC_PLAIN_WORKBENCH_STONE_BRICKS === '1'
 const testWorkbenchMossy = process.env.MC_PLAIN_WORKBENCH_MOSSY === '1'
-const testWorkbenchCoalBlock = testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchMossyBricks = process.env.MC_PLAIN_WORKBENCH_MOSSY_BRICKS === '1'
+const testWorkbenchCoalBlock = testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1680,21 +1681,27 @@ async function check (server, state, index, enabled, stems) {
       return
     }
 
-    if (testWorkbenchMossy) {
-      await receiveFurnaceMaterial('vine', 16, 37, true)
+    if (testWorkbenchMossy || testWorkbenchMossyBricks) {
+      const brick = testWorkbenchMossyBricks
+      const stone = brick ? 'stone_bricks' : 'cobblestone'
+      const mossy = brick ? 'mossy_stone_bricks' : 'mossy_cobblestone'
+      const finish = brick ? 'mossy_stone_brick' : mossy
+      if (brick) await receiveFurnaceMaterial(stone, 17, 37, true)
+      await receiveFurnaceMaterial('vine', 16, brick ? 38 : 37, true)
       let live = await open()
-      live = await action(live, 37, 0, 0)
+      live = await action(live, brick ? 38 : 37, 0, 0)
       live = await action(live, 1, 0, 0)
-      assert.equal(itemName(live.items[0]), null, 'a bare cobblestone stack must not preview')
-      live = await action(live, 38, 0, 0)
+      assert.equal(itemName(live.items[0]), null, 'a bare masonry stack must not preview')
+      live = await action(live, brick ? 39 : 38, 0, 0)
       live = await action(live, 9, 0, 0)
-      assert.equal(itemName(live.items[0]), 'mossy_cobblestone:1')
+      assert.equal(itemName(live.items[0]), `${mossy}:1`)
       await close(await action(live, 0, 1, 0))
-      assert.deepEqual(liveState(), { 36: 'cobblestone:1', 44: 'mossy_cobblestone:16' })
+      const remainder = brick ? { 36: 'cobblestone:9', 37: 'stone_bricks:1' } : { 36: 'cobblestone:1' }
+      assert.deepEqual(liveState(), { ...remainder, 44: `${mossy}:16` })
       for (const [cells, output] of [
-        [[7, 8, 9], 'mossy_cobblestone_slab:6'],
-        [[1, 4, 5, 7, 8, 9], 'mossy_cobblestone_stairs:4'],
-        [[4, 5, 6, 7, 8, 9], 'mossy_cobblestone_wall:6']
+        [[7, 8, 9], `${finish}_slab:6`],
+        [[1, 4, 5, 7, 8, 9], `${finish}_stairs:4`],
+        [[4, 5, 6, 7, 8, 9], `${finish}_wall:6`]
       ]) {
         live = await action(await open(), 45, 0, 0)
         for (const cell of cells) live = await action(live, cell, 0, 1)
@@ -1702,10 +1709,10 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(live.items[0]), output)
         await close(await action(live, 0, 1, 0))
       }
-      assert.deepEqual(liveState(), { 36: 'cobblestone:1', 41: 'mossy_cobblestone_wall:6',
-        42: 'mossy_cobblestone_stairs:4', 43: 'mossy_cobblestone_slab:6', 44: 'mossy_cobblestone:1' })
+      assert.deepEqual(liveState(), { ...remainder, 41: `${finish}_wall:6`,
+        42: `${finish}_stairs:4`, 43: `${finish}_slab:6`, 44: `${mossy}:1` })
       assertFurnaceGround()
-      console.log(`PASS ${state.version}: sixteen freshly mossed stones supply slabs, stairs and walls with one stone left.`)
+      console.log(`PASS ${state.version}: sixteen freshly mossed blocks supply slabs, stairs and walls with one block left.`)
       return
     }
 

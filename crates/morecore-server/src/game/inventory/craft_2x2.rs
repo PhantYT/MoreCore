@@ -143,6 +143,12 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("mossy_cobblestone", 1)
         }
+        m if m.count_ones() == 2
+            && materials.contains(&Some("stone_bricks"))
+            && (materials.contains(&Some("vine")) || materials.contains(&Some("moss_block"))) =>
+        {
+            ("mossy_stone_bricks", 1)
+        }
         0b1111 if materials == [Some("stone"); 4] => ("stone_bricks", 4),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
@@ -725,6 +731,21 @@ mod tests {
         wrong[3] = Some(item("quartz_block", 1));
         assert_eq!(plan(wrong), None);
         assert_eq!(plan([Some(item("quartz", 4)), None, None, None]), None);
+    }
+
+    #[test]
+    fn exact_mossy_brick_personal_sources() {
+        let brick = Some(item("stone_bricks", 2));
+        for source in ["vine", "moss_block"] {
+            let moss = Some(item(source, 1));
+            let result = plan([moss, None, None, brick]).unwrap();
+            assert_eq!(result.output, item("mossy_stone_bricks", 1));
+            assert_eq!(
+                result.remaining,
+                [None, None, None, Some(item("stone_bricks", 1))]
+            );
+            assert!(plan([moss, brick, brick, None]).is_none());
+        }
     }
 
     #[test]

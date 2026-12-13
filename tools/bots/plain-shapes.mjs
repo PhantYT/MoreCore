@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const paleCarpetFixture = process.env.MC_PLAIN_PALE_MOSS_CARPET === '1'
+const paleCarpetWallFixture = process.env.MC_PLAIN_PALE_MOSS_CARPET_WALL === '1'
+const paleCarpetFixture = paleCarpetWallFixture || process.env.MC_PLAIN_PALE_MOSS_CARPET === '1'
 const fullLanterns = process.env.MC_PLAIN_FULL_LANTERN_PLACEMENT === '1'
 const wetDripstoneFloor = process.env.MC_PLAIN_WET_DRIPSTONE_FLOOR === '1'
 const dripstoneLoss = process.env.MC_PLAIN_DRIPSTONE_FLOOR_LOSS === '1'
@@ -294,6 +295,29 @@ async function check (server, actor, viewer, enabled) {
       return
     }
     const props = { bottom: true, north: 'none', south: 'none', east: 'none', west: 'none' }
+    if (paleCarpetWallFixture) {
+      const north = target.offset(0, 0, -1)
+      const south = target.offset(0, 0, 1)
+      const cap = target.offset(0, 1, 0)
+      for (const pos of [floor, north.offset(0, -1, 0), south.offset(0, -1, 0)]) await place('stone', 0, pos)
+      await place('stone', 0, north)
+      await place('pale_moss_carpet', 1, target)
+      console.log(`CONTROL ${actor.version}: actual pale moss base placed next to a known north stone wall (flag ${enabled}).`)
+      const exact = (n, s) => checkProps(target, { ...props, north: enabled && n ? 'low' : 'none',
+        south: enabled && s ? 'low' : 'none' }, 'stone contact did not match low sides')
+      await exact(true, false)
+      await place('stone', 0, south)
+      await exact(true, true)
+      await dig(north)
+      await exact(false, true)
+      assert.ok(have(cap, 'air'), 'bounded low-sided carpet spawned an upper block')
+      await dig(floor)
+      await wait(() => have(target, enabled ? 'air' : 'pale_moss_carpet'),
+        'direct floor break left a low-sided pale moss base')
+      assert.ok(have(south, 'stone') && have(cap, 'air'), 'support edit changed wall or cap')
+      console.log(`PASS ${actor.version}: low pale moss sides track exact stone and leave with their base (flag ${enabled}).`)
+      return
+    }
     await place('stone', 0, side)
     for (const support of ['stone', 'stone_slab']) {
       await place(support, 0, floor)
