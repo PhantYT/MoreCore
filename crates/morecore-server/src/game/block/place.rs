@@ -545,8 +545,15 @@ fn block_state(
         };
         s = set(s, "vertical_direction", if up { "up" } else { "down" });
         s = set(s, "thickness", "tip");
-        let support = target.relative(if up { Down } else { Up });
-        return sturdy_at(world, support).then_some(s);
+        let face = if up { Up } else { Down };
+        let support = world.block(target.relative(face.opposite()));
+        // Vanilla requires a full outward face. Our narrow shape knowledge
+        // covers only slabs, stairs and chains; other existing supports
+        // retain the prior collision approximation.
+        return (support.is_valid()
+            && !matches!(support.block().name, "chain" | "iron_chain")
+            && button_or_lever_support(support, face))
+        .then_some(s);
     }
     if name.ends_with("lantern") {
         let hanging = match ctx.face {
@@ -2749,6 +2756,48 @@ mod soil_tests {
         ));
         assert!(!dry_lantern_uses_support(standing, BlockState::AIR, Up));
         assert!(!dry_lantern_uses_support(BlockState(u16::MAX), stone, Up));
+    }
+
+    #[test]
+    fn plain_dripstone_requires_the_full_outward_vertical_support_face() {
+        let support = BlockPos::new(8, 5, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        let item = super::super::item_block(item_by_name("pointed_dripstone").unwrap()).unwrap();
+        for (base, upper, lower) in [
+            ("stone", true, true),
+            ("oak_slab[type=top]", true, false),
+            ("oak_slab[type=bottom]", false, true),
+            ("oak_slab[type=double]", true, true),
+            ("oak_stairs[half=top,shape=inner_left]", true, false),
+            ("oak_stairs[half=bottom,shape=outer_right]", false, true),
+            ("iron_chain[axis=y]", false, false),
+            ("iron_chain[axis=x]", false, false),
+        ] {
+            world.insert(support, BlockState::parse(base).unwrap());
+            for (face, direction, accepted) in [(Up, "up", upper), (Down, "down", lower)] {
+                let ctx = PlaceContext {
+                    clicked: support,
+                    face,
+                    cursor: [0.5, if face == Up { 1.0 } else { 0.0 }, 0.5],
+                    yaw: 0.0,
+                    pitch: if face == Up { 75.0 } else { -75.0 },
+                    sneaking: false,
+                    min_y: 0,
+                    max_y: 255,
+                };
+                let result = place(&mut world, item, &ctx);
+                assert_eq!(result.is_some(), accepted, "{base} {direction}");
+                if let Some(result) = result {
+                    let [(pos, state)] = result.parts.as_slice() else {
+                        panic!("isolated tip")
+                    };
+                    assert_eq!(*pos, support.relative(face));
+                    assert_eq!(state.get("vertical_direction"), Some(direction));
+                    assert_eq!(state.get("thickness"), Some("tip"));
+                    assert_eq!(state.get("waterlogged"), Some("false"));
+                }
+            }
+        }
     }
 
     #[test]

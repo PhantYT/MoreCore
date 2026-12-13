@@ -65,6 +65,7 @@ const testFurnaceRedSand = process.env.MC_PLAIN_FURNACE_RED_SAND === '1'
 const testFurnaceGlass = testFurnaceRedSand || process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceSmoothStone = process.env.MC_PLAIN_FURNACE_SMOOTH_STONE === '1'
+const testFurnaceSmoothQuartz = process.env.MC_PLAIN_FURNACE_SMOOTH_QUARTZ === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
 const testFurnaceOutputHotbar = process.env.MC_PLAIN_FURNACE_OUTPUT_HOTBAR === '1'
 const testFurnaceHotbarReturn = process.env.MC_PLAIN_FURNACE_HOTBAR_RETURN === '1'
@@ -96,7 +97,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
-const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone ||
+const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchGoldConversion = process.env.MC_PLAIN_WORKBENCH_GOLD_CONVERSION === '1'
 const testWorkbenchGoldenCarrot = process.env.MC_PLAIN_WORKBENCH_GOLDEN_CARROT === '1'
@@ -160,7 +161,7 @@ async function launch (label, experimental, stems) {
     (testClayRepack && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceClay && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceSponge && experimental ? 'experimental-survival-mining = true\nexperimental-sponge-harvest = true\n' : '') +
-    ((testWorkbenchObserver || testQuartzBlock) && experimental ? 'experimental-survival-mining = true\nexperimental-pickaxe-mining = true\n' : '') +
+    ((testWorkbenchObserver || testQuartzBlock || testFurnaceSmoothQuartz) && experimental ? 'experimental-survival-mining = true\nexperimental-pickaxe-mining = true\n' : '') +
     ((testWorkbenchRabbitStew || testWorkbenchGoldenCarrot) && experimental ? 'experimental-vitals = true\nexperimental-food = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     (testFurnaceRetainHeat && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
@@ -1200,12 +1201,12 @@ async function check (server, state, index, enabled, stems) {
         return
       }
 
-      if (testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack) {
-        const ingredient = testFurnaceNetherrack ? 'netherrack' : testFurnaceCactus ? 'cactus' : testFurnaceSponge ? 'wet_sponge' : testFurnaceClay ? 'clay_ball' : testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
-        const smelted = testFurnaceNetherrack ? 'nether_brick' : testFurnaceCactus ? 'green_dye' : testFurnaceSponge ? 'sponge' : testFurnaceClay ? 'brick' : testFurnaceGlass ? 'glass' : 'stone'
-        const remainder = testFurnaceSponge ? 0 : testFurnaceClay ? 3 : 1
-        if (testFurnaceClay || testFurnaceSponge) {
-          const minedBlock = testFurnaceSponge ? 'wet_sponge' : 'clay'
+      if (testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothQuartz) {
+        const ingredient = testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceNetherrack ? 'netherrack' : testFurnaceCactus ? 'cactus' : testFurnaceSponge ? 'wet_sponge' : testFurnaceClay ? 'clay_ball' : testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
+        const smelted = testFurnaceSmoothQuartz ? 'smooth_quartz' : testFurnaceNetherrack ? 'nether_brick' : testFurnaceCactus ? 'green_dye' : testFurnaceSponge ? 'sponge' : testFurnaceClay ? 'brick' : testFurnaceGlass ? 'glass' : 'stone'
+        const remainder = testFurnaceSponge || testFurnaceSmoothQuartz ? 0 : testFurnaceClay ? 3 : 1
+        if (testFurnaceClay || testFurnaceSponge || testFurnaceSmoothQuartz) {
+          const minedBlock = testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceSponge ? 'wet_sponge' : 'clay'
           const exactStack = `${ingredient}:${remainder + 1}`
           const bot = state.bot
           const mode = async mode => {
@@ -1232,8 +1233,12 @@ async function check (server, state, index, enabled, stems) {
           sneak(false)
           await bot.creative.setInventorySlot(42, null)
           await mode('survival')
-          await wait(() => itemName(state.slots[42]) === null, 'empty hand not restored')
-          await teleport(server, state, [x + 3, 4, 5.5])
+          await wait(() => itemName(state.slots[42]) === null, 'Creative supply not cleared')
+          if (testFurnaceSmoothQuartz) {
+            bot.chat('/morecore test-pickaxe wooden_pickaxe')
+            await wait(() => itemName(state.slots[42]) === 'wooden_pickaxe:1', 'trusted quartz tool missing')
+          }
+          await teleport(server, state, [x + 3, 4, testFurnaceSmoothQuartz ? 4.5 : 5.5])
           const dig = status => bot._client.write('block_dig', {
             location: harvestBlock, face: 2, status, sequence: ++state.action
           })
@@ -1251,6 +1256,18 @@ async function check (server, state, index, enabled, stems) {
           await wait(() => state.removals.includes(id) && itemName(state.slots[38]) === exactStack,
             'mined ingredient did not enter the authoritative backpack through pickup')
           furnaceFixtureIds.add(id)
+          if (testFurnaceSmoothQuartz) {
+            // The narrow furnace snapshot excludes trusted tools in the backpack.
+            // Keep the mined pickaxe intact in the offhand for the whole furnace job.
+            const minedTool = state.slots[42]
+            bot._client.write('block_dig', {
+              status: 6, location: harvestBlock, face: 2, sequence: ++state.action
+            })
+            await wait(() => !itemName(state.slots[42]) && itemName(state.slots[45]) === 'wooden_pickaxe:1',
+              'mining tool did not move to the offhand before smelting')
+            assert.deepEqual(state.slots[45], minedTool)
+            state.smoothQuartzFixtureTool = minedTool
+          }
           await teleport(server, state, [x + 2, 4, 5.5])
         } else {
           await receiveFurnaceMaterial(ingredient, 2, 38, true)
@@ -1292,6 +1309,13 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(live.items[2]), null)
         live = await action(live, 2, 1, 0, false)
         await close(live)
+        if (testFurnaceSmoothQuartz) {
+          assert.deepEqual(state.slots[45], state.smoothQuartzFixtureTool)
+          state.bot._client.write('block_dig', { status: 6, location: table, face: 1, sequence: ++state.action })
+          await wait(() => !itemName(state.slots[45]) && itemName(state.slots[42]) === 'wooden_pickaxe:1',
+            'mining tool did not return intact after smelting')
+          assert.deepEqual(state.slots[42], state.smoothQuartzFixtureTool)
+        }
         assert.equal(itemName(state.slots[36]), 'beef:1')
         assert.equal(itemName(state.slots[37]), 'coal:1')
         assert.equal(itemName(state.slots[38]), remainder > 0 ? `${ingredient}:${remainder}` : null)

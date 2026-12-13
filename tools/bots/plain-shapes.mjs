@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const dripstoneSupport = process.env.MC_PLAIN_DRIPSTONE_SUPPORT === '1'
 const woodenButtonSupport = process.env.MC_PLAIN_WOODEN_BUTTON_SUPPORT === '1'
 const wetLichenSupport = process.env.MC_PLAIN_WET_LICHEN_SUPPORT === '1'
 const wallBellSlabGain = process.env.MC_PLAIN_WALL_BELL_SLAB_GAIN === '1'
@@ -32,7 +33,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) > 1) throw new Error('select one special fixture at a time')
+if (selectedHarvests + Number(dripstoneSupport) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -236,6 +237,47 @@ async function check (server, actor, viewer, enabled) {
     })
   }
   const chainItem = actor.bot.registry.itemsByName.iron_chain ? 'iron_chain' : 'chain'
+  if (dripstoneSupport) {
+    if (actor.legacy) {
+      assert.equal(actor.bot.registry.itemsByName.pointed_dripstone, undefined)
+      console.log(`PASS ${actor.version}: pointed dripstone is not registered.`)
+      return
+    }
+    const root = at(0, 2)
+    const lower = root.offset(0, 1, 0)
+    const upper = at(2, 1)
+    const scaffold = upper.offset(0, 1, 0)
+    const assertAir = pos => states.every(client => block(client, pos)?.name === 'air')
+    await place('stone', 0, root)
+    ladder(root, 1, 'oak_slab')
+    await checkProps(lower, { type: 'bottom' }, 'bottom slab fixture')
+    await dig(root)
+    ladder(lower, 0, 'pointed_dripstone')
+    await checkProps(root, { vertical_direction: 'down', thickness: 'tip', waterlogged: false },
+      'dripstone refused the full bottom-slab underside')
+    ladder(lower, 1, 'pointed_dripstone')
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: hanging tip accepted on exact bottom-slab underside; checking its upper face.`)
+    assert.ok(assertAir(lower.offset(0, 1, 0)), 'dripstone accepted a recess on a bottom slab')
+
+    await place('stone', 0, upper)
+    await place('stone', 0, scaffold)
+    await dig(upper)
+    ladder(scaffold, 0, 'oak_slab')
+    await checkProps(upper, { type: 'top' }, 'top slab fixture')
+    await dig(scaffold)
+    ladder(upper, 1, 'pointed_dripstone')
+    await checkProps(scaffold, { vertical_direction: 'up', thickness: 'tip', waterlogged: false },
+      'dripstone refused the full top-slab upper face')
+    const chain = at(-2, 1)
+    await place(chainItem, 0, chain)
+    await checkProps(chain, { axis: 'y' }, 'vertical chain fixture')
+    ladder(chain, 1, 'pointed_dripstone')
+    await sendFence()
+    assert.ok(assertAir(chain.offset(0, 1, 0)), 'dripstone accepted a chain center without a full face')
+    console.log(`PASS ${actor.version}: both full slab faces support isolated tips, recessed face and chain refuse.`)
+    return
+  }
   const checkCandles = async (floor, decoy) => {
     if (!actor.bot.registry.itemsByName.light_blue_candle) {
       assert.equal(actor.version, '1.16.5', 'expected candles in both modern clients')

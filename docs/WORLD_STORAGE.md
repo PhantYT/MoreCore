@@ -361,6 +361,8 @@ morecore world-import --pregen-only --dimension overworld --spawn X Y Z /path/to
 чанке; нужна сухая прочная опора и свободное место для ног и головы.
 Поворот из исходного `level.dat` сохраняется. Этот вариант пригодится,
 если прежняя точка находится за пределами перенесённых готовых чанков.
+Локальная проверка CLI на тестовом Anvil-регионе (сервер не запускается):
+`MC_PREGEN_IMPORT_BINARY=/path/to/morecore node tools/bots/pregen-import-spawn.mjs`.
 
 ### Отдельный Nether или End из Java 1.21.11
 
