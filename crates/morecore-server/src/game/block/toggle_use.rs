@@ -99,9 +99,9 @@ pub(in super::super) fn strip_pillar(state: BlockState) -> Option<BlockState> {
 }
 
 /// Wax or scrape known single-cell copper without resetting any properties,
-/// including live trapdoor position, contained water and copper bulb memory.
+/// including live trapdoor position, contained water, bar connections and bulb memory.
 pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Option<BlockState> {
-    const FAMILIES: [[&str; 4]; 8] = [
+    const FAMILIES: [[&str; 4]; 9] = [
         [
             "copper_block",
             "exposed_copper",
@@ -149,6 +149,12 @@ pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Opti
             "exposed_copper_bulb",
             "weathered_copper_bulb",
             "oxidized_copper_bulb",
+        ],
+        [
+            "copper_bars",
+            "exposed_copper_bars",
+            "weathered_copper_bars",
+            "oxidized_copper_bars",
         ],
     ];
     if !state.is_valid() {
@@ -1369,6 +1375,31 @@ mod tests {
             }
         }
         assert_eq!(use_copper(parse("redstone_lamp[lit=true]"), CopperUse::Wax), None);
+    }
+
+    #[test]
+    fn exact_copper_bar_wax_and_scrape_preserve_connections_and_water() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for waterlogged in [false, true] {
+            for (north, east, south, west) in [(true, false, false, true), (false, true, true, false)] {
+                let properties = format!(
+                    "[north={north},east={east},south={south},west={west},waterlogged={waterlogged}]"
+                );
+                let oxidized = parse(&format!("oxidized_copper_bars{properties}"));
+                let waxed = parse(&format!("waxed_oxidized_copper_bars{properties}"));
+                let weathered = parse(&format!("weathered_copper_bars{properties}"));
+                let exposed = parse(&format!("exposed_copper_bars{properties}"));
+                let fresh = parse(&format!("copper_bars{properties}"));
+                assert_eq!(use_copper(oxidized, CopperUse::Wax), Some(waxed));
+                assert_eq!(use_copper(waxed, CopperUse::Wax), None);
+                assert_eq!(use_copper(waxed, CopperUse::Scrape), Some(oxidized));
+                assert_eq!(use_copper(oxidized, CopperUse::Scrape), Some(weathered));
+                assert_eq!(use_copper(weathered, CopperUse::Scrape), Some(exposed));
+                assert_eq!(use_copper(exposed, CopperUse::Scrape), Some(fresh));
+                assert_eq!(use_copper(fresh, CopperUse::Scrape), None);
+            }
+        }
+        assert_eq!(use_copper(parse("iron_bars"), CopperUse::Wax), None);
     }
 
     #[test]

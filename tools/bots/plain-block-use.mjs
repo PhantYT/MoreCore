@@ -161,7 +161,8 @@ const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
 const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
 const wetCopperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_WAX === '1'
 const liveBulbWaxFixture = process.env.MC_PLAIN_COPPER_BULB_WAX === '1'
-const copperFixture = liveBulbWaxFixture || wetCopperTrapdoorFixture || process.env.MC_PLAIN_COPPER_USE === '1'
+const copperBarsWaxFixture = process.env.MC_PLAIN_COPPER_BARS_WAX === '1'
+const copperFixture = copperBarsWaxFixture || liveBulbWaxFixture || wetCopperTrapdoorFixture || process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const multipartCollision = process.env.MC_PLAIN_MULTIPART_COLLISION === '1'
 const cakeOffhandFixture = process.env.MC_PLAIN_CAKE_OFFHAND_FOOD === '1'
@@ -209,7 +210,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -223,7 +224,7 @@ async function launch (label, experimental) {
       (redstoneOreStepFixture && experimental ? 'experimental-redstone-ore-step = true\n' : '') +
       (soulBubbleFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${soulBubbleFlowing ? 3 : 0}]"\n` : '') +
       (soulBubbleFixture && experimental ? `experimental-single-${magmaBubbleFixture ? 'magma' : 'soul'}-bubble = true\n` : '') +
-      (vineSupportFixture || vineCeilingFixture || ((diodeFloorFixture || railPowerFixture || wetAmethystFixture || wetCandleFloorFixture) && experimental) ? 'experimental-neighbor-connections = true\n' : '') +
+      (copperBarsWaxFixture || vineSupportFixture || vineCeilingFixture || ((diodeFloorFixture || railPowerFixture || wetAmethystFixture || wetCandleFloorFixture) && experimental) ? 'experimental-neighbor-connections = true\n' : '') +
       (vineSupportFixture && experimental ? 'experimental-vine-support-loss = true\n' : '') +
       (netherVineTipFixture && experimental ? `experimental-nether-vine-${netherVineExtendFixture ? 'extension' : 'tip-support'} = true\n` : '') +
       (netherVineReformFixture || netherVineChainFixture ? 'flat-layers = "minecraft:bedrock,minecraft:netherrack,minecraft:twisting_vines_plant,minecraft:twisting_vines,minecraft:air,minecraft:weeping_vines,minecraft:weeping_vines_plant,minecraft:netherrack"\n' : '') +
@@ -4812,6 +4813,46 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(exact(), 'repeated axe use changed the pillar')
     }
     console.log(`PASS ${actor.version}: Creative axe preserves log/stem axis and respects flag ${enabled}.`)
+    return
+  }
+  if (copperBarsWaxFixture && actor.bot.registry.itemsByName.oxidized_copper_bars) {
+    const target = at(0, 2)
+    const east = target.offset(1, 0, 0)
+    const north = target.offset(0, 0, -1)
+    const control = at(-2, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const exact = name => have(target, name) && both(state =>
+      Object.entries({ east: true, north: true, south: false, west: false, waterlogged: false })
+        .every(([key, value]) => property(state, target, key) === String(value)))
+    const equip = (name, slot) => {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+    }
+    const click = (pos, slot) => { select(slot); use(pos, 1, [0.5, 1, 0.5]) }
+    await place('stone', 0, east)
+    await place('iron_bars', 1, north)
+    await place('iron_bars', 2, control)
+    await place('oxidized_copper_bars', 3, target)
+    await wait(() => exact('oxidized_copper_bars'), 'native copper bars did not join the two real neighbors')
+    equip('honeycomb', 5)
+    equip('wooden_axe', 6)
+    click(control, 5)
+    click(target, 5)
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual honeycomb used on native bars already connected north and east.`)
+    await wait(() => exact(enabled ? 'waxed_oxidized_copper_bars' : 'oxidized_copper_bars'),
+      'copper bars did not wax with both connections retained')
+    for (const name of ['oxidized_copper_bars', 'weathered_copper_bars', 'exposed_copper_bars', 'copper_bars']) {
+      click(target, 6)
+      await wait(() => exact(enabled ? name : 'oxidized_copper_bars'),
+        `copper bars did not scrape exactly to ${name} with both connections retained`)
+      await sendFence()
+    }
+    click(target, 6)
+    await sendFence()
+    assert.ok(exact(enabled ? 'copper_bars' : 'oxidized_copper_bars') && have(control, 'iron_bars') &&
+      have(north, 'iron_bars') && have(east, 'stone'), 'copper transition changed a terminal or unrelated block')
+    console.log(`PASS ${actor.version}: ${enabled ? 'copper bars wax/scrape without losing connections' : 'copper bars wax/scrape remains disabled'}.`)
     return
   }
   if (copperFixture) {

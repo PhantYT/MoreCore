@@ -160,6 +160,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("sugar_cane")) => ("sugar", 1),
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone")) => ("bone_meal", 3),
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_block")) => ("bone_meal", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("hay_block")) => ("wheat", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("coal_block")) => ("coal", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("melon_slice")) => ("melon_seeds", 1),
         _ if mask.count_ones() == 1 && materials.contains(&Some("pumpkin")) => ("pumpkin_seeds", 4),
@@ -595,6 +596,18 @@ mod tests {
         }
         for other in ["melon", "carved_pumpkin", "jack_o_lantern"] {
             assert_eq!(plan([None, Some(item(other, 1)), None, None]), None);
+        }
+    }
+
+    #[test]
+    fn hay_block_unpacks_in_any_single_personal_slot_but_not_with_other_materials() {
+        for slot in 0..4 {
+            let mut grid = [None; 4];
+            grid[slot] = Some(item("hay_block", 2));
+            let out = plan(grid).unwrap();
+            assert_eq!(out.output, item("wheat", 9));
+            grid[(slot + 1) % 4] = Some(item("charcoal", 1));
+            assert!(plan(grid).is_none());
         }
     }
 

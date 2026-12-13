@@ -208,6 +208,48 @@ fn valid_png_chunk_crc(chunk: &[u8]) -> bool {
     libdeflater::crc32(body) == u32::from_be_bytes(*expected)
 }
 
+fn valid_png_scanlines(parameters: &[u8], compressed: &[u8]) -> bool {
+    let [depth, colour, 0, 0, interlace] = parameters else {
+        return false;
+    };
+    let channels = match (*colour, *depth) {
+        (0, 1 | 2 | 4 | 8 | 16) | (3, 1 | 2 | 4 | 8) => 1,
+        (2, 8 | 16) => 3,
+        (4, 8 | 16) => 2,
+        (6, 8 | 16) => 4,
+        _ => return false,
+    };
+    // Adam7 uses seven independently filtered passes; non-interlaced has one.
+    let passes: &[(usize, usize, usize, usize)] = match interlace {
+        0 => &[(0, 0, 1, 1)],
+        1 => &[
+            (0, 0, 8, 8),
+            (4, 0, 8, 8),
+            (0, 4, 4, 8),
+            (2, 0, 4, 4),
+            (0, 2, 2, 4),
+            (1, 0, 2, 2),
+            (0, 1, 1, 2),
+        ],
+        _ => return false,
+    };
+    let mut layout = passes.iter().map(|&(x, y, dx, dy)| {
+        let row = ((64 - x).div_ceil(dx) * channels * usize::from(*depth)).div_ceil(8) + 1;
+        (row, (64 - y).div_ceil(dy))
+    });
+    let expected = layout.clone().map(|(row, rows)| row * rows).sum();
+    let mut raw = vec![0; expected];
+    if libdeflater::Decompressor::new().zlib_decompress(compressed, &mut raw) != Ok(expected) {
+        return false;
+    }
+    let mut bytes = raw.as_slice();
+    layout.all(|(row, rows)| {
+        let (pass, next) = bytes.split_at(row * rows);
+        bytes = next;
+        pass.chunks_exact(row).all(|line| line[0] <= 4)
+    })
+}
+
 fn has_favicon_envelope(bytes: &[u8]) -> bool {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x40\x00\x00\x00\x40") {
         return false;
@@ -218,7 +260,7 @@ fn has_favicon_envelope(bytes: &[u8]) -> bool {
     if !valid_png_chunk_crc(&bytes[8..33]) {
         return false;
     }
-    let mut has_image_data = false;
+    let mut image_data = Vec::new();
     while let Some(header) = chunks.get(..8) {
         let length = u32::from_be_bytes(header[..4].try_into().expect("checked chunk header"));
         let kind = &header[4..];
@@ -234,8 +276,10 @@ fn has_favicon_envelope(bytes: &[u8]) -> bool {
         }
         match kind {
             b"IHDR" => return false,
-            b"IDAT" if length != 0 => has_image_data = true,
-            b"IEND" => return length == 0 && has_image_data && next.is_empty(),
+            b"IDAT" => image_data.extend_from_slice(&chunk[8..chunk.len() - 4]),
+            b"IEND" => {
+                return length == 0 && next.is_empty() && valid_png_scanlines(&bytes[24..29], &image_data);
+            }
             _ => {}
         }
         chunks = next;
@@ -244,7 +288,7 @@ fn has_favicon_envelope(bytes: &[u8]) -> bool {
 }
 
 /// Loads a small `server-icon.png` with a 64×64 PNG envelope.
-/// This checks framing and chunk CRCs, not the decoded pixels.
+/// This checks framing, CRCs and bounded scanline encoding, not rendered pixels.
 pub fn load_favicon(dir: &Path) -> Option<Favicon> {
     let path = dir.join("server-icon.png");
     let metadata = path.metadata().ok()?;
@@ -509,6 +553,29 @@ mod tests {
         assert!(json.get("favicon").is_none());
         assert_eq!(json["version"]["protocol"], 754);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn favicon_checks_noninterlaced_and_adam7_scanlines_with_bounded_inflate() {
+        let compress = |raw: &[u8]| {
+            let mut deflater = libdeflater::Compressor::new(libdeflater::CompressionLvl::default());
+            let mut bytes = vec![0; deflater.zlib_compress_bound(raw.len())];
+            let size = deflater.zlib_compress(raw, &mut bytes).unwrap();
+            bytes.truncate(size);
+            bytes
+        };
+        // One-bit grayscale: 64 rows of 8 bytes plus one filter apiece.
+        let mut plain = vec![0; 576];
+        assert!(valid_png_scanlines(&[1, 0, 0, 0, 0], &compress(&plain)));
+        assert!(!valid_png_scanlines(&[1, 6, 0, 0, 0], &compress(&plain)));
+        plain[9] = 5;
+        assert!(!valid_png_scanlines(&[1, 0, 0, 0, 0], &compress(&plain)));
+        // Adam7 pads each pass's rows to bytes independently (632 here).
+        let mut adam7 = vec![0; 632];
+        assert!(valid_png_scanlines(&[1, 0, 0, 0, 1], &compress(&adam7)));
+        adam7.push(0);
+        assert!(!valid_png_scanlines(&[1, 0, 0, 0, 1], &compress(&adam7)));
+        assert!(!valid_png_scanlines(&[8, 6, 0, 0, 0], b"not zlib"));
     }
 
     #[test]

@@ -50,6 +50,7 @@ enum Ingredient {
     RedSandstone,
     SugarCane,
     Wheat,
+    HayBale,
     Coal,
     Charcoal,
     OakLog,
@@ -75,6 +76,7 @@ impl Ingredient {
             "red_sandstone" => Some(Self::RedSandstone),
             "sugar_cane" => Some(Self::SugarCane),
             "wheat" => Some(Self::Wheat),
+            "hay_block" => Some(Self::HayBale),
             "coal" => Some(Self::Coal),
             "charcoal" => Some(Self::Charcoal),
             "oak_log" => Some(Self::OakLog),
@@ -248,8 +250,10 @@ impl Workbench {
             {
                 ("campfire", 1)
             }
+            CELLS if uniform(Ingredient::Wheat) => ("hay_block", 1),
             CELLS if uniform(Ingredient::Coal) => ("coal_block", 1),
             CELLS if uniform(Ingredient::DriedKelp) => ("dried_kelp_block", 1),
+            m if m.count_ones() == 1 && uniform(Ingredient::HayBale) => ("wheat", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::CoalBlock) => ("coal", 9),
             _ => return None,
         };
@@ -1345,6 +1349,44 @@ mod tests {
             assert_eq!(plan.backpack[28], Some(item("sandstone", 1)));
             assert_eq!(plan.backpack[35], Some(item("red_sandstone_slab", 6)));
         }
+    }
+
+    #[test]
+    fn exact_hay_bale_uses_nine_attested_wheat_and_unpacks_one_unit() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("wheat", 10));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in 1..=8 {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.result().is_none());
+        assert!(bench.pickup(9, 1));
+        assert!(bench.pickup(37, 0));
+        assert_eq!(bench.result(), Some(item("hay_block", 1)));
+        let plan = bench.craft_plan(false).unwrap();
+        assert_eq!(plan.backpack[27], Some(item("wheat", 1)));
+        assert_eq!(plan.backpack[35], Some(item("hay_block", 1)));
+
+        let mut unpack = Workbench::new(1, BlockPos::new(0, 0, 0), plan.backpack);
+        assert!(unpack.pickup(45, 0));
+        assert!(unpack.pickup(9, 0));
+        assert_eq!(unpack.result(), Some(item("wheat", 9)));
+        let plan = unpack.craft_plan(false).unwrap();
+        assert_eq!(
+            plan.backpack
+                .iter()
+                .flatten()
+                .map(|stack| stack.count)
+                .sum::<i32>(),
+            10
+        );
+        assert!(
+            plan.backpack
+                .iter()
+                .flatten()
+                .all(|stack| stack.item == item("wheat", 1).item)
+        );
     }
 
     #[test]
