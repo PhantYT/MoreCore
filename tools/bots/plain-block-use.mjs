@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const concreteWetCandleFixture = process.env.MC_PLAIN_CONCRETE_WET_CANDLE === '1'
 const concreteWetAmethystFixture = process.env.MC_PLAIN_CONCRETE_WET_AMETHYST === '1'
 const concreteWetLanternFixture = concreteWetAmethystFixture || process.env.MC_PLAIN_CONCRETE_WET_LANTERN === '1'
 const concreteSlabUnderside = process.env.MC_PLAIN_CONCRETE_SLAB_UNDERSIDE === '1'
@@ -224,7 +225,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || wetRailFloorFixture || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteWetCandleFixture || wetRailFloorFixture || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (wetRailFloorFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone,minecraft:water"\n' : '') +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
@@ -306,8 +307,8 @@ async function launch (label, experimental) {
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
       ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
-      ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || concreteWetCandleFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
+      (experimental || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
@@ -3548,6 +3549,45 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(lava(diagonal) && have(slab, 'stone_slab') && prop(slab, 'waterlogged', true) &&
       prop(slab, 'type', 'bottom'), 'contained-water edit consumed slab or activated unrelated diagonal lava')
     console.log(`PASS ${actor.version}: contained lateral source cools only adjacent lava, preserving slab and diagonal (opt-in ${enabled}).`)
+    return
+  }
+  if (concreteWetCandleFixture) {
+    const candle = at(-2, 2)
+    const red = candle.offset(1, 0, 0)
+    const white = candle.offset(0, 1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    await place('red_concrete_powder', 2, red)
+    if (actor.legacy) {
+      assert.equal(actor.bot.registry.itemsByName.red_candle, undefined)
+      console.log('PASS 1.16.5: native powder control; colored candles unavailable.')
+      return
+    }
+    await place('stone', 0, candle.offset(0, 0, -1))
+    await place('stone', 0, candle.offset(0, 1, -1))
+    await place('red_candle', 1, candle)
+    use(candle, 1)
+    await wait(() => prop(candle, 'candles', 2) && prop(candle, 'waterlogged', false), 'real stacked dry candles did not form')
+    actor.bot._client.write('set_creative_slot', { slot: 39,
+      item: Item.toNotch(new Item(actor.bot.registry.itemsByName.white_concrete_powder.id, 1)) })
+    select(3)
+    use(candle.offset(0, 1, -1), 3)
+    await wait(() => have(white, 'white_concrete_powder'), 'overhead white powder control missing')
+    assert.ok(have(red, 'red_concrete_powder'), 'dry candles reacted with their neighbor')
+    actor.bot._client.write('set_creative_slot', { slot: 40,
+      item: Item.toNotch(new Item(actor.bot.registry.itemsByName.water_bucket.id, 1)) })
+    await teleport(actor, [candle.x + 0.5, candle.y, candle.z + 2.5])
+    select(4)
+    use(candle, 3)
+    const exactCandles = () => have(candle, 'red_candle') && prop(candle, 'candles', 2) &&
+      prop(candle, 'waterlogged', true) && prop(candle, 'lit', false)
+    await wait(exactCandles, 'actual bucket did not waterlog the two candles')
+    console.log(`CONTROL ${actor.version}: actual bucket wetted two red candles beside dry red and overhead white powder (flag ${enabled}).`)
+    await sendFence()
+    await wait(() => have(red, enabled ? 'red_concrete' : 'red_concrete_powder'),
+      'water contained in exact candles did not wake the horizontal powder')
+    assert.ok(exactCandles() && have(white, 'white_concrete_powder'), 'one-sided contact changed the candles or overhead white powder')
+    console.log(`PASS ${actor.version}: wet candle contact honors opt-in without consuming the source (flag ${enabled}).`)
     return
   }
   if (lavaFixture) {

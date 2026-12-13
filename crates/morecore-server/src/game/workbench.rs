@@ -133,6 +133,8 @@ enum Ingredient {
     CutCopper,
     Redstone,
     Quartz,
+    Torch,
+    SoulTorch,
     BrewingStone,
     BlazeRod,
     RedstoneTorch,
@@ -187,6 +189,8 @@ impl Ingredient {
             name if cut_copper_shapes(name).is_some() => Some(Self::CutCopper),
             "redstone" => Some(Self::Redstone),
             "quartz" => Some(Self::Quartz),
+            "torch" => Some(Self::Torch),
+            "soul_torch" => Some(Self::SoulTorch),
             "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
             "blaze_rod" => Some(Self::BlazeRod),
             "redstone_torch" => Some(Self::RedstoneTorch),
@@ -539,6 +543,19 @@ impl Workbench {
                 if {
                     let top = mask.trailing_zeros() as usize;
                     [materials[top], materials[top + 3], materials[top + 6]]
+                        == [
+                            Some(Ingredient::IronNugget),
+                            Some(Iron),
+                            Some(Ingredient::IronNugget),
+                        ]
+                } =>
+            {
+                ("iron_chain", 1)
+            }
+            TRIPWIRE_COLUMN | TRIPWIRE_MIDDLE | TRIPWIRE_RIGHT
+                if {
+                    let top = mask.trailing_zeros() as usize;
+                    [materials[top], materials[top + 3], materials[top + 6]]
                         == [Some(Iron), Some(Stick), Some(Plank)]
                 } =>
             {
@@ -592,6 +609,21 @@ impl Workbench {
                 ("golden_carrot", 1)
             }
             CELLS if uniform(Ingredient::GoldNugget) => ("gold_ingot", 1),
+            CELLS
+                if matches!(materials[4], Some(Ingredient::Torch | Ingredient::SoulTorch))
+                    && [0, 1, 2, 3, 5, 6, 7, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::IronNugget)) =>
+            {
+                (
+                    if materials[4] == Some(Ingredient::Torch) {
+                        "lantern"
+                    } else {
+                        "soul_lantern"
+                    },
+                    1,
+                )
+            }
             CELLS if uniform(Ingredient::IronNugget) => ("iron_ingot", 1),
             CELLS if uniform(Ingredient::Iron) => ("iron_block", 1),
             CELLS if uniform(Ingredient::Gold) => ("gold_block", 1),
@@ -2012,6 +2044,50 @@ mod tests {
                     plan.backpack[28],
                     Some(item("chest", if chest_pos.is_some() { 1 } else { 2 }))
                 );
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_iron_nugget_lighting_and_chain_recipes_keep_spares() {
+        for (cells, center, result) in [
+            (&[1, 2, 3, 4, 6, 7, 8, 9][..], ("torch", 5), Some("lantern")),
+            (
+                &[1, 2, 3, 4, 6, 7, 8, 9][..],
+                ("soul_torch", 5),
+                Some("soul_lantern"),
+            ),
+            (&[1, 3][..], ("iron_ingot", 2), None),
+            (&[1, 7][..], ("iron_ingot", 4), Some("iron_chain")),
+            (&[2, 8][..], ("iron_ingot", 5), Some("iron_chain")),
+            (&[3, 9][..], ("iron_ingot", 6), Some("iron_chain")),
+            (&[1, 3][..], ("soul_torch", 2), None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("iron_nugget", 9));
+            backpack[28] = Some(item(center.0, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(center.1, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.result(), result.map(|name| item(name, 1)));
+            if let Some(result) = result {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(result, 1)));
+                assert_eq!(
+                    plan.backpack[27],
+                    Some(item("iron_nugget", 9 - cells.len() as i32))
+                );
+                assert_eq!(plan.backpack[28], Some(item(center.0, 1)));
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);

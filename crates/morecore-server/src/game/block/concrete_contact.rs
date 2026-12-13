@@ -47,6 +47,13 @@ fn wet_amethyst_growth(state: BlockState) -> bool {
         && state.get("waterlogged") == Some("true")
 }
 
+fn wet_candle(state: BlockState) -> bool {
+    state.is_valid()
+        && morecore_data::block_has_tag(state.block_id(), "candles")
+        && state.get("waterlogged") == Some("true")
+        && state.get("lit") == Some("false")
+}
+
 /// A changed cell that may supply concrete moisture. Deliberately separate
 /// from the other fluid classifiers (including the lava cooling subset).
 pub fn powder_water_source(state: BlockState) -> bool {
@@ -54,6 +61,7 @@ pub fn powder_water_source(state: BlockState) -> bool {
         || exposed_wet_stone_slab(state)
         || wet_lantern(state)
         || wet_amethyst_growth(state)
+        || wet_candle(state)
 }
 
 /// The actual face of a changed neighbor that can wake nearby powder.
@@ -63,7 +71,7 @@ pub fn powder_contact_face(state: BlockState, side: Direction) -> bool {
         // the lower slab instead presents a full solid lower face.
         || (exposed_wet_stone_slab(state)
             && (side.is_horizontal() || (side == Direction::Up && state.get("type") == Some("top"))))
-        || (side != Direction::Down && (wet_lantern(state) || wet_amethyst_growth(state)))
+        || (side != Direction::Down && (wet_lantern(state) || wet_amethyst_growth(state) || wet_candle(state)))
 }
 
 pub fn harden(
@@ -115,6 +123,33 @@ mod tests {
             }
             assert_eq!(harden(p, powder, Some(wet), |_| None), None);
         }
+    }
+
+    #[test]
+    fn exact_waterlogged_candle_supplies_powder_through_exposed_faces() {
+        let p = BlockPos::new(8, 4, 8);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let powder = parse("red_concrete_powder");
+        let concrete = Some(parse("red_concrete"));
+        for name in ["candle", "red_candle"] {
+            for count in 1..=4 {
+                let wet = parse(&format!("{name}[candles={count},waterlogged=true,lit=false]"));
+                let dry = wet.with("waterlogged", "false").unwrap();
+                let inconsistent = wet.with("lit", "true").unwrap();
+                assert!(powder_water_source(wet));
+                assert!(!contact_source(wet));
+                assert!(!powder_water_source(dry));
+                assert!(!powder_water_source(inconsistent));
+                for face in Direction::ALL {
+                    let neighbor = p.relative(face);
+                    assert_eq!(
+                        harden(p, powder, None, |other| (neighbor == other).then_some(wet)),
+                        if face == Direction::Down { None } else { concrete }
+                    );
+                }
+            }
+        }
+        assert!(!powder_water_source(parse("red_candle_cake[lit=false]")));
     }
 
     #[test]

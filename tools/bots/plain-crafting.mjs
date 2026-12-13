@@ -50,9 +50,10 @@ const testWorkbenchCutCopper = process.env.MC_PLAIN_WORKBENCH_CUT_COPPER === '1'
 const testWorkbenchCopperShapes = process.env.MC_PLAIN_WORKBENCH_COPPER_SHAPES === '1'
 const testWorkbenchCopperMechanisms = process.env.MC_PLAIN_WORKBENCH_COPPER_MECHANISMS === '1'
 const fixtureMetalAccess = process.env.MC_PLAIN_WORKBENCH_METAL_ACCESS ?? null
+const testWorkbenchIronLights = process.env.MC_PLAIN_WORKBENCH_IRON_LIGHTS === '1'
 assert.ok(fixtureMetalAccess === null || ['iron', 'copper'].includes(fixtureMetalAccess),
   'Choose iron or copper for workbench access recipes')
-const fixtureStorageMetal = testWorkbenchCutCopper || testWorkbenchCopperShapes || testWorkbenchCopperMechanisms ? 'copper' : (fixtureMetalAccess ?? process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null)
+const fixtureStorageMetal = testWorkbenchCutCopper || testWorkbenchCopperShapes || testWorkbenchCopperMechanisms ? 'copper' : (testWorkbenchIronLights ? 'iron' : (fixtureMetalAccess ?? process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null))
 assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper'].includes(fixtureStorageMetal),
   'Choose iron, gold, copper or raw_copper for storage crafting')
 // The metal variants use the same material tracking and compact/unpack fixture.
@@ -1655,6 +1656,47 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchIronLights) {
+      await receiveFurnaceMaterial('iron_ingot', 4, 37, true)
+      await receiveFurnaceMaterial('soul_torch', 2, 38, true)
+      state.bot.chat('/give @s minecraft:torch 2')
+      await wait(() => itemName(state.slots[39]) === 'torch:2', 'ordinary torch stock not initialized')
+      const personal = async (slot, options, changes, label) => {
+        const expected = { ...liveState(), ...changes }
+        for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+        await perform(slot, options, true, expected, label)
+      }
+      await personal(37, {}, { 37: null, cursor: 'iron_ingot:4' }, 'lift four real ingots')
+      await personal(1, { mouseButton: 1 }, { 0: 'iron_nugget:9', 1: 'iron_ingot:1', cursor: 'iron_ingot:3' }, 'stage one ingot')
+      await personal(1, { mouseButton: 1 }, { 1: 'iron_ingot:2', cursor: 'iron_ingot:2' }, 'stage a second ingot')
+      await personal(37, {}, { 37: 'iron_ingot:2', cursor: null }, 'save two unspent ingots')
+      await personal(0, { mode: 1 }, { 0: null, 1: null, 44: 'iron_nugget:18' }, 'craft exactly eighteen backed nuggets')
+      const ingredients = async (window, source, cells, spare = true) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return spare ? action(live, source, 0, 0) : live
+      }
+      const ring = [1, 2, 3, 4, 6, 7, 8, 9]
+      for (const [source, expected] of [[40, 'lantern:1'], [39, 'soul_lantern:1']]) {
+        let live = await ingredients(await open(), 45, ring)
+        assert.equal(itemName(live.items[0]), null, 'empty lantern center must not preview')
+        live = await ingredients(live, source, [5])
+        assert.equal(itemName(live.items[0]), expected)
+        await close(await action(live, 0, 1, 0))
+      }
+      let live = await ingredients(await open(), 45, [3, 9], false)
+      live = await ingredients(live, 38, [6])
+      const chain = state.bot.registry.itemsByName.iron_chain ? 'iron_chain:1' : 'chain:1'
+      assert.equal(itemName(live.items[0]), chain)
+      live = await action(live, 0, 1, 0)
+      await close(await action(live, 0, 1, 0, false))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:1', 38: 'soul_torch:1', 39: 'torch:1',
+        42: 'soul_lantern:1', 43: 'lantern:1', 44: chain })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: real iron nuggets craft ordinary and soul lanterns plus one shifted iron chain, with exact spare ingredients.`)
       return
     }
 

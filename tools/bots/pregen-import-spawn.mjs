@@ -31,7 +31,7 @@ function dimension (type, settings, biomeType, preset) {
   })
 }
 
-const levelWithSettings = (overworld, nether = 'minecraft:nether') => gzipSync(nbt.writeUncompressed(nbt.comp({
+const levelWithSettings = (overworld, nether = 'minecraft:nether', fixedBiome) => gzipSync(nbt.writeUncompressed(nbt.comp({
   Data: nbt.comp({
     DataVersion: nbt.int(dataVersion),
     LevelName: nbt.string('Offline import fixture'),
@@ -47,7 +47,16 @@ const levelWithSettings = (overworld, nether = 'minecraft:nether') => gzipSync(n
     WorldGenSettings: nbt.comp({
       seed: nbt.long([0, 42]),
       dimensions: nbt.comp({
-        'minecraft:overworld': dimension('minecraft:overworld', overworld, 'minecraft:multi_noise', 'minecraft:overworld'),
+        'minecraft:overworld': fixedBiome
+          ? nbt.comp({
+              type: nbt.string('minecraft:overworld'),
+              generator: nbt.comp({
+                type: nbt.string('minecraft:noise'),
+                settings: nbt.string(overworld),
+                biome_source: nbt.comp({ type: nbt.string('minecraft:fixed'), biome: nbt.string(fixedBiome) })
+              })
+            })
+          : dimension('minecraft:overworld', overworld, 'minecraft:multi_noise', 'minecraft:overworld'),
         'minecraft:the_nether': dimension('minecraft:the_nether', nether, 'minecraft:multi_noise', 'minecraft:nether'),
         'minecraft:the_end': dimension('minecraft:the_end', 'minecraft:end', 'minecraft:the_end')
       })
@@ -177,11 +186,14 @@ try {
   assert.deepEqual(await readFile(join(source, 'level.dat')), level)
   console.log('Native grouped import: checked three spawns; late End failure left no runnable group; exact source and terrain bytes preserved.')
 
-  for (const settings of ['minecraft:large_biomes', 'minecraft:amplified']) {
-    const changedLevel = levelWithSettings(settings)
+  for (const [label, changedLevel] of [
+    ['large_biomes', levelWithSettings('minecraft:large_biomes')],
+    ['amplified', levelWithSettings('minecraft:amplified')],
+    ['single_biome_surface', levelWithSettings('minecraft:overworld', 'minecraft:nether', 'minecraft:plains')]
+  ]) {
     await writeFile(join(source, 'level.dat'), changedLevel)
     assert.match(run(['world-inspect', '--deep', source], 0).stdout, /Pregen-only level metadata: prerequisite passed/)
-    const out = join(root, settings.split(':')[1])
+    const out = join(root, label)
     assert.match(run(at(3, 80, 3, out), 0).stdout, /Imported 1/)
     assert.match(await readFile(join(out, 'morecore.toml'), 'utf8'), /generator = "pregen-only"/)
     const saved = await readFile(join(out, 'morecore-world', 'level.dat'))
@@ -193,6 +205,8 @@ try {
     assert.deepEqual(await readFile(join(source, 'region', 'r.0.0.mca')), region)
   }
   for (const [label, invalid] of [
+    ['other-fixed-biome', levelWithSettings('minecraft:overworld', 'minecraft:nether', 'minecraft:desert')],
+    ['fixed-plains-amplified', levelWithSettings('minecraft:amplified', 'minecraft:nether', 'minecraft:plains')],
     ['unrecognized-overworld-preset', levelWithSettings('example:custom')],
     ['overworld-preset-used-in-nether', levelWithSettings('minecraft:overworld', 'minecraft:amplified')]
   ]) {
@@ -203,7 +217,7 @@ try {
     assert.deepEqual(await readFile(join(source, 'level.dat')), invalid)
   }
   await writeFile(join(source, 'level.dat'), level)
-  console.log('Native extra vanilla presets: Large Biomes and Amplified copied and preserved; unsupported and cross-dimension settings refused.')
+  console.log('Native extra vanilla presets: Large Biomes, Amplified and Single Biome Surface (plains) copied and preserved; unsupported and cross-dimension settings refused.')
 } finally {
   await rm(root, { force: true, recursive: true })
 }

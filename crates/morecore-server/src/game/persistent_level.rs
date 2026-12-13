@@ -1035,24 +1035,29 @@ fn canonical_noise(level: &LevelData) -> Option<&Compound> {
         let generator = stem.get_compound("generator")?;
         let biome = generator.get_compound("biome_source")?;
         let source_settings = generator.get_str("settings")?;
-        // These two built-in Overworld presets use the same height and biome
-        // source as Normal. No generator is instantiated by pregen-only import.
-        let settings_match = if dimension == Dimension::Overworld {
-            matches!(
-                source_settings,
-                "minecraft:overworld" | "minecraft:large_biomes" | "minecraft:amplified"
-            )
+        let standard_biome = biome.len() == 1 + usize::from(preset.is_some())
+            && biome.get_str("type") == Some(biome_type)
+            && biome.get_str("preset") == preset;
+        // The built-in Single Biome Surface preset defaults to fixed plains. Other chosen
+        // biomes and custom settings remain unsupported. No generator is instantiated.
+        let preset_match = if dimension == Dimension::Overworld {
+            let fixed_plains = biome.len() == 2
+                && biome.get_str("type") == Some("minecraft:fixed")
+                && biome.get_str("biome") == Some("minecraft:plains");
+            (standard_biome
+                && matches!(
+                    source_settings,
+                    "minecraft:overworld" | "minecraft:large_biomes" | "minecraft:amplified"
+                ))
+                || (source_settings == "minecraft:overworld" && fixed_plains)
         } else {
-            source_settings == settings
+            source_settings == settings && standard_biome
         };
         if stem.len() != 2
             || stem.get_str("type") != Some(dimension.key())
             || generator.len() != 3
             || generator.get_str("type") != Some("minecraft:noise")
-            || !settings_match
-            || biome.len() != 1 + usize::from(preset.is_some())
-            || biome.get_str("type") != Some(biome_type)
-            || biome.get_str("preset") != preset
+            || !preset_match
         {
             return None;
         }
