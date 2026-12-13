@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const comparatorBellFixture = process.env.MC_PLAIN_COMPARATOR_BELL === '1'
 const comparatorBulbFixture = process.env.MC_PLAIN_COMPARATOR_COPPER_BULB === '1'
 const hopperFixture = process.env.MC_PLAIN_COMPARATOR_HOPPER_LOCK === '1'
 const bulbRepeaterFixture = process.env.MC_PLAIN_COPPER_BULB_REPEATER === '1'
@@ -80,6 +81,7 @@ async function launch (label, experimental) {
     (bulbPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (bulbWeightedPlateFixture ? 'experimental-weighted-plates = true\n' : '') +
     (hopperFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
+    (comparatorBellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
     (experimental || composterSignalFixture || hopperFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
     ((endFrameSignalFixture || anchorFixture || cauldronFixture || composterSignalFixture || honeySignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
@@ -253,6 +255,53 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (comparatorBellFixture) {
+    const sounds = states.map(() => [])
+    const actions = states.map(() => [])
+    for (const [i, state] of states.entries()) {
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.bell.use') sounds[i].push(event)
+        })
+      }
+      state.bot._client.on('block_action', event => {
+        if (output.equals(event.location) || side.equals(event.location)) actions[i].push(event)
+      })
+    }
+    const rings = n => sounds.every(list => list.length === n) && actions.every(list => list.length === n)
+    const bellOn = value => prop(output, 'powered', value) && prop(side, 'powered', false)
+    for (const bell of [output, side]) {
+      const floor = bell.offset(0, -1, 0)
+      await dig(floor)
+      await place('stone', 1, floor)
+      await place('bell', 2, bell)
+      assert.ok(prop(bell, 'attachment', 'floor') && prop(bell, 'facing', 'south'),
+        'actual output and side floor bells did not mount in their expected direction')
+    }
+    assert.ok(bellOn(false) && rings(0), 'bell fixture already had power or sounds')
+    await place('cake', 3, input)
+    await wait(() => powered(enabled), 'rear cake did not cause expected comparator output')
+    console.log(`CONTROL ${actor.version}: actual cake-backed comparator and two floor-mounted bells (flag ${enabled}).`)
+    await sendFence()
+    await wait(() => bellOn(enabled) && rings(enabled ? 1 : 0),
+      'known output did not ring only the bell it faces')
+    select(4)
+    await dig(input)
+    await wait(() => powered(false) && bellOn(false), 'zero analog did not clear bell latch')
+    await sendFence()
+    assert.ok(rings(enabled ? 1 : 0), 'zero analog rang the bell')
+    await place('cake', 3, input)
+    await wait(() => powered(enabled) && bellOn(enabled) && rings(enabled ? 2 : 0),
+      'fresh committed comparator rise did not give one additional ring')
+    await sendFence()
+    assert.ok(rings(enabled ? 2 : 0), 'unexpected duplicate packets')
+    for (const list of actions) {
+      assert.ok(list.every(event => output.equals(event.location) && event.byte1 === 1 && event.byte2 === 3),
+        'wrong bell received an action or output bell did not swing in its own facing')
+    }
+    console.log(`PASS ${actor.version}: committed comparator output rings only aimed bell on fresh edges (flag ${enabled}).`)
+    return
+  }
   if (comparatorBulbFixture) {
     const hasBulb = !!actor.bot.registry.itemsByName.waxed_oxidized_copper_bulb
     const rear = (lit, latch) => prop(output, 'lit', lit) && prop(output, 'powered', latch)

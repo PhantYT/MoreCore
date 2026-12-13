@@ -34,3 +34,7 @@ pub(crate) fn import_group(
         end_spawn,
     )
 }
+
+pub(crate) fn check_spawn(source: &Path, dimension: &str, spawn: [i32; 3]) -> Result<String, String> {
+    morecore_server::game::persistent_level::check_pregen_spawn(source, dimension, spawn)
+}

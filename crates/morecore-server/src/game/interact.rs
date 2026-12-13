@@ -2798,6 +2798,36 @@ impl Region {
             .then_some(replacement)
     }
 
+    fn direct_bell_enabled(ctx: &Shared<'_>, state: BlockState) -> bool {
+        state.block().name == "bell"
+            && match state.get("attachment") {
+                Some("floor") => ctx.config.experimental_floor_bell_ring,
+                Some("ceiling") => ctx.config.experimental_ceiling_bell_ring,
+                Some("single_wall" | "double_wall") => ctx.config.experimental_wall_bell_ring,
+                _ => false,
+            }
+    }
+
+    fn refresh_direct_mounted_bell(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
+        let adjacent = Direction::ALL.map(|side| {
+            let at = pos.relative(side);
+            if at.chunk() != pos.chunk() {
+                None
+            } else if !(ctx.world.min_y()..=ctx.world.max_y()).contains(&at.y) {
+                Some(BlockState::AIR)
+            } else {
+                self.chunks.loaded_terrain_block(at)
+            }
+        });
+        let analog = self.direct_comparator_power(ctx, pos, adjacent);
+        if let Some((replacement, strike)) = block::bell_ring::direct_mounted_power(state, adjacent, analog)
+            && self.change_blocks_raw(ctx, &[(pos, replacement)], None)
+            && let Some(face) = strike
+        {
+            self.send_bell_ring(ctx, pos, face);
+        }
+    }
+
     fn refresh_direct_block_power(
         &mut self,
         ctx: &Shared<'_>,
@@ -2827,26 +2857,8 @@ impl Region {
             let Some(state) = read(pos).filter(|s| s.is_valid()) else {
                 continue;
             };
-            if state.block().name == "bell"
-                && match state.get("attachment") {
-                    Some("floor") => ctx.config.experimental_floor_bell_ring,
-                    Some("ceiling") => ctx.config.experimental_ceiling_bell_ring,
-                    Some("single_wall" | "double_wall") => ctx.config.experimental_wall_bell_ring,
-                    _ => false,
-                }
-            {
-                let adjacent = Direction::ALL.map(|side| {
-                    let neighbor = pos.relative(side);
-                    (neighbor.chunk() == pos.chunk())
-                        .then(|| read(neighbor))
-                        .flatten()
-                });
-                if let Some((replacement, strike)) = block::bell_ring::direct_mounted_power(state, adjacent)
-                    && self.change_blocks_raw(ctx, &[(pos, replacement)], None)
-                    && let Some(face) = strike
-                {
-                    self.send_bell_ring(ctx, pos, face);
-                }
+            if Self::direct_bell_enabled(ctx, state) {
+                self.refresh_direct_mounted_bell(ctx, pos, state);
                 continue;
             }
             if ctx.config.experimental_direct_iron_doors && state.block().name == "iron_door" {
@@ -3933,6 +3945,8 @@ impl Region {
                 };
                 if ctx.config.experimental_direct_hopper_lock && state.block().name == "hopper" {
                     self.refresh_direct_hopper_at(ctx, pos, state);
+                } else if Self::direct_bell_enabled(ctx, state) {
+                    self.refresh_direct_mounted_bell(ctx, pos, state);
                 } else if block::toggle_use::is_copper_bulb(state) {
                     let neighbors = Direction::ALL.map(|direction| {
                         let at = pos.relative(direction);

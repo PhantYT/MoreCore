@@ -137,6 +137,8 @@ enum Ingredient {
     Stick,
     Plank,
     WoodenSlab,
+    Book,
+    Bookshelf,
     Iron,
     Gold,
     GoldNugget,
@@ -241,6 +243,8 @@ impl Ingredient {
             "oak_log" => Some(Self::OakLog),
             "coal_block" => Some(Self::CoalBlock),
             "dried_kelp" => Some(Self::DriedKelp),
+            "book" => Some(Self::Book),
+            "bookshelf" => Some(Self::Bookshelf),
             "chest" => Some(Self::Chest),
             "minecart" => Some(Self::Minecart),
             "hopper" => Some(Self::Hopper),
@@ -579,6 +583,20 @@ impl Workbench {
                 } =>
             {
                 ("grindstone", 1)
+            }
+            CELLS
+                if materials[..3] == [Some(Plank); 3]
+                    && materials[3..6] == [Some(Ingredient::Book); 3]
+                    && materials[6..] == [Some(Plank); 3] =>
+            {
+                ("bookshelf", 1)
+            }
+            0b010_010_111
+                if materials[..3] == [Some(Ingredient::WoodenSlab); 3]
+                    && materials[4] == Some(Ingredient::Bookshelf)
+                    && materials[7] == Some(Ingredient::WoodenSlab) =>
+            {
+                ("lectern", 1)
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Plank) => {
                 (self.wooden_output(&materials, WoodenRecipe::Slab)?, 6)
@@ -2219,6 +2237,62 @@ mod tests {
                     plan.backpack[28],
                     Some(item("chest", if chest_pos.is_some() { 1 } else { 2 }))
                 );
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_bookshelf_and_lectern_recipes_require_only_their_own_centers() {
+        for (outer, middle, replacement, output) in [
+            (
+                ("oak_planks", &[1, 2, 3][..]),
+                ("book", &[4, 5, 6][..]),
+                ("birch_planks", &[7, 8, 9][..]),
+                Some("bookshelf"),
+            ),
+            (
+                ("oak_planks", &[1, 2, 3][..]),
+                ("bookshelf", &[4, 5, 6][..]),
+                ("birch_planks", &[7, 8, 9][..]),
+                None,
+            ),
+            (
+                ("oak_slab", &[1, 2, 3][..]),
+                ("bookshelf", &[5][..]),
+                ("birch_slab", &[8][..]),
+                Some("lectern"),
+            ),
+            (
+                ("oak_slab", &[1, 2, 3][..]),
+                ("book", &[5][..]),
+                ("birch_slab", &[8][..]),
+                None,
+            ),
+        ] {
+            let parts = [outer, middle, replacement];
+            let mut backpack = [None; BACKPACK];
+            for (i, (kind, cells)) in parts.iter().enumerate() {
+                backpack[27 + i] = Some(item(kind, cells.len() as i32 + 1));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (i, (_, cells)) in parts.iter().enumerate() {
+                let source = 37 + i as i16;
+                assert!(bench.pickup(source, 0));
+                for &cell in *cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            assert_eq!(bench.result(), output.map(|name| item(name, 1)));
+            if let Some(output) = output {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                for (i, (name, _)) in parts.iter().enumerate() {
+                    assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                }
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);

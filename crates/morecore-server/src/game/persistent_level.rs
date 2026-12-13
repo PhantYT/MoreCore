@@ -1214,7 +1214,25 @@ pub fn import_pregen_group(
     import_pregen_group_at_spawns(source, destination, None, nether_spawn, end_spawn)
 }
 
-fn check_group_spawn_record(
+/// Check one explicit landing in a stopped, supported vanilla world's source terrain.
+pub fn check_pregen_spawn(source: &Path, selected: &str, spawn: [i32; 3]) -> Result<String, String> {
+    let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
+    let source = checked_import_source(source)?;
+    let path = source.join(LEVEL_FILE);
+    require_file(&path).map_err(|e| e.to_string())?;
+    let level = LevelData::read(&path).map_err(|e| e.to_string())?;
+    let (_, metadata) = pregen_source_level(&level)?;
+    let [x, y, z] = spawn;
+    let spawn = BlockPos::new(x, y, z);
+    checked_import_spawn_metadata(metadata, spawn, dimension)?;
+    check_source_spawn_record(&source, dimension, spawn, true)?;
+    Ok(format!(
+        "Spawn {x}, {y}, {z} in {} passed the pregenerated landing check. No files written; other chunks were not checked.\n",
+        dimension.key()
+    ))
+}
+
+fn check_source_spawn_record(
     source: &Path,
     dimension: Dimension,
     spawn: BlockPos,
@@ -1302,7 +1320,7 @@ pub fn import_pregen_group_at_spawns(
     // A bounded spawn check for each member avoids copying prior dimensions when a later
     // member has unusable terrain. Each copied member is still validated in full.
     for (dimension, spawn) in selections {
-        check_group_spawn_record(
+        check_source_spawn_record(
             &source,
             dimension,
             spawn.unwrap_or(metadata.spawn),
@@ -1464,14 +1482,19 @@ fn verify_group_import_sources(terrains: &[ImportedSourceTerrain]) -> io::Result
     Ok(())
 }
 
-fn checked_import_paths(source: &Path, destination: &Path) -> Result<(PathBuf, PathBuf), String> {
+fn checked_import_source(source: &Path) -> Result<PathBuf, String> {
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     // Normalize trailing slashes before inspecting each path component for symlinks.
     let requested: PathBuf = source.components().collect();
     for ancestor in requested.ancestors().filter(|p| !p.as_os_str().is_empty()) {
         require_dir(ancestor).map_err(|e| fmt(&e))?;
     }
-    let source = requested.canonicalize().map_err(|e| fmt(&e))?;
+    requested.canonicalize().map_err(|e| fmt(&e))
+}
+
+fn checked_import_paths(source: &Path, destination: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let fmt = |e: &dyn std::fmt::Display| e.to_string();
+    let source = checked_import_source(source)?;
     let name = destination
         .file_name()
         .ok_or("destination must name a new directory")?;
