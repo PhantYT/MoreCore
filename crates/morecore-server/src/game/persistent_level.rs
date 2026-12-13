@@ -1370,12 +1370,16 @@ fn checked_import_paths(source: &Path, destination: &Path) -> Result<(PathBuf, P
     Ok((source, destination))
 }
 
+/// World-coordinate bounds used by the terrain importer and read-only deep inspection.
+pub fn terrain_import_chunk_in_bounds(x: i64, z: i64) -> bool {
+    (-1_875_000..1_875_000).contains(&x) && (-1_875_000..1_875_000).contains(&z)
+}
+
 fn import_sidecar_position(name: &str) -> Option<morecore_types::ChunkPos> {
     let (x, z) = name.strip_prefix("c.")?.strip_suffix(".mcc")?.split_once('.')?;
     let pos = morecore_types::ChunkPos::new(x.parse().ok()?, z.parse().ok()?);
     (format!("c.{}.{}.mcc", pos.x, pos.z) == name
-        && (-1_875_000..1_875_000).contains(&pos.x)
-        && (-1_875_000..1_875_000).contains(&pos.z))
+        && terrain_import_chunk_in_bounds(i64::from(pos.x), i64::from(pos.z)))
     .then_some(pos)
 }
 
@@ -1556,8 +1560,7 @@ fn import_selected(
                     else {
                         continue;
                     };
-                    if !(-1_875_000..1_875_000).contains(&pos.x) || !(-1_875_000..1_875_000).contains(&pos.z)
-                    {
+                    if !terrain_import_chunk_in_bounds(i64::from(pos.x), i64::from(pos.z)) {
                         return Err(format!("chunk {}, {} is outside the world border", pos.x, pos.z));
                     }
                     let at_chunk = |e: &dyn std::fmt::Display| format!("chunk {}, {}: {e}", pos.x, pos.z);

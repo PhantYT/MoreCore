@@ -89,8 +89,9 @@ const wetCampfireHayFixture = process.env.MC_PLAIN_WET_CAMPFIRE_HAY_SIGNAL === '
 const campfireDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_CAMPFIRE === '1'
 const campfireWetFixture = campfireDrainFixture || wetCampfireHayFixture || process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
-const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
-const woodenDoorPowerFixture = process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
+const doorLeverFixture = process.env.MC_PLAIN_DOOR_LEVER
+const ironDoorPowerFixture = doorLeverFixture === 'iron' || process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
+const woodenDoorPowerFixture = doorLeverFixture === 'wood' || process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
 const copperDoorFloorFixture = process.env.MC_PLAIN_COPPER_DOOR_FLOOR_LOSS === '1'
 const doorSlabFloorFixture = process.env.MC_PLAIN_DOOR_SLAB_FLOOR_LOSS === '1'
 const doorFloorFixture = doorSlabFloorFixture || copperDoorFloorFixture || process.env.MC_PLAIN_DOOR_FLOOR_LOSS === '1'
@@ -1392,6 +1393,22 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(exact(enabled, enabled), 'redundant lower source did not hold both wooden halves')
     await remove(redundant)
     await wait(() => exact(false, false), 'last direct source loss did not close the wooden door')
+    if (doorLeverFixture === 'wood') {
+      await place('lever', 1, first)
+      const switchLever = () => { select(4); use(first, 1, [0.5, 1, 0.5]) }
+      assert.ok(prop(first, 'face', 'floor') && prop(first, 'powered', false))
+      switchLever()
+      await wait(() => prop(first, 'powered', true), 'actual upper floor lever did not switch on')
+      console.log(`CONTROL ${actor.version}: actual lever powered beside upper oak-door half after existing source controls.`)
+      await wait(() => exact(enabled, enabled), 'adjacent upper lever did not open both exact wooden halves')
+      if (enabled) {
+        toggle()
+        await wait(() => exact(false, true), 'manual override could not close powered wooden door')
+      }
+      switchLever()
+      await wait(() => prop(first, 'powered', false) && exact(false, false),
+        'upper lever release did not clear both wooden halves')
+    }
     assert.ok([low, high].every((pos, i) => prop(pos, 'facing', geometry[i][0]) && prop(pos, 'hinge', geometry[i][1])),
       'direct edges incorrectly changed door facing/hinge')
     console.log(`PASS ${actor.version}: ${enabled ? 'paired wooden door follows direct power edges while manual open is preserved between edges' : 'direct wooden door power remains disabled'}.`)
@@ -1427,6 +1444,18 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(pair(enabled), 'remaining lower source failed to hold the door')
     await clear(lowSource)
     await wait(() => pair(false), 'last direct source removal failed to close both halves')
+    if (doorLeverFixture === 'iron') {
+      await place('lever', 1, lowSource)
+      const switchLever = () => { select(4); use(lowSource, 1, [0.5, 1, 0.5]) }
+      assert.ok(prop(lowSource, 'face', 'floor') && prop(lowSource, 'powered', false))
+      switchLever()
+      await wait(() => prop(lowSource, 'powered', true), 'actual lower floor lever did not switch on')
+      console.log(`CONTROL ${actor.version}: actual lever powered beside lower iron-door half after existing source controls.`)
+      await wait(() => pair(enabled), 'adjacent lower lever did not open both exact iron halves')
+      switchLever()
+      await wait(() => prop(lowSource, 'powered', false) && pair(false),
+        'lower lever release did not clear both iron halves')
+    }
     actor.bot._client.write('set_creative_slot', { slot: 40, item: Item.toNotch(null) })
     select(4)
     use(base, 2, [0.5, 0.5, 0])

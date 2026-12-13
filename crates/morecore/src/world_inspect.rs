@@ -731,10 +731,17 @@ enum SidecarState {
     Invalid,
 }
 
-fn external_sidecar_path(region_path: &Path, (rx, rz): (i32, i32), slot: usize) -> Option<PathBuf> {
-    let coordinate = |region, relative| i32::try_from(i64::from(region) * 32 + relative).ok();
-    let x = coordinate(rx, (slot % 32) as i64)?;
-    let z = coordinate(rz, (slot / 32) as i64)?;
+fn slot_chunk_coords((rx, rz): (i32, i32), slot: usize) -> (i64, i64) {
+    (
+        i64::from(rx) * 32 + (slot % 32) as i64,
+        i64::from(rz) * 32 + (slot / 32) as i64,
+    )
+}
+
+fn external_sidecar_path(region_path: &Path, coords: (i32, i32), slot: usize) -> Option<PathBuf> {
+    let (x, z) = slot_chunk_coords(coords, slot);
+    let x = i32::try_from(x).ok()?;
+    let z = i32::try_from(z).ok()?;
     Some(region_path.with_file_name(format!("c.{x}.{z}.mcc")))
 }
 
@@ -798,6 +805,17 @@ fn count_records(
         }
     }
     if let Some((reader, deep)) = deep {
+        // The occupied slots are known from the header even when a payload
+        // budget has been exhausted. Match the importer before any deep read.
+        for &(_, _, slot) in &allocations {
+            let (x, z) = slot_chunk_coords(coords, slot);
+            if !morecore_server::game::persistent_level::terrain_import_chunk_in_bounds(x, z) {
+                return Err(invalid(format!(
+                    "chunk slot {slot} ({x}, {z}) is outside the world border"
+                )));
+            }
+        }
+
         for &(start, end, slot) in &allocations {
             if deep.examined >= MAX_DEEP_RECORDS
                 || deep.bytes >= MAX_DEEP_BYTES
@@ -1051,10 +1069,7 @@ impl DeepReader {
         let (Some(Tag::Int(x)), Some(Tag::Int(z))) = (chunk.get("xPos"), chunk.get("zPos")) else {
             return Err(invalid("missing or non-integer chunk coordinates"));
         };
-        let expected = (
-            i64::from(rx) * 32 + (slot % 32) as i64,
-            i64::from(rz) * 32 + (slot / 32) as i64,
-        );
+        let expected = slot_chunk_coords((rx, rz), slot);
         if (i64::from(*x), i64::from(*z)) != expected {
             return Err(invalid(format!(
                 "chunk coordinates ({x}, {z}) do not match Anvil slot {expected:?}"
@@ -1648,6 +1663,52 @@ mod tests {
                 .unwrap_err()
                 .contains("do not match Anvil slot")
         );
+    }
+
+    #[test]
+    fn deep_inspection_admits_partial_edge_regions_but_rejects_outside_slots() {
+        let root = Temp::new();
+        let coords = (58_593, -58_594);
+        let path = root.0.join("r.58593.-58594.mca");
+        let body = Compound::new()
+            .with("DataVersion", DATA_VERSION_1_21_11)
+            .with("xPos", 1_874_999i32)
+            .with("zPos", -1_875_000i32)
+            .with("yPos", -4i32)
+            .with("Status", "minecraft:full");
+        let mut raw = Vec::new();
+        morecore_nbt::write_named(&mut raw, "", &body).unwrap();
+        let mut edge = vec![0; 3 * SECTOR as usize];
+        set_record(&mut edge, 8 * 32 + 23, 2, 3, &raw);
+        fs::write(&path, &edge).unwrap();
+        let mut deep = DeepStats::default();
+        assert_eq!(
+            count_records(&path, coords, Some((&mut DeepReader::new(-4), &mut deep))).unwrap(),
+            Some(1)
+        );
+        assert_eq!(deep.full, 1);
+        for (slot, label) in [
+            (8 * 32 + 24, "(1875000, -1875000)"),
+            (7 * 32 + 23, "(1874999, -1875001)"),
+        ] {
+            let mut outside = vec![0; 3 * SECTOR as usize];
+            set_record(&mut outside, slot, 2, 3, &raw);
+            fs::write(&path, &outside).unwrap();
+            assert_eq!(count_records(&path, coords, None).unwrap(), Some(1));
+            // Exhaust the deep payload budget; the header still proves it is outside.
+            let mut exhausted = DeepStats {
+                examined: MAX_DEEP_RECORDS,
+                ..DeepStats::default()
+            };
+            let error = count_records(&path, coords, Some((&mut DeepReader::new(-4), &mut exhausted)))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(label) && error.contains("outside the world border"),
+                "{error}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), outside);
+        }
     }
 
     #[test]

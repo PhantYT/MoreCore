@@ -140,7 +140,12 @@ fn door_pair_direct_power(
                 continue;
             }
             match loaded(other).filter(|state| state.is_valid()) {
-                Some(source) if source.block().name == "redstone_block" => powered = true,
+                Some(source)
+                    if source.block().name == "redstone_block"
+                        || (source.block().name == "lever" && source.get("powered") == Some("true")) =>
+                {
+                    powered = true;
+                }
                 Some(_) => (),
                 None => complete = false,
             }
@@ -349,6 +354,60 @@ mod tests {
                 (upper, top.with("open", "false").unwrap())
             ]
         );
+    }
+
+    #[test]
+    fn exact_adjacent_levers_drive_both_matching_halves_without_changing_door_geometry() {
+        let lower = BlockPos::new(4, 8, 4);
+        let upper = lower.relative(Direction::Up);
+        let lever = BlockState::parse("lever[face=floor,powered=true]").unwrap();
+        let lever_off = lever.with("powered", "false").unwrap();
+        for name in ["iron_door", "oak_door"] {
+            let iron = name == "iron_door";
+            let raised = door(name);
+            let raised_top = raised.with("half", "upper").unwrap();
+            let shut = raised
+                .with("powered", "false")
+                .unwrap()
+                .with("open", "false")
+                .unwrap();
+            let shut_top = shut.with("half", "upper").unwrap();
+            let manual_closed = raised.with("open", "false").unwrap();
+            for half in [lower, upper] {
+                let side = half.relative(Direction::East);
+                let read = |current: BlockState, source: BlockState| {
+                    move |p| {
+                        Some(if p == lower {
+                            current
+                        } else if p == upper {
+                            current.with("half", "upper").unwrap()
+                        } else if p == side {
+                            source
+                        } else {
+                            BlockState::AIR
+                        })
+                    }
+                };
+                assert_eq!(
+                    door_pair_direct_power(lower, shut, !iron, read(shut, lever)),
+                    Some([(lower, raised), (upper, raised_top)])
+                );
+                assert_eq!(
+                    door_pair_direct_power(upper, raised_top, !iron, read(raised, lever_off)),
+                    Some([(lower, shut), (upper, shut_top)])
+                );
+                assert_eq!(
+                    door_pair_direct_power(lower, manual_closed, !iron, read(manual_closed, lever)),
+                    iron.then_some([(lower, raised), (upper, raised_top)])
+                );
+                assert_eq!(
+                    door_pair_direct_power(lower, raised, !iron, |p| (p != side)
+                        .then(|| read(raised, lever_off)(p))
+                        .flatten()),
+                    None
+                );
+            }
+        }
     }
 
     #[test]
