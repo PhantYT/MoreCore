@@ -1271,10 +1271,8 @@ pub fn find_pregen_spawn_column(source: &Path, selected: &str, x: i32, z: i32) -
         encoded,
         dimension,
         base,
-        true,
         import_default_biome(dimension, FlatSettings::default().biome),
-    )?
-    .ok_or("spawn column terrain could not be decoded")?;
+    )?;
     let y = highest_import_spawn_y(dimension, |y| {
         validate_import_spawn(verified.chunk(), BlockPos::new(x, y, z)).is_ok()
     })
@@ -1328,10 +1326,8 @@ pub fn find_pregen_spawn_near(source: &Path, selected: &str, coords: [i32; 3]) -
         encoded,
         dimension,
         target,
-        true,
         import_default_biome(dimension, FlatSettings::default().biome),
-    )?
-    .ok_or("spawn search terrain could not be decoded")?;
+    )?;
     let found = nearest_import_spawn(dimension, target, |p| {
         validate_import_spawn(verified.chunk(), p).is_ok()
     })
@@ -1692,9 +1688,8 @@ fn decode_source_spawn_payload(
     encoded: Vec<u8>,
     dimension: Dimension,
     spawn: BlockPos,
-    explicit: bool,
     default_biome: u16,
-) -> Result<Option<morecore_world::chunk_nbt::ChunkNbt>, String> {
+) -> Result<morecore_world::chunk_nbt::ChunkNbt, String> {
     use super::world_disk::inflate;
     use morecore_world::chunk_nbt::ChunkNbt;
 
@@ -1706,19 +1701,15 @@ fn decode_source_spawn_payload(
     let terrain = canonical_import_record_in_dimension(&raw, chunk, false, dimension)
         .map_err(|e| at_spawn(&e))?
         .ok_or("spawn is not in a fully generated chunk; pregen-only cannot generate a spawn")?;
-    if explicit {
-        let verified = ChunkNbt::decode_in_dimension(
-            &terrain,
-            chunk,
-            dimension.min_y(),
-            dimension.height(),
-            default_biome,
-            dimension,
-        )
-        .map_err(|e| at_spawn(&e))?;
-        return Ok(Some(verified));
-    }
-    Ok(None)
+    ChunkNbt::decode_in_dimension(
+        &terrain,
+        chunk,
+        dimension.min_y(),
+        dimension.height(),
+        default_biome,
+        dimension,
+    )
+    .map_err(|e| at_spawn(&e))
 }
 
 fn verify_source_spawn_payload(
@@ -1729,9 +1720,8 @@ fn verify_source_spawn_payload(
     explicit: bool,
     default_biome: u16,
 ) -> Result<(), String> {
-    if let Some(decoded) =
-        decode_source_spawn_payload(compression, encoded, dimension, spawn, explicit, default_biome)?
-    {
+    let decoded = decode_source_spawn_payload(compression, encoded, dimension, spawn, default_biome)?;
+    if explicit {
         check_requested_import_spawn(decoded.chunk(), spawn, dimension)?;
     }
     Ok(())

@@ -138,6 +138,7 @@ enum Ingredient {
     Plank,
     WoodenSlab,
     Book,
+    String,
     Flint,
     Paper,
     Leather,
@@ -254,6 +255,7 @@ impl Ingredient {
             "leather" => Some(Self::Leather),
             "flint" => Some(Self::Flint),
             "paper" => Some(Self::Paper),
+            "string" => Some(Self::String),
             "book" => Some(Self::Book),
             "bookshelf" => Some(Self::Bookshelf),
             "chest" => Some(Self::Chest),
@@ -566,6 +568,27 @@ impl Workbench {
                 ("polished_blackstone_button", 1)
             }
             MINECART_TOP | MINECART_BOTTOM if uniform(Iron) => ("minecart", 1),
+            HOLLOW_RING
+                if materials[1] == Some(Ingredient::WoodenSlab)
+                    && materials[7] == Some(Ingredient::WoodenSlab)
+                    && [0, 2, 3, 5, 6, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Plank)) =>
+            {
+                ("barrel", 1)
+            }
+            CAULDRON_U if uniform(Ingredient::WoodenSlab) => ("composter", 1),
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if {
+                    let top = mask.trailing_zeros() as usize;
+                    materials[top] == Some(Ingredient::String)
+                        && materials[top + 1] == Some(Ingredient::String)
+                        && materials[top + 3] == Some(Plank)
+                        && materials[top + 4] == Some(Plank)
+                } =>
+            {
+                ("loom", 1)
+            }
             CAULDRON_U if uniform(Iron) => ("cauldron", 1),
             HOPPER_V
                 if materials[4] == Some(Ingredient::Chest)
@@ -2313,6 +2336,68 @@ mod tests {
                     plan.backpack[28],
                     Some(item("chest", if chest_pos.is_some() { 1 } else { 2 }))
                 );
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_wooden_workshops_accept_tagged_wood_and_reject_wrong_shapes() {
+        for (ingredients, output) in [
+            (
+                [
+                    ("oak_planks", &[1, 3, 4, 6, 7, 9][..]),
+                    ("birch_slab", &[2, 8][..]),
+                ],
+                Some("barrel"),
+            ),
+            (
+                [
+                    ("oak_planks", &[1, 3, 4, 6, 7, 9][..]),
+                    ("birch_slab", &[2, 5][..]),
+                ],
+                None,
+            ),
+            (
+                [("oak_slab", &[1, 3, 4, 6, 7, 9][..]), ("birch_slab", &[8][..])],
+                Some("composter"),
+            ),
+            (
+                [("oak_slab", &[1, 3, 4, 6, 7, 9][..]), ("birch_planks", &[8][..])],
+                None,
+            ),
+            (
+                [("string", &[1, 2][..]), ("oak_planks", &[4, 5][..])],
+                Some("loom"),
+            ),
+            (
+                [("string", &[5, 6][..]), ("birch_planks", &[8, 9][..])],
+                Some("loom"),
+            ),
+            ([("string", &[8, 9][..]), ("birch_planks", &[5, 6][..])], None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            for (i, (name, cells)) in ingredients.iter().enumerate() {
+                backpack[27 + i] = Some(item(name, cells.len() as i32 + 1));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (i, (_, cells)) in ingredients.iter().enumerate() {
+                let source = 37 + i as i16;
+                assert!(bench.pickup(source, 0));
+                for &cell in *cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            assert_eq!(bench.result(), output.map(|name| item(name, 1)));
+            if let Some(output) = output {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                for (i, (name, _)) in ingredients.iter().enumerate() {
+                    assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                }
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);

@@ -122,6 +122,14 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
             ("fermented_spider_eye", 1)
         }
         0b1111 if planks => ("crafting_table", 1),
+        0b1111
+            if materials[..2] == [Some("string"); 2]
+                && materials[2..]
+                    .iter()
+                    .all(|name| WOOD.iter().any(|&(_, plank)| *name == Some(plank))) =>
+        {
+            ("loom", 1)
+        }
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
@@ -697,6 +705,23 @@ mod tests {
         wrong[3] = Some(item("quartz_block", 1));
         assert_eq!(plan(wrong), None);
         assert_eq!(plan([Some(item("quartz", 4)), None, None, None]), None);
+    }
+
+    #[test]
+    fn exact_loom_personal_recipe_accepts_mixed_classic_planks_but_not_inversion() {
+        let grid = [
+            Some(item("string", 2)),
+            Some(item("string", 1)),
+            Some(item("birch_planks", 3)),
+            Some(item("oak_planks", 1)),
+        ];
+        let result = plan(grid).unwrap();
+        assert_eq!(result.output, item("loom", 1));
+        assert_eq!(
+            result.remaining,
+            [Some(item("string", 1)), None, Some(item("birch_planks", 2)), None],
+        );
+        assert!(plan([grid[2], grid[3], grid[0], grid[1]]).is_none());
     }
 
     #[test]

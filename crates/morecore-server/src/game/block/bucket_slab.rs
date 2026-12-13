@@ -1,7 +1,7 @@
 //! A narrowly authenticated vertical bucket hit on one supported waterlogged block.
 
 use morecore_data::BlockState;
-use morecore_types::BlockPos;
+use morecore_types::{BlockPos, Direction};
 
 pub fn aimed_dry_slab(
     eye: [f64; 3],
@@ -40,41 +40,47 @@ fn aimed_transition(
     let last_y = (y - 5.0 - 1e-9).floor() as i32;
     for cy in (last_y..=y.floor() as i32).rev() {
         let pos = BlockPos::new(x, cy, z);
-        let slab = loaded(pos).filter(|s| s.is_valid())?;
-        if slab.is_air() {
+        let hit = loaded(pos).filter(|s| s.is_valid())?;
+        if hit.is_air() {
             continue;
         }
-        if slab.get("waterlogged") != Some(if fill { "false" } else { "true" }) {
+        if hit.get("waterlogged") != Some(if fill { "false" } else { "true" }) {
             return None;
         }
-        let top = match slab.block().name {
-            "stone_slab" | "oak_slab" => match slab.get("type") {
+        let top = match hit.block().name {
+            "stone_slab" | "oak_slab" => match hit.get("type") {
                 Some("top") => 1.0,
                 Some("bottom") => 0.5,
                 _ => return None,
             },
             "campfire" | "soul_campfire" if allow_campfire && !fill => 7.0 / 16.0,
-            _ if !fill
-                && slab.get("lit") == Some("false")
-                && morecore_data::block_has_tag(slab.block_id(), "candles") =>
-            {
-                let dry = slab.with("waterlogged", "false")?;
-                let below = loaded(pos.relative(morecore_types::Direction::Down))?;
-                if !super::place::dry_floor_candle_uses_support(dry, below, morecore_types::Direction::Up) {
+            _ if !fill => {
+                let dry = hit.with("waterlogged", "false")?;
+                let supported = if super::place::is_known_lantern(hit) {
+                    let below = loaded(pos.relative(Direction::Down))?;
+                    super::place::dry_lantern_uses_support(dry, below, Direction::Up)
+                } else if hit.get("lit") == Some("false")
+                    && morecore_data::block_has_tag(hit.block_id(), "candles")
+                {
+                    let below = loaded(pos.relative(Direction::Down))?;
+                    super::place::dry_floor_candle_uses_support(dry, below, Direction::Up)
+                } else {
+                    false
+                };
+                if !supported {
                     return None;
                 }
-                // A vertical bucket clips the source fluid above the candle,
-                // not the candle's short outline. This column has open air above it.
+                // A vertical bucket clips the source fluid above these small
+                // outlines. The checked column has open air above the source.
                 f64::from(8.0_f32 / 9.0)
             }
-
             _ => return None,
         };
         let distance = y - (f64::from(cy) + top);
         return (0.0..=5.0)
             .contains(&distance)
             .then(|| {
-                slab.with("waterlogged", if fill { "true" } else { "false" })
+                hit.with("waterlogged", if fill { "true" } else { "false" })
                     .map(|next| (pos, next))
             })
             .flatten();
@@ -157,6 +163,66 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn contained_floor_lantern_drain_keeps_its_finish_and_refuses_hanging_or_blocked() {
+        let p = BlockPos::new(0, 3, 0);
+        let floor = p.relative(Direction::Down);
+        let eye = [0.5, 6.0, 0.5];
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for name in ["lantern", "soul_lantern", "waxed_oxidized_copper_lantern"] {
+            let wet = parse(&format!("{name}[waterlogged=true,hanging=false]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let stone = parse("stone");
+            let lookup = |q| {
+                Some(if q == p {
+                    wet
+                } else if q == floor {
+                    stone
+                } else {
+                    BlockState::AIR
+                })
+            };
+            assert_eq!(aimed_wet_block(eye, 90.0, false, lookup), Some((p, dry)));
+            assert_eq!(aimed_wet_block(eye, 80.0, false, lookup), None);
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, false, |q| {
+                    if q == p {
+                        wet.with("hanging", "true")
+                    } else {
+                        lookup(q)
+                    }
+                }),
+                None
+            );
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, false, |q| {
+                    if q == floor { None } else { lookup(q) }
+                }),
+                None
+            );
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, false, |q| {
+                    if q == floor {
+                        Some(parse("stone_slab[type=bottom]"))
+                    } else {
+                        lookup(q)
+                    }
+                }),
+                None
+            );
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, false, |q| {
+                    if q == p.relative(Direction::Up) {
+                        Some(stone)
+                    } else {
+                        lookup(q)
+                    }
+                }),
+                None
+            );
         }
     }
 
