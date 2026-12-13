@@ -5,10 +5,12 @@ import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class J0ClassIsolationFixture {
     private static final String OWNED = "morecore.bridgefixture.FixedJniCallback";
@@ -139,6 +141,51 @@ public final class J0ClassIsolationFixture {
         }
     }
 
+    private static void cancelOwnedScheduledCall(Class<?> right) throws Exception {
+        ClassLoader host = Thread.currentThread().getContextClassLoader();
+        var entered = new CountDownLatch(1);
+        var blocked = new CountDownLatch(1);
+        var restored = new AtomicBoolean();
+        var scheduler = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "j0-owned-cancellation");
+            thread.setContextClassLoader(host);
+            return thread;
+        });
+        try {
+            var task = scheduler.submit(() -> {
+                try {
+                    return scoped(right, () -> {
+                        require("mode=right".equals(right.getMethod("readOwnedConfig").invoke(null)));
+                        entered.countDown();
+                        try {
+                            if (!blocked.await(5, TimeUnit.SECONDS)) {
+                                throw new IllegalStateException("owned callback was not interrupted");
+                            }
+                            return advance(right, 19, 20);
+                        } catch (InterruptedException stopped) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException("owned callback interrupted", stopped);
+                        }
+                    });
+                } finally {
+                    Thread current = Thread.currentThread();
+                    restored.set(current.getContextClassLoader() == host && current.isInterrupted());
+                }
+            });
+            require(entered.await(3, TimeUnit.SECONDS));
+            require(task.cancel(true) && task.isCancelled());
+            // The one-worker queue gives a join point after the canceled scope's finally block.
+            require(scheduler.submit(() -> restored.get()
+                && Thread.currentThread().getContextClassLoader() == host).get(5, TimeUnit.SECONDS));
+        } finally {
+            scheduler.shutdownNow();
+            require(scheduler.awaitTermination(3, TimeUnit.SECONDS));
+        }
+        // The interrupted callback never advanced the owned static state.
+        require(scopedAdvance(right, 19, 20) == 20);
+        require(Thread.currentThread().getContextClassLoader() == host);
+    }
+
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         byte[] image;
@@ -227,6 +274,9 @@ public final class J0ClassIsolationFixture {
         scheduledOwnedContext(left, right);
         require(caller.getContextClassLoader() == original);
         System.out.println("J0 owned scheduler context: lazy worker starts and resumes in host scope, owned callback gets its own loader");
+
+        cancelOwnedScheduledCall(right);
+        System.out.println("J0 owned scheduler cancellation: running callback interrupted, worker context restored, no stale effect");
 
         try {
             a.loadClass("morecore.bridgefixture.NotOwned");

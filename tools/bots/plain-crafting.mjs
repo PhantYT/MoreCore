@@ -57,9 +57,9 @@ const fixtureStorageMetal = testWorkbenchCutCopper || testWorkbenchCopperShapes 
 const fixtureStorageGems = process.env.MC_PLAIN_WORKBENCH_GEM_STORAGE ?? null
 const fixtureGems = { diamond: 'diamond', emerald: 'emerald', lapis: 'lapis_lazuli' }
 const fixtureStorageBulk = process.env.MC_PLAIN_WORKBENCH_BULK_STORAGE ?? null
-const fixtureBulkResources = { redstone: 'redstone', bone: 'bone_meal', dried_kelp: 'dried_kelp' }
+const fixtureBulkResources = { redstone: 'redstone', bone: 'bone_meal', dried_kelp: 'dried_kelp', raw_iron: 'raw_iron', raw_gold: 'raw_gold' }
 assert.ok(fixtureStorageBulk === null || Object.hasOwn(fixtureBulkResources, fixtureStorageBulk),
-  'Choose redstone, bone or dried_kelp for bulk storage crafting')
+  'Choose redstone, bone, dried_kelp, raw_iron or raw_gold for bulk storage crafting')
 assert.ok(fixtureStorageGems === null || Object.hasOwn(fixtureGems, fixtureStorageGems),
   'Choose diamond, emerald or lapis for gem storage crafting')
 assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper'].includes(fixtureStorageMetal),
@@ -4852,6 +4852,7 @@ try {
   for (const [label, enabled, stems] of cases) {
     const server = await launch(label, enabled, stems)
     const needsModernMaterials = testFurnaceCopper || ['copper', 'raw_copper'].includes(fixtureStorageMetal)
+      || ['raw_iron', 'raw_gold'].includes(fixtureStorageBulk)
     const selected = profiles.filter(profile => !needsModernMaterials || !enabled || profile.version !== '1.16.5')
     await Promise.all(selected.map(profile => check(server, enter(server, profile), profile.index, enabled, stems)))
     await stop(server, true)

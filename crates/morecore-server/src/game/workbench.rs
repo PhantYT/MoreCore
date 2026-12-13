@@ -289,6 +289,10 @@ enum Ingredient {
     GoldBlock,
     Copper,
     RawCopper,
+    RawIron,
+    RawGold,
+    RawIronBlock,
+    RawGoldBlock,
     CopperBlock,
     RawCopperBlock,
     CuttableCopper,
@@ -379,6 +383,10 @@ impl Ingredient {
             "gold_block" => Some(Self::GoldBlock),
             "copper_ingot" => Some(Self::Copper),
             "raw_copper" => Some(Self::RawCopper),
+            "raw_iron" => Some(Self::RawIron),
+            "raw_gold" => Some(Self::RawGold),
+            "raw_iron_block" => Some(Self::RawIronBlock),
+            "raw_gold_block" => Some(Self::RawGoldBlock),
             "copper_block" => Some(Self::CopperBlock),
             "raw_copper_block" => Some(Self::RawCopperBlock),
             name if cut_copper_result(name).is_some() => Some(Self::CuttableCopper),
@@ -1316,6 +1324,8 @@ impl Workbench {
             CELLS if uniform(Ingredient::Lapis) => ("lapis_block", 1),
             CELLS if uniform(Ingredient::Gold) => ("gold_block", 1),
             CELLS if uniform(Ingredient::Copper) => ("copper_block", 1),
+            CELLS if uniform(Ingredient::RawIron) => ("raw_iron_block", 1),
+            CELLS if uniform(Ingredient::RawGold) => ("raw_gold_block", 1),
             CELLS if uniform(Ingredient::RawCopper) => ("raw_copper_block", 1),
             CELLS if uniform(Ingredient::Wheat) => ("hay_block", 1),
             CELLS if uniform(Ingredient::Coal) => ("coal_block", 1),
@@ -1333,6 +1343,8 @@ impl Workbench {
             m if m.count_ones() == 1 && uniform(Ingredient::IronBlock) => ("iron_ingot", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::GoldBlock) => ("gold_ingot", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::CopperBlock) => ("copper_ingot", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::RawIronBlock) => ("raw_iron", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::RawGoldBlock) => ("raw_gold", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::RawCopperBlock) => ("raw_copper", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::HayBale) => ("wheat", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::CoalBlock) => ("coal", 9),
@@ -4324,6 +4336,43 @@ mod tests {
                     .flatten()
                     .all(|stack| stack.item == item(ingot, 1).item)
             );
+        }
+    }
+
+    #[test]
+    fn exact_raw_iron_and_gold_storage_reject_refined_pieces() {
+        for (resource, block, refined) in [
+            ("raw_iron", "raw_iron_block", "iron_ingot"),
+            ("raw_gold", "raw_gold_block", "gold_ingot"),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(resource, 10));
+            backpack[28] = Some(item(refined, 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in 1..=8 {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(9, 0));
+            assert!(bench.craft_plan(false).is_none());
+            assert!(bench.pickup(9, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(9, 1));
+            assert!(bench.pickup(37, 0));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[35], Some(item(block, 1)));
+            assert_eq!(plan.backpack[27], Some(item(resource, 1)));
+            assert_eq!(plan.backpack[28], Some(item(refined, 1)));
+            let mut bench = Workbench::new(2, BlockPos::new(0, 0, 0), plan.backpack);
+            assert!(bench.pickup(45, 0));
+            assert!(bench.pickup(7, 0));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item(resource, 10)));
+            assert_eq!(plan.backpack[28], Some(item(refined, 1)));
+            assert_eq!(plan.backpack[35], None);
         }
     }
 

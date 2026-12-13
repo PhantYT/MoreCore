@@ -75,6 +75,11 @@ pub fn absorb(
             {
                 // A free-standing iron chain retains its exact axis.
                 state.with("waterlogged", "false")?
+            } else if matches!(state.block().name, "glass_pane" | "iron_bars")
+                && state.get("waterlogged") == Some("true")
+            {
+                // Both stand without an attachment. Draining alone leaves every connection intact.
+                state.with("waterlogged", "false")?
             } else if state.block().name == "rail" && state.get("waterlogged") == Some("true") {
                 if !matches!(state.get("shape"), Some("north_south" | "east_west")) {
                     return None;
@@ -656,6 +661,40 @@ mod tests {
             assert_eq!(plan(wet), Some(vec![(chain, dry), (next, BlockState::AIR)]));
             assert_eq!(plan(dry), None);
         }
+    }
+
+    #[test]
+    fn exact_wet_clear_pane_or_iron_bars_keep_all_connections() {
+        let start = BlockPos::new(8, 40, 8);
+        let pane = start.relative(Direction::East);
+        let next = pane.relative(Direction::East);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let water = parse("water[level=0]");
+        let plan = |barrier| {
+            absorb(start, |p| {
+                Some(if p == pane {
+                    barrier
+                } else if p == next {
+                    water
+                } else {
+                    BlockState::AIR
+                })
+            })
+        };
+        for name in ["glass_pane", "iron_bars"] {
+            for mask in 0..16 {
+                let mut wet = parse(&format!("{name}[waterlogged=true]"));
+                for (i, face) in ["north", "east", "south", "west"].into_iter().enumerate() {
+                    wet = wet
+                        .with(face, if mask & (1 << i) != 0 { "true" } else { "false" })
+                        .unwrap();
+                }
+                let dry = wet.with("waterlogged", "false").unwrap();
+                assert_eq!(plan(wet), Some(vec![(pane, dry), (next, BlockState::AIR)]));
+                assert_eq!(plan(dry), None);
+            }
+        }
+        assert_eq!(plan(parse("red_stained_glass_pane[waterlogged=true]")), None);
     }
 
     #[test]

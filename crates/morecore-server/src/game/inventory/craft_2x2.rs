@@ -257,6 +257,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("iron_block")) => ("iron_ingot", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("gold_block")) => ("gold_ingot", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("copper_block")) => ("copper_ingot", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("raw_iron_block")) => ("raw_iron", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("raw_gold_block")) => ("raw_gold", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("raw_copper_block")) => ("raw_copper", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("hay_block")) => ("wheat", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("coal_block")) => ("coal", 9),
@@ -742,6 +744,17 @@ mod tests {
         wrong[3] = Some(item("quartz_block", 1));
         assert_eq!(plan(wrong), None);
         assert_eq!(plan([Some(item("quartz", 4)), None, None, None]), None);
+    }
+
+    #[test]
+    fn exact_raw_iron_and_gold_storage_personal_returns_raw_material() {
+        for (resource, block) in [("raw_iron", "raw_iron_block"), ("raw_gold", "raw_gold_block")] {
+            let block = Some(item(block, 2));
+            let result = plan([None, block, None, None]).unwrap();
+            assert_eq!(result.output, item(resource, 9));
+            assert_eq!(result.remaining[1].unwrap().count, 1);
+            assert!(plan([None, block, Some(item(resource, 1)), None]).is_none());
+        }
     }
 
     #[test]
