@@ -190,6 +190,8 @@ enum Ingredient {
     StoneSlab,
     CarvableSlab,
     StoneBricks,
+    NetherBricks,
+    RedNetherBricks,
     MossyStoneBricks,
     SmoothStoneSlab,
     PolishedBlackstone,
@@ -266,6 +268,8 @@ impl Ingredient {
             "stone_slab" => Some(Self::StoneSlab),
             name if chiseled_masonry(name).is_some() => Some(Self::CarvableSlab),
             "stone_bricks" => Some(Self::StoneBricks),
+            "nether_bricks" => Some(Self::NetherBricks),
+            "red_nether_bricks" => Some(Self::RedNetherBricks),
             "mossy_stone_bricks" => Some(Self::MossyStoneBricks),
             "smooth_stone" => Some(Self::SmoothStone),
             "stone" => Some(Self::Stone),
@@ -734,6 +738,10 @@ impl Workbench {
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::MossyStoneBricks) => {
                 ("mossy_stone_brick_stairs", 4)
             }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::NetherBricks) => ("nether_brick_stairs", 4),
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::RedNetherBricks) => {
+                ("red_nether_brick_stairs", 4)
+            }
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::StoneBricks) => ("stone_brick_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Stone) => ("stone_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::CutCopper) => {
@@ -833,6 +841,18 @@ impl Workbench {
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::MossyStoneBricks) => {
                 ("mossy_stone_brick_slab", 6)
+            }
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::NetherBricks) => {
+                ("nether_brick_wall", 6)
+            }
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::RedNetherBricks) => {
+                ("red_nether_brick_wall", 6)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::NetherBricks) => {
+                ("nether_brick_slab", 6)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::RedNetherBricks) => {
+                ("red_nether_brick_slab", 6)
             }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::StoneBricks) => ("stone_brick_wall", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::StoneBricks) => ("stone_brick_slab", 6),
@@ -2488,6 +2508,48 @@ mod tests {
                 assert_eq!(bench.backpack, backpack);
             }
         }
+    }
+
+    #[test]
+    fn exact_nether_masonry_keeps_ordinary_and_red_finishes_separate() {
+        for (source, prefix) in [
+            ("nether_bricks", "nether_brick"),
+            ("red_nether_bricks", "red_nether_brick"),
+        ] {
+            for (cells, suffix, count) in [
+                (&[7, 8, 9][..], "slab", 6),
+                (&[3, 5, 6, 7, 8, 9][..], "stairs", 4),
+                (&[4, 5, 6, 7, 8, 9][..], "wall", 6),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(source, cells.len() as i32 + 1));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for &cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(
+                    plan.backpack[35],
+                    Some(item(&format!("{prefix}_{suffix}"), count))
+                );
+                assert_eq!(plan.backpack[27], Some(item(source, 1)));
+            }
+        }
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("nether_bricks", 3));
+        backpack[28] = Some(item("red_nether_bricks", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(1, 1));
+        assert!(bench.pickup(2, 1));
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(3, 1));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.craft_plan(false).is_none());
+        assert_eq!(bench.backpack, backpack);
     }
 
     #[test]

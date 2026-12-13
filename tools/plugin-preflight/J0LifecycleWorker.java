@@ -33,9 +33,14 @@ public final class J0LifecycleWorker {
         @Override public void close() {}
     }
 
+    private static final class FixtureChatEvent {
+        private boolean cancelled;
+    }
+
     private static final class FixtureHooks {
         int loaded, enabled, commands, scheduled, disabled;
         int joins, chats, quits;
+        int chatObserved, chatDelivered;
         private final FixtureLog log = new FixtureLog();
         // Private logger, not a process/global log sink or an extension point.
         private final Logger logger = new Logger("morecore-owned-fixture", null) {};
@@ -79,6 +84,17 @@ public final class J0LifecycleWorker {
             ++chats;
             if (fail) throw new FixtureCallbackFailure();
         }
+        String onCancelableChat(boolean cancel) {
+            var event = new FixtureChatEvent();
+            if (cancel) event.cancelled = true;
+            // A fixed monitor observes either outcome; the downstream side effect is
+            // admitted only after the cancelable callback has finished.
+            ++chatObserved;
+            if (event.cancelled) return "OK CHAT cancelled";
+            ++chatDelivered;
+            return "OK CHAT delivered";
+        }
+        String chatTrace() { return "OK CHATTRACE " + chatObserved + " " + chatDelivered; }
         void onQuit() { ++quits; }
         String eventTrace() { return "OK EVENTS " + joins + " " + chats + " " + quits; }
         String trace() {
@@ -131,6 +147,14 @@ public final class J0LifecycleWorker {
                 if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
                 hooks.onChat(command.equals("EVENT chat-fail"));
                 yield "OK EVENT chat";
+            }
+            case "CHAT allow", "CHAT cancel" -> {
+                if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
+                yield hooks.onCancelableChat(command.equals("CHAT cancel"));
+            }
+            case "CHATTRACE" -> {
+                if (state == State.NEW || state == State.STOPPED) yield "ERR STATE";
+                yield hooks.chatTrace();
             }
             case "EVENT quit" -> {
                 if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";

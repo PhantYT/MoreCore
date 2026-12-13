@@ -1619,6 +1619,53 @@ pub(in crate::game) fn pale_moss_topper_pair(base: BlockState, top: BlockState) 
     joined
 }
 
+/// Retire unsupported sides of a matching pair; never sprout a new face.
+pub(in crate::game) fn pale_moss_pair_after_wall_loss(
+    base: BlockState,
+    top: BlockState,
+    floor: Option<BlockState>,
+    lower_walls: [Option<BlockState>; 4],
+    upper_walls: [Option<BlockState>; 4],
+) -> Option<(BlockState, BlockState)> {
+    if !pale_moss_topper_pair(base, top) || !floor.is_some_and(moss_carpet_floor) {
+        return None;
+    }
+    let mut lower = base;
+    let mut upper = top;
+    let mut remains = false;
+    let wall = |s: Option<BlockState>| {
+        let s = s.filter(|s| s.is_valid())?;
+        if s.block().name == "stone" {
+            Some(true)
+        } else if s.is_air() {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    for ((side, lo), hi) in [North, East, South, West]
+        .into_iter()
+        .zip(lower_walls)
+        .zip(upper_walls)
+    {
+        let key = side.name();
+        let lower_wall = wall(lo)?;
+        let upper_wall = wall(hi)?;
+        let tall = base.get(key) == Some("tall") && lower_wall && upper_wall;
+        if !lower_wall {
+            lower = lower.with(key, "none")?;
+        } else if !tall && base.get(key) == Some("tall") {
+            lower = lower.with(key, "low")?;
+        }
+        upper = upper.with(key, if tall { "low" } else { "none" })?;
+        remains |= tall;
+    }
+    if !remains {
+        upper = BlockState::AIR;
+    }
+    (lower != base || upper != top).then_some((lower, upper))
+}
+
 /// Wool carpets survive on any known non-air block directly beneath them.
 /// Other carpet-like blocks have different neighbor rules.
 pub(in crate::game) fn wool_carpet_uses_support(
@@ -4216,6 +4263,26 @@ mod soil_tests {
             pale_moss_bone_meal(base, stone, air, ring, [None, air, air, air]),
             None
         );
+    }
+
+    #[test]
+    fn exact_pale_carpet_pair_retires_unsupported_walls_only() {
+        let read = |s: &str| BlockState::parse(s).unwrap();
+        let floor = Some(read("stone"));
+        let air = Some(BlockState::AIR);
+        let ring = [floor, air, floor, air];
+        let base = read("pale_moss_carpet[bottom=true,north=tall,south=tall]");
+        let top = read("pale_moss_carpet[bottom=false,north=low,south=low]");
+        let (lo, hi) =
+            pale_moss_pair_after_wall_loss(base, top, floor, ring, [air, air, floor, air]).unwrap();
+        assert_eq!(lo.get("north"), Some("low"));
+        assert_eq!(hi.get("north"), Some("none"));
+        assert!(pale_moss_topper_pair(lo, hi));
+        let (lo, hi) = pale_moss_pair_after_wall_loss(lo, hi, floor, [floor, air, air, air], ring).unwrap();
+        assert_eq!(lo.get("north"), Some("low"));
+        assert_eq!(lo.get("south"), Some("none"));
+        assert_eq!(hi, BlockState::AIR);
+        assert!(pale_moss_pair_after_wall_loss(base, top, floor, ring, [None, air, floor, air]).is_none());
     }
 
     #[test]

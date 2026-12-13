@@ -208,6 +208,16 @@ fn main() {
     transcript(
         &java,
         &classes,
+        b"CHATTRACE\nHELLO J0-1\nLOAD\nENABLE\nCHAT cancel\nEVENT join\nCHAT allow\nCHAT cancel\nCHAT arbitrary\nCHAT allow\nEVENT quit\nCHAT allow\nDISABLE\nCHAT cancel\nCHATTRACE\nTRACE\nSTOP\n",
+        true,
+        "ERR STATE\nOK READY\nOK LOAD\nOK ENABLE\nERR STATE\nOK EVENT join\nOK CHAT delivered\nOK CHAT cancelled\nERR OPCODE\nOK CHAT delivered\nOK EVENT quit\nERR STATE\nOK DISABLE\nERR STATE\nOK CHATTRACE 3 2\nOK TRACE 1 1 0 0 1\nOK STOP\n",
+    );
+    println!(
+        "J0 owned cancelable chat: fixture monitor saw all three callbacks; two reached the downstream effect"
+    );
+    transcript(
+        &java,
+        &classes,
         b"HELLO J0-1\nLOAD\nENABLE\nMESSAGE greet\nEVENT join\nMESSAGE arbitrary\nMESSAGE greet\nEVENT quit\nMESSAGE greet\nDISABLE\nSTOP\n",
         true,
         "OK READY\nOK LOAD\nOK ENABLE\nERR STATE\nOK EVENT join\nERR OPCODE\nOK MESSAGE Привет, игрок! 🌍\nOK EVENT quit\nERR STATE\nOK DISABLE\nOK STOP\n",

@@ -4467,6 +4467,32 @@ impl Region {
                         .then(|| self.chunks.loaded_terrain_block(at))
                         .flatten()
                 };
+                let lower = if state.get("bottom") == Some("true") {
+                    pos
+                } else {
+                    pos.relative(Direction::Down)
+                };
+                let upper = lower.relative(Direction::Up);
+                let lower_ring = SIDES.map(|direction| lower.relative(direction));
+                let upper_ring = SIDES.map(|direction| upper.relative(direction));
+                let pair_edit = || {
+                    if !changed.iter().any(|(at, next)| {
+                        next.is_air() && (lower_ring.contains(at) || upper_ring.contains(at))
+                    }) {
+                        return None;
+                    }
+                    block::pale_moss_pair_after_wall_loss(
+                        read(lower)?,
+                        read(upper)?,
+                        read(lower.relative(Direction::Down)),
+                        lower_ring.map(read),
+                        upper_ring.map(read),
+                    )
+                };
+                if let Some((new_base, new_top)) = pair_edit() {
+                    self.change_blocks_raw(ctx, &[(lower, new_base), (upper, new_top)], None);
+                    continue;
+                }
                 if let Some(new) = block::pale_moss_low_sides(
                     state,
                     read(pos.relative(Direction::Down)),

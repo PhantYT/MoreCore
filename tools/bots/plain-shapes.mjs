@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const paleCarpetMealFixture = process.env.MC_PLAIN_PALE_MOSS_CARPET_MEAL === '1'
+const paleCarpetPairWallFixture = process.env.MC_PLAIN_PALE_MOSS_PAIR_WALL === '1'
+const paleCarpetMealFixture = paleCarpetPairWallFixture || process.env.MC_PLAIN_PALE_MOSS_CARPET_MEAL === '1'
 const paleCarpetWallFixture = process.env.MC_PLAIN_PALE_MOSS_CARPET_WALL === '1'
 const paleCarpetFixture = paleCarpetMealFixture || paleCarpetWallFixture || process.env.MC_PLAIN_PALE_MOSS_CARPET === '1'
 const fullLanterns = process.env.MC_PLAIN_FULL_LANTERN_PLACEMENT === '1'
@@ -319,6 +320,14 @@ async function check (server, actor, viewer, enabled) {
           assert.ok(have(cap.offset(0, 1, 0), 'air'))
         }
         await pair()
+        if (paleCarpetPairWallFixture) {
+          await dig(upperWall)
+          await checkProps(target, { ...props, south: 'low' }, 'upper wall removal did not shorten the base side')
+          await wait(() => have(cap, 'air'), 'upper wall removal did not retire the last sprig')
+          assert.ok(have(wall, 'stone') && have(floor, 'stone'))
+          console.log(`PASS ${actor.version}: direct wall loss retires exact pale moss sprig without damaging its base.`)
+          return
+        }
         await dig(cap)
         await checkProps(target, { ...props, south: 'low' }, 'removing exact topper did not restore base side')
         meal()
