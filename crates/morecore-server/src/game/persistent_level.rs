@@ -1034,11 +1034,22 @@ fn canonical_noise(level: &LevelData) -> Option<&Compound> {
         let stem = dimensions.get_compound(dimension.key())?;
         let generator = stem.get_compound("generator")?;
         let biome = generator.get_compound("biome_source")?;
+        let source_settings = generator.get_str("settings")?;
+        // These two built-in Overworld presets use the same height and biome
+        // source as Normal. No generator is instantiated by pregen-only import.
+        let settings_match = if dimension == Dimension::Overworld {
+            matches!(
+                source_settings,
+                "minecraft:overworld" | "minecraft:large_biomes" | "minecraft:amplified"
+            )
+        } else {
+            source_settings == settings
+        };
         if stem.len() != 2
             || stem.get_str("type") != Some(dimension.key())
             || generator.len() != 3
             || generator.get_str("type") != Some("minecraft:noise")
-            || generator.get_str("settings") != Some(settings)
+            || !settings_match
             || biome.len() != 1 + usize::from(preset.is_some())
             || biome.get_str("type") != Some(biome_type)
             || biome.get_str("preset") != preset
@@ -1085,7 +1096,7 @@ fn pregen_source_level(level: &LevelData) -> Result<(&Compound, WorldMetadata), 
         return Err("non-default Minecraft feature flags are not supported by pregen-only import".into());
     }
     let worldgen = canonical_noise(level).ok_or(
-        "only the three canonical vanilla dimensions with default noise and biome presets are supported",
+        "only the three canonical vanilla dimensions and supported vanilla noise/biome presets are accepted",
     )?;
     let metadata = extract(level, Dimension::Overworld).map_err(|error| error.to_string())?;
     Ok((worldgen, metadata))
@@ -2771,6 +2782,46 @@ mod tests {
             reopened.level.data().get_compound("WorldGenSettings"),
             Some(&source_gen)
         );
+        for settings in ["minecraft:large_biomes", "minecraft:amplified"] {
+            let mut preset_worldgen = source_gen.clone();
+            let mut dims = preset_worldgen.get_compound("dimensions").unwrap().clone();
+            let mut overworld = dims.get_compound("minecraft:overworld").unwrap().clone();
+            let mut generator = overworld.get_compound("generator").unwrap().clone();
+            generator.insert("settings", settings);
+            overworld.insert("generator", generator);
+            dims.insert("minecraft:overworld", overworld);
+            preset_worldgen.insert("dimensions", dims);
+            let variant = with_data(
+                original
+                    .data()
+                    .clone()
+                    .with("WorldGenSettings", preset_worldgen.clone()),
+            );
+            check_pregen_source_level(&variant).unwrap();
+            let level_path = vanilla.0.join(LEVEL_FILE);
+            variant.write_atomic(&level_path).unwrap();
+            let bytes = fs::read(&level_path).unwrap();
+
+            let variant_dest = server.0.join(settings.strip_prefix("minecraft:").unwrap());
+            assert!(
+                import_pregen_overworld(&vanilla.0, &variant_dest)
+                    .unwrap()
+                    .contains("Imported 1")
+            );
+            let managed = PersistentLevel::open_pregen(&variant_dest, name, GameMode::Survival).unwrap();
+            assert_eq!(
+                managed.level.data().get_compound("WorldGenSettings"),
+                Some(&preset_worldgen)
+            );
+            assert_eq!(managed.seed(), Some(-42));
+            assert_eq!(
+                fs::read(managed.world_root().join("region/r.0.0.mca")).unwrap(),
+                source_bytes
+            );
+            assert_eq!(fs::read(&source_region).unwrap(), source_bytes);
+            assert_eq!(fs::read(&level_path).unwrap(), bytes);
+            fs::write(&level_path, &original_bytes).unwrap();
+        }
         let grouped = server.0.join("grouped");
         assert!(
             import_pregen_group(&vanilla.0, &grouped, [3, 70, 3], [3, 70, 3])

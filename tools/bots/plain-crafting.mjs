@@ -49,7 +49,10 @@ const testWorkbenchHay = process.env.MC_PLAIN_WORKBENCH_HAY === '1'
 const testWorkbenchCutCopper = process.env.MC_PLAIN_WORKBENCH_CUT_COPPER === '1'
 const testWorkbenchCopperShapes = process.env.MC_PLAIN_WORKBENCH_COPPER_SHAPES === '1'
 const testWorkbenchCopperMechanisms = process.env.MC_PLAIN_WORKBENCH_COPPER_MECHANISMS === '1'
-const fixtureStorageMetal = testWorkbenchCutCopper || testWorkbenchCopperShapes || testWorkbenchCopperMechanisms ? 'copper' : (process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null)
+const fixtureMetalAccess = process.env.MC_PLAIN_WORKBENCH_METAL_ACCESS ?? null
+assert.ok(fixtureMetalAccess === null || ['iron', 'copper'].includes(fixtureMetalAccess),
+  'Choose iron or copper for workbench access recipes')
+const fixtureStorageMetal = testWorkbenchCutCopper || testWorkbenchCopperShapes || testWorkbenchCopperMechanisms ? 'copper' : (fixtureMetalAccess ?? process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null)
 assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper'].includes(fixtureStorageMetal),
   'Choose iron, gold, copper or raw_copper for storage crafting')
 // The metal variants use the same material tracking and compact/unpack fixture.
@@ -1652,6 +1655,42 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (fixtureMetalAccess) {
+      const item = `${fixtureMetalAccess}_ingot`
+      const door = `${fixtureMetalAccess}_door:3`
+      const trapdoor = `${fixtureMetalAccess}_trapdoor:1`
+      await receiveFurnaceMaterial(item, 11, 37, true)
+      const stage = async (window, cells) => {
+        let live = await action(window, 38, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, 38, 0, 0)
+      }
+      let live = await stage(await open(), [1, 2, 3, 4, 5, 7])
+      assert.equal(itemName(live.items[0]), null, 'nonrectangular six ingots cannot craft doors')
+      await close(await action(live, 0, 1, 0, false))
+      live = await stage(await open(), [2, 3, 5, 6, 8, 9])
+      assert.equal(itemName(live.items[0]), door)
+      await close(await action(live, 0, 1, 0))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: `${item}:5`, 44: door })
+      const personal = async (slot, options, changes, label, accepted = true) => {
+        const expected = { ...liveState(), ...changes }
+        for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+        await perform(slot, options, accepted, expected, label)
+      }
+      await personal(37, {}, { 37: null, cursor: `${item}:5` }, 'lift remaining ingots')
+      for (let cell = 1; cell <= 4; cell++) {
+        await personal(cell, { mouseButton: 1 }, { [cell]: `${item}:1`, cursor: `${item}:${5 - cell}`,
+          0: cell === 4 ? trapdoor : cell === 1 && fixtureMetalAccess === 'iron' ? 'iron_nugget:9' : null }, 'set personal trapdoor square')
+      }
+      await personal(37, {}, { 37: `${item}:1`, cursor: null }, 'preserve spare ingot')
+      await personal(0, { mode: 1 }, { 0: null, 1: null, 2: null, 3: null, 4: null, 43: trapdoor }, 'craft one metal trapdoor')
+      await personal(0, { mode: 1 }, {}, 'refuse a duplicate result', false)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: `${item}:1`, 43: trapdoor, 44: door })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: shifted six ${item} craft three doors; four in the personal square produce one trapdoor.`)
       return
     }
 

@@ -117,6 +117,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
         0b1111 if materials == [Some("clay_ball"); 4] => ("clay", 1),
+        0b1111 if materials == [Some("iron_ingot"); 4] => ("iron_trapdoor", 1),
+        0b1111 if materials == [Some("copper_ingot"); 4] => ("copper_trapdoor", 1),
         0b1111 if materials == [Some("glowstone_dust"); 4] => ("glowstone", 1),
         0b1111 if materials == [Some("quartz"); 4] => ("quartz_block", 1),
         0b1111 if materials == [Some("quartz_block"); 4] => ("quartz_bricks", 4),
@@ -707,6 +709,21 @@ mod tests {
             assert_eq!(out.output, item("iron_nugget", 9));
             grid[(slot + 1) % 4] = Some(item("charcoal", 1));
             assert!(plan(grid).is_none());
+        }
+    }
+
+    #[test]
+    fn exact_personal_metal_trapdoors_need_four_matching_ingots() {
+        for (ingot, trapdoor, other) in [
+            ("iron_ingot", "iron_trapdoor", "copper_ingot"),
+            ("copper_ingot", "copper_trapdoor", "iron_ingot"),
+        ] {
+            let source = Some(item(ingot, 2));
+            let out = plan([source; 4]).unwrap();
+            assert_eq!(out.output, item(trapdoor, 1));
+            assert_eq!(out.remaining, [Some(item(ingot, 1)); 4]);
+            assert_eq!(plan([source, source, source, Some(item(other, 1))]), None);
+            assert_eq!(plan([source, source, source, None]), None);
         }
     }
 

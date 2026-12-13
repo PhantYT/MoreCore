@@ -2104,8 +2104,7 @@ mod tests {
         let output = Temp::new();
         let rejected = output.0.join("rejected");
         let first = inspect_deep(&root.0).unwrap();
-        let noise =
-            "only the three canonical vanilla dimensions with default noise and biome presets are supported";
+        let noise = "only the three canonical vanilla dimensions and supported vanilla noise/biome presets are accepted";
         assert!(first.contains(&format!("Pregen-only level metadata blocker: {noise}.")));
         assert!(first.contains(
             "minecraft:the_nether readiness: source level metadata blocked; canonical FULL 1, known proto 1"

@@ -446,6 +446,18 @@ impl Workbench {
             BOAT_TOP | BOAT_BOTTOM if uniform(Plank) => {
                 (self.wooden_output(&materials, WoodenRecipe::Boat)?, 1)
             }
+            DOOR_LEFT | DOOR_RIGHT if uniform(Iron) => ("iron_door", 3),
+            DOOR_LEFT | DOOR_RIGHT if uniform(Ingredient::Copper) => ("copper_door", 3),
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Iron) =>
+            {
+                ("iron_trapdoor", 1)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::Copper) =>
+            {
+                ("copper_trapdoor", 1)
+            }
             DOOR_LEFT | DOOR_RIGHT if uniform(Plank) => {
                 (self.wooden_output(&materials, WoodenRecipe::Door)?, 3)
             }
@@ -2003,6 +2015,47 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_metal_access_shapes_never_mix_iron_and_copper() {
+        for (metal, other) in [("iron", "copper"), ("copper", "iron")] {
+            let ingot = format!("{metal}_ingot");
+            let other = format!("{other}_ingot");
+            for (cells, part, amount) in [
+                (&[1, 2, 4, 5, 7, 8][..], "door", 3),
+                (&[2, 3, 5, 6, 8, 9][..], "door", 3),
+                (&[1, 2, 4, 5][..], "trapdoor", 1),
+                (&[2, 3, 5, 6][..], "trapdoor", 1),
+                (&[4, 5, 7, 8][..], "trapdoor", 1),
+                (&[5, 6, 8, 9][..], "trapdoor", 1),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(&ingot, 7));
+                backpack[28] = Some(item(&other, 1));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for &cell in &cells[..cells.len() - 1] {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                let last = *cells.last().unwrap();
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(last, 0));
+                assert!(bench.craft_plan(false).is_none());
+                assert!(bench.pickup(last, 0));
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(last, 1));
+                assert!(bench.pickup(37, 0));
+                let output = item(&format!("{metal}_{part}"), amount);
+                assert_eq!(bench.result(), Some(output));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(output));
+                assert_eq!(plan.backpack[27], Some(item(&ingot, 7 - cells.len() as i32)));
+                assert_eq!(plan.backpack[28], backpack[28]);
             }
         }
     }

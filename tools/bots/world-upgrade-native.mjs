@@ -280,7 +280,7 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
       await rejectDirect(stagedWorld, 'upgraded-noise-flat', [], /only a vanilla flat Overworld is supported/)
     } else {
       await rejectDirect(stagedWorld, 'upgraded-flat-nether', netherImport,
-        /only the three canonical vanilla dimensions with default noise and biome presets are supported/)
+        /only the three canonical vanilla dimensions and supported vanilla noise\/biome presets are accepted/)
     }
     assert.deepEqual(await manifest(stagedWorld), upgraded)
     const outcome = await run(binary, ['world-import', ...(nether ? netherImport : []), stagedWorld, imported], { timeout: 45_000 })

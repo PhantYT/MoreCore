@@ -1278,6 +1278,20 @@ pub(in crate::game) fn isolated_stalagmite_uses_floor(
         && above().is_some_and(|s| s.is_valid() && s.block().name != "pointed_dripstone")
 }
 
+/// A single submerged upright tip preserves the exact source on direct floor loss.
+pub(in crate::game) fn wet_stalagmite_after_floor_loss(
+    tip: BlockState,
+    support: BlockState,
+    face: Direction,
+    above: impl FnOnce() -> Option<BlockState>,
+) -> Option<BlockState> {
+    if !tip.is_valid() || tip.block().name != "pointed_dripstone" || tip.get("waterlogged") != Some("true") {
+        return None;
+    }
+    isolated_stalagmite_uses_floor(tip.with("waterlogged", "false")?, support, face, above)
+        .then(|| super::remains_of(tip))
+}
+
 /// A spore blossom hangs from the center of the ceiling face, excluding
 /// vanilla's unstable-bottom-center tag (notably fence gates).
 fn spore_blossom_ceiling(support: BlockState) -> bool {
@@ -2899,6 +2913,32 @@ mod soil_tests {
         )));
         for cap in [None, Some(tip), Some(BlockState(u16::MAX))] {
             assert!(!isolated_stalagmite_uses_floor(tip, stone, Up, || cap));
+        }
+    }
+
+    #[test]
+    fn only_isolated_wet_upright_dripstone_restores_its_source_on_floor_loss() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let tip = block("pointed_dripstone[vertical_direction=up,thickness=tip,waterlogged=true]");
+        let stone = block("stone");
+        let empty = || Some(BlockState::AIR);
+        assert_eq!(
+            wet_stalagmite_after_floor_loss(tip, stone, Up, empty),
+            Some(block("water[level=0]"))
+        );
+        let dry = tip.with("waterlogged", "false").unwrap();
+        let hanging = tip.with("vertical_direction", "down").unwrap();
+        let merged = tip.with("thickness", "tip_merge").unwrap();
+        for other in [dry, hanging, merged] {
+            assert_eq!(wet_stalagmite_after_floor_loss(other, stone, Up, empty), None);
+        }
+        assert_eq!(wet_stalagmite_after_floor_loss(tip, stone, East, empty), None);
+        assert_eq!(
+            wet_stalagmite_after_floor_loss(tip, block("stone_slab[type=bottom]"), Up, empty),
+            None
+        );
+        for cap in [None, Some(tip), Some(BlockState(u16::MAX))] {
+            assert_eq!(wet_stalagmite_after_floor_loss(tip, stone, Up, || cap), None);
         }
     }
 

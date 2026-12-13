@@ -2002,6 +2002,18 @@ impl Region {
                 };
                 let pos = BlockPos::new(support.x, y, support.z);
                 if let Some(attachment) = self.chunks.loaded_terrain_block(pos) {
+                    let dripstone_cap = || {
+                        let above_y = pos.y.checked_add(1)?;
+                        if above_y > max_y {
+                            return Some(BlockState::AIR);
+                        }
+                        let above = BlockPos::new(pos.x, above_y, pos.z);
+                        changes[..original_len]
+                            .iter()
+                            .find(|&&(changed, _)| changed == above)
+                            .map(|&(_, state)| state)
+                            .or_else(|| self.chunks.loaded_terrain_block(above))
+                    };
                     let rail_neighbor = |side: Direction, dy: i32| {
                         let [dx, _, dz] = side.normal();
                         let y = pos.y.checked_add(dy)?;
@@ -2031,18 +2043,7 @@ impl Region {
                         || block::banner_uses_stone_support(attachment, before, face)
                         || block::dry_sea_pickle_uses_support(attachment, before, face)
                         || block::spore_blossom_uses_ceiling(attachment, before, face)
-                        || block::isolated_stalagmite_uses_floor(attachment, before, face, || {
-                            let above_y = pos.y.checked_add(1)?;
-                            if above_y > max_y {
-                                return Some(BlockState::AIR);
-                            }
-                            let above = BlockPos::new(pos.x, above_y, pos.z);
-                            changes[..original_len]
-                                .iter()
-                                .find(|&&(changed, _)| changed == above)
-                                .map(|&(_, state)| state)
-                                .or_else(|| self.chunks.loaded_terrain_block(above))
-                        })
+                        || block::isolated_stalagmite_uses_floor(attachment, before, face, dripstone_cap)
                         || block::isolated_snow_uses_floor(attachment, before, face, || {
                             let above_y = pos.y.checked_add(1)?;
                             if above_y > max_y {
@@ -2073,6 +2074,14 @@ impl Region {
                     } else if let Some(water) =
                         block::wet_amethyst_after_full_face_loss(attachment, before, face)
                             .or_else(|| block::wet_floor_candle_after_support_loss(attachment, before, face))
+                            .or_else(|| {
+                                block::wet_stalagmite_after_floor_loss(
+                                    attachment,
+                                    before,
+                                    face,
+                                    dripstone_cap,
+                                )
+                            })
                             .or_else(|| {
                                 block::wet_rail_after_floor_loss(attachment, before, face, rail_neighbor)
                             })
