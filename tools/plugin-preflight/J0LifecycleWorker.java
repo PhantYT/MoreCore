@@ -9,6 +9,7 @@ import java.util.logging.Logger;
 
 public final class J0LifecycleWorker {
     private enum State { NEW, READY, LOADED, ENABLING, ENABLED, DISABLED, FAILED_LOAD, STOPPED }
+    private enum TransportFixture { NORMAL, HANG_AFTER_READY, OVERSIZED_READY, EXTRA_AFTER_STOP }
     private State state = State.NEW;
     private int due;
     private int period;
@@ -250,7 +251,7 @@ public final class J0LifecycleWorker {
         }
     }
 
-    private int run(boolean hangAfterReady) throws InterruptedException {
+    private int run(TransportFixture transport) throws InterruptedException {
         try {
             for (int frames = 0; frames < 64; ++frames) {
                 String command = request();
@@ -267,12 +268,23 @@ public final class J0LifecycleWorker {
                     else if (state == State.READY) state = State.FAILED_LOAD;
                     output = "ERR CALLBACK";
                 }
+                if (transport == TransportFixture.OVERSIZED_READY && output.equals("OK READY")) {
+                    System.out.writeBytes((output + " ".repeat(256) + "\n").getBytes(StandardCharsets.US_ASCII));
+                    System.out.flush();
+                    return 0;
+                }
                 // Protocol bytes must not depend on the JVM's default encoding.
                 System.out.writeBytes((output + "\n").getBytes(StandardCharsets.UTF_8));
                 System.out.flush();
                 // Fixed owned transport control: emit READY, then leave the next request unanswered.
-                if (hangAfterReady && output.equals("OK READY")) Thread.sleep(60_000);
-                if (state == State.STOPPED) return 0;
+                if (transport == TransportFixture.HANG_AFTER_READY && output.equals("OK READY")) Thread.sleep(60_000);
+                if (state == State.STOPPED) {
+                    if (transport == TransportFixture.EXTRA_AFTER_STOP) {
+                        System.out.writeBytes("OK CHAT delivered\n".getBytes(StandardCharsets.US_ASCII));
+                        System.out.flush();
+                    }
+                    return 0;
+                }
             }
         } catch (IOException ignored) {
             // Fixed error status only; never echo input bytes.
@@ -288,8 +300,13 @@ public final class J0LifecycleWorker {
             Thread.sleep(60_000);
             return;
         }
-        boolean hangAfterReady = args.length == 1 && args[0].equals("--fixture-hang-after-ready");
-        if (args.length != 0 && !hangAfterReady) System.exit(2);
-        System.exit(new J0LifecycleWorker().run(hangAfterReady));
+        var transport = args.length == 0 ? TransportFixture.NORMAL : switch (args[0]) {
+            case "--fixture-hang-after-ready" -> TransportFixture.HANG_AFTER_READY;
+            case "--fixture-oversized-ready" -> TransportFixture.OVERSIZED_READY;
+            case "--fixture-extra-after-stop" -> TransportFixture.EXTRA_AFTER_STOP;
+            default -> null;
+        };
+        if (args.length > 1 || transport == null) System.exit(2);
+        System.exit(new J0LifecycleWorker().run(transport));
     }
 }

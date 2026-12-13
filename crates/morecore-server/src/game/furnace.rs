@@ -29,6 +29,23 @@ const RECIPES: &[(&str, &str)] = &[
     ("sand", "glass"),
     ("red_sand", "glass"),
     ("clay_ball", "brick"),
+    ("clay", "terracotta"),
+    ("white_terracotta", "white_glazed_terracotta"),
+    ("orange_terracotta", "orange_glazed_terracotta"),
+    ("magenta_terracotta", "magenta_glazed_terracotta"),
+    ("light_blue_terracotta", "light_blue_glazed_terracotta"),
+    ("yellow_terracotta", "yellow_glazed_terracotta"),
+    ("lime_terracotta", "lime_glazed_terracotta"),
+    ("pink_terracotta", "pink_glazed_terracotta"),
+    ("gray_terracotta", "gray_glazed_terracotta"),
+    ("light_gray_terracotta", "light_gray_glazed_terracotta"),
+    ("cyan_terracotta", "cyan_glazed_terracotta"),
+    ("purple_terracotta", "purple_glazed_terracotta"),
+    ("blue_terracotta", "blue_glazed_terracotta"),
+    ("brown_terracotta", "brown_glazed_terracotta"),
+    ("green_terracotta", "green_glazed_terracotta"),
+    ("red_terracotta", "red_glazed_terracotta"),
+    ("black_terracotta", "black_glazed_terracotta"),
     ("potato", "baked_potato"),
     ("oak_log", "charcoal"),
     ("spruce_log", "charcoal"),
@@ -1028,6 +1045,62 @@ mod tests {
     }
 
     #[test]
+    fn exact_firing_recipes_keep_each_glazed_color_and_paid_heat() {
+        for color in [
+            "white",
+            "orange",
+            "magenta",
+            "light_blue",
+            "yellow",
+            "lime",
+            "pink",
+            "gray",
+            "light_gray",
+            "cyan",
+            "purple",
+            "blue",
+            "brown",
+            "green",
+            "red",
+            "black",
+        ] {
+            let input = format!("{color}_terracotta");
+            let output = format!("{color}_glazed_terracotta");
+            assert_eq!(recipe_output(item(&input, 1).item), Some(item(&output, 1).item));
+            assert_eq!(recipe_output(item(&output, 1).item), None);
+        }
+        assert_eq!(
+            recipe_output(item("clay", 1).item),
+            Some(item("terracotta", 1).item)
+        );
+        assert_eq!(recipe_output(item("terracotta", 1).item), None);
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        backpack[29] = Some(item("red_terracotta", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let first = f.tick(200).unwrap();
+        f.adopt(first);
+        assert!(f.click(2, 1, 0));
+        assert!(f.click(32, 1, 0));
+        for tick in 201..401 {
+            assert!(f.tick(tick).is_none());
+        }
+        let second = f.tick(401).unwrap();
+        f.adopt(second);
+        assert_eq!(f.contents().0[2], Some(item("red_glazed_terracotta", 1)));
+        assert!(f.click(2, 1, 0));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[29], Some(item("red_terracotta", 1)));
+        assert_eq!(f.backpack[34], Some(item("red_glazed_terracotta", 1)));
+        assert!(f.tick(402).is_none());
+    }
+
+    #[test]
     fn exact_copper_ore_variants_each_smelt_one_ingot_on_paid_heat() {
         for name in ["copper_ore", "deepslate_copper_ore", "raw_copper"] {
             let mut backpack = [None; 36];
@@ -1595,7 +1668,10 @@ mod tests {
     #[test]
     fn one_clay_ball_fires_one_brick_using_existing_paid_heat() {
         second_ingredient_uses_paid_heat("clay_ball", "brick");
-        assert_eq!(recipe_output(item("clay", 1).item), None);
+        assert_eq!(
+            recipe_output(item("clay", 1).item),
+            Some(item("terracotta", 1).item)
+        );
         assert_eq!(recipe_output(item("brick", 1).item), None);
     }
 

@@ -154,11 +154,11 @@ fn interactive_chat_reply(
     java: &Path,
     classes: &Path,
     timeout: Duration,
-    hang_after_ready: bool,
+    fixture_flag: Option<&str>,
 ) -> Result<(Option<usize>, bool), String> {
     let mut command = worker_command(java, classes, false);
-    if hang_after_ready {
-        command.arg("--fixture-hang-after-ready");
+    if let Some(flag) = fixture_flag {
+        command.arg(flag);
     }
     let mut worker = command.spawn().map_err(|e| e.to_string())?;
     let mut stdin = worker.stdin.take().expect("piped stdin");
@@ -367,15 +367,29 @@ fn main() {
     );
     chat_reply_handoff(&java, &classes);
     assert_eq!(
-        interactive_chat_reply(&java, &classes, Duration::from_secs(8), false).unwrap(),
+        interactive_chat_reply(&java, &classes, Duration::from_secs(8), None).unwrap(),
         (Some(2), true)
     );
     println!("J0 interactive owned worker: one request/reply at a time, two deliveries, no trailing frames");
     assert_eq!(
-        interactive_chat_reply(&java, &classes, Duration::from_secs(2), true).unwrap(),
+        interactive_chat_reply(
+            &java,
+            &classes,
+            Duration::from_secs(2),
+            Some("--fixture-hang-after-ready")
+        )
+        .unwrap(),
         (None, true)
     );
     println!("J0 interactive owned deadline: READY received, unanswered LOAD timed out and worker reaped");
+    for (flag, expected) in [
+        ("--fixture-oversized-ready", "missing/oversized owned reply"),
+        ("--fixture-extra-after-stop", "trailing owned reply"),
+    ] {
+        let result = interactive_chat_reply(&java, &classes, Duration::from_secs(8), Some(flag));
+        assert_eq!(result.unwrap_err(), expected);
+    }
+    println!("J0 interactive owned framing: oversized READY and stale delivery after STOP rejected");
     transcript(
         &java,
         &classes,

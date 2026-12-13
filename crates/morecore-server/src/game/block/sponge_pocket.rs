@@ -76,17 +76,23 @@ pub fn absorb(
                     return None;
                 }
                 dry
-            } else if state.block().name == "ladder" && state.get("waterlogged") == Some("true") {
+            } else if state.get("waterlogged") == Some("true")
+                && (state.block().name == "ladder" || super::place::is_amethyst_growth(state.block().name))
+            {
                 let out = Direction::ALL
                     .into_iter()
-                    .find(|side| side.is_horizontal() && state.get("facing") == Some(side.name()))?;
+                    .find(|side| state.get("facing") == Some(side.name()))?;
                 let wall = neighbor.relative(out.opposite());
                 if wall.chunk() != center.chunk() {
                     return None;
                 }
                 let backing = loaded(wall).filter(|s| s.is_valid())?;
-                // Reuse the same mounted wet-ladder scope as exact support recovery.
-                super::place::wet_ladder_after_support_loss(state, backing, out)?;
+                // Reuse the exact support predicates for these waterlogged mounts.
+                if state.block().name == "ladder" {
+                    super::place::wet_ladder_after_support_loss(state, backing, out)?;
+                } else {
+                    super::place::wet_amethyst_after_full_face_loss(state, backing, out)?;
+                }
                 state.with("waterlogged", "false")?
             } else if let Some((face, supported_on)) = contained_decoration_mount(state) {
                 let dry = state.with("waterlogged", "false")?;
@@ -412,6 +418,46 @@ mod tests {
         assert_eq!(plan(Some(parse("stone_slab[type=top]"))), None);
         assert_eq!(plan(Some(BlockState::AIR)), None);
         assert_eq!(plan(None), None);
+    }
+
+    #[test]
+    fn exact_wet_amethyst_growth_drains_only_with_confirmed_full_backing() {
+        let start = BlockPos::new(8, 40, 8);
+        let bud = start.relative(Direction::East);
+        let cap = bud.relative(Direction::Up);
+        let next = bud.relative(Direction::East);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        let water = parse("water[level=0]");
+        for name in [
+            "small_amethyst_bud",
+            "medium_amethyst_bud",
+            "large_amethyst_bud",
+            "amethyst_cluster",
+        ] {
+            let wet = parse(&format!("{name}[facing=down,waterlogged=true]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let plan = |mounted, support| {
+                absorb(start, |p| {
+                    if p == bud {
+                        Some(mounted)
+                    } else if p == cap {
+                        support
+                    } else if p == next {
+                        Some(water)
+                    } else {
+                        Some(BlockState::AIR)
+                    }
+                })
+            };
+            assert_eq!(
+                plan(wet, Some(stone)),
+                Some(vec![(bud, dry), (next, BlockState::AIR)])
+            );
+            assert_eq!(plan(wet, Some(parse("stone_slab[type=top]"))), None);
+            assert_eq!(plan(wet, None), None);
+            assert_eq!(plan(wet.with("facing", "up").unwrap(), Some(stone)), None);
+        }
     }
 
     #[test]
