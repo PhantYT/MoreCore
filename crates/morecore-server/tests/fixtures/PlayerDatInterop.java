@@ -66,6 +66,9 @@ class PlayerDatInterop {
                 if (first.slot() != 0 || !first.stack().is(Items.STONE) || first.stack().getCount() != 12
                     || second.slot() != 1 || !second.stack().is(Items.APPLE) || second.stack().getCount() != 6
                     || !equipment.get(EquipmentSlot.OFFHAND).is(Items.SHIELD)
+                    || !equipment.get(EquipmentSlot.HEAD).is(Items.IRON_HELMET)
+                    || equipment.get(EquipmentSlot.HEAD).getCount() != 1
+                    || !equipment.get(EquipmentSlot.FEET).isEmpty()
                     || root.getIntOr("SelectedItemSlot", -1) != 1
                     || root.getListOrEmpty("Pos").getDoubleOr(0, 0) != -7.25
                     || !Arrays.equals(root.getIntArray("UUID").orElseThrow(), UUID)

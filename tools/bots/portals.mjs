@@ -18,6 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-portals-'))
 const binary = process.env.MC_PORTALS_BINARY
   ? resolve(process.env.MC_PORTALS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const chargeFixture = process.env.MC_PORTAL_CHARGE_IGNITION === '1'
+const multiworldOff = chargeFixture && process.env.MC_PORTAL_CHARGE_MULTIWORLD_OFF === '1'
 const profiles = versions.map((version, i) => ({ version, name: `PortalCheck${i}` }))
 const clients = new Set()
 
@@ -154,14 +156,14 @@ async function teleport (server, state, coords) {
   await sleep(150)
 }
 
-async function assemble (server, state, world) {
-  const point = (x, y) => new Vec3(x, world.y + y, 4)
+async function assemble (server, state, world, offset = 0) {
+  const point = (x, y) => new Vec3(x + offset, world.y + y, 4)
   const interior = [2, 3].flatMap(x => [1, 2, 3].map(y => point(x, y)))
-  await teleport(server, state, [2.5, world.y, 2.5])
+  await teleport(server, state, [offset + 2.5, world.y, 2.5])
   // Build via actual serverbound interactions so no implementation-specific save generator is needed.
   // Leave the final top block out while exercising failed ignition.
   await inject(state, 36, 'obsidian', 64)
-  await inject(state, 37, 'flint_and_steel', 1)
+  await inject(state, 37, chargeFixture ? 'fire_charge' : 'flint_and_steel', chargeFixture ? 3 : 1)
   await inject(state, 38, 'apple', 6)
   state.bot.setQuickBarSlot(0)
   async function place (p, support, face = 1) {
@@ -182,10 +184,23 @@ async function assemble (server, state, world) {
   await place(point(3, 4), point(2, 4), 5)
   state.bot.setQuickBarSlot(1)
   click(state, point(2, 0), 1)
+  if (chargeFixture) {
+    console.log(`CONTROL ${state.version}: genuine fire charge used above the lower obsidian of a complete frame.`)
+    assert.equal(state.bot.heldItem?.name, 'fire_charge')
+    assert.equal(state.bot.heldItem?.count, 3)
+    if (multiworldOff) {
+      await sleep(350)
+      assert.ok(interior.every(p => state.bot.blockAt(p)?.name === 'air'),
+        'disabled multiworld unexpectedly ignited a portal or placed fire')
+      console.log(`PASS ${state.version}: portal charge remains inactive with multiworld off.`)
+      return
+    }
+  }
   await until(() => interior.every(p => state.bot.blockAt(p)?.name === 'nether_portal'),
-    'Flint and steel did not fill valid frame', () => problem(server, [state]))
+    `${chargeFixture ? 'Creative fire charge' : 'Flint and steel'} did not fill valid frame`,
+    () => problem(server, [state]))
   for (const p of interior) assert.equal(state.bot.blockAt(p).getProperties().axis, 'x')
-  console.log(`PASS ${world.id}: incomplete frame does not activate; Flint and Steel fills all six blocks in a valid obsidian frame.`)
+  console.log(`PASS ${state.version} ${world.id}: incomplete frame does not activate; ${chargeFixture ? "Creative fire charge" : "Flint and steel"} fills all six cells.`)
 }
 
 async function enterPortal (server, state, others) {
@@ -257,17 +272,21 @@ try {
     name: p.name, uuid: uuid(p.name), level: 3, bypassesPlayerLimit: false
   }))))
   await writeFile(join(root, 'morecore.toml'),
-    '[threading]\ntick-threads = 2\n[world]\ndimension = "overworld"\nmultiworld = true\npersistent = true\n')
+    `[threading]\ntick-threads = 2\n[world]\ndimension = "overworld"\nmultiworld = ${!multiworldOff}\npersistent = true\n`)
   server = launch()
   await until(() => server.port && server.ready, 'Portal fixture did not bind', () => problem(server))
   const states = profiles.map(p => enter(server, p))
   await until(() => states.every(s => s.connections && s.positions && s.loads && groundIs(s, overworld)),
     'One or more clients did not arrive in the Overworld', () => problem(server, states))
-  await assemble(server, states[0], overworld)
-  await enterPortal(server, states[0], states)
-  await assemble(server, states[0], nether)
-  for (const state of states.slice(1)) await enterPortal(server, state, states)
-  await extinguish(server, states[0])
+  if (chargeFixture) {
+    await Promise.all(states.map((state, index) => assemble(server, state, overworld, index * 64)))
+  } else {
+    await assemble(server, states[0], overworld)
+    await enterPortal(server, states[0], states)
+    await assemble(server, states[0], nether)
+    for (const state of states.slice(1)) await enterPortal(server, state, states)
+    await extinguish(server, states[0])
+  }
   await stop(server, true)
 } catch (error) {
   if (server) console.error(server.lines.slice(-20).join('\n'))

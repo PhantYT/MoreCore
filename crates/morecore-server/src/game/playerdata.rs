@@ -1783,11 +1783,20 @@ mod tests {
         assert_eq!(player.inventory.get(36), Some(item("stone", 12)));
         assert_eq!(player.inventory.get(OFFHAND), Some(item("shield", 1)));
         assert!(player.inventory_supported());
+        let before = nbt(&player);
+        let old_shield = before.get_compound("equipment").unwrap().get("offhand").unwrap();
 
         player.position[0] = -7.25;
         player.inventory.set_known(37, Some(item("apple", 6)));
+        player.inventory.set_known(5, Some(item("iron_helmet", 1)));
         player.inventory.select(1);
         player.save_if_changed(&dir).unwrap();
+        let reopened = PlayerData::load(&dir, PLAYER).unwrap().unwrap();
+        assert_eq!(reopened.inventory.get(5), Some(item("iron_helmet", 1)));
+        assert_eq!(
+            nbt(&reopened).get_compound("equipment").unwrap().get("offhand"),
+            Some(old_shield)
+        );
         run("verify");
     }
 

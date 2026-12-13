@@ -7434,7 +7434,12 @@ impl Region {
             }
             return true;
         }
-        if item_name == "flint_and_steel" {
+        if block::nether_frame::portal_igniter(
+            item_name,
+            p.game_mode == GameMode::Creative,
+            stack.count,
+            stack.damage,
+        ) {
             if !ctx.config.multiworld
                 || ctx.world.dimension == Dimension::End
                 || clicked.block().name != "obsidian"

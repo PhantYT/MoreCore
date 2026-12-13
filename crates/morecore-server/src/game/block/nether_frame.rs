@@ -44,6 +44,13 @@ fn obsidian(state: BlockState) -> bool {
     state.block().name == "obsidian"
 }
 
+/// Keep the existing flint path intact. Creative charge use needs
+/// no inventory transaction; Survival charge consumption stays out of scope.
+pub(in super::super) fn portal_igniter(item: &str, creative: bool, count: i32, damage: u16) -> bool {
+    item == "flint_and_steel"
+        || (creative && item == "fire_charge" && super::soul_fire::is_igniter(item, count, damage))
+}
+
 /// Find a normal obsidian frame containing the proposed fire cell. The four corners may be
 /// missing. Existing portal blocks are not treated as an empty rectangle to avoid partial fills.
 pub(in super::super) fn ignition(
@@ -183,6 +190,20 @@ mod tests {
             }
         }
         map
+    }
+
+    #[test]
+    fn creative_charge_is_an_exact_plain_stack_and_survival_is_not_admitted() {
+        for count in [1, 3, 64] {
+            assert!(portal_igniter("fire_charge", true, count, 0));
+            assert!(!portal_igniter("fire_charge", false, count, 0));
+            assert!(!portal_igniter("fire_charge", true, count, 1));
+        }
+        for count in [0, 65] {
+            assert!(!portal_igniter("fire_charge", true, count, 0));
+        }
+        assert!(portal_igniter("flint_and_steel", false, 1, 8));
+        assert!(!portal_igniter("blaze_powder", true, 1, 0));
     }
 
     #[test]
