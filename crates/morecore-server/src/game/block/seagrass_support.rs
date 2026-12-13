@@ -16,6 +16,20 @@ pub fn can_place(target: Option<BlockState>, floor: Option<BlockState>) -> bool 
     target.is_some_and(|s| s.is_valid() && free_source(s)) && floor.is_some_and(known_floor)
 }
 
+/// A short plant may become both halves only if the upper source, exact
+/// rooted cell and chosen known floor are all present before the edit.
+pub fn fertilize(
+    existing: BlockState,
+    above: Option<BlockState>,
+    floor: Option<BlockState>,
+) -> Option<(BlockState, BlockState)> {
+    if !existing.is_valid() || existing.block().name != "seagrass" || !can_place(above, floor) {
+        return None;
+    }
+    let lower = BlockState::parse("tall_seagrass[half=lower]")?;
+    Some((lower, lower.with("half", "upper")?))
+}
+
 pub fn after_floor_break(
     plant: Option<BlockState>,
     original_floor: Option<BlockState>,
@@ -34,6 +48,29 @@ pub fn after_floor_break(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_short_seagrass_needs_known_upper_source_to_grow_both_halves() {
+        let read = |s: &str| BlockState::parse(s).unwrap();
+        let short = read("seagrass");
+        let tall = read("tall_seagrass[half=lower]");
+        let source = Some(read("water[level=0]"));
+        let floor = Some(read("dirt"));
+        assert_eq!(
+            fertilize(short, source, floor),
+            Some((tall, tall.with("half", "upper").unwrap()))
+        );
+        for above in [
+            None,
+            Some(BlockState::AIR),
+            Some(read("water[level=3]")),
+            Some(read("stone")),
+        ] {
+            assert_eq!(fertilize(short, above, floor), None);
+        }
+        assert_eq!(fertilize(tall, source, floor), None);
+        assert_eq!(fertilize(short, source, None), None);
+    }
 
     #[test]
     fn short_seagrass_on_exact_sand_floors_retains_source_after_direct_loss() {

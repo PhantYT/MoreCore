@@ -1880,12 +1880,20 @@ fn erase_proto_slots(path: &Path, slots: &[u64]) -> io::Result<()> {
     file.sync_all()
 }
 
-fn vanilla_flat_profile(level: &LevelData) -> Result<(FlatSettings, WorldMetadata), String> {
-    use morecore_world::FlatLayer;
-
+fn check_flat_source_kind(level: &LevelData) -> Result<(), String> {
     if level.data_version() != Some(DATA_VERSION_1_21_11) || level.data().get(META_TAG).is_some() {
         return Err("only a vanilla Java 1.21.11 source is supported".into());
     }
+    if !only_vanilla_datapacks(level) {
+        return Err("enabled non-vanilla datapacks are not supported by flat import".into());
+    }
+    Ok(())
+}
+
+fn vanilla_flat_profile(level: &LevelData) -> Result<(FlatSettings, WorldMetadata), String> {
+    use morecore_world::FlatLayer;
+
+    check_flat_source_kind(level)?;
     let worldgen = level
         .data()
         .get_compound("WorldGenSettings")
@@ -2202,6 +2210,30 @@ mod tests {
     }
 
     #[test]
+    fn flat_source_kind_accepts_disabled_datapacks_but_not_enabled_custom_packs() {
+        let make = |enabled: &[&str]| {
+            let packs = Compound::new()
+                .with(
+                    "Enabled",
+                    List::String(enabled.iter().map(|name| (*name).into()).collect()),
+                )
+                .with("Disabled", List::String(vec!["file/disabled".into()]));
+            let data = Compound::new()
+                .with("DataVersion", DATA_VERSION_1_21_11)
+                .with("DataPacks", packs);
+            let level = LevelData::from_root("Owned".into(), Compound::new().with("Data", data)).unwrap();
+            LevelData::decode_gzip(&level.encode_gzip().unwrap()).unwrap()
+        };
+        assert_eq!(check_flat_source_kind(&make(&["vanilla"])), Ok(()));
+        assert!(
+            check_flat_source_kind(&make(&["vanilla", "file/custom"]))
+                .unwrap_err()
+                .contains("datapacks")
+        );
+        assert!(check_flat_source_kind(&make(&[])).is_err());
+    }
+
+    #[test]
     fn imports_valid_flat_copy_without_modifying_source_or_accepting_eula() {
         use crate::game::world_disk::{StoredChunk, WorldDisk};
         use morecore_types::ChunkPos;
@@ -2270,6 +2302,29 @@ mod tests {
         );
         assert!(import_flat_overworld(&source.0, &source.0.join("nested")).is_err());
         assert!(!source.0.join("nested").exists());
+
+        let mut custom_data = vanilla.data().clone();
+        custom_data.insert(
+            "DataPacks",
+            Compound::new().with(
+                "Enabled",
+                List::String(vec!["vanilla".into(), "file/custom".into()]),
+            ),
+        );
+        let custom = LevelData::from_root(String::new(), Compound::new().with("Data", custom_data)).unwrap();
+        let data_path = source.0.join(LEVEL_FILE);
+        custom.write_atomic(&data_path).unwrap();
+        let custom_snapshot = fs::read(&data_path).unwrap();
+        let pack_rejected = server.0.join("pack-rejected");
+        assert!(
+            import_flat_overworld(&source.0, &pack_rejected)
+                .unwrap_err()
+                .contains("enabled non-vanilla datapacks")
+        );
+        assert!(!pack_rejected.exists());
+        assert_eq!(fs::read(&data_path).unwrap(), custom_snapshot);
+        assert_eq!(fs::read(source.0.join("region/r.0.0.mca")).unwrap(), snapshot);
+        fs::write(&data_path, &level_snapshot).unwrap();
 
         let corrupt = b"corrupt region header";
         fs::write(source.0.join("region/r.0.0.mca"), corrupt).unwrap();

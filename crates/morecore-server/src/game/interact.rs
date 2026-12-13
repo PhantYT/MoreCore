@@ -6859,7 +6859,7 @@ impl Region {
                 {
                     self.try_fertilize_tall_flower(ctx, i, hand, (pos, face, sequence), lower)
                 } else {
-                    self.try_fertilize_crop(ctx, i, hand, pos, sequence)
+                    self.try_fertilize_crop(ctx, i, hand, (pos, face, sequence))
                 }
             } else {
                 self.try_till_farmland(ctx, i, hand, pos, face)
@@ -7229,9 +7229,9 @@ impl Region {
         ctx: &Shared<'_>,
         player: usize,
         hand: Hand,
-        pos: BlockPos,
-        sequence: i32,
+        hit: (BlockPos, Direction, i32),
     ) -> bool {
+        let (pos, face, sequence) = hit;
         if !self.vetted_terrain_item_target(ctx, player, pos) {
             return false;
         }
@@ -7245,6 +7245,37 @@ impl Region {
                 .contains(&stack.count)
         {
             return false;
+        }
+        if ctx.config.experimental_seagrass_support
+            && p.game_mode == GameMode::Creative
+            && hand == Hand::Main
+            && let Some(short) = self
+                .chunks
+                .loaded_terrain_block(pos)
+                .filter(|s| s.block().name == "seagrass")
+        {
+            let Some(y) = pos.y.checked_add(1).filter(|&y| y <= ctx.world.max_y()) else {
+                return false;
+            };
+            let upper = BlockPos::new(pos.x, y, pos.z);
+            let floor = pos.relative(Direction::Down);
+            let [x, y, z] = p.pos;
+            if !self.vetted_terrain_item_target(ctx, player, upper)
+                || !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+                    self.may_use(sample.chunk())
+                        && self.chunks.loaded_terrain_block(sample).is_some_and(|s| {
+                            s.is_valid() && (s.is_air() || block::concrete_contact::free_source(s))
+                        })
+                })
+            {
+                return false;
+            }
+            return block::seagrass_support::fertilize(
+                short,
+                self.chunks.loaded_terrain_block(upper),
+                self.chunks.loaded_terrain_block(floor),
+            )
+            .is_some_and(|(bottom, top)| self.change_blocks(ctx, &[(pos, bottom), (upper, top)], None));
         }
         let consume = match p.game_mode {
             GameMode::Creative => None,

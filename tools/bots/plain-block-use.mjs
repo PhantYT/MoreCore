@@ -22,8 +22,9 @@ const lavaWetSlabFixture = process.env.MC_PLAIN_LAVA_WET_SLAB === '1'
 const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
 const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
+const seagrassFertilizeFixture = process.env.MC_PLAIN_SEAGRASS_FERTILIZE === '1'
 const seagrassSandFixture = process.env.MC_PLAIN_SEAGRASS_SAND_SUPPORT === '1'
-const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1' || seagrassSandFixture
+const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1' || seagrassSandFixture || seagrassFertilizeFixture
 const seaPickleBucketFixture = process.env.MC_PLAIN_SEA_PICKLE_BUCKET === '1'
 const seaPickleSandFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SAND_SUPPORT === '1'
 const seaPickleWetFixture = seaPickleSandFixture || process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
@@ -261,8 +262,10 @@ async function launch (label, experimental) {
       (deadBushSoilFixture && experimental ? 'experimental-dead-bush-soil = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
-      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:${seagrassSandFixture ? 'sand' : 'dirt'},minecraft:water[level=0]"\n` : '') +
-      (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
+      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:${seagrassSandFixture ? 'sand' : 'dirt'},${seagrassFertilizeFixture ? '2*' : ''}minecraft:water[level=0]"\n` : '') +
+      (seagrassFertilizeFixture ? 'experimental-seagrass-support = true\n' : '') +
+      (seagrassFertilizeFixture && experimental ? 'experimental-crop-fertilization = true\n' : '') +
+      (seagrassFixture && !seagrassFertilizeFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
       (wetLanternFixture && experimental ? 'experimental-wet-lantern-support = true\n' : '') +
       (wetStandingSignFixture && experimental ? 'experimental-wet-standing-sign-support = true\n' : '') +
@@ -3186,6 +3189,37 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(control, 'sea_pickle') && prop(control, 'waterlogged', true) && prop(control, 'pickles', 1),
       'wet support update touched its separately supported neighbor')
     console.log(`PASS ${actor.version}: ${enabled ? 'waterlogged pickle pair restores source on exact floor break; dry and separate wet pickles unchanged' : 'wet sea pickle support updates remain disabled'}.`)
+    return
+  }
+  if (seagrassFertilizeFixture) {
+    const short = at(0, 2).offset(0, -1, 0)
+    const covered = at(0, -2).offset(0, -1, 0)
+    const above = p => p.offset(0, 1, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const source = p => have(p, 'water') && prop(p, 'level', 0)
+    assert.ok([short, covered].every(p => source(p) && source(above(p))), 'two exact free-water layers needed')
+    const wall = covered.offset(1, 0, 0)
+    await place('stone', 0, wall)
+    await place('stone', 0, above(wall))
+    use(above(wall), 4, [0, 0.5, 0.5])
+    await wait(() => have(above(covered), 'stone'), 'actual solid cover did not replace upper water')
+    await place('seagrass', 1, covered)
+    await place('seagrass', 1, short)
+    const fertilizer = new Item(actor.bot.registry.itemsByName.bone_meal.id, 3)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(fertilizer) })
+    select(2)
+    use(covered, 3, [0.5, 0.5, 1])
+    use(short, 1, [0.5, 1, 0.5])
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual bone meal used on native short seagrass under exact upper free source.`)
+    await wait(() => enabled
+      ? have(short, 'tall_seagrass') && prop(short, 'half', 'lower') &&
+          have(above(short), 'tall_seagrass') && prop(above(short), 'half', 'upper')
+      : have(short, 'seagrass') && source(above(short)),
+    'seagrass fertilization did not publish exactly both halves with the correct opt-in')
+    assert.ok(have(covered, 'seagrass') && have(above(covered), 'stone'), 'blocked upper cell or covered short plant changed')
+    console.log(`PASS ${actor.version}: exact two-cell Creative seagrass fertilization (flag ${enabled}).`)
     return
   }
   if (seagrassFixture) {

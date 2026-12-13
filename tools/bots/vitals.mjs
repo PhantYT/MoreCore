@@ -23,6 +23,7 @@ const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
 const testFenceFall = process.env.MC_VITALS_OAK_FENCE_FALL === '1'
+const testUpperSlabFall = process.env.MC_VITALS_UPPER_SLAB_FALL === '1'
 const testSlabFall = process.env.MC_VITALS_LOWER_SLAB_FALL === '1'
 const testBedFall = process.env.MC_VITALS_BED_FALL === '1'
 const testHoneyFall = process.env.MC_VITALS_HONEY_FALL === '1'
@@ -951,27 +952,33 @@ async function check (server, state, index, enabled) {
     return
   }
 
-  if (testBedFall || testSlabFall || testFenceFall) {
+  if (testBedFall || testSlabFall || testFenceFall || testUpperSlabFall) {
     await mode('creative')
     await tele(6)
     const Item = prismarineItem(state.bot.registry)
-    const blockName = testFenceFall ? 'oak_fence' : testSlabFall ? 'stone_slab' : 'red_bed'
+    const blockName = testFenceFall ? 'oak_fence' : testSlabFall || testUpperSlabFall ? 'stone_slab' : 'red_bed'
     const surface = new Item(state.bot.registry.itemsByName[blockName].id, 1)
-    state.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(surface) })
-    state.bot._client.write('held_item_slot', { slotId: 0 })
     const ground = new Vec3(Math.floor(x), 3, Math.floor(z))
+    const oppositeSupport = ground.offset(-1, 1, 0)
+    if (testUpperSlabFall) {
+      state.bot.chat(`/setblock ${oppositeSupport.x} ${oppositeSupport.y} ${oppositeSupport.z} stone`)
+      await wait(() => state.bot.blockAt(oppositeSupport)?.name === 'stone', 'native side support for upper slab missing')
+    }
+    await state.bot.creative.setInventorySlot(36, surface)
+    state.bot.setQuickBarSlot(0)
     state.bot._client.write('block_place', {
-      hand: 0, location: ground, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      hand: 0, location: testUpperSlabFall ? oppositeSupport : ground, direction: testUpperSlabFall ? 5 : 1,
+      cursorX: testUpperSlabFall ? 1 : 0.5, cursorY: testUpperSlabFall ? 0.75 : 1, cursorZ: 0.5,
       insideBlock: false, worldBorderHit: false, sequence: 1
     })
     await wait(() => {
       const placed = state.bot.blockAt(ground.offset(0, 1, 0))
       return placed?.name === blockName && (!testFenceFall || placed.getProperties().waterlogged === false) &&
-        (!testSlabFall ||
-        (placed.getProperties().type === 'bottom' && placed.getProperties().waterlogged === false))
+        (!(testSlabFall || testUpperSlabFall) ||
+        (placed.getProperties().type === (testUpperSlabFall ? 'top' : 'bottom') && placed.getProperties().waterlogged === false))
     }, 'fixture landing surface not placed in the exact state')
     await mode('survival')
-    const landing = 4 + (testFenceFall ? 1.5 : testSlabFall ? 0.5 : 9 / 16)
+    const landing = 4 + (testFenceFall ? 1.5 : testUpperSlabFall ? 1 : testSlabFall ? 0.5 : 9 / 16)
     const peak = landing + 6.5
     const land = async y => {
       await tele(peak - 0.5)
@@ -982,7 +989,7 @@ async function check (server, state, index, enabled) {
     await land(landing + 0.015)
     expectUnchanged(before, 'grounded packet above the collision top should not land')
     await land(landing)
-    if (enabled) await expectLast([testSlabFall || testFenceFall ? 16 : 19, 20, 5], 'exact collision top must charge its proper fall damage', before)
+    if (enabled) await expectLast([testSlabFall || testFenceFall || testUpperSlabFall ? 16 : 19, 20, 5], 'exact collision top must charge its proper fall damage', before)
     else expectUnchanged(before, 'partial landing fall damage remains opt-in')
     const after = state.health.length
     await trip([[landing, true], [landing, true]])

@@ -53,6 +53,12 @@ pub(super) fn partial_landing_height(x: f64, y: f64, z: f64, height: f64) -> boo
     center(x) && center(z) && ((y - y.floor()) - height).abs() < 0.001
 }
 
+/// A top slab's whole upper face supports a landing even though the
+/// block's scalar light filter is not that of an opaque full cube.
+pub(super) fn dry_upper_stone_slab(name: &str, slab_type: Option<&str>, waterlogged: Option<&str>) -> bool {
+    name == "stone_slab" && slab_type == Some("top") && waterlogged == Some("false")
+}
+
 /// A stock jump off a half-height slab begins and ends in its block.
 /// Admit only endpoints in the stable center of that same dry column.
 pub(super) fn centered_slab_jump_span(from: [f64; 3], to: [f64; 3]) -> bool {
@@ -210,6 +216,16 @@ impl FallTracker {
 #[cfg(test)]
 mod tests {
     use super::{FallSurface::*, *};
+
+    #[test]
+    fn exact_dry_upper_stone_slab_support_excludes_other_types_and_water() {
+        assert!(dry_upper_stone_slab("stone_slab", Some("top"), Some("false")));
+        assert!(!dry_upper_stone_slab("stone_slab", Some("top"), Some("true")));
+        assert!(!dry_upper_stone_slab("stone_slab", Some("top"), None));
+        assert!(!dry_upper_stone_slab("stone_slab", Some("bottom"), Some("false")));
+        assert!(!dry_upper_stone_slab("stone_slab", Some("double"), Some("false")));
+        assert!(!dry_upper_stone_slab("oak_slab", Some("top"), Some("false")));
+    }
 
     #[test]
     fn slab_jump_span_requires_the_exact_top_and_same_centered_column() {

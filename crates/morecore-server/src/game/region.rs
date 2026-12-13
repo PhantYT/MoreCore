@@ -2269,7 +2269,14 @@ impl Region {
         let dry_full_floor = |pos: BlockPos| {
             self.chunks.block(pos.relative(Direction::Down)).filter(|floor| {
                 let info = morecore_world::state::StateInfo::of(floor.0);
-                info.blocks_motion() && info.light_filter() == 15 && !info.has_fluid()
+                info.blocks_motion()
+                    && !info.has_fluid()
+                    && (info.light_filter() == 15
+                        || super::fall::dry_upper_stone_slab(
+                            floor.block().name,
+                            floor.get("type"),
+                            floor.get("waterlogged"),
+                        ))
             })
         };
         let floor = (loaded && (y - y.round()).abs() < 0.001)
