@@ -127,7 +127,7 @@ fn main() {
         Some("world-import") => {
             fn usage() -> ! {
                 eprintln!(
-                    "Usage: morecore world-import [--pregen-only [--dimension overworld|nether|end --spawn X Y Z | --multiworld --nether-spawn X Y Z --end-spawn X Y Z]] <source-world> <new-destination-directory>"
+                    "Usage: morecore world-import [--pregen-only [--dimension overworld|nether|end --spawn X Y Z | --multiworld [--overworld-spawn X Y Z] --nether-spawn X Y Z --end-spawn X Y Z]] <source-world> <new-destination-directory>"
                 );
                 std::process::exit(2)
             }
@@ -160,8 +160,10 @@ fn main() {
                     spawn,
                 ))
             } else if pregen && source.as_deref() == Some(std::ffi::OsStr::new("--multiworld")) {
-                let mut spawn = |flag| {
-                    if args.next().as_deref() != Some(std::ffi::OsStr::new(flag)) {
+                let mut args = args.peekable();
+                let override_requested = args.next_if(|arg| arg == "--overworld-spawn").is_some();
+                let mut spawn = |flag: Option<&str>| {
+                    if flag.is_some_and(|flag| args.next().as_deref() != Some(std::ffi::OsStr::new(flag))) {
                         usage();
                     }
                     std::array::from_fn(|_| {
@@ -170,14 +172,16 @@ fn main() {
                             .unwrap_or_else(|| usage())
                     })
                 };
-                let nether_spawn = spawn("--nether-spawn");
-                let end_spawn = spawn("--end-spawn");
+                let overworld_spawn = override_requested.then(|| spawn(None));
+                let nether_spawn = spawn(Some("--nether-spawn"));
+                let end_spawn = spawn(Some("--end-spawn"));
                 let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next()) else {
                     usage();
                 };
                 Some(world_import::import_group(
                     Path::new(&source),
                     Path::new(&destination),
+                    overworld_spawn,
                     nether_spawn,
                     end_spawn,
                 ))

@@ -22,8 +22,15 @@ pub(crate) fn import_dimension_at_spawn(
 pub(crate) fn import_group(
     source: &Path,
     destination: &Path,
+    overworld_spawn: Option<[i32; 3]>,
     nether_spawn: [i32; 3],
     end_spawn: [i32; 3],
 ) -> Result<String, String> {
-    morecore_server::game::persistent_level::import_pregen_group(source, destination, nether_spawn, end_spawn)
+    morecore_server::game::persistent_level::import_pregen_group_at_spawns(
+        source,
+        destination,
+        overworld_spawn,
+        nether_spawn,
+        end_spawn,
+    )
 }

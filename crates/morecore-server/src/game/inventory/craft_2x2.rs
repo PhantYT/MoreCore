@@ -41,6 +41,9 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
     }
     let (result, count) = match mask {
         0b0101 | 0b1010 if planks => ("stick", 4),
+        0b0101 | 0b1010 if materials.iter().flatten().all(|&item| item == "quartz_block") => {
+            ("quartz_pillar", 2)
+        }
         0b0101 | 0b1010
             if matches!(materials[0].or(materials[1]), Some("coal" | "charcoal"))
                 && materials[2].or(materials[3]) == Some("stick") =>
@@ -114,6 +117,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("clay_ball"); 4] => ("clay", 1),
         0b1111 if materials == [Some("glowstone_dust"); 4] => ("glowstone", 1),
         0b1111 if materials == [Some("quartz"); 4] => ("quartz_block", 1),
+        0b1111 if materials == [Some("quartz_block"); 4] => ("quartz_bricks", 4),
         0b1111 if materials == [Some("nether_brick"); 4] => ("nether_bricks", 1),
         0b1111
             if matches!(
@@ -599,6 +603,30 @@ mod tests {
         }
         for other in ["melon", "carved_pumpkin", "jack_o_lantern"] {
             assert_eq!(plan([None, Some(item(other, 1)), None, None]), None);
+        }
+    }
+
+    #[test]
+    fn exact_quartz_finishes_keep_distinct_shapes_and_counts() {
+        let q = Some(item("quartz_block", 2));
+        for grid in [[q, None, q, None], [None, q, None, q]] {
+            let result = plan(grid).unwrap();
+            assert_eq!(result.output, item("quartz_pillar", 2));
+            assert_eq!(
+                result.remaining,
+                grid.map(|slot| slot.map(|_| item("quartz_block", 1)))
+            );
+        }
+        let result = plan([q; 4]).unwrap();
+        assert_eq!(result.output, item("quartz_bricks", 4));
+        assert_eq!(result.remaining, [Some(item("quartz_block", 1)); 4]);
+        for bad in [
+            [q, q, None, None],
+            [q, None, None, q],
+            [q, q, q, None],
+            [q, q, q, Some(item("smooth_quartz", 1))],
+        ] {
+            assert_eq!(plan(bad), None);
         }
     }
 

@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const dripstoneSupport = process.env.MC_PLAIN_DRIPSTONE_SUPPORT === '1'
+const dripstoneLoss = process.env.MC_PLAIN_DRIPSTONE_FLOOR_LOSS === '1'
+const dripstoneSupport = dripstoneLoss || process.env.MC_PLAIN_DRIPSTONE_SUPPORT === '1'
 const woodenButtonSupport = process.env.MC_PLAIN_WOODEN_BUTTON_SUPPORT === '1'
 const wetLichenSupport = process.env.MC_PLAIN_WET_LICHEN_SUPPORT === '1'
 const wallBellSlabGain = process.env.MC_PLAIN_WALL_BELL_SLAB_GAIN === '1'
@@ -255,10 +256,12 @@ async function check (server, actor, viewer, enabled) {
     ladder(lower, 0, 'pointed_dripstone')
     await checkProps(root, { vertical_direction: 'down', thickness: 'tip', waterlogged: false },
       'dripstone refused the full bottom-slab underside')
-    ladder(lower, 1, 'pointed_dripstone')
-    await sendFence()
-    console.log(`CONTROL ${actor.version}: hanging tip accepted on exact bottom-slab underside; checking its upper face.`)
-    assert.ok(assertAir(lower.offset(0, 1, 0)), 'dripstone accepted a recess on a bottom slab')
+    if (!dripstoneLoss) {
+      ladder(lower, 1, 'pointed_dripstone')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: hanging tip accepted on exact bottom-slab underside; checking its upper face.`)
+      assert.ok(assertAir(lower.offset(0, 1, 0)), 'dripstone accepted a recess on a bottom slab')
+    }
 
     await place('stone', 0, upper)
     await place('stone', 0, scaffold)
@@ -269,6 +272,22 @@ async function check (server, actor, viewer, enabled) {
     ladder(upper, 1, 'pointed_dripstone')
     await checkProps(scaffold, { vertical_direction: 'up', thickness: 'tip', waterlogged: false },
       'dripstone refused the full top-slab upper face')
+    if (dripstoneLoss) {
+      const have = (pos, name) => states.every(client => block(client, pos)?.name === name)
+      const side = upper.offset(0, 0, 1)
+      await place('stone', 0, side)
+      await dig(side)
+      await sendFence()
+      assert.ok(have(scaffold, 'pointed_dripstone'), 'side break removed a dry tip')
+      console.log(`CONTROL ${actor.version}: native dry tip visibly stood on a top slab before its Creative floor break.`)
+      await dig(upper)
+      await sendFence()
+      await wait(() => have(scaffold, enabled ? 'air' : 'pointed_dripstone'),
+        'dry standing dripstone reacted incorrectly to known floor loss')
+      assert.ok(have(root, 'pointed_dripstone'), 'independent hanging tip changed')
+      console.log(`PASS ${actor.version}: isolated upright floor loss (flag ${enabled}), side and hanging controls unchanged.`)
+      return
+    }
     const chain = at(-2, 1)
     await place(chainItem, 0, chain)
     await checkProps(chain, { axis: 'y' }, 'vertical chain fixture')

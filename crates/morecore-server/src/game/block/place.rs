@@ -1243,6 +1243,23 @@ pub(in crate::game) fn pale_moss_column_below_break(
     None
 }
 
+/// Direct Creative support loss covers one isolated dry upright tip.
+pub(in crate::game) fn isolated_stalagmite_uses_floor(
+    tip: BlockState,
+    support: BlockState,
+    face: Direction,
+    above: impl FnOnce() -> Option<BlockState>,
+) -> bool {
+    face == Up
+        && tip.is_valid()
+        && tip.block().name == "pointed_dripstone"
+        && tip.get("vertical_direction") == Some("up")
+        && tip.get("thickness") == Some("tip")
+        && tip.get("waterlogged") == Some("false")
+        && known_full_attachment_face(support, face)
+        && above().is_some_and(|s| s.is_valid() && s.block().name != "pointed_dripstone")
+}
+
 /// A spore blossom hangs from the center of the ceiling face, excluding
 /// vanilla's unstable-bottom-center tag (notably fence gates).
 fn spore_blossom_ceiling(support: BlockState) -> bool {
@@ -2756,6 +2773,43 @@ mod soil_tests {
         ));
         assert!(!dry_lantern_uses_support(standing, BlockState::AIR, Up));
         assert!(!dry_lantern_uses_support(BlockState(u16::MAX), stone, Up));
+    }
+
+    #[test]
+    fn only_dry_isolated_stalagmite_detaches_from_its_known_floor() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let tip = block("pointed_dripstone[vertical_direction=up,thickness=tip,waterlogged=false]");
+        for base in ["stone", "oak_slab[type=top]", "oak_stairs[half=top]"] {
+            assert!(isolated_stalagmite_uses_floor(tip, block(base), Up, || Some(
+                BlockState::AIR
+            )));
+        }
+        let stone = block("stone");
+        for unsupported in ["oak_slab[type=bottom]", "iron_chain[axis=y]", "air"] {
+            assert!(!isolated_stalagmite_uses_floor(
+                tip,
+                block(unsupported),
+                Up,
+                || panic!("invalid support")
+            ));
+        }
+        for other in [
+            tip.with("waterlogged", "true").unwrap(),
+            tip.with("vertical_direction", "down").unwrap(),
+            tip.with("thickness", "tip_merge").unwrap(),
+            tip.with("thickness", "base").unwrap(),
+            BlockState::AIR,
+        ] {
+            assert!(!isolated_stalagmite_uses_floor(other, stone, Up, || panic!(
+                "invalid attachment"
+            )));
+        }
+        assert!(!isolated_stalagmite_uses_floor(tip, stone, Down, || panic!(
+            "invalid face"
+        )));
+        for cap in [None, Some(tip), Some(BlockState(u16::MAX))] {
+            assert!(!isolated_stalagmite_uses_floor(tip, stone, Up, || cap));
+        }
     }
 
     #[test]

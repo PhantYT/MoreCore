@@ -55,23 +55,27 @@ const level = gzipSync(nbt.writeUncompressed(nbt.comp({
   })
 })))
 
-const payload = nbt.writeUncompressed(nbt.comp({
-  DataVersion: nbt.int(dataVersion),
-  xPos: nbt.int(0),
-  zPos: nbt.int(0),
-  yPos: nbt.int(-4),
-  Status: nbt.string('minecraft:full'),
-  sections: nbt.list(nbt.comp([{
-    Y: nbt.byte(4),
-    block_states: nbt.comp({ palette: nbt.list(nbt.comp([{ Name: nbt.string('minecraft:stone') }])) })
-  }]))
-}))
-assert.ok(payload.length + 5 <= sector)
-const region = Buffer.alloc(3 * sector)
-region.writeUInt32BE((2 << 8) | 1, 0)
-region.writeUInt32BE(payload.length + 1, 2 * sector)
-region[2 * sector + 4] = 3
-payload.copy(region, 2 * sector + 5)
+function syntheticRegion (bottom) {
+  const payload = nbt.writeUncompressed(nbt.comp({
+    DataVersion: nbt.int(dataVersion),
+    xPos: nbt.int(0),
+    zPos: nbt.int(0),
+    yPos: nbt.int(bottom),
+    Status: nbt.string('minecraft:full'),
+    sections: nbt.list(nbt.comp([{
+      Y: nbt.byte(4),
+      block_states: nbt.comp({ palette: nbt.list(nbt.comp([{ Name: nbt.string('minecraft:stone') }])) })
+    }]))
+  }))
+  assert.ok(payload.length + 5 <= sector)
+  const region = Buffer.alloc(3 * sector)
+  region.writeUInt32BE((2 << 8) | 1, 0)
+  region.writeUInt32BE(payload.length + 1, 2 * sector)
+  region[2 * sector + 4] = 3
+  payload.copy(region, 2 * sector + 5)
+  return region
+}
+const region = syntheticRegion(-4)
 
 function run (args, status) {
   const result = spawnSync(binary, args, { cwd: root, encoding: 'utf8', timeout: 15_000 })
@@ -83,6 +87,12 @@ function run (args, status) {
 
 function at (x, y, z, destination) {
   return ['world-import', '--pregen-only', '--dimension', 'overworld', '--spawn', String(x), String(y), String(z), source, destination]
+}
+
+function groupAt (overworld, endY, destination) {
+  const args = ['world-import', '--pregen-only', '--multiworld']
+  if (overworld) args.push('--overworld-spawn', ...overworld.map(String))
+  return [...args, '--nether-spawn', '5', '80', '3', '--end-spawn', '6', String(endY), '3', source, destination]
 }
 
 async function absent (path) {
@@ -131,6 +141,40 @@ try {
   assert.deepEqual(await readFile(join(source, 'level.dat')), level)
   assert.deepEqual(await readFile(join(source, 'region', 'r.0.0.mca')), region)
   console.log('Native spawn import: safe override persisted; blocked, absent, and existing destinations refused; source bytes unchanged.')
+
+  const alternate = syntheticRegion(0)
+  for (const dir of ['DIM-1', 'DIM1']) {
+    await mkdir(join(source, dir, 'region'), { recursive: true })
+    await writeFile(join(source, dir, 'region', 'r.0.0.mca'), alternate)
+  }
+  const implicitGroup = join(root, 'implicit-group')
+  assert.match(run(groupAt(null, 80, implicitGroup), 1).stderr, /not in a fully generated chunk/)
+  await absent(join(implicitGroup, 'morecore.toml'))
+  const blockedGroup = join(root, 'blocked-group')
+  assert.match(run(groupAt([4, 80, 3], 79, blockedGroup), 1).stderr, /clear feet\/head/)
+  await absent(join(blockedGroup, 'morecore.toml'))
+  await absent(join(blockedGroup, 'morecore-multiworld', '.morecore-pregen-group-v1'))
+  const grouped = join(root, 'grouped')
+  assert.match(run(groupAt([4, 80, 3], 80, grouped), 0).stdout, /Imported grouped pregen terrain/)
+  assert.match(await readFile(join(grouped, 'morecore.toml'), 'utf8'), /multiworld = true/)
+  await absent(join(grouped, 'eula.txt'))
+  const groupRoot = join(grouped, 'morecore-multiworld')
+  await readFile(join(groupRoot, '.morecore-pregen-group-v1'))
+  for (const [member, folder, dim, x, sourceRegion] of [
+    ['morecore-world', '', 'minecraft:overworld', 4, region],
+    ['morecore-world-nether', 'DIM-1', 'minecraft:the_nether', 5, alternate],
+    ['morecore-world-end', 'DIM1', 'minecraft:the_end', 6, alternate]
+  ]) {
+    const bytes = await readFile(join(groupRoot, member, 'level.dat'))
+    const spawn = nbt.simplify(nbt.parseUncompressed(gunzipSync(bytes))).Data.spawn
+    const angles = folder ? { yaw: 0, pitch: 0 } : { yaw, pitch }
+    assert.deepEqual(spawn, { dimension: dim, pos: [x, 80, 3], ...angles })
+    const rel = join(folder, 'region', 'r.0.0.mca')
+    assert.deepEqual(await readFile(join(groupRoot, member, rel)), sourceRegion)
+    assert.deepEqual(await readFile(join(source, rel)), sourceRegion)
+  }
+  assert.deepEqual(await readFile(join(source, 'level.dat')), level)
+  console.log('Native grouped import: checked three spawns; late End failure left no runnable group; exact source and terrain bytes preserved.')
 } finally {
   await rm(root, { force: true, recursive: true })
 }

@@ -1195,6 +1195,17 @@ pub fn import_pregen_group(
     nether_spawn: [i32; 3],
     end_spawn: [i32; 3],
 ) -> Result<String, String> {
+    import_pregen_group_at_spawns(source, destination, None, nether_spawn, end_spawn)
+}
+
+/// As above, optionally validate a replacement Overworld landing before publishing the group.
+pub fn import_pregen_group_at_spawns(
+    source: &Path,
+    destination: &Path,
+    overworld_spawn: Option<[i32; 3]>,
+    nether_spawn: [i32; 3],
+    end_spawn: [i32; 3],
+) -> Result<String, String> {
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     let (source, destination) = checked_import_paths(source, destination)?;
     let source_level = source.join(LEVEL_FILE);
@@ -1208,14 +1219,14 @@ pub fn import_pregen_group(
         if !create_root(&staging).map_err(|e| fmt(&e))? {
             return Err("pregen group staging already exists".into());
         }
-        let coords = |[x, y, z]: [i32; 3]| Some(BlockPos::new(x, y, z));
+        let coords = |[x, y, z]: [i32; 3]| BlockPos::new(x, y, z);
         let mut members = Vec::new();
         let mut source_terrain = Vec::new();
         let mut report = String::new();
         for (dim, spawn) in [
-            (Dimension::Overworld, None),
-            (Dimension::Nether, coords(nether_spawn)),
-            (Dimension::End, coords(end_spawn)),
+            (Dimension::Overworld, overworld_spawn.map(coords)),
+            (Dimension::Nether, Some(coords(nether_spawn))),
+            (Dimension::End, Some(coords(end_spawn))),
         ] {
             let child = staging.join(managed_directory(dim));
             report.push_str(&import_selected(

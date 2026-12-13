@@ -61,6 +61,7 @@ const testFurnaceSponge = process.env.MC_PLAIN_FURNACE_WET_SPONGE === '1'
 const testFurnaceClay = process.env.MC_PLAIN_FURNACE_CLAY_BRICK === '1'
 const testClayRepack = process.env.MC_PLAIN_CLAY_REPACK === '1'
 const testQuartzBlock = process.env.MC_PLAIN_QUARTZ_BLOCK === '1'
+const testQuartzFinishes = process.env.MC_PLAIN_QUARTZ_FINISHES === '1'
 const testFurnaceRedSand = process.env.MC_PLAIN_FURNACE_RED_SAND === '1'
 const testFurnaceGlass = testFurnaceRedSand || process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
@@ -161,7 +162,7 @@ async function launch (label, experimental, stems) {
     (testClayRepack && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceClay && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceSponge && experimental ? 'experimental-survival-mining = true\nexperimental-sponge-harvest = true\n' : '') +
-    ((testWorkbenchObserver || testQuartzBlock || testFurnaceSmoothQuartz) && experimental ? 'experimental-survival-mining = true\nexperimental-pickaxe-mining = true\n' : '') +
+    ((testWorkbenchObserver || testQuartzBlock || testQuartzFinishes || testFurnaceSmoothQuartz) && experimental ? 'experimental-survival-mining = true\nexperimental-pickaxe-mining = true\n' : '') +
     ((testWorkbenchRabbitStew || testWorkbenchGoldenCarrot) && experimental ? 'experimental-vitals = true\nexperimental-food = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     (testFurnaceRetainHeat && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
@@ -234,7 +235,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testQuartzBlock || testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchGoldConversion) {
+  if (testQuartzFinishes || testQuartzBlock || testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchGoldConversion) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -3145,10 +3146,13 @@ async function check (server, state, index, enabled, stems) {
     return
   }
 
-  if (testQuartzBlock) {
+  if (testQuartzBlock || testQuartzFinishes) {
     const { bot } = state
     const base = Math.floor(x)
-    const ores = Array.from({ length: 5 }, (_, i) => new Vec3(base + i, 4, 6))
+    const material = testQuartzFinishes ? 'quartz_block' : 'quartz'
+    const sourceBlock = testQuartzFinishes ? 'quartz_block' : 'nether_quartz_ore'
+    const sourceCount = testQuartzFinishes ? 7 : 5
+    const ores = Array.from({ length: sourceCount }, (_, i) => new Vec3(base + i, 4, 6))
     const mode = async next => {
       bot.chat('/gamemode ' + next)
       await wait(() => bot.game.gameMode === next, 'quartz fixture mode missing: ' + next)
@@ -3156,7 +3160,7 @@ async function check (server, state, index, enabled, stems) {
     const stand = ore => teleport(server, state, [ore.x + 0.5, 4, 5.5])
     const Item = prismarineItem(bot.registry)
     await mode('creative')
-    await bot.creative.setInventorySlot(42, new Item(bot.registry.itemsByName.nether_quartz_ore.id, 1))
+    await bot.creative.setInventorySlot(42, new Item(bot.registry.itemsByName[sourceBlock].id, 1))
     bot.setQuickBarSlot(6)
     for (const ore of ores) {
       await stand(ore)
@@ -3164,7 +3168,7 @@ async function check (server, state, index, enabled, stems) {
         hand: 0, location: ore.offset(0, -1, 0), direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
         insideBlock: false, worldBorderHit: false, sequence: ++state.action
       })
-      await wait(() => bot.blockAt(ore)?.name === 'nether_quartz_ore', 'quartz ore was not placed')
+      await wait(() => bot.blockAt(ore)?.name === sourceBlock, 'quartz ore was not placed')
     }
     await bot.creative.setInventorySlot(42, null)
     await mode('survival')
@@ -3182,13 +3186,37 @@ async function check (server, state, index, enabled, stems) {
       await sleep(1200)
       dig(2)
       const drop = () => state.drops.slice(mark).find(p => p.x === ore.x + 0.5 &&
-        p.y === ore.y + 0.125 && p.z === ore.z + 0.5 && itemName(state.dropItems.get(p.entityId)) === 'quartz:1')
+        p.y === ore.y + 0.125 && p.z === ore.z + 0.5 && itemName(state.dropItems.get(p.entityId)) === `${material}:1`)
       await wait(() => bot.blockAt(ore)?.name === 'air' && drop(), 'quartz drop missing')
       const id = drop().entityId
       positionPacket(state, [ore.x + 0.5, 4, ore.z + 0.5])
-      await wait(() => state.removals.includes(id) && itemName(state.slots[36]) === `quartz:${i + 1}`,
+      await wait(() => state.removals.includes(id) && itemName(state.slots[36]) === `${material}:${i + 1}`,
         'mined quartz was not picked up into one exact stack')
       collected.push(id)
+    }
+    if (testQuartzFinishes) {
+      await act(36, { 36: null, cursor: 'quartz_block:7' }, 'lift seven mined quartz blocks')
+      await act(1, { 1: 'quartz_block:1', cursor: 'quartz_block:6' }, 'place first block', { mouseButton: 1 })
+      await act(2, { 2: 'quartz_block:1', cursor: 'quartz_block:5' }, 'horizontal pair has no output', { mouseButton: 1 })
+      await act(36, { 36: 'quartz_block:5', cursor: null }, 'set unspent blocks aside')
+      await act(0, {}, 'horizontal pair cannot make pillars', {}, false)
+      await act(2, { 2: null, cursor: 'quartz_block:1' }, 'lift horizontal neighbor')
+      await act(3, { 3: 'quartz_block:1', cursor: null, 0: 'quartz_pillar:2' }, 'vertical pair previews two pillars')
+      await act(0, { 0: null, 1: null, 3: null, cursor: 'quartz_pillar:2' }, 'debit exactly two blocks for pillars')
+      await act(9, { 9: 'quartz_pillar:2', cursor: null }, 'store two crafted pillars')
+      await act(36, { 36: null, cursor: 'quartz_block:5' }, 'take remaining mined blocks')
+      for (let slot = 1; slot <= 4; slot++) {
+        await act(slot, { [slot]: 'quartz_block:1', cursor: `quartz_block:${5 - slot}`,
+          0: slot === 4 ? 'quartz_bricks:4' : null }, 'stage exact quartz square', { mouseButton: 1 })
+      }
+      await act(36, { 36: 'quartz_block:1', cursor: null }, 'preserve spare block')
+      await act(0, { 0: null, 1: null, 2: null, 3: null, 4: null, 44: 'quartz_bricks:4' },
+        'four blocks yield exactly four quartz bricks', { mode: 1 })
+      await act(0, {}, 'finished result cannot be taken twice', { mode: 1 }, false)
+      assert.deepEqual(liveState(), { 9: 'quartz_pillar:2', 36: 'quartz_block:1', 42: 'diamond_pickaxe:1', 44: 'quartz_bricks:4' })
+      assert.deepEqual(state.drops.slice(mark).map(p => p.entityId), collected)
+      console.log(`PASS ${state.version}: seven mined quartz blocks become two pillars and four bricks with one spare.`)
+      return
     }
     await act(36, { 36: null, cursor: 'quartz:5' }, 'lift five mined quartz')
     for (let slot = 1; slot <= 4; slot++) {
