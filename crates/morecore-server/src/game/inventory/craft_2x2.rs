@@ -72,6 +72,15 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
             ("sticky_piston", 1)
         }
         0b0110 | 0b1001 if materials.iter().flatten().all(|&item| item == "iron_ingot") => ("shears", 1),
+        m if m.count_ones() == 2 && materials.contains(&Some("minecart")) => {
+            if materials.contains(&Some("chest")) {
+                ("chest_minecart", 1)
+            } else if materials.contains(&Some("hopper")) {
+                ("hopper_minecart", 1)
+            } else {
+                return None;
+            }
+        }
         m if m.count_ones() == 2
             && materials.contains(&Some("chest"))
             && materials.contains(&Some("tripwire_hook")) =>
@@ -660,6 +669,19 @@ mod tests {
         wrong[3] = Some(item("quartz_block", 1));
         assert_eq!(plan(wrong), None);
         assert_eq!(plan([Some(item("quartz", 4)), None, None, None]), None);
+    }
+
+    #[test]
+    fn exact_storage_minecart_personal_recipes_are_shapeless_and_bounded() {
+        let cart = Some(item("minecart", 1));
+        for (source, output) in [("chest", "chest_minecart"), ("hopper", "hopper_minecart")] {
+            let add_on = Some(item(source, 2));
+            let result = plan([None, cart, add_on, None]).unwrap();
+            assert_eq!(result.output, item(output, 1));
+            assert_eq!(result.remaining, [None, None, Some(item(source, 1)), None]);
+            assert!(plan([cart, add_on, add_on, None]).is_none());
+        }
+        assert!(plan([cart, Some(item("trapped_chest", 1)), None, None]).is_none());
     }
 
     #[test]

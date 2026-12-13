@@ -59,7 +59,8 @@ assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper
 // The metal variants use the same material tracking and compact/unpack fixture.
 const testWorkbenchGlowstoneLamp = process.env.MC_PLAIN_WORKBENCH_GLOWSTONE_LAMP === '1'
 const testWorkbenchRails = process.env.MC_PLAIN_WORKBENCH_RAILS === '1'
-const testWorkbenchMinecart = process.env.MC_PLAIN_WORKBENCH_MINECART === '1'
+const testWorkbenchStorageMinecarts = process.env.MC_PLAIN_WORKBENCH_STORAGE_MINECARTS === '1'
+const testWorkbenchMinecart = testWorkbenchStorageMinecarts || process.env.MC_PLAIN_WORKBENCH_MINECART === '1'
 const testWorkbenchCoalBlock = testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
@@ -1679,6 +1680,32 @@ async function check (server, state, index, enabled, stems) {
       }
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:1', 43: 'minecart:1', 44: 'minecart:1' })
       assertFurnaceGround()
+      if (testWorkbenchStorageMinecarts) {
+        await receiveFurnaceMaterial('chest', 2, 38, true)
+        await receiveFurnaceMaterial('hopper', 2, 39, true)
+        live = await open()
+        live = await action(live, 45, 0, 0)
+        live = await action(live, 9, 0, 0)
+        live = await action(live, 39, 0, 0)
+        live = await action(live, 1, 0, 1)
+        live = await action(live, 39, 0, 0)
+        assert.equal(itemName(live.items[0]), 'chest_minecart:1')
+        await close(await action(live, 0, 1, 0))
+        const personal = async (slot, options, changes) => {
+          const expected = { ...liveState(), ...changes }
+          for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+          await perform(slot, options, true, expected, 'storage cart transaction')
+        }
+        await personal(43, {}, { 43: null, cursor: 'minecart:1' })
+        await personal(4, {}, { 4: 'minecart:1', cursor: null })
+        await personal(39, {}, { 39: null, cursor: 'hopper:2' })
+        await personal(1, { mouseButton: 1 }, { 1: 'hopper:1', 0: 'hopper_minecart:1', cursor: 'hopper:1' })
+        await personal(39, {}, { 39: 'hopper:1', cursor: null })
+        await personal(0, { mode: 1 }, { 0: null, 1: null, 4: null, 43: 'hopper_minecart:1' })
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:1', 38: 'chest:1', 39: 'hopper:1',
+          43: 'hopper_minecart:1', 44: 'chest_minecart:1' })
+        assertFurnaceGround()
+      }
       console.log(`PASS ${state.version}: both minecart offsets craft a nonstacking result, while the inverted shape is refused.`)
       return
     }

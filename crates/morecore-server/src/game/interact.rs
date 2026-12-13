@@ -2791,6 +2791,7 @@ impl Region {
                 && match state.get("attachment") {
                     Some("floor") => ctx.config.experimental_floor_bell_ring,
                     Some("ceiling") => ctx.config.experimental_ceiling_bell_ring,
+                    Some("single_wall" | "double_wall") => ctx.config.experimental_wall_bell_ring,
                     _ => false,
                 }
             {
@@ -2800,7 +2801,7 @@ impl Region {
                         .then(|| read(neighbor))
                         .flatten()
                 });
-                if let Some((replacement, strike)) = block::bell_ring::direct_vertical_power(state, adjacent)
+                if let Some((replacement, strike)) = block::bell_ring::direct_mounted_power(state, adjacent)
                     && self.change_blocks_raw(ctx, &[(pos, replacement)], None)
                     && let Some(face) = strike
                 {

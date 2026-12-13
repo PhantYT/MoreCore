@@ -117,6 +117,7 @@ const bubbleSupport = magmaBubbleFixture ? 'magma_block' : 'soul_sand'
 const bubbleCounterSupport = magmaBubbleFixture ? 'soul_sand' : 'magma_block'
 const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
+const poweredWallBellFixture = process.env.MC_PLAIN_POWERED_WALL_BELL === '1'
 const poweredCeilingBellFixture = process.env.MC_PLAIN_POWERED_CEILING_BELL === '1'
 const poweredFloorBellSwitchFixture = process.env.MC_PLAIN_POWERED_FLOOR_BELL_SWITCH === '1'
 const poweredFloorBellFixture = poweredFloorBellSwitchFixture || process.env.MC_PLAIN_POWERED_FLOOR_BELL === '1'
@@ -233,7 +234,7 @@ async function launch (label, experimental) {
       (wetRailFloorFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone,minecraft:water"\n' : '') +
       ((floorBellFixture || poweredFloorBellFixture) && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       ((ceilingBellFixture || poweredCeilingBellFixture) && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
-      (wallBellFixture && experimental ? 'experimental-wall-bell-ring = true\n' : '') +
+      ((wallBellFixture || poweredWallBellFixture) && experimental ? 'experimental-wall-bell-ring = true\n' : '') +
       (doorFloorFixture && experimental ? 'experimental-door-floor-loss = true\n' : '') +
       (flatRailFixture && experimental ? 'experimental-flat-plain-rails = true\n' : '') +
       (dragonEggFixture && experimental ? 'experimental-dragon-egg-teleport = true\n' : '') +
@@ -312,7 +313,7 @@ async function launch (label, experimental) {
       ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || concreteWetCandleFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      (((poweredFloorBellFixture || poweredCeilingBellFixture) && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (((poweredFloorBellFixture || poweredCeilingBellFixture || poweredWallBellFixture) && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
       (railPowerFixture && experimental ? 'experimental-direct-powered-rails = true\n' : '') +
@@ -1048,7 +1049,7 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: ${enabled ? 'visible perpendicular low ceiling bell strike sounds once; invalid and unsupported controls silent' : 'ceiling bell interaction remains disabled'}.`)
     return
   }
-  if (poweredFloorBellFixture || poweredCeilingBellFixture) {
+  if (poweredFloorBellFixture || poweredCeilingBellFixture || poweredWallBellFixture) {
     const floor = at(-2, 2)
     const bell = floor.offset(0, 1, 0)
     const north = bell.offset(0, 0, -1)
@@ -1079,7 +1080,7 @@ async function check (server, actor, viewer, enabled) {
     const ground = actor.legacy ? { onGround: true } :
       { flags: { onGround: true, hasHorizontalCollision: false } }
     actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
-    const mount = poweredCeilingBellFixture ? 'ceiling' : 'floor'
+    const mount = poweredWallBellFixture ? 'single_wall' : poweredCeilingBellFixture ? 'ceiling' : 'floor'
     if (poweredCeilingBellFixture) {
       const ceiling = bell.offset(0, 1, 0)
       actor.bot.chat(`/setblock ${ceiling.x} ${ceiling.y} ${ceiling.z} stone`)
@@ -1089,6 +1090,15 @@ async function check (server, actor, viewer, enabled) {
       select(1)
       use(ceiling, 0, [0.5, 0, 0.5])
       await wait(() => have(bell, 'bell'), 'real bell below the ceiling did not mount')
+    } else if (poweredWallBellFixture) {
+      const wall = bell.offset(0, 0, 1)
+      await place('stone', 0, wall.offset(0, -1, 0))
+      await place('stone', 0, wall)
+      actor.bot._client.write('set_creative_slot', { slot: 37,
+        item: Item.toNotch(new Item(actor.bot.registry.itemsByName.bell.id, 1)) })
+      select(1)
+      use(wall, 2, [0.5, 0.5, 0])
+      await wait(() => have(bell, 'bell'), 'real bell on the south wall did not mount')
     } else await place('bell', 1, bell)
     assert.ok(powered(false) && both(state => property(state, bell, 'attachment') === mount &&
       property(state, bell, 'facing') === 'south'), `actual unpowered south-facing ${mount} bell missing`)

@@ -28,7 +28,7 @@ pub fn strike_wall(
     state: BlockState,
     face: Direction,
     height: f32,
-    mut loaded: impl FnMut(Direction) -> Option<BlockState>,
+    loaded: impl FnMut(Direction) -> Option<BlockState>,
 ) -> bool {
     if !state.is_valid()
         || state.block().name != "bell"
@@ -46,6 +46,14 @@ pub fn strike_wall(
     if face.axis() == facing.axis() {
         return false;
     }
+    known_wall_mount(state, facing, loaded)
+}
+
+fn known_wall_mount(
+    state: BlockState,
+    facing: Direction,
+    mut loaded: impl FnMut(Direction) -> Option<BlockState>,
+) -> bool {
     let mut support = |side: Direction| {
         loaded(side).is_some_and(|s| super::place::known_full_attachment_face(s, side.opposite()))
     };
@@ -56,9 +64,9 @@ pub fn strike_wall(
     }
 }
 
-/// Reconcile a bell on known vertical mounting with adjacent direct sources
+/// Reconcile a bell on known mounting with adjacent direct sources
 /// only. The optional strike is emitted after the rising edge commits.
-pub fn direct_vertical_power(
+pub fn direct_mounted_power(
     state: BlockState,
     adjacent: [Option<BlockState>; 6],
 ) -> Option<(BlockState, Option<Direction>)> {
@@ -70,20 +78,23 @@ pub fn direct_vertical_power(
     {
         return None;
     }
+    let facing = Direction::ALL
+        .into_iter()
+        .find(|side| side.is_horizontal() && state.get("facing") == Some(side.name()))?;
     let mounted = match state.get("attachment") {
         Some("floor") => {
             adjacent[Direction::Down.id() as usize].is_some_and(|floor| floor.block().name == "stone")
         }
         Some("ceiling") => adjacent[Direction::Up.id() as usize]
             .is_some_and(|roof| super::place::vertical_bell_uses_support(state, roof, Direction::Down)),
+        Some("single_wall" | "double_wall") => {
+            known_wall_mount(state, facing, |side| adjacent[side.id() as usize])
+        }
         _ => false,
     };
     if !mounted {
         return None;
     }
-    let facing = Direction::ALL
-        .into_iter()
-        .find(|side| side.is_horizontal() && state.get("facing") == Some(side.name()))?;
     let powered = adjacent.into_iter().flatten().any(|source| {
         use super::toggle_use::{ButtonPress, press_button};
         source.block().name == "redstone_block"
@@ -112,28 +123,28 @@ mod tests {
         let north = Direction::North.id() as usize;
         let redstone = Some(parse("redstone_block"));
         cells[floor] = Some(parse("stone"));
-        assert_eq!(direct_vertical_power(off, cells), None);
+        assert_eq!(direct_mounted_power(off, cells), None);
         cells[east] = redstone;
         assert_eq!(
-            direct_vertical_power(off, cells),
+            direct_mounted_power(off, cells),
             Some((on, Some(Direction::West)))
         );
         cells[north] = redstone;
-        assert_eq!(direct_vertical_power(on, cells), None);
+        assert_eq!(direct_mounted_power(on, cells), None);
         cells[east] = Some(BlockState::AIR);
-        assert_eq!(direct_vertical_power(on, cells), None);
+        assert_eq!(direct_mounted_power(on, cells), None);
         assert_eq!(
-            direct_vertical_power(off.with("attachment", "ceiling").unwrap(), cells),
+            direct_mounted_power(off.with("attachment", "ceiling").unwrap(), cells),
             None
         );
         cells[east] = None;
-        assert_eq!(direct_vertical_power(off, cells), None);
+        assert_eq!(direct_mounted_power(off, cells), None);
         cells[east] = Some(BlockState::AIR);
         cells[north] = Some(BlockState::AIR);
-        assert_eq!(direct_vertical_power(on, cells), Some((off, None)));
+        assert_eq!(direct_mounted_power(on, cells), Some((off, None)));
         cells[floor] = Some(parse("oak_slab[type=top]"));
         cells[north] = redstone;
-        assert_eq!(direct_vertical_power(off, cells), None);
+        assert_eq!(direct_mounted_power(off, cells), None);
     }
 
     #[test]
@@ -148,20 +159,20 @@ mod tests {
         for name in ["stone_button", "oak_button", "lever"] {
             let switch = parse(name);
             cells[east] = Some(switch);
-            assert_eq!(direct_vertical_power(off, cells), None);
+            assert_eq!(direct_mounted_power(off, cells), None);
             cells[east] = switch.with("powered", "true");
             assert_eq!(
-                direct_vertical_power(off, cells),
+                direct_mounted_power(off, cells),
                 Some((on, Some(Direction::East)))
             );
             cells[north] = Some(parse("redstone_block"));
             cells[east] = Some(switch);
-            assert_eq!(direct_vertical_power(on, cells), None);
+            assert_eq!(direct_mounted_power(on, cells), None);
             cells[north] = Some(BlockState::AIR);
-            assert_eq!(direct_vertical_power(on, cells), Some((off, None)));
+            assert_eq!(direct_mounted_power(on, cells), Some((off, None)));
         }
         cells[east] = Some(parse("stone_pressure_plate[powered=true]"));
-        assert_eq!(direct_vertical_power(off, cells), None);
+        assert_eq!(direct_mounted_power(off, cells), None);
     }
 
     #[test]
@@ -176,20 +187,54 @@ mod tests {
             cells[roof] = Some(parse(support));
             cells[east] = Some(parse("redstone_block"));
             assert_eq!(
-                direct_vertical_power(off, cells),
+                direct_mounted_power(off, cells),
                 Some((on, Some(Direction::North)))
             );
-            assert_eq!(direct_vertical_power(on, cells), None);
+            assert_eq!(direct_mounted_power(on, cells), None);
             cells[east] = Some(BlockState::AIR);
-            assert_eq!(direct_vertical_power(on, cells), Some((off, None)));
+            assert_eq!(direct_mounted_power(on, cells), Some((off, None)));
         }
         cells[east] = Some(parse("redstone_block"));
         for support in ["air", "stone_slab[type=top]", "iron_chain[axis=z]"] {
             cells[roof] = Some(parse(support));
-            assert_eq!(direct_vertical_power(off, cells), None);
+            assert_eq!(direct_mounted_power(off, cells), None);
         }
         cells[roof] = None;
-        assert_eq!(direct_vertical_power(off, cells), None);
+        assert_eq!(direct_mounted_power(off, cells), None);
+    }
+
+    #[test]
+    fn powered_wall_bells_use_exact_single_or_double_backing_and_their_own_facing() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let single = parse("bell[attachment=single_wall,facing=west,powered=false]");
+        let double = single.with("attachment", "double_wall").unwrap();
+        let off = Some(BlockState::AIR);
+        let mut cells = [off; 6];
+        let west = Direction::West.id() as usize;
+        let east = Direction::East.id() as usize;
+        let north = Direction::North.id() as usize;
+        cells[north] = Some(parse("redstone_block"));
+        cells[west] = Some(parse("stone_slab[type=top]"));
+        cells[east] = Some(parse("stone"));
+        assert_eq!(direct_mounted_power(single, cells), None);
+        cells[west] = Some(parse("stone_slab[type=double]"));
+        cells[east] = off;
+        assert_eq!(direct_mounted_power(double, cells), None);
+        assert_eq!(
+            direct_mounted_power(single, cells),
+            Some((single.with("powered", "true").unwrap(), Some(Direction::West)))
+        );
+        cells[east] = Some(parse("stone"));
+        let on = double.with("powered", "true").unwrap();
+        assert_eq!(
+            direct_mounted_power(double, cells),
+            Some((on, Some(Direction::West)))
+        );
+        assert_eq!(direct_mounted_power(on, cells), None);
+        cells[north] = off;
+        assert_eq!(direct_mounted_power(on, cells), Some((double, None)));
+        cells[east] = None;
+        assert_eq!(direct_mounted_power(on, cells), None);
     }
 
     #[test]

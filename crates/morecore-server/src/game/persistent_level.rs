@@ -1534,8 +1534,7 @@ fn import_selected(
     }
     regions.sort_by_key(|(pos, _, _)| (pos.z, pos.x));
     if pregen_only {
-        // Avoid copying potentially gigabytes when there is not even a source record for the
-        // selected spawn. This is only an early rejection: verify actual copied data below.
+        // Avoid copying potentially gigabytes when the spawn record is missing or unusable. This is only an early rejection: verify actual copied data below.
         let chunk = metadata.spawn.chunk();
         let wanted = RegionPos::from_chunk(chunk);
         let missing = || {
@@ -1555,12 +1554,30 @@ fn import_selected(
             .verify(path.symlink_metadata().map_err(|e| fmt(&e))?)
             .map_err(|e| fmt(&e))?;
         let mut region = RegionFile::open(path, wanted).map_err(|e| format!("{}: {e}", path.display()))?;
-        if region
+        let record = region
             .read_chunk(chunk)
             .map_err(|e| format!("{}: {e}", path.display()))?
-            .is_none()
-        {
-            return Err(missing());
+            .ok_or_else(missing)?;
+        if let ChunkPayload::Inline(encoded) = record.payload {
+            // Inline payloads are bounded. External payloads still use the existing
+            // separately verified copy path, including its sidecar revision checks.
+            let at_spawn = |e: &dyn std::fmt::Display| format!("spawn chunk {}, {}: {e}", chunk.x, chunk.z);
+            let raw = inflate(record.compression, encoded).map_err(|e| at_spawn(&e))?;
+            let terrain = canonical_import_record_in_dimension(&raw, chunk, false, dimension)
+                .map_err(|e| at_spawn(&e))?
+                .ok_or("spawn is not in a fully generated chunk; pregen-only cannot generate a spawn")?;
+            if let Some(spawn) = requested_spawn {
+                let verified = ChunkNbt::decode_in_dimension(
+                    &terrain,
+                    chunk,
+                    dimension.min_y(),
+                    dimension.height(),
+                    default_biome,
+                    dimension,
+                )
+                .map_err(|e| at_spawn(&e))?;
+                check_requested_import_spawn(verified.chunk(), spawn, dimension)?;
+            }
         }
         revision
             .verify(path.symlink_metadata().map_err(|e| fmt(&e))?)
@@ -1691,11 +1708,7 @@ fn import_selected(
                     .map_err(|e| at_chunk(&e))?;
                     if metadata.spawn.chunk() == pos {
                         if requested_spawn.is_some() {
-                            validate_import_spawn(verified.chunk(), metadata.spawn)
-                                .map_err(|detail| format!(
-                                    "spawn {}, {}, {} in {} needs a dry safe solid floor and clear feet/head: {detail}",
-                                    metadata.spawn.x, metadata.spawn.y, metadata.spawn.z, dimension.key()
-                                ))?;
+                            check_requested_import_spawn(verified.chunk(), metadata.spawn, dimension)?;
                         }
                         have_spawn_chunk = true;
                     }
@@ -1809,6 +1822,22 @@ fn import_selected(
 fn seen_import_spawn_column(chunk: morecore_types::ChunkPos, min_y: i32, height: u32, p: BlockPos) -> bool {
     let relative_y = i64::from(p.y) - i64::from(min_y);
     chunk == p.chunk() && relative_y >= 1 && relative_y + 1 < i64::from(height)
+}
+
+fn check_requested_import_spawn(
+    chunk: &morecore_world::Chunk,
+    spawn: BlockPos,
+    dimension: Dimension,
+) -> Result<(), String> {
+    validate_import_spawn(chunk, spawn).map_err(|detail| {
+        format!(
+            "spawn {}, {}, {} in {} needs a dry safe solid floor and clear feet/head: {detail}",
+            spawn.x,
+            spawn.y,
+            spawn.z,
+            dimension.key()
+        )
+    })
 }
 
 #[cfg(test)]

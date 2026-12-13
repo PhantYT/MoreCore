@@ -156,6 +156,8 @@ enum Ingredient {
     CoalBlock,
     DriedKelp,
     Chest,
+    Minecart,
+    Hopper,
     TripwireHook,
     Bowl,
     Carrot,
@@ -215,6 +217,8 @@ impl Ingredient {
             "coal_block" => Some(Self::CoalBlock),
             "dried_kelp" => Some(Self::DriedKelp),
             "chest" => Some(Self::Chest),
+            "minecart" => Some(Self::Minecart),
+            "hopper" => Some(Self::Hopper),
             "tripwire_hook" => Some(Self::TripwireHook),
             "bowl" => Some(Self::Bowl),
             "carrot" => Some(Self::Carrot),
@@ -610,6 +614,15 @@ impl Workbench {
                 } =>
             {
                 ("tripwire_hook", 2)
+            }
+            m if m.count_ones() == 2 && materials.contains(&Some(Ingredient::Minecart)) => {
+                if materials.contains(&Some(Ingredient::Chest)) {
+                    ("chest_minecart", 1)
+                } else if materials.contains(&Some(Ingredient::Hopper)) {
+                    ("hopper_minecart", 1)
+                } else {
+                    return None;
+                }
             }
             m if m.count_ones() == 2
                 && materials.contains(&Some(Ingredient::Chest))
@@ -2097,6 +2110,34 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_storage_minecarts_allow_any_two_cells() {
+        for (add_on, expected) in [
+            ("chest", Some("chest_minecart")),
+            ("hopper", Some("hopper_minecart")),
+            ("trapped_chest", None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("minecart", 1));
+            backpack[28] = Some(item(add_on, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(9, 0));
+            if expected.is_some() {
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(1, 1));
+                assert!(bench.pickup(38, 0));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], expected.map(|name| item(name, 1)));
+                assert_eq!(plan.backpack[27], None);
+                assert_eq!(plan.backpack[28], Some(item(add_on, 1)));
+            } else {
+                assert!(!bench.pickup(38, 0));
+                assert!(bench.craft_plan(false).is_none());
             }
         }
     }
