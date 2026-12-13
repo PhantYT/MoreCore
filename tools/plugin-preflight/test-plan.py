@@ -71,7 +71,13 @@ def run(binary, yaml, jdk):
         assert "MissingRequired" in execute([logic, reports, after]).stderr
         assert "AmbiguousIdentity" in execute(inputs + [logic]).stderr
         cycle_first, cycle_second = export("First", b"softdepend: [Second]\n"), export("Second", b"softdepend: [First]\n")
-        assert "OrderingCycle" in execute([cycle_first, cycle_second]).stderr
+        assert 'OrderingCycle(["First", "Second", "First"])' in execute([cycle_first, cycle_second]).stderr
+        hard_a = export("HardA", b"depend: [HardB]\n")
+        hard_b = export("HardB", b"depend: [HardC]\n")
+        hard_c = export("HardC", b"depend: [HardA]\n")
+        hard_waiter = export("HardWaiter", b"depend: [HardA]\n")
+        error = execute([hard_waiter, hard_b, hard_c, hard_a]).stderr
+        assert 'RequiredCycle(["HardA", "HardC", "HardB", "HardA"])' in error and "HardWaiter" not in error
         for data in [b"\xff", logic.read_bytes().rstrip(), b"X" * 16385, b"\xff\xfeN\x00",
                      logic.read_bytes().replace(b"loadbefore=After", b"loadbefore=After,")]:
             broken = root / "broken.txt"

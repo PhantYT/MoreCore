@@ -76,7 +76,8 @@ const testWorkbenchBeacon = process.env.MC_PLAIN_WORKBENCH_BEACON === '1'
 const testWorkbenchExploration = process.env.MC_PLAIN_WORKBENCH_EXPLORATION === '1'
 const testWorkbenchHarvestBuild = process.env.MC_PLAIN_WORKBENCH_HARVEST_BUILD === '1'
 const testWorkbenchClassicStairs = process.env.MC_PLAIN_WORKBENCH_CLASSIC_STAIRS === '1'
-const testWorkbenchCoalBlock = testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchStoneBricks = process.env.MC_PLAIN_WORKBENCH_STONE_BRICKS === '1'
+const testWorkbenchCoalBlock = testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1675,6 +1676,37 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchStoneBricks) {
+      await receiveFurnaceMaterial('stone', 17, 37, true)
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      let live = await stage(await open(), 38, [4, 5, 6, 7, 8, 9])
+      assert.equal(itemName(live.items[0]), null, 'raw stone cannot craft a stone-brick wall')
+      await close(await action(live, 0, 1, 0, false))
+      for (let i = 0; i < 4; i++) {
+        live = await stage(await open(), 38, [5, 6, 8, 9])
+        assert.equal(itemName(live.items[0]), 'stone_bricks:4')
+        await close(await action(live, 0, 1, 0))
+      }
+      for (const [cells, output] of [
+        [[7, 8, 9], 'stone_brick_slab:6'],
+        [[3, 5, 6, 7, 8, 9], 'stone_brick_stairs:4'],
+        [[4, 5, 6, 7, 8, 9], 'stone_brick_wall:6']
+      ]) {
+        live = await stage(await open(), 45, cells)
+        assert.equal(itemName(live.items[0]), output)
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'stone:1', 41: 'stone_brick_wall:6',
+        42: 'stone_brick_stairs:4', 43: 'stone_brick_slab:6', 44: 'stone_bricks:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: sixteen freshly crafted bricks supply slabs, stairs and walls with one brick left.`)
       return
     }
 

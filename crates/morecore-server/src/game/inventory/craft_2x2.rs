@@ -137,6 +137,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
             ("loom", 1)
         }
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
+        0b1111 if materials == [Some("stone"); 4] => ("stone_bricks", 4),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
@@ -410,7 +411,7 @@ mod tests {
                 assert_eq!(plan(invalid), None);
             }
         }
-        assert_eq!(plan([Some(item("stone", 1)); 4]), None);
+        assert_eq!(plan([Some(item("smooth_stone", 1)); 4]), None);
     }
 
     #[test]
@@ -718,6 +719,15 @@ mod tests {
         wrong[3] = Some(item("quartz_block", 1));
         assert_eq!(plan(wrong), None);
         assert_eq!(plan([Some(item("quartz", 4)), None, None, None]), None);
+    }
+
+    #[test]
+    fn exact_stone_brick_personal_square_preserves_spares() {
+        let stone = Some(item("stone", 2));
+        let result = plan([stone; 4]).unwrap();
+        assert_eq!(result.output, item("stone_bricks", 4));
+        assert_eq!(result.remaining, [Some(item("stone", 1)); 4]);
+        assert!(plan([stone, stone, stone, Some(item("cobblestone", 1))]).is_none());
     }
 
     #[test]

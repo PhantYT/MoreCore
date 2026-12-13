@@ -11,6 +11,27 @@ use super::concrete_contact::free_source;
 const MAX_SOURCES: usize = 8;
 const MAX_DEPTH: u8 = 6;
 
+type FloorSupport = fn(BlockState, BlockState, Direction) -> bool;
+
+fn contained_decoration_floor(state: BlockState) -> Option<FloorSupport> {
+    use super::place::{
+        dry_floor_candle_uses_support, dry_lantern_uses_support, dry_sea_pickle_uses_support,
+        is_known_lantern,
+    };
+    if state.get("waterlogged") != Some("true") {
+        return None;
+    }
+    if state.block().name == "sea_pickle" {
+        Some(dry_sea_pickle_uses_support)
+    } else if is_known_lantern(state) && state.get("hanging") == Some("false") {
+        Some(dry_lantern_uses_support)
+    } else if state.get("lit") == Some("false") && morecore_data::block_has_tag(state.block_id(), "candles") {
+        Some(dry_floor_candle_uses_support)
+    } else {
+        None
+    }
+}
+
 /// Traverse only connected free still water, short seagrass and exact contained cells.
 /// In an open/oversized pocket or at unknown terrain, change nothing.
 pub fn absorb(
@@ -30,8 +51,6 @@ pub fn absorb(
                 continue;
             }
             let state = loaded(neighbor).filter(|s| s.is_valid())?;
-            let floor_lantern =
-                super::place::is_known_lantern(state) && state.get("hanging") == Some("false");
             let replacement = if free_source(state) || state.block().name == "seagrass" {
                 BlockState::AIR
             } else if state.block().name == "stone_slab"
@@ -39,17 +58,10 @@ pub fn absorb(
                 && matches!(state.get("type"), Some("top" | "bottom"))
             {
                 state.with("waterlogged", "false")?
-            } else if (floor_lantern || state.block().name == "sea_pickle")
-                && state.get("waterlogged") == Some("true")
-            {
+            } else if let Some(supported_on) = contained_decoration_floor(state) {
                 let dry = state.with("waterlogged", "false")?;
                 let floor = loaded(neighbor.relative(Direction::Down)).filter(|floor| floor.is_valid())?;
-                let supported = if floor_lantern {
-                    super::place::dry_lantern_uses_support(dry, floor, Direction::Up)
-                } else {
-                    super::place::dry_sea_pickle_uses_support(dry, floor, Direction::Up)
-                };
-                if !supported {
+                if !supported_on(dry, floor, Direction::Up) {
                     // A possibly unsupported decoration is not a trusted
                     // part of the all-or-nothing pocket.
                     return None;
@@ -225,6 +237,43 @@ mod tests {
             assert_eq!(absorb(start, |p| loaded(p, dry, Some(stone))), None);
             assert_eq!(
                 absorb(start, |p| loaded(p, wet, Some(parse("stone_slab[type=bottom]")))),
+                None
+            );
+            assert_eq!(absorb(start, |p| loaded(p, wet, None)), None);
+        }
+    }
+
+    #[test]
+    fn exact_wet_candle_stack_contributes_one_source_without_changing_its_stack() {
+        let start = BlockPos::new(8, 40, 8);
+        let candle = start.relative(Direction::East);
+        let floor = candle.relative(Direction::Down);
+        let next = candle.relative(Direction::East);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let water = parse("water[level=0]");
+        let stone = parse("stone");
+        for count in 1..=4 {
+            let wet = parse(&format!("red_candle[candles={count},waterlogged=true,lit=false]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let loaded = |p, candle_state, below| {
+                if p == floor {
+                    below
+                } else if p == candle {
+                    Some(candle_state)
+                } else if p == next {
+                    Some(water)
+                } else {
+                    Some(BlockState::AIR)
+                }
+            };
+            assert_eq!(
+                absorb(start, |p| loaded(p, wet, Some(stone))),
+                Some(vec![(candle, dry), (next, BlockState::AIR)])
+            );
+            let inconsistent = wet.with("lit", "true").unwrap();
+            assert_eq!(absorb(start, |p| loaded(p, inconsistent, Some(stone))), None);
+            assert_eq!(
+                absorb(start, |p| loaded(p, parse("red_candle_cake"), Some(stone))),
                 None
             );
             assert_eq!(absorb(start, |p| loaded(p, wet, None)), None);

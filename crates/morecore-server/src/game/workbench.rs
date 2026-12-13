@@ -176,6 +176,7 @@ enum Ingredient {
     Stone,
     SmoothStone,
     StoneSlab,
+    StoneBricks,
     SmoothStoneSlab,
     PolishedBlackstone,
     Glass,
@@ -247,6 +248,7 @@ impl Ingredient {
             "polished_blackstone" => Some(Self::PolishedBlackstone),
             "smooth_stone_slab" => Some(Self::SmoothStoneSlab),
             "stone_slab" => Some(Self::StoneSlab),
+            "stone_bricks" => Some(Self::StoneBricks),
             "smooth_stone" => Some(Self::SmoothStone),
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
@@ -701,6 +703,7 @@ impl Workbench {
                 (self.wooden_output(&materials, WoodenRecipe::Stairs)?, 4)
             }
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Cobble) => ("cobblestone_stairs", 4),
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::StoneBricks) => ("stone_brick_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Stone) => ("stone_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::CutCopper) => {
                 let name =
@@ -771,6 +774,13 @@ impl Workbench {
             {
                 ("daylight_detector", 1)
             }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::Stone) =>
+            {
+                ("stone_bricks", 4)
+            }
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::StoneBricks) => ("stone_brick_wall", 6),
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::StoneBricks) => ("stone_brick_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Stone) => ("stone_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SmoothStone) => ("smooth_stone_slab", 6),
             0b111_111_010
@@ -2421,6 +2431,42 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_stone_brick_recipes_preserve_finish_and_pay_once() {
+        for (input, cells, output) in [
+            ("stone", &[5, 6, 8, 9][..], Some(("stone_bricks", 4))),
+            ("stone_bricks", &[7, 8, 9][..], Some(("stone_brick_slab", 6))),
+            (
+                "stone_bricks",
+                &[3, 5, 6, 7, 8, 9][..],
+                Some(("stone_brick_stairs", 4)),
+            ),
+            (
+                "stone_bricks",
+                &[4, 5, 6, 7, 8, 9][..],
+                Some(("stone_brick_wall", 6)),
+            ),
+            ("stone", &[4, 5, 6, 7, 8, 9][..], None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(input, cells.len() as i32 + 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), output.map(|(name, count)| item(name, count)));
+            if let Some((name, count)) = output {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(name, count)));
+                assert_eq!(plan.backpack[27], Some(item(input, 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
             }
         }
     }

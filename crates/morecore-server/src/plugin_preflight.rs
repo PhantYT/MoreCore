@@ -82,8 +82,8 @@ pub enum PluginPreflightError<'a> {
     MissingRequired { plugin: &'a str, dependency: &'a str },
     SelfReference(&'a str),
     ReversePhaseEdge { before: &'a str, after: &'a str },
-    RequiredCycle,
-    OrderingCycle,
+    RequiredCycle(Vec<&'a str>),
+    OrderingCycle(Vec<&'a str>),
 }
 
 pub(crate) fn valid_name(name: &str) -> bool {
@@ -154,6 +154,46 @@ pub(crate) fn topological_order<'a, K: Copy + Ord>(
         }
     }
     (ordered.len() == edges.len()).then_some(ordered)
+}
+
+/// Extract one real closed cycle, with determinism provided by the ordered graph.
+pub(crate) fn dependency_cycle<'a>(edges: &Edges<'a>) -> Vec<&'a str> {
+    fn visit<'a>(
+        edges: &Edges<'a>,
+        node: &'a str,
+        completed: &mut BTreeSet<&'a str>,
+        active: &mut BTreeMap<&'a str, usize>,
+        stack: &mut Vec<&'a str>,
+    ) -> Option<Vec<&'a str>> {
+        if completed.contains(node) {
+            return None;
+        }
+        if let Some(&start) = active.get(node) {
+            let mut cycle = stack[start..].to_vec();
+            cycle.push(node);
+            return Some(cycle);
+        }
+        active.insert(node, stack.len());
+        stack.push(node);
+        for &next in edges.get(node).into_iter().flatten() {
+            if let Some(cycle) = visit(edges, next, completed, active, stack) {
+                return Some(cycle);
+            }
+        }
+        stack.pop();
+        active.remove(node);
+        completed.insert(node);
+        None
+    }
+    let mut completed = BTreeSet::new();
+    let mut active = BTreeMap::new();
+    let mut stack = Vec::new();
+    for &node in edges.keys() {
+        if let Some(cycle) = visit(edges, node, &mut completed, &mut active, &mut stack) {
+            return cycle;
+        }
+    }
+    Vec::new()
 }
 
 /// Validate and order exact identities without executing anything. Phase-specific Paper
@@ -281,14 +321,16 @@ pub fn plan_plugins<'a>(
             }
         }
     }
-    let hard_order = topological_order(&graph, |name| phases[name]).ok_or(RequiredCycle)?;
+    let hard_order = topological_order(&graph, |name| phases[name])
+        .ok_or_else(|| RequiredCycle(dependency_cycle(&graph)))?;
     let order = if extra.is_empty() {
         hard_order
     } else {
         for (source, target) in extra {
             graph.get_mut(source).expect("checked node").insert(target);
         }
-        topological_order(&graph, |name| phases[name]).ok_or(OrderingCycle)?
+        topological_order(&graph, |name| phases[name])
+            .ok_or_else(|| OrderingCycle(dependency_cycle(&graph)))?
     };
     Ok(PluginPreflight {
         order,
@@ -391,6 +433,17 @@ mod tests {
     }
 
     #[test]
+    fn cycle_witness_excludes_noncyclic_prefix_and_blocked_nodes() {
+        let edges = BTreeMap::from([
+            ("A", BTreeSet::from(["B"])),
+            ("B", BTreeSet::from(["C"])),
+            ("C", BTreeSet::from(["B", "D"])),
+            ("D", BTreeSet::new()),
+        ]);
+        assert_eq!(dependency_cycle(&edges), ["B", "C", "B"]);
+    }
+
+    #[test]
     fn distinguishes_required_and_optional_ordering_cycles() {
         use PluginPreflightError::*;
         let a = PluginMetadata {
@@ -401,12 +454,12 @@ mod tests {
             depend: &["A"],
             ..plugin("B")
         };
-        assert_eq!(plan_plugins(&[a, b]), Err(RequiredCycle));
+        assert_eq!(plan_plugins(&[a, b]), Err(RequiredCycle(vec!["A", "B", "A"])));
         let b = PluginMetadata {
             softdepend: &["A"],
             ..plugin("B")
         };
-        assert_eq!(plan_plugins(&[a, b]), Err(OrderingCycle));
+        assert_eq!(plan_plugins(&[a, b]), Err(OrderingCycle(vec!["A", "B", "A"])));
         let lp = PluginMetadata {
             loadbefore: &["B"],
             ..plugin("A")
@@ -415,7 +468,7 @@ mod tests {
             loadbefore: &["A"],
             ..plugin("B")
         };
-        assert_eq!(plan_plugins(&[lp, lb]), Err(OrderingCycle));
+        assert_eq!(plan_plugins(&[lp, lb]), Err(OrderingCycle(vec!["A", "B", "A"])));
     }
 
     #[test]
