@@ -198,14 +198,20 @@ fn main() {
             }
         }
         Some("world-upgrade-prepare") => {
+            let mut args = args.peekable();
+            let dry_run = args.next_if(|arg| arg == "--dry-run").is_some();
             let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next()) else {
-                eprintln!("Usage: morecore world-upgrade-prepare <source-world> <new-server-directory>");
+                eprintln!(
+                    "Usage: morecore world-upgrade-prepare [--dry-run] <source-world> <new-server-directory>"
+                );
                 std::process::exit(2);
             };
-            Some(world_upgrade::prepare(
-                Path::new(&source),
-                Path::new(&destination),
-            ))
+            let (source, destination) = (Path::new(&source), Path::new(&destination));
+            Some(if dry_run {
+                world_upgrade::check(source, destination)
+            } else {
+                world_upgrade::prepare(source, destination)
+            })
         }
         _ => None,
     };

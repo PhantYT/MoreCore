@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const fullLanterns = process.env.MC_PLAIN_FULL_LANTERN_PLACEMENT === '1'
 const dripstoneLoss = process.env.MC_PLAIN_DRIPSTONE_FLOOR_LOSS === '1'
 const dripstoneSupport = dripstoneLoss || process.env.MC_PLAIN_DRIPSTONE_SUPPORT === '1'
 const woodenButtonSupport = process.env.MC_PLAIN_WOODEN_BUTTON_SUPPORT === '1'
@@ -34,7 +35,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests + Number(dripstoneSupport) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) > 1) throw new Error('select one special fixture at a time')
+if (selectedHarvests + Number(fullLanterns) + Number(dripstoneSupport) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -238,6 +239,40 @@ async function check (server, actor, viewer, enabled) {
     })
   }
   const chainItem = actor.bot.registry.itemsByName.iron_chain ? 'iron_chain' : 'chain'
+  if (fullLanterns) {
+    const pillar = at(0, 2)
+    const clicked = pillar.offset(0, 1, 0)
+    const target = clicked.offset(1, 0, 0)
+    const have = (pos, name) => states.every(client => block(client, pos)?.name === name)
+    const checkOpen = () => have(target.offset(0, -1, 0), 'air') && have(target.offset(0, 1, 0), 'air')
+    await place('stone', 0, pillar)
+    await place('stone', 0, clicked)
+    assert.ok(checkOpen(), 'need empty floor and ceiling at east-face placement')
+    const onFace = name => {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 39, item: Item.toNotch(item) })
+      actor.bot._client.write('held_item_slot', { slotId: 3 })
+      actor.bot._client.write('block_place', {
+        hand: 0, location: clicked, direction: 5, cursorX: 1, cursorY: 0.5, cursorZ: 0.5,
+        insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+      })
+    }
+    for (const name of ['lantern', 'soul_lantern']) {
+      onFace(name)
+      await sendFence()
+      assert.ok(have(target, 'air'), `${name} accepted a side without a vertical mount`)
+    }
+    for (const name of ['sea_lantern', 'jack_o_lantern']) {
+      onFace(name)
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual east-face use of ${name} with empty floor and ceiling.`)
+      await wait(() => have(target, name) && checkOpen(), `${name} was incorrectly treated as hangable`)
+      if (name === 'jack_o_lantern') await checkProps(target, { facing: 'north' }, 'pumpkin lost its usual facing')
+      await dig(target)
+    }
+    console.log(`PASS ${actor.version}: full lantern blocks place from the side; actual lanterns still need vertical support.`)
+    return
+  }
   if (dripstoneSupport) {
     if (actor.legacy) {
       assert.equal(actor.bot.registry.itemsByName.pointed_dripstone, undefined)

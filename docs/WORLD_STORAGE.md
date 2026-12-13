@@ -415,10 +415,14 @@ morecore world-import --pregen-only --multiworld --nether-spawn NX NY NZ --end-s
 ### Подготовка копии мира 1.16.5 или 1.21.4
 
 ```bash
+morecore world-upgrade-prepare --dry-run /path/to/old-world /path/to/new-vanilla-server
 morecore world-upgrade-prepare /path/to/old-world /path/to/new-vanilla-server
 ```
 
-Эта команда только копирует остановленный мир в новую папку
+С `--dry-run` команда проверяет версию, пути и лимиты копирования,
+показывает количество файлов и байтов и ничего не создаёт. Она не
+проверяет свободное место и содержимое файлов, кроме `level.dat`.
+Без флага команда копирует остановленный мир в новую папку
 `new-vanilla-server/world`. Она не изменяет исходник, не принимает EULA
 и не запускает Java. На Unix перед сообщением об успехе команда
 синхронизирует данные файлов и новые записи каталогов снизу вверх.

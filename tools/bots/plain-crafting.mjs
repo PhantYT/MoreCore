@@ -112,7 +112,9 @@ const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
 const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
-const testWorkbenchGoldConversion = process.env.MC_PLAIN_WORKBENCH_GOLD_CONVERSION === '1'
+const testWorkbenchIronConversion = process.env.MC_PLAIN_WORKBENCH_IRON_CONVERSION === '1'
+const testWorkbenchMetalConversion = testWorkbenchIronConversion ||
+  process.env.MC_PLAIN_WORKBENCH_GOLD_CONVERSION === '1'
 const testWorkbenchGoldenCarrot = process.env.MC_PLAIN_WORKBENCH_GOLDEN_CARROT === '1'
 const testWorkbenchRabbitStew = process.env.MC_PLAIN_WORKBENCH_RABBIT_STEW === '1'
 const testWorkbenchObserver = process.env.MC_PLAIN_WORKBENCH_OBSERVER === '1'
@@ -124,7 +126,7 @@ const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT
 const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN === '1'
 const testWorkbenchShiftStage = process.env.MC_PLAIN_WORKBENCH_SHIFT_STAGE === '1'
 const testWorkbench = testWorkbenchHay || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchCoalBlock || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchPickup || testWorkbenchCursorRemainder || testWorkbenchOutput ||
-  testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchGoldConversion || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
+  testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchMetalConversion || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -247,7 +249,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testQuartzFinishes || testQuartzBlock || testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchGoldConversion) {
+  if (testQuartzFinishes || testQuartzBlock || testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchMetalConversion) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -435,7 +437,7 @@ async function check (server, state, index, enabled, stems) {
       })), [], 'unexpected ground item in isolated furnace plot')
       assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
     }
-    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchGoldConversion) await receiveFurnaceMaterial(input, initial, 36)
+    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchMetalConversion) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = (location = table) => state.bot._client.write('block_place', {
@@ -450,7 +452,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchGoldConversion) assertFurnaceGround()
+      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchMetalConversion) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -2266,18 +2268,19 @@ async function check (server, state, index, enabled, stems) {
       return
     }
 
-    if (testWorkbenchGoldConversion) {
-      await receiveFurnaceMaterial('gold_ingot', 2, 37, true)
+    if (testWorkbenchMetalConversion) {
+      const metal = testWorkbenchIronConversion ? 'iron' : 'gold'
+      await receiveFurnaceMaterial(`${metal}_ingot`, 2, 37, true)
       const personal = async (slot, options, changes, label) => {
         const expected = { ...liveState(), ...changes }
         for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
         await perform(slot, options, true, expected, label)
       }
-      await personal(37, {}, { 37: null, cursor: 'gold_ingot:2' }, 'lift two trusted ingots')
-      await personal(4, { mouseButton: 1 }, { 0: 'gold_nugget:9', 4: 'gold_ingot:1', cursor: 'gold_ingot:1' },
+      await personal(37, {}, { 37: null, cursor: `${metal}_ingot:2` }, 'lift two trusted ingots')
+      await personal(4, { mouseButton: 1 }, { 0: `${metal}_nugget:9`, 4: `${metal}_ingot:1`, cursor: `${metal}_ingot:1` },
         'preview unpacking exactly one ingot')
-      await personal(37, {}, { 37: 'gold_ingot:1', cursor: null }, 'return spare ingot')
-      await personal(0, { mode: 1 }, { 0: null, 4: null, 44: 'gold_nugget:9' }, 'create nine actual nuggets')
+      await personal(37, {}, { 37: `${metal}_ingot:1`, cursor: null }, 'return spare ingot')
+      await personal(0, { mode: 1 }, { 0: null, 4: null, 44: `${metal}_nugget:9` }, 'create nine actual nuggets')
       const stage = async (window, cells) => {
         let view = await action(window, 45, 0, 0)
         for (const cell of cells) view = await action(view, cell, 0, 1)
@@ -2288,12 +2291,12 @@ async function check (server, state, index, enabled, stems) {
       let live = await stage(await open(), cells.slice(0, 8))
       assert.equal(itemName(live.items[0]), null, 'eight nuggets cannot make an ingot')
       await close(await action(live, 0, 1, 0, false))
-      assert.equal(itemName(state.slots[44]), 'gold_nugget:9')
+      assert.equal(itemName(state.slots[44]), `${metal}_nugget:9`)
       live = await stage(await open(), cells)
-      assert.equal(itemName(live.items[0]), 'gold_ingot:1')
+      assert.equal(itemName(live.items[0]), `${metal}_ingot:1`)
       live = await action(live, 0, 1, 0)
       await close(await action(live, 0, 1, 0, false))
-      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'gold_ingot:2' })
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: `${metal}_ingot:2` })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: one ingot unpacked to nine and recombined exactly once; spare and invalid grids preserved.`)
       return

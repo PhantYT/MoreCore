@@ -61,6 +61,15 @@ impl Revision {
 
 /// Make an exclusive server-ready staging directory without modifying the source or upgrading it.
 pub fn prepare(source: &Path, dest: &Path) -> Result<String, String> {
+    prepare_with_mode(source, dest, true)
+}
+
+/// Plan the same legacy copy without creating or reserving its destination.
+pub fn check(source: &Path, dest: &Path) -> Result<String, String> {
+    prepare_with_mode(source, dest, false)
+}
+
+fn prepare_with_mode(source: &Path, dest: &Path, write: bool) -> Result<String, String> {
     let source = checked_directory(source).map_err(|error| format!("{source:?}: {error}"))?;
     let absolute_dest = std::path::absolute(dest).map_err(|error| format!("{dest:?}: {error}"))?;
     let dest_name = absolute_dest
@@ -99,8 +108,19 @@ pub fn prepare(source: &Path, dest: &Path) -> Result<String, String> {
     plan.visit(&source, Path::new(""), 0)
         .map_err(|error| format!("source preflight: {error}"))?;
 
-    fs::create_dir(&dest).map_err(|error| format!("cannot create destination {dest:?}: {error}"))?;
     let world = dest.join("world");
+    if !write {
+        return Ok(format!(
+            concat!(
+                "Dry run: Java {} world, {} files ({} bytes) would be copied to {:?}. ",
+                "Only the root session.lock would be omitted if present. No files or directories were created.\n",
+                "This checks paths, metadata and copy limits, not free disk space or file contents other than level.dat. ",
+                "Run again without --dry-run to copy the stopped source.\n",
+            ),
+            edition, plan.files, plan.bytes, world
+        ));
+    }
+    fs::create_dir(&dest).map_err(|error| format!("cannot create destination {dest:?}: {error}"))?;
     let copy_result = (|| {
         fs::create_dir(&world)?;
         for (rel, entry) in &plan.entries {
@@ -436,6 +456,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dry_run_counts_the_same_legacy_copy_without_creating_a_destination() {
+        let home = Temp::new();
+        let source = home.0.join("original");
+        let destination = home.0.join("staging");
+        let level_bytes = level(&source, DATA_VERSION_1_21_4);
+        let region = source.join("region/r.0.0.mca");
+        fs::create_dir(region.parent().unwrap()).unwrap();
+        fs::write(&region, b"chunk").unwrap();
+        let lock = source.join("session.lock");
+        fs::write(&lock, b"ignore root lock").unwrap();
+        let expected = level_bytes.len() + 5;
+        let dry = check(&source, &destination).unwrap();
+        assert!(dry.contains(&format!("Dry run: Java 1.21.4 world, 2 files ({expected} bytes)")));
+        assert!(dry.contains("No files or directories were created"));
+        assert!(!destination.exists());
+        assert_eq!(fs::read(&region).unwrap(), b"chunk");
+        assert_eq!(fs::read(&lock).unwrap(), b"ignore root lock");
+        assert_eq!(fs::read(source.join("level.dat")).unwrap(), level_bytes);
+        let written = prepare(&source, &destination).unwrap();
+        assert!(written.contains(&format!("(2 files, {expected} bytes)")));
+        assert!(
+            check(&source, &destination)
+                .unwrap_err()
+                .contains("already exists")
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn staging_directories_sync_children_first_and_errors_stop_publication() {
@@ -552,8 +600,14 @@ mod tests {
         let dest = root.0.join("staging");
         level(&source, DATA_VERSION_1_16_5);
         assert!(prepare(&source, &nested).unwrap_err().contains("outside"));
+        assert!(check(&source, &nested).unwrap_err().contains("outside"));
         assert!(!nested.exists());
         level(&source, 4671);
+        assert!(
+            check(&source, &dest)
+                .unwrap_err()
+                .contains("supported legacy version")
+        );
         assert!(
             prepare(&source, &dest)
                 .unwrap_err()
@@ -577,6 +631,7 @@ mod tests {
         let link = source.join("link");
         symlink(source.join("level.dat"), &link).unwrap();
         assert!(prepare(&source, &dest).unwrap_err().contains("not a link"));
+        assert!(check(&source, &dest).unwrap_err().contains("not a link"));
         fs::remove_file(&link).unwrap();
         fs::hard_link(source.join("level.dat"), &link).unwrap();
         assert!(prepare(&source, &dest).unwrap_err().contains("hard-linked"));

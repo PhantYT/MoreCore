@@ -555,7 +555,9 @@ fn block_state(
             && button_or_lever_support(support, face))
         .then_some(s);
     }
-    if name.ends_with("lantern") {
+    // Sea lanterns and carved-pumpkin lanterns are ordinary full blocks,
+    // not the two hangable lantern variants.
+    if matches!(name, "lantern" | "soul_lantern") {
         let hanging = match ctx.face {
             Down => true,
             Up => false,
@@ -2654,6 +2656,42 @@ mod soil_tests {
                 assert_eq!(place(&mut world, item, &ctx).is_some(), accepted, "{base}");
             }
             ctx.face = East;
+        }
+    }
+
+    #[test]
+    fn full_lantern_blocks_do_not_need_a_floor_or_ceiling() {
+        let side = BlockPos::new(8, 5, 8);
+        let target = side.relative(East);
+        let mut world = rustc_hash::FxHashMap::default();
+        world.insert(side, BlockState::default_of("stone").unwrap());
+        for pitch in [-30.0, 0.0, 30.0] {
+            let ctx = PlaceContext {
+                clicked: side,
+                face: East,
+                cursor: [1.0, 0.5, 0.5],
+                yaw: 0.0,
+                pitch,
+                sneaking: false,
+                min_y: 0,
+                max_y: 255,
+            };
+            for name in ["sea_lantern", "jack_o_lantern"] {
+                let item = super::super::item_block(item_by_name(name).unwrap()).unwrap();
+                let placed = place(&mut world, item, &ctx).unwrap();
+                let [(at, state)] = placed.parts.as_slice() else {
+                    panic!("one full block")
+                };
+                assert_eq!((*at, state.block().name), (target, name));
+                assert_eq!(state.get("hanging"), None);
+                if name == "jack_o_lantern" {
+                    assert_eq!(state.get("facing"), Some("north"));
+                }
+            }
+            for name in ["lantern", "soul_lantern"] {
+                let item = super::super::item_block(item_by_name(name).unwrap()).unwrap();
+                assert!(place(&mut world, item, &ctx).is_none());
+            }
         }
     }
 

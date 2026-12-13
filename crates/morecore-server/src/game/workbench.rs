@@ -43,6 +43,7 @@ enum Ingredient {
     Iron,
     Gold,
     GoldNugget,
+    IronNugget,
     Redstone,
     Quartz,
     RedstoneTorch,
@@ -76,6 +77,7 @@ impl Ingredient {
             "iron_ingot" => Some(Self::Iron),
             "gold_ingot" => Some(Self::Gold),
             "gold_nugget" => Some(Self::GoldNugget),
+            "iron_nugget" => Some(Self::IronNugget),
             "redstone" => Some(Self::Redstone),
             "quartz" => Some(Self::Quartz),
             "redstone_torch" => Some(Self::RedstoneTorch),
@@ -298,10 +300,12 @@ impl Workbench {
                 ("golden_carrot", 1)
             }
             CELLS if uniform(Ingredient::GoldNugget) => ("gold_ingot", 1),
+            CELLS if uniform(Ingredient::IronNugget) => ("iron_ingot", 1),
             CELLS if uniform(Ingredient::Wheat) => ("hay_block", 1),
             CELLS if uniform(Ingredient::Coal) => ("coal_block", 1),
             CELLS if uniform(Ingredient::DriedKelp) => ("dried_kelp_block", 1),
             m if m.count_ones() == 1 && uniform(Ingredient::Gold) => ("gold_nugget", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::Iron) => ("iron_nugget", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::HayBale) => ("wheat", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::CoalBlock) => ("coal", 9),
             _ => return None,
@@ -1435,6 +1439,44 @@ mod tests {
                 .iter()
                 .flatten()
                 .all(|stack| stack.item == item("gold_nugget", 1).item)
+        );
+    }
+
+    #[test]
+    fn exact_nine_iron_nuggets_compact_to_one_ingot_and_back() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("iron_nugget", 10));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in 1..=8 {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.result().is_none());
+        assert!(bench.pickup(9, 1));
+        assert!(bench.pickup(37, 0));
+        assert_eq!(bench.result(), Some(item("iron_ingot", 1)));
+        let plan = bench.craft_plan(false).unwrap();
+        assert_eq!(plan.backpack[27], Some(item("iron_nugget", 1)));
+        assert_eq!(plan.backpack[35], Some(item("iron_ingot", 1)));
+
+        let mut unpack = Workbench::new(1, BlockPos::new(0, 0, 0), plan.backpack);
+        assert!(unpack.pickup(45, 0));
+        assert!(unpack.pickup(9, 0));
+        assert_eq!(unpack.result(), Some(item("iron_nugget", 9)));
+        let plan = unpack.craft_plan(false).unwrap();
+        assert_eq!(
+            plan.backpack
+                .iter()
+                .flatten()
+                .map(|stack| stack.count)
+                .sum::<i32>(),
+            10
+        );
+        assert!(
+            plan.backpack
+                .iter()
+                .flatten()
+                .all(|stack| stack.item == item("iron_nugget", 1).item)
         );
     }
 
