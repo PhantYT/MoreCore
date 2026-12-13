@@ -1891,7 +1891,7 @@ impl Region {
             }
             // The entirely known two-cell case is small enough to retire
             // together; no recursive check or assumption about a longer stack.
-            if before.block().name == "stone"
+            if block::known_closed_snow_floor(before)
                 && let Some(lower_y) = support.y.checked_add(1)
                 && let Some(upper_y) = support.y.checked_add(2).filter(|&y| y <= max_y)
             {
@@ -1911,7 +1911,7 @@ impl Region {
                                 .loaded_terrain_block(BlockPos::new(support.x, y, support.z))
                         }
                     });
-                    if block::closed_snow_column_uses_stone(before, a, b, cap)
+                    if block::closed_snow_column_uses_floor(before, a, b, cap)
                         && [lower, upper].into_iter().all(|cell| {
                             self.may_build_at(ctx, player, cell)
                                 && !changes.iter().any(|&(changed, _)| changed == cell)

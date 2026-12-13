@@ -21,7 +21,8 @@ const binary = process.env.MC_PLAIN_SHAPES_BINARY
 const woodenButtonSupport = process.env.MC_PLAIN_WOODEN_BUTTON_SUPPORT === '1'
 const wetLichenSupport = process.env.MC_PLAIN_WET_LICHEN_SUPPORT === '1'
 const wallBellSlabGain = process.env.MC_PLAIN_WALL_BELL_SLAB_GAIN === '1'
-const snowSupport = process.env.MC_PLAIN_SNOW_SUPPORT === '1'
+const snowTaggedFloor = process.env.MC_PLAIN_SNOW_TAGGED_COLUMN === '1'
+const snowSupport = snowTaggedFloor || process.env.MC_PLAIN_SNOW_SUPPORT === '1'
 const candleSupport = process.env.MC_PLAIN_CANDLE_SUPPORT === '1'
 const torchHarvest = process.env.MC_PLAIN_TORCH_HARVEST === '1'
 const flowerHarvest = process.env.MC_PLAIN_FLOWER_HARVEST === '1'
@@ -370,9 +371,10 @@ async function check (server, actor, viewer, enabled) {
       'isolated snow did not follow opt-in support loss for both clients')
     if (!enabled) await dig(snow)
 
-    await place('stone', 0, floor)
+    const columnFloor = snowTaggedFloor ? 'honey_block' : 'stone'
+    await place(columnFloor, 0, floor)
     ladder(floor, 1, 'snow')
-    await checkProps(snow, { layers: 1 }, 'stone rejected initial layer')
+    await checkProps(snow, { layers: 1 }, 'known column floor rejected initial layer')
     for (let layers = 2; layers <= 8; layers++) {
       ladder(snow, 1, 'snow')
       await checkProps(snow, { layers }, 'snow layer count does not match stack')
@@ -381,7 +383,7 @@ async function check (server, actor, viewer, enabled) {
     await checkProps(upperSnow, { layers: 1 }, 'full snow refused a ninth layer above')
     await dig(floor)
     await sendFence()
-    console.log(`CONTROL ${actor.version}: actual eight-layer snow supported one higher layer before exact stone base broke.`)
+    console.log(`CONTROL ${actor.version}: actual eight-layer snow supported one higher layer before exact ${columnFloor} base broke.`)
     assert.ok(states.every(client => block(client, snow)?.name === (enabled ? 'air' : 'snow') &&
       block(client, upperSnow)?.name === (enabled ? 'air' : 'snow')),
     'closed snow column did not retire both exact cells together')

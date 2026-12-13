@@ -96,6 +96,7 @@ const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
 const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceSmoothStone ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
+const testWorkbenchObserver = process.env.MC_PLAIN_WORKBENCH_OBSERVER === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
 const testWorkbenchNoteBlock = process.env.MC_PLAIN_WORKBENCH_NOTE_BLOCK === '1'
@@ -104,7 +105,7 @@ const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT
 const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN === '1'
 const testWorkbenchShiftStage = process.env.MC_PLAIN_WORKBENCH_SHIFT_STAGE === '1'
 const testWorkbench = testWorkbenchHay || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchCoalBlock || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchPickup || testWorkbenchCursorRemainder || testWorkbenchOutput ||
-  testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
+  testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchObserver || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -154,6 +155,7 @@ async function launch (label, experimental, stems) {
     (testClayRepack && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceClay && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceSponge && experimental ? 'experimental-survival-mining = true\nexperimental-sponge-harvest = true\n' : '') +
+    (testWorkbenchObserver && experimental ? 'experimental-survival-mining = true\nexperimental-pickaxe-mining = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     (testFurnaceRetainHeat && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
     (testOutputThrow || testInputThrow ? 'experimental-ground-drops = true\n' : '') +
@@ -225,7 +227,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay) {
+  if (testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -413,7 +415,7 @@ async function check (server, state, index, enabled, stems) {
       })), [], 'unexpected ground item in isolated furnace plot')
       assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
     }
-    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay) await receiveFurnaceMaterial(input, initial, 36)
+    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = (location = table) => state.bot._client.write('block_place', {
@@ -428,7 +430,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay) assertFurnaceGround()
+      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -2217,6 +2219,87 @@ async function check (server, state, index, enabled, stems) {
       })
       assert.equal(state.drops.length, index + 1)
       console.log(`PASS ${state.version}: true 3x3 dropper requires its hollow center and bottom redstone, then consumes exactly seven cobblestone and one redstone.`)
+      return
+    }
+
+    if (testWorkbenchObserver) {
+      const bot = state.bot
+      const ore = new Vec3(table.x + 1, 4, table.z + 1)
+      const mode = async next => {
+        bot.chat('/gamemode ' + next)
+        await wait(() => bot.game.gameMode === next, 'observer fixture mode missing: ' + next)
+      }
+      const sneak = value => {
+        if (state.legacy) bot._client.write('entity_action', {
+          entityId: bot.entity.id, actionId: value ? 'start_sneaking' : 'stop_sneaking', jumpBoost: 0
+        })
+        else bot._client.write('player_input', { inputs: { shift: value } })
+      }
+      const Item = prismarineItem(bot.registry)
+      await mode('creative')
+      await bot.creative.setInventorySlot(42, new Item(bot.registry.itemsByName.nether_quartz_ore.id, 1))
+      bot.setQuickBarSlot(6)
+      sneak(true)
+      interact(ore.offset(0, -1, 0))
+      await wait(() => bot.blockAt(ore)?.name === 'nether_quartz_ore', 'actual quartz ore not placed')
+      sneak(false)
+      await bot.creative.setInventorySlot(42, null)
+      await mode('survival')
+      await wait(() => itemName(state.slots[42]) === null, 'test tool slot not restored')
+      bot.chat('/morecore test-pickaxe wooden_pickaxe')
+      await wait(() => itemName(state.slots[42]) === 'wooden_pickaxe:1', 'trusted wooden tool not issued')
+      const mark = state.drops.length
+      const dig = status => bot._client.write('block_dig', {
+        status, location: ore, face: 2, sequence: ++state.action
+      })
+      positionPacket(state, [x + 2, 4, 5.5])
+      dig(0)
+      await sleep(2500)
+      dig(2)
+      const quartz = () => state.drops.slice(mark).find(drop =>
+        drop.x === ore.x + 0.5 && drop.y === ore.y + 0.125 && drop.z === ore.z + 0.5 &&
+        itemName(state.dropItems.get(drop.entityId)) === 'quartz:1')
+      await wait(() => bot.blockAt(ore)?.name === 'air' && quartz(), 'mined quartz was not spawned')
+      const id = quartz().entityId
+      positionPacket(state, [ore.x + 0.5, 4, ore.z + 0.5])
+      await wait(() => itemName(state.slots[37]) === 'quartz:1' && state.removals.includes(id),
+        'mined quartz did not enter the authoritative backpack')
+      furnaceFixtureIds.add(id)
+      // The narrow workbench deliberately refuses trusted tools in its backpack.
+      // Set the worn pickaxe aside in the actual offhand until the menu is closed.
+      const minedTool = state.slots[42]
+      const swapTool = () => bot._client.write('block_dig', {
+        status: 6, location: ore, face: 2, sequence: ++state.action
+      })
+      swapTool()
+      await wait(() => !itemName(state.slots[42]) && itemName(state.slots[45]) === 'wooden_pickaxe:1',
+        'mining tool did not move to the offhand before crafting')
+      assert.deepEqual(state.slots[45], minedTool)
+      await receiveFurnaceMaterial('redstone', 3, 38, true)
+      const stage = async (window, quartzCell) => {
+        let view = window
+        for (const [slot, cells] of [[37, [1, 2, 3, 7, 8, 9]], [39, [4, 5, 6].filter(cell => cell !== quartzCell)], [38, [quartzCell]]]) {
+          view = await action(view, slot, 0, 0)
+          for (const cell of cells) view = await action(view, cell, 0, 1)
+          if (slot !== 38) view = await action(view, slot, 0, 0)
+        }
+        return view
+      }
+      let live = await stage(await open(), 5)
+      assert.equal(itemName(live.items[0]), null, 'quartz in the center must not preview')
+      await close(await action(live, 0, 1, 0, false))
+      assert.equal(itemName(state.slots[37]), 'quartz:1')
+      live = await stage(await open(), 4)
+      assert.equal(itemName(live.items[0]), 'observer:1')
+      live = await action(live, 0, 1, 0)
+      await close(await action(live, 0, 1, 0, false))
+      swapTool()
+      await wait(() => !itemName(state.slots[45]) && itemName(state.slots[42]) === 'wooden_pickaxe:1',
+        'mining tool did not return intact after crafting')
+      assert.deepEqual(state.slots[42], minedTool)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:3', 38: 'redstone:1', 42: 'wooden_pickaxe:1', 44: 'observer:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: mined quartz was consumed once by the mirrored observer recipe; wrong pattern and replay were neutral.`)
       return
     }
 

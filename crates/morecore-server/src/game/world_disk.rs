@@ -375,14 +375,35 @@ impl WorldDisk {
     }
 
     /// Update retained level metadata without replacing corrupt or unchanged documents.
+    /// A visible rename is not an acknowledgment until its directory is durable.
     pub fn save_level(&self, level: &LevelData) -> Result<(), WorldDiskError> {
-        if self
+        self.save_level_with_directory_fence(level, |dir| {
+            #[cfg(unix)]
+            {
+                File::open(dir)?.sync_all()
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = dir;
+                Ok(())
+            }
+        })
+    }
+
+    fn save_level_with_directory_fence(
+        &self,
+        level: &LevelData,
+        fence: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), WorldDiskError> {
+        if !self
             .load_level()?
             .is_some_and(|existing| existing.same_nbt(level))
         {
-            return Ok(());
+            level.replace_synced_file(&self.root.join("level.dat"))?;
         }
-        level.write_atomic(&self.root.join("level.dat"))?;
+        // Also fence an exact image: an earlier sync failure may have left
+        // the intended replacement visible. Confirm it without rewriting it.
+        fence(&self.root)?;
         Ok(())
     }
 
@@ -2152,6 +2173,47 @@ mod tests {
         ));
         assert_eq!(fs::read(path).unwrap(), gzip);
         assert_eq!(fs::read_dir(disk.root()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn exact_level_save_can_retry_directory_confirmation_without_rewrite() {
+        let f = Fixture::new();
+        let disk = f.open();
+        let data = Compound::new()
+            .with("DataVersion", DATA_VERSION_1_21_11)
+            .with("Time", 123i64);
+        let level = LevelData::from_root("Owned".into(), Compound::new().with("Data", data)).unwrap();
+        let path = disk.root().join("level.dat");
+        assert!(matches!(
+            disk.save_level_with_directory_fence(&level, |dir| {
+                assert_eq!(dir, disk.root());
+                assert_eq!(LevelData::read(&path).unwrap().time(), Some(123));
+                Err(io::Error::other("fixture parent sync failure"))
+            }),
+            Err(WorldDiskError::Io(e)) if e.to_string() == "fixture parent sync failure"
+        ));
+        let bytes = fs::read(&path).unwrap();
+        #[cfg(unix)]
+        let before = {
+            use std::os::unix::fs::MetadataExt;
+            let file = path.metadata().unwrap();
+            (file.ino(), file.mtime(), file.mtime_nsec())
+        };
+        let mut fenced = false;
+        disk.save_level_with_directory_fence(&level, |dir| {
+            assert_eq!(dir, disk.root());
+            fenced = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(fenced);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let file = path.metadata().unwrap();
+            assert_eq!((file.ino(), file.mtime(), file.mtime_nsec()), before);
+        }
     }
 
     #[test]

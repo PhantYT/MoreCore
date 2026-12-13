@@ -43,6 +43,7 @@ enum Ingredient {
     Iron,
     Gold,
     Redstone,
+    Quartz,
     RedstoneTorch,
     Stone,
     Glass,
@@ -69,6 +70,7 @@ impl Ingredient {
             "iron_ingot" => Some(Self::Iron),
             "gold_ingot" => Some(Self::Gold),
             "redstone" => Some(Self::Redstone),
+            "quartz" => Some(Self::Quartz),
             "redstone_torch" => Some(Self::RedstoneTorch),
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
@@ -243,6 +245,18 @@ impl Workbench {
                 ("trapped_chest", 1)
             }
             CELLS if materials == PISTON.map(Some) => ("piston", 1),
+            CELLS
+                if [0, 1, 2, 6, 7, 8]
+                    .into_iter()
+                    .all(|index| materials[index] == Some(Cobble))
+                    && matches!(
+                        [materials[3], materials[4], materials[5]],
+                        [Some(Ingredient::Quartz), Some(Redstone), Some(Redstone)]
+                            | [Some(Redstone), Some(Redstone), Some(Ingredient::Quartz)]
+                    ) =>
+            {
+                ("observer", 1)
+            }
             CAMPFIRE_MASK
                 if [1, 3, 5].into_iter().all(|index| materials[index] == Some(Stick))
                     && matches!(materials[4], Some(Ingredient::Coal | Ingredient::Charcoal))
@@ -1617,6 +1631,39 @@ mod tests {
         assert_eq!(plan.backpack[28], Some(item("redstone", 1)));
         assert_eq!(plan.backpack[35], Some(item("dropper", 1)));
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_observer_accepts_either_outside_quartz_but_never_center() {
+        for quartz_cell in [4, 5, 6] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("cobblestone", 7));
+            backpack[28] = Some(item("redstone", 3));
+            backpack[29] = Some(item("quartz", 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (slot, cells) in [
+                (37, vec![1, 2, 3, 7, 8, 9]),
+                (38, (4..=6).filter(|&cell| cell != quartz_cell).collect()),
+                (39, vec![quartz_cell]),
+            ] {
+                assert!(bench.pickup(slot, 0));
+                for cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(slot, 0));
+            }
+            if quartz_cell == 5 {
+                assert!(bench.result().is_none());
+                assert!(bench.craft_plan(false).is_none());
+                continue;
+            }
+            assert_eq!(bench.result(), Some(item("observer", 1)));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item("cobblestone", 1)));
+            assert_eq!(plan.backpack[28], Some(item("redstone", 1)));
+            assert_eq!(plan.backpack[29], Some(item("quartz", 1)));
+            assert_eq!(plan.backpack[35], Some(item("observer", 1)));
+        }
     }
 
     #[test]

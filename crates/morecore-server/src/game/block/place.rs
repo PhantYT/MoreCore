@@ -1556,16 +1556,24 @@ pub(in crate::game) fn isolated_snow_uses_floor(
         && above().is_some_and(BlockState::is_air)
 }
 
-/// A closed two-block snow stack can retire atomically after its exact
-/// stone base breaks; longer or unknown columns still remain out of scope.
-pub(in crate::game) fn closed_snow_column_uses_stone(
+/// Known dedicated snow support overrides; we do not infer general solid
+/// geometry for a whole column from a successful single-layer placement.
+pub(in crate::game) fn known_closed_snow_floor(floor: BlockState) -> bool {
+    floor.is_valid()
+        && (floor.block().name == "stone"
+            || morecore_data::block_has_tag(floor.block_id(), "snow_layer_can_survive_on"))
+        && snow_layer_supported(floor)
+}
+
+/// A closed two-block snow stack can retire atomically after the exact
+/// known floor breaks; longer or unknown columns still remain out of scope.
+pub(in crate::game) fn closed_snow_column_uses_floor(
     floor: BlockState,
     lower: BlockState,
     upper: BlockState,
     cap: Option<BlockState>,
 ) -> bool {
-    floor.is_valid()
-        && floor.block().name == "stone"
+    known_closed_snow_floor(floor)
         && lower.is_valid()
         && lower.block().name == "snow"
         && lower.get("layers") == Some("8")
@@ -2264,28 +2272,42 @@ mod soil_tests {
         let base = block("stone");
         let lower = block("snow[layers=8]");
         let upper = block("snow[layers=2]");
-        assert!(closed_snow_column_uses_stone(
-            base,
-            lower,
-            upper,
-            Some(BlockState::AIR)
-        ));
-        for cap in [None, Some(upper), Some(base), Some(BlockState(u16::MAX))] {
-            assert!(!closed_snow_column_uses_stone(base, lower, upper, cap));
+        for name in ["stone", "honey_block", "soul_sand", "mud"] {
+            let known = block(name);
+            assert!(known_closed_snow_floor(known), "{name}");
+            assert!(closed_snow_column_uses_floor(
+                known,
+                lower,
+                upper,
+                Some(BlockState::AIR)
+            ));
+            assert!(!closed_snow_column_uses_floor(known, lower, upper, None));
         }
-        assert!(!closed_snow_column_uses_stone(
+        for name in [
+            "ice",
+            "packed_ice",
+            "dirt",
+            "snow[layers=8]",
+            "stone_slab[type=top]",
+        ] {
+            assert!(!known_closed_snow_floor(block(name)), "{name}");
+        }
+        for cap in [None, Some(upper), Some(base), Some(BlockState(u16::MAX))] {
+            assert!(!closed_snow_column_uses_floor(base, lower, upper, cap));
+        }
+        assert!(!closed_snow_column_uses_floor(
             base,
             upper,
             upper,
             Some(BlockState::AIR)
         ));
-        assert!(!closed_snow_column_uses_stone(
+        assert!(!closed_snow_column_uses_floor(
             base,
             lower,
             BlockState::AIR,
             Some(BlockState::AIR)
         ));
-        assert!(!closed_snow_column_uses_stone(
+        assert!(!closed_snow_column_uses_floor(
             block("dirt"),
             lower,
             upper,
