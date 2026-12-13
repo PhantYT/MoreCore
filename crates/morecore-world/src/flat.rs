@@ -82,6 +82,14 @@ impl FlatGenerator {
         &self.settings
     }
 
+    pub fn dimension_geometry(&self) -> (Dimension, i32, u32) {
+        (
+            self.template.dimension(),
+            self.template.min_y(),
+            self.template.height(),
+        )
+    }
+
     pub fn generate(&self, pos: ChunkPos) -> Chunk {
         self.template.clone().with_pos(pos)
     }

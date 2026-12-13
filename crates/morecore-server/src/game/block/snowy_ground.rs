@@ -1,4 +1,4 @@
-//! The ordinary snow layer/full snow state on grass-like soil.
+//! The exact snow family on grass-like soil, including modern powder snow.
 
 use morecore_data::BlockState;
 
@@ -8,9 +8,7 @@ pub fn updated(floor: BlockState, cover: Option<BlockState>) -> Option<BlockStat
     }
     let cover = cover.filter(|cover| cover.is_valid())?;
     let value = match cover.block().name {
-        "snow" | "snow_block" => "true",
-        // Not a cross-version claim for post-1.16 powder-snow behavior.
-        "powder_snow" => return None,
+        "snow" | "snow_block" | "powder_snow" => "true",
         _ => "false",
     };
     (floor.get("snowy") != Some(value))
@@ -32,13 +30,14 @@ mod tests {
                 block("snow[layers=1]"),
                 block("snow[layers=8]"),
                 block("snow_block"),
+                block("powder_snow"),
             ] {
                 assert_eq!(updated(dry, Some(cover)), Some(snowy));
                 assert_eq!(updated(snowy, Some(cover)), None);
             }
             assert_eq!(updated(snowy, Some(BlockState::AIR)), Some(dry));
             assert_eq!(updated(snowy, Some(block("stone"))), Some(dry));
-            for cover in [None, Some(BlockState(u16::MAX)), Some(block("powder_snow"))] {
+            for cover in [None, Some(BlockState(u16::MAX))] {
                 assert_eq!(updated(snowy, cover), None);
             }
             assert_eq!(updated(block("dirt"), Some(block("snow_block"))), None);

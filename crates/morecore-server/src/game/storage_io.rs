@@ -309,6 +309,20 @@ fn pregen_chunk(
     generator: &FlatGenerator,
 ) -> Result<bool, WorldDiskError> {
     let dimension = world.dimension();
+    let (actual, min_y, height) = generator.dimension_geometry();
+    if actual != dimension {
+        return Err(WorldDiskError::WrongDimension {
+            actual,
+            expected: dimension,
+        });
+    }
+    if (min_y, height) != (dimension.min_y(), dimension.height()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "pregen generator has wrong world height",
+        )
+        .into());
+    }
     if world
         .load_chunk(
             pos,
@@ -531,6 +545,38 @@ mod tests {
         assert!(!chunk.chunk().has_skylight());
         assert_eq!(chunk.chunk().sky_light_at(0, 8, 0), 0);
         assert_eq!(chunk.chunk().sections().len(), 16);
+    }
+
+    #[test]
+    fn pregen_checks_generator_geometry_before_reporting_an_existing_slot() {
+        let f = Fixture::new();
+        let pos = ChunkPos::new(0, 0);
+        let mut world = WorldDisk::open(&f.0).unwrap();
+        assert!(pregen_chunk(&mut world, pos, &generator()).unwrap());
+        let file = f.0.join("region/r.0.0.mca");
+        let before = fs::read(&file).unwrap();
+
+        let nether = FlatGenerator::new_in_dimension(
+            morecore_world::FlatSettings::default(),
+            0,
+            256,
+            Dimension::Nether,
+        );
+        assert!(matches!(
+            pregen_chunk(&mut world, pos, &nether),
+            Err(WorldDiskError::WrongDimension {
+                actual: Dimension::Nether,
+                expected: Dimension::Overworld
+            })
+        ));
+        let short = FlatGenerator::new(morecore_world::FlatSettings::default(), -64, 128);
+        assert!(matches!(pregen_chunk(&mut world, pos, &short),
+            Err(WorldDiskError::Io(e)) if e.kind() == io::ErrorKind::InvalidInput));
+        let unused = ChunkPos::new(64, 64);
+        assert!(pregen_chunk(&mut world, unused, &short).is_err());
+        assert!(!f.0.join("region/r.2.2.mca").exists());
+        assert!(!pregen_chunk(&mut world, pos, &generator()).unwrap());
+        assert_eq!(fs::read(file).unwrap(), before);
     }
 
     #[test]

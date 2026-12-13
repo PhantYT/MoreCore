@@ -16,11 +16,12 @@ import { versions } from './local-client.mjs'
 
 const stoneSwordFixture = process.env.MC_PLAIN_STONE_SWORD === '1'
 const swordName = stoneSwordFixture ? 'stone_sword' : 'iron_sword'
+const chainmailFixture = process.env.MC_PLAIN_CHAINMAIL_ARMOR === '1'
 const leatherFixture = process.env.MC_PLAIN_LEATHER_ARMOR === '1'
 const diamondFixture = process.env.MC_PLAIN_DIAMOND_ARMOR === '1'
-assert.ok([diamondFixture, leatherFixture, stoneSwordFixture].filter(Boolean).length <= 1,
+assert.ok([diamondFixture, leatherFixture, chainmailFixture, stoneSwordFixture].filter(Boolean).length <= 1,
   'select only one specialized combat fixture')
-const chestName = leatherFixture ? 'leather_chestplate' : diamondFixture ? 'diamond_chestplate' : 'iron_chestplate'
+const chestName = chainmailFixture ? 'chainmail_chestplate' : leatherFixture ? 'leather_chestplate' : diamondFixture ? 'diamond_chestplate' : 'iron_chestplate'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-combat-gear-'))
 const binary = process.env.MC_PLAIN_COMBAT_GEAR_BINARY
   ? resolve(process.env.MC_PLAIN_COMBAT_GEAR_BINARY)
@@ -253,18 +254,19 @@ async function check (server, attacker, target, enabled) {
     'first hit did not add exactly one durability damage to sword')
   const chest = await gear(target, chestName, 6, true)
   const helmet = diamondFixture ? await gear(target, 'iron_helmet', 5, true) : null
-  const leather = []
-  if (leatherFixture) {
-    for (const [name, slot] of [['leather_helmet', 5], ['leather_leggings', 7], ['leather_boots', 8]]) {
-      leather.push([slot, await gear(target, name, slot, true)])
+  const lightArmor = []
+  if (chainmailFixture || leatherFixture) {
+    const member = chainmailFixture ? 'chainmail' : 'leather'
+    for (const [piece, slot] of [['helmet', 5], ['leggings', 7], ['boots', 8]]) {
+      lightArmor.push([slot, await gear(target, member + '_' + piece, slot, true)])
     }
   }
   const chestStart = target.slotEvents.length
   await sleep(550)
   // 6 raw damage, 10 armor and 2 toughness: 6 × (1 − (10 − 6/2.5)/25) = 4.176.
   // Seven leather armor points and zero toughness: damage 5.04, leaving 8.96.
-  await hit(stoneSwordFixture ? 10.7 : leatherFixture ? 8.96 : diamondFixture ? 9.824 : 8.72,
-    leatherFixture || stoneSwordFixture)
+  await hit(stoneSwordFixture ? 10.7 : chainmailFixture ? 10.16 : leatherFixture ? 8.96 : diamondFixture ? 9.824 : 8.72,
+    chainmailFixture || leatherFixture || stoneSwordFixture)
   await wait(() => damage(attacker, attacker.slots[37]) === 2 && damage(target, target.slots[6]) === 1,
     'armored hit did not apply exact weapon and chestplate wear')
   const deltas = (state, mark, slot, id) => state.slotEvents.slice(mark)
@@ -272,15 +274,15 @@ async function check (server, attacker, target, enabled) {
     .map(p => damage(state, p.item))
   assert.deepEqual(deltas(attacker, swordStart, 37, sword), [1, 2], 'unexpected sword slot updates')
   assert.deepEqual(deltas(target, chestStart, 6, chest), [1], 'unexpected armor slot updates')
-  for (const [slot, item] of leather) {
-    await wait(() => damage(target, target.slots[slot]) === 1, 'leather armor wear missing')
-    assert.deepEqual(deltas(target, chestStart, slot, item), [1], 'unexpected leather slot updates')
+  for (const [slot, item] of lightArmor) {
+    await wait(() => damage(target, target.slots[slot]) === 1, 'light armor wear missing')
+    assert.deepEqual(deltas(target, chestStart, slot, item), [1], 'unexpected extra armor slot updates')
   }
   if (diamondFixture) {
     await wait(() => damage(target, target.slots[5]) === 1, 'mixed armor helmet wear missing')
     assert.deepEqual(deltas(target, chestStart, 5, helmet), [1], 'unexpected helmet slot updates')
   }
-  console.log(`PASS ${attacker.version}: trusted ${swordName} and ${leatherFixture ? 'complete leather armor' : diamondFixture ? 'mixed diamond and iron armor' : 'iron chestplate'}, correct mitigation/wear, Creative spoof and cooldown fail closed.`)
+  console.log(`PASS ${attacker.version}: trusted ${swordName} and ${chainmailFixture ? 'complete chainmail armor' : leatherFixture ? 'complete leather armor' : diamondFixture ? 'mixed diamond and iron armor' : 'iron chestplate'}, correct mitigation/wear, Creative spoof and cooldown fail closed.`)
 }
 
 try {

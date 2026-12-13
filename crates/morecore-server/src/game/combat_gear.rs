@@ -36,6 +36,10 @@ pub(super) fn armor(stack: ItemStack) -> Option<Armor> {
         "leather_chestplate" => (EquipmentSlot::Chest, 3, 0, 80),
         "leather_leggings" => (EquipmentSlot::Legs, 2, 0, 75),
         "leather_boots" => (EquipmentSlot::Feet, 1, 0, 65),
+        "chainmail_helmet" => (EquipmentSlot::Head, 2, 0, 165),
+        "chainmail_chestplate" => (EquipmentSlot::Chest, 5, 0, 240),
+        "chainmail_leggings" => (EquipmentSlot::Legs, 4, 0, 225),
+        "chainmail_boots" => (EquipmentSlot::Feet, 1, 0, 195),
         "iron_helmet" => (EquipmentSlot::Head, 2, 0, 165),
         "iron_chestplate" => (EquipmentSlot::Chest, 6, 0, 240),
         "iron_leggings" => (EquipmentSlot::Legs, 5, 0, 225),
@@ -145,6 +149,34 @@ mod tests {
         assert_eq!(armor(item("netherite_helmet", 1, 0)), None);
         assert_eq!(armor(item("iron_sword", 1, 0)), None);
         assert_eq!(armor(ItemStack::new(u16::MAX, 1)), None);
+    }
+
+    #[test]
+    fn exact_chainmail_armor_has_twelve_points_no_toughness_and_independent_wear_caps() {
+        use EquipmentSlot::*;
+        let mut points = 0;
+        for (name, slot, expected_points, max_damage) in [
+            ("chainmail_helmet", Head, 2, 165),
+            ("chainmail_chestplate", Chest, 5, 240),
+            ("chainmail_leggings", Legs, 4, 225),
+            ("chainmail_boots", Feet, 1, 195),
+        ] {
+            let last = armor(item(name, 1, max_damage - 1)).unwrap();
+            assert_eq!(
+                last,
+                Armor {
+                    slot,
+                    points: expected_points,
+                    toughness: 0,
+                    max_damage
+                }
+            );
+            assert_eq!(armor(item(name, 1, max_damage)), None);
+            assert_eq!(armor(item(name, 2, 0)), None);
+            points += last.points;
+        }
+        assert_eq!(points, 12);
+        assert!((reduce_damage(6.0, points, 0).unwrap() - 3.84).abs() < 0.00001);
     }
 
     #[test]

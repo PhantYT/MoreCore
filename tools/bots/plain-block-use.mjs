@@ -75,7 +75,8 @@ const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
 const spongeDryingFixture = process.env.MC_PLAIN_NETHER_SPONGE_DRYING === '1'
 const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
 const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
-const snowyGroundFixture = process.env.MC_PLAIN_SNOWY_GROUND === '1'
+const powderSnowyGroundFixture = process.env.MC_PLAIN_POWDER_SNOWY_GROUND === '1'
+const snowyGroundFixture = powderSnowyGroundFixture || process.env.MC_PLAIN_SNOWY_GROUND === '1'
 const dirtSoilCoverFixture = process.env.MC_PLAIN_SOIL_DIRT_COVER === '1'
 const plankSoilCoverFixture = process.env.MC_PLAIN_SOIL_PLANK_COVER === '1'
 const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
@@ -208,7 +209,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -238,6 +239,7 @@ async function launch (label, experimental) {
       (farmlandCoverFixture ? 'experimental-farmland-tilling = true\n' : '') +
       (farmlandCoverFixture && experimental ? 'experimental-farmland-stone-cover = true\n' : '') +
       (snowyGroundFixture && experimental ? 'experimental-snowy-ground = true\n' : '') +
+      (powderSnowyGroundFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:powder_snow"\n' : '') +
       (chorusFlowerFixture && experimental ? 'experimental-chorus-flower-support = true\n' : '') +
       (spongeDryingFixture ? `dimension = "${spongeDryingOverworld ? 'overworld' : 'nether'}"\nflat-base-y = 0\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block"\n` : '') +
       (spongeDryingFixture && experimental ? 'experimental-nether-sponge-drying = true\n' : '') +
@@ -405,7 +407,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice' : tallSeagrassFloorFixture ? 'tall_seagrass' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - (powderSnowyGroundFixture ? 2 : 1), Math.floor(z)))?.name === (powderSnowyGroundFixture ? 'dirt' : netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice' : tallSeagrassFloorFixture ? 'tall_seagrass' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -1650,6 +1652,32 @@ async function check (server, actor, viewer, enabled) {
       await wait(() => have(gate, enabled ? 'dirt' : path), 'selected direct cover did not replace the exact path')
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'top stone one-tick path conversion, with fence gate and lateral controls' : 'path cover timer disabled independently of block-use'}.`)
+    return
+  }
+  if (powderSnowyGroundFixture) {
+    const soil = at(0, 2).offset(0, -2, 0)
+    const cover = soil.offset(0, 1, 0)
+    const control = at(-2, 0).offset(0, -2, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const snowy = (pos, value) => both(state => property(state, pos, 'snowy') === String(value))
+    assert.ok(have(soil, 'dirt') && have(control, 'dirt'))
+    // The operator only clears the old floor; the new podzol is a normal
+    // Creative placement under the unchanged, attested powder-snow cover.
+    actor.bot.chat(`/setblock ${soil.x} ${soil.y} ${soil.z} air`)
+    await wait(() => have(soil, 'air'), 'old soil did not clear beneath the test cover')
+    await place('podzol', 0, soil)
+    if (!actor.bot.registry.blocksByName.powder_snow) {
+      assert.ok(have(control, 'dirt') && have(cover, 'cobweb'))
+      console.log(`PASS ${actor.version}: pre-powder client preserved the powder-snow fallback and unrelated dirt through real floor placement.`)
+      return
+    }
+    assert.ok(have(cover, 'powder_snow'), 'native powder-snow cover changed before the support check')
+    console.log(`CONTROL ${actor.version}: actually placed podzol below preserved powder snow.`)
+    await wait(() => snowy(soil, enabled), 'fresh podzol did not bind to its actual powder snow cover')
+    actor.bot._client.write('block_dig', { status: 0, location: cover, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(cover, 'air') && snowy(soil, false), 'powder snow loss did not clear the exact ground state')
+    assert.ok(have(control, 'dirt') && have(control.offset(0, 1, 0), 'powder_snow'), 'unrelated powder-covered cell changed')
+    console.log(`PASS ${actor.version}: ${enabled ? 'powder snow binds and clears the edited ground only' : 'powder-snow ground update remains disabled'}.`)
     return
   }
   if (snowyGroundFixture) {

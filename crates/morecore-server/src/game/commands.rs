@@ -5847,7 +5847,7 @@ pub(super) fn run_measured(
                     g,
                     src,
                     Text::literal(
-                        "Usage: /morecore test-gear <wooden_sword|stone_sword|iron_sword|leather, iron or diamond armor piece>",
+                        "Usage: /morecore test-gear <wooden_sword|stone_sword|iron_sword|leather, chainmail, iron or diamond armor piece>",
                     ),
                 );
                 return;
