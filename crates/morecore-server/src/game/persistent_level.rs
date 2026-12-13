@@ -1782,33 +1782,52 @@ fn safe_import_spawn(chunk: &morecore_world::Chunk, p: BlockPos) -> bool {
     }
     let state = |y| chunk.block(p.x, y, p.z).block().name;
     let air = |y| matches!(state(y), "air" | "cave_air" | "void_air");
-    air(p.y)
-        && air(p.y + 1)
-        && matches!(
-            state(p.y - 1),
-            "bedrock"
-                | "netherrack"
-                | "end_stone"
-                | "obsidian"
-                | "crying_obsidian"
-                | "stone"
-                | "granite"
-                | "diorite"
-                | "andesite"
-                | "deepslate"
-                | "tuff"
-                | "calcite"
-                | "sandstone"
-                | "red_sandstone"
-                | "cobblestone"
-                | "blackstone"
-                | "basalt"
-                | "smooth_basalt"
-                | "nether_bricks"
-                | "end_stone_bricks"
-                | "dirt"
-                | "grass_block"
-        )
+    air(p.y) && air(p.y + 1) && stable_spawn_floor(state(p.y - 1))
+}
+
+fn stable_spawn_floor(name: &str) -> bool {
+    matches!(
+        name,
+        "bedrock"
+            | "netherrack"
+            | "end_stone"
+            | "obsidian"
+            | "crying_obsidian"
+            | "stone"
+            | "granite"
+            | "diorite"
+            | "andesite"
+            | "deepslate"
+            | "tuff"
+            | "calcite"
+            | "sandstone"
+            | "red_sandstone"
+            | "cobblestone"
+            | "blackstone"
+            | "basalt"
+            | "smooth_basalt"
+            | "nether_bricks"
+            | "end_stone_bricks"
+            | "dirt"
+            | "grass_block"
+            | "coarse_dirt"
+            | "rooted_dirt"
+            | "podzol"
+            | "mycelium"
+            | "moss_block"
+            | "pale_moss_block"
+            | "terracotta"
+            | "white_terracotta"
+            | "orange_terracotta"
+            | "yellow_terracotta"
+            | "brown_terracotta"
+            | "red_terracotta"
+            | "light_gray_terracotta"
+            | "crimson_nylium"
+            | "warped_nylium"
+            | "soul_soil"
+            | "snow_block"
+    )
 }
 
 /// Validate an exact 1.21.11 record in the expected slot before permitting omission or repair.
@@ -2353,13 +2372,32 @@ mod tests {
             "calcite",
             "sandstone",
             "red_sandstone",
+            "podzol",
+            "mycelium",
+            "orange_terracotta",
+            "pale_moss_block",
+            "crimson_nylium",
+            "warped_nylium",
+            "snow_block",
+            "soul_soil",
         ] {
             chunk
                 .set_block(3, -19, 3, BlockState::parse(floor).unwrap())
                 .unwrap();
             assert!(safe_import_spawn(&chunk, spawn), "{floor}");
         }
-        for floor in ["sand", "gravel", "magma_block", "sandstone_slab", "water"] {
+        for floor in [
+            "sand",
+            "gravel",
+            "magma_block",
+            "sandstone_slab",
+            "water",
+            "soul_sand",
+            "mud",
+            "dirt_path",
+            "farmland",
+            "powder_snow",
+        ] {
             chunk
                 .set_block(3, -19, 3, BlockState::parse(floor).unwrap())
                 .unwrap();

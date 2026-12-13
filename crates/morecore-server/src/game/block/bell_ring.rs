@@ -56,9 +56,73 @@ pub fn strike_wall(
     }
 }
 
+/// Reconcile an isolated floor bell on verified stone with adjacent redstone
+/// blocks only. The optional strike is emitted after the rising edge commits.
+pub fn direct_floor_power(
+    state: BlockState,
+    adjacent: [Option<BlockState>; 6],
+) -> Option<(BlockState, Option<Direction>)> {
+    if !state.is_valid()
+        || state.block().name != "bell"
+        || state.get("attachment") != Some("floor")
+        || !adjacent[Direction::Down.id() as usize]
+            .is_some_and(|floor| floor.is_valid() && floor.block().name == "stone")
+        || adjacent
+            .iter()
+            .any(|cell| !cell.is_some_and(BlockState::is_valid))
+    {
+        return None;
+    }
+    let facing = Direction::ALL
+        .into_iter()
+        .find(|side| side.is_horizontal() && state.get("facing") == Some(side.name()))?;
+    let powered = adjacent
+        .into_iter()
+        .flatten()
+        .any(|s| s.block().name == "redstone_block");
+    let value = if powered { "true" } else { "false" };
+    if state.get("powered")? == value {
+        return None;
+    }
+    Some((state.with("powered", value)?, powered.then_some(facing)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_floor_bell_rings_only_at_direct_rising_edge_in_its_facing() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let off = parse("bell[attachment=floor,facing=west,powered=false]");
+        let on = off.with("powered", "true").unwrap();
+        let mut cells = [Some(BlockState::AIR); 6];
+        let floor = Direction::Down.id() as usize;
+        let east = Direction::East.id() as usize;
+        let north = Direction::North.id() as usize;
+        let redstone = Some(parse("redstone_block"));
+        cells[floor] = Some(parse("stone"));
+        assert_eq!(direct_floor_power(off, cells), None);
+        cells[east] = redstone;
+        assert_eq!(direct_floor_power(off, cells), Some((on, Some(Direction::West))));
+        cells[north] = redstone;
+        assert_eq!(direct_floor_power(on, cells), None);
+        cells[east] = Some(BlockState::AIR);
+        assert_eq!(direct_floor_power(on, cells), None);
+        assert_eq!(
+            direct_floor_power(off.with("attachment", "ceiling").unwrap(), cells),
+            None
+        );
+        cells[east] = None;
+        assert_eq!(direct_floor_power(off, cells), None);
+        cells[east] = Some(BlockState::AIR);
+        cells[north] = Some(BlockState::AIR);
+        assert_eq!(direct_floor_power(on, cells), Some((off, None)));
+        cells[floor] = Some(parse("oak_slab[type=top]"));
+        cells[north] = redstone;
+        assert_eq!(direct_floor_power(off, cells), None);
+    }
+
     #[test]
     fn known_double_slab_wall_face_rings_but_half_and_unknown_do_not() {
         let single = BlockState::parse("bell[attachment=single_wall,facing=west,powered=false]").unwrap();

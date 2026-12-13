@@ -133,6 +133,8 @@ enum Ingredient {
     CutCopper,
     Redstone,
     Quartz,
+    GlowstoneDust,
+    Glowstone,
     Torch,
     SoulTorch,
     BrewingStone,
@@ -188,6 +190,8 @@ impl Ingredient {
             name if cut_copper_result(name).is_some() => Some(Self::CuttableCopper),
             name if cut_copper_shapes(name).is_some() => Some(Self::CutCopper),
             "redstone" => Some(Self::Redstone),
+            "glowstone_dust" => Some(Self::GlowstoneDust),
+            "glowstone" => Some(Self::Glowstone),
             "quartz" => Some(Self::Quartz),
             "torch" => Some(Self::Torch),
             "soul_torch" => Some(Self::SoulTorch),
@@ -396,6 +400,19 @@ impl Workbench {
                     matches!(ingredient, Ingredient::CopperBlock | Ingredient::CuttableCopper)
                 })?;
                 (cut_copper_result(name)?, 4)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::GlowstoneDust) =>
+            {
+                ("glowstone", 1)
+            }
+            0b010_111_010
+                if materials[4] == Some(Ingredient::Glowstone)
+                    && [1, 3, 5, 7]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Redstone)) =>
+            {
+                ("redstone_lamp", 1)
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
@@ -2049,6 +2066,45 @@ mod tests {
                 assert_eq!(bench.backpack, backpack);
             }
         }
+    }
+
+    #[test]
+    fn exact_glowstone_and_lamp_shapes_preserve_backpack_spares() {
+        for (center, expected) in [(5, Some("redstone_lamp")), (1, None)] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("redstone", 5));
+            backpack[28] = Some(item("glowstone", 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in [2, 4, 6, 8] {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(center, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.result(), expected.map(|name| item(name, 1)));
+            if expected.is_some() {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item("redstone_lamp", 1)));
+                assert_eq!(plan.backpack[27], Some(item("redstone", 1)));
+                assert_eq!(plan.backpack[28], Some(item("glowstone", 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+        }
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("glowstone_dust", 6));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in [5, 6, 8, 9] {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.pickup(37, 0));
+        let plan = bench.craft_plan(false).unwrap();
+        assert_eq!(plan.backpack[27], Some(item("glowstone_dust", 2)));
+        assert_eq!(plan.backpack[35], Some(item("glowstone", 1)));
     }
 
     #[test]

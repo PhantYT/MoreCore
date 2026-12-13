@@ -150,6 +150,21 @@ try {
   assert.deepEqual(await readdir(join(source, 'region')), ['r.0.0.mca'])
   assert.deepEqual(await readFile(join(source, 'level.dat')), level)
   assert.deepEqual(await readFile(join(source, 'region', 'r.0.0.mca')), region)
+  for (const [floor, ok] of [['orange_terracotta', true], ['mud', false]]) {
+    const file = join(source, 'region', 'r.0.0.mca')
+    const bytes = syntheticRegion(-4, `minecraft:${floor}`)
+    await writeFile(file, bytes)
+    const out = join(root, floor)
+    const result = run(at(3, 80, 3, out), ok ? 0 : 1)
+    if (ok) {
+      assert.match(result.stdout, /Imported 1/)
+      assert.deepEqual(await readFile(join(out, 'morecore-world', 'region', 'r.0.0.mca')), bytes)
+    } else {
+      await absent(join(out, 'morecore.toml'))
+    }
+    assert.deepEqual(await readFile(file), bytes)
+    await writeFile(file, region)
+  }
   console.log('Native spawn import: safe override on deepslate persisted; blocked, absent, and existing destinations refused; source bytes unchanged.')
 
   const alternate = syntheticRegion(0, 'minecraft:stone')

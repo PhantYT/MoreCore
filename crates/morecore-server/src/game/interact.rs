@@ -2787,6 +2787,21 @@ impl Region {
             let Some(state) = read(pos).filter(|s| s.is_valid()) else {
                 continue;
             };
+            if ctx.config.experimental_floor_bell_ring && state.block().name == "bell" {
+                let adjacent = Direction::ALL.map(|side| {
+                    let neighbor = pos.relative(side);
+                    (neighbor.chunk() == pos.chunk())
+                        .then(|| read(neighbor))
+                        .flatten()
+                });
+                if let Some((replacement, strike)) = block::bell_ring::direct_floor_power(state, adjacent)
+                    && self.change_blocks_raw(ctx, &[(pos, replacement)], None)
+                    && let Some(face) = strike
+                {
+                    self.send_bell_ring(ctx, pos, face);
+                }
+                continue;
+            }
             if ctx.config.experimental_direct_iron_doors && state.block().name == "iron_door" {
                 if let Some(edits) = block::door_use::iron_door_direct_power(pos, state, read) {
                     self.commit_direct_door_pair(ctx, edits);
@@ -6016,8 +6031,6 @@ impl Region {
         face: Direction,
         hit_y: f32,
     ) -> bool {
-        use morecore_protocol::packets::play::{BellRingAnimation, CommandSound, SoundCategory};
-
         let p = &self.players[player];
         if p.game_mode != GameMode::Creative
             || p.inventory.main_hand().is_some()
@@ -6074,6 +6087,13 @@ impl Region {
             return true;
         }
         self.players[player].last_floor_bell_ring = Some(ctx.tick);
+        self.send_bell_ring(ctx, pos, face);
+        true
+    }
+
+    fn send_bell_ring(&mut self, ctx: &Shared<'_>, pos: BlockPos, face: Direction) {
+        use morecore_protocol::packets::play::{BellRingAnimation, CommandSound, SoundCategory};
+
         let name =
             morecore_types::Identifier::parse("minecraft:block.bell.use").expect("static sound identifier");
         let center = [pos.x, pos.y, pos.z].map(|coordinate| f64::from(coordinate) + 0.5);
@@ -6110,7 +6130,6 @@ impl Region {
                 }
             }
         }
-        true
     }
 
     fn try_use_plain_composter(

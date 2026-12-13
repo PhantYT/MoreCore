@@ -57,7 +57,8 @@ const fixtureStorageMetal = testWorkbenchCutCopper || testWorkbenchCopperShapes 
 assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper'].includes(fixtureStorageMetal),
   'Choose iron, gold, copper or raw_copper for storage crafting')
 // The metal variants use the same material tracking and compact/unpack fixture.
-const testWorkbenchCoalBlock = fixtureStorageMetal !== null ||
+const testWorkbenchGlowstoneLamp = process.env.MC_PLAIN_WORKBENCH_GLOWSTONE_LAMP === '1'
+const testWorkbenchCoalBlock = testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1656,6 +1657,35 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchGlowstoneLamp) {
+      await receiveFurnaceMaterial('glowstone_dust', 6, 37, true)
+      await receiveFurnaceMaterial('redstone', 5, 38, true)
+      let live = await action(await open(), 38, 0, 0)
+      for (const cell of [5, 6, 8]) live = await action(live, cell, 0, 1)
+      assert.equal(itemName(live.items[0]), null, 'three dust cells must not preview')
+      live = await action(live, 9, 0, 1)
+      live = await action(live, 38, 0, 0)
+      assert.equal(itemName(live.items[0]), 'glowstone:1')
+      await close(await action(live, 0, 1, 0))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'glowstone_dust:2', 38: 'redstone:5', 44: 'glowstone:1' })
+
+      live = await action(await open(), 39, 0, 0)
+      for (const cell of [2, 4, 6, 8]) live = await action(live, cell, 0, 1)
+      live = await action(live, 39, 0, 0)
+      live = await action(live, 45, 0, 0)
+      live = await action(live, 1, 0, 1)
+      assert.equal(itemName(live.items[0]), null, 'wrong glowstone center must not preview')
+      live = await action(live, 1, 0, 0)
+      live = await action(live, 5, 0, 1)
+      assert.equal(itemName(live.items[0]), 'redstone_lamp:1')
+      live = await action(live, 0, 1, 0)
+      await close(await action(live, 0, 1, 0, false))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'glowstone_dust:2', 38: 'redstone:1', 44: 'redstone_lamp:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: shifted dust square crafts glowstone; a centered redstone cross crafts one lamp and consumes exactly four dust.`)
       return
     }
 
