@@ -23,6 +23,7 @@ pub fn resolve(
         "stone" => "cobblestone",
         "coal_ore" => "coal",
         "diamond_ore" => "diamond",
+        "nether_quartz_ore" => "quartz",
         "emerald_ore" => "emerald",
         "lapis_ore" => return Some(ItemStack::new(item_by_name("lapis_lazuli")?, 4)),
         "redstone_ore" => return Some(ItemStack::new(item_by_name("redstone")?, 4)),
@@ -273,6 +274,18 @@ mod tests {
         assert_eq!(super::super::tool::pickaxe_break_ticks(ore, wood), Some(45));
         assert_eq!(resolve(ore, None, true), None);
         assert_eq!(resolve(state("deepslate_coal_ore"), Some(wood), true), None);
+    }
+
+    #[test]
+    fn exact_nether_quartz_accepts_wood_and_returns_one_plain_quartz() {
+        let ore = state("nether_quartz_ore");
+        let wood = item("wooden_pickaxe", 1);
+        assert_eq!(super::super::tool::pickaxe_break_ticks(ore, wood), Some(45));
+        assert_eq!(resolve(ore, Some(wood), true), Some(item("quartz", 1)));
+        assert_eq!(resolve(ore, Some(wood), false), None);
+        assert_eq!(resolve(ore, None, true), None);
+        assert_eq!(resolve(ore, Some(item("wooden_axe", 1)), true), None);
+        assert_eq!(resolve(state("nether_gold_ore"), Some(wood), true), None);
     }
 
     #[test]

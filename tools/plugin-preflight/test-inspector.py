@@ -71,6 +71,7 @@ def run(library, jdk):
   list-fixture:
     aliases: lf
   noop: {}
+  bare:
 """
         expect(archive("commands-with-inert-metadata", [("plugin.yml", VALID + commands)]), OUTPUT)
         permissions = b"""permissions:
@@ -106,6 +107,10 @@ def run(library, jdk):
             ("invalid-command-field", VALID + b"commands: {ping: {executor: Callback}}\n"),
             ("overlong-command-alias-list", VALID + b"commands: {ping: {aliases: [" +
              b",".join(f"a{i}".encode() for i in range(17)) + b"]}}\n"),
+            ("bare-label-collides-with-alias", VALID + b"commands:\n  ping:\n  other: {aliases: PING}\n"),
+            ("explicit-null-command", VALID + b"commands: {ping: null}\n"),
+            ("tagged-empty-command", VALID + b"commands: {ping: !!null ''}\n"),
+            ("quoted-empty-command", VALID + b"commands: {ping: ''}\n"),
             ("duplicate-permission-name", VALID + b"permissions: {Example.Use: {}, example.use: {}}\n"),
             ("duplicate-child-permission", VALID +
                 b"permissions: {example.*: {children: {Example.Use: true, example.use: false}}}\n"),

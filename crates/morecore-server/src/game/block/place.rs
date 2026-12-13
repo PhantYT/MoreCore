@@ -1457,7 +1457,7 @@ fn cactus_substrate(state: BlockState) -> bool {
         && (state.block().name == "cactus" || morecore_data::block_has_tag(state.block_id(), "sand"))
 }
 
-/// A newly occupied lateral cell invalidates one exposed cactus on exact
+/// A newly obstructed lateral cell invalidates one exposed cactus on exact
 /// sand, not a capped/stacked column or an unknown floor.
 pub(in crate::game) fn isolated_cactus_loses_stone_clearance(
     cactus: BlockState,
@@ -1470,7 +1470,10 @@ pub(in crate::game) fn isolated_cactus_loses_stone_clearance(
         && cactus.is_valid()
         && cactus.block().name == "cactus"
         && beside.is_valid()
-        && beside.block().name == "stone"
+        && (beside.block().name == "stone"
+            || (beside.block().name == "stone_slab"
+                && matches!(beside.get("type"), Some("bottom" | "top" | "double"))
+                && beside.get("waterlogged") == Some("false")))
         && floor.is_some_and(|floor| floor.is_valid() && matches!(floor.block().name, "sand" | "red_sand"))
         && above.is_some_and(BlockState::is_air)
 }
@@ -1998,6 +2001,30 @@ mod soil_tests {
     }
 
     #[test]
+    fn exact_dry_stone_slab_halves_are_lateral_cactus_blockers() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let cactus = parse("cactus[age=12]");
+        let floor = Some(parse("red_sand"));
+        let air = Some(BlockState::AIR);
+        for half in ["bottom", "top", "double"] {
+            let slab = parse(&format!("stone_slab[type={half},waterlogged=false]"));
+            assert!(isolated_cactus_loses_stone_clearance(
+                cactus, floor, air, slab, West
+            ));
+            assert!(!isolated_cactus_loses_stone_clearance(
+                cactus, floor, air, slab, Up
+            ));
+            assert!(!isolated_cactus_loses_stone_clearance(
+                cactus, floor, None, slab, West
+            ));
+        }
+        let button = parse("stone_button[face=floor]");
+        assert!(!isolated_cactus_loses_stone_clearance(
+            cactus, floor, air, button, West
+        ));
+    }
+
+    #[test]
     fn exact_lateral_stone_invalidates_only_exposed_single_cacti() {
         let block = |s: &str| BlockState::parse(s).unwrap();
         let cactus = block("cactus[age=12]");
@@ -2031,7 +2058,7 @@ mod soil_tests {
             cactus,
             sand,
             air,
-            block("stone_slab"),
+            block("stone_button[face=floor]"),
             North
         ));
         assert!(!isolated_cactus_loses_stone_clearance(

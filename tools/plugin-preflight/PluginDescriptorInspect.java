@@ -249,6 +249,12 @@ public final class PluginDescriptorInspect {
             require(labels.add(name.toLowerCase(Locale.ROOT)), "duplicate-command-label");
         }
         for (var entry : entries.values()) {
+            // Bukkit descriptors can declare a bare command label. Accept the
+            // genuinely omitted property block, equivalent to {}, without
+            // interpreting an explicit null or textual value as a declaration.
+            if (entry instanceof ScalarNode scalar && scalar.getTag().equals(Tag.NULL)
+                && scalar.getValue().isEmpty()
+                && scalar.getStartMark().getIndex() == scalar.getEndMark().getIndex()) continue;
             var fields = map(entry, COMMAND_FIELDS, COMMAND_FIELDS.size());
             info(fields.get("description"), 512, false);
             info(fields.get("usage"), 1024, true);

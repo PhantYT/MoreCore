@@ -94,6 +94,7 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                     | "emerald_ore"
                     | "redstone_ore"
                     | "lapis_ore"
+                    | "nether_quartz_ore"
                     | "smooth_stone"
                     | "granite"
                     | "diorite"

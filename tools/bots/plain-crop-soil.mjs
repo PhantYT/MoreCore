@@ -30,7 +30,8 @@ const cane = canePlanting || caneLateral || caneSupport || caneGrowth || caneHar
 const cactusPlanting = process.env.MC_PLAIN_SURVIVAL_CACTUS_PLANTING === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
 const growth = caneGrowth || cactusGrowth
-const cactusLateral = process.env.MC_PLAIN_CACTUS_LATERAL_STONE === '1'
+const cactusLateralSlab = process.env.MC_PLAIN_CACTUS_LATERAL_SLAB === '1'
+const cactusLateral = cactusLateralSlab || process.env.MC_PLAIN_CACTUS_LATERAL_STONE === '1'
 const cactus = cactusPlanting || cactusGrowth || cactusLateral || process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
 assert.ok(!(cane && cactus) && !(caneGrowth && caneHarvest), 'choose only one special soil fixture')
 const servers = []
@@ -346,14 +347,28 @@ async function check (server, actor, viewer, enabled) {
     await sendFence()
     assert.ok(has(up(base), 'cactus') && has(up(independent), 'cactus'),
       'a lower diagonal stone affected a cactus')
-    place('stone', 0, stoneBase)
-    await wait(() => has(blocker, 'stone'), 'actual lateral stone placement did not replicate')
-    console.log(`CONTROL ${actor.version}: actual same-height stone placed beside a known isolated cactus.`)
+    if (cactusLateralSlab) {
+      place('stone_button', 0, stoneBase)
+      await wait(() => has(blocker, 'stone_button'), 'native thin stone button did not attach')
+      await sendFence()
+      assert.ok(has(up(base), 'cactus'), 'known non-solid lateral button changed the cactus')
+      actor.bot._client.write('held_item_slot', { slotId: 7 })
+      actor.bot._client.write('block_dig', { status: 0, location: blocker, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(blocker, 'air'), 'native lateral stone button did not break')
+      place('stone_slab', 0, stoneBase)
+      await wait(() => has(blocker, 'stone_slab') && [actor, viewer].every(state =>
+        state.bot.blockAt(blocker)?.getProperties()?.type === 'bottom'), 'real lateral lower slab did not appear')
+      console.log(`CONTROL ${actor.version}: actual lower stone slab placed next to cactus after thin stone-button control.`)
+    } else {
+      place('stone', 0, stoneBase)
+      await wait(() => has(blocker, 'stone'), 'actual lateral stone placement did not replicate')
+      console.log(`CONTROL ${actor.version}: actual same-height stone placed beside a known isolated cactus.`)
+    }
     await sendFence()
-    await wait(() => has(up(base), enabled ? 'air' : 'cactus'), 'exact lateral stone did not remove the isolated cactus')
+    await wait(() => has(up(base), enabled ? 'air' : 'cactus'), 'exact lateral stone shape did not remove the isolated cactus')
     assert.ok(has(base, 'sand') && has(up(independent), 'cactus') && has(independent, 'red_sand'),
       'lateral placement changed the floor or independent cactus')
-    console.log(`PASS ${actor.version}: lateral stone changes only the exposed cactus (soil opt-in ${enabled}).`)
+    console.log(`PASS ${actor.version}: lateral stone shape changes only the exposed cactus (soil opt-in ${enabled}).`)
     return
   }
   if (cactusGrowth) {

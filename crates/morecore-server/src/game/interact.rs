@@ -2253,7 +2253,10 @@ impl Region {
                     }
                 }
             }
-            if before.is_air() && after.block().name == "stone" && (min_y..=max_y).contains(&support.y) {
+            if before.is_air()
+                && matches!(after.block().name, "stone" | "stone_slab")
+                && (min_y..=max_y).contains(&support.y)
+            {
                 for outward in [
                     Direction::North,
                     Direction::South,
