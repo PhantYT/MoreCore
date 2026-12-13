@@ -583,6 +583,8 @@ fn write_readiness(
         "noncanonical DataVersion; conversion or review required"
     } else if !pregen_level_ready {
         "source level metadata blocked"
+    } else if deep.duplicate_nbt != 0 {
+        "ambiguous duplicate NBT keys; import refuses"
     } else if deep.noncanonical != 0 || deep.matching_geometry != deep.examined {
         "status/section-origin review required"
     } else if deep.full == 0 {
@@ -616,6 +618,7 @@ struct DeepStats {
     full: usize,
     proto: usize,
     noncanonical: usize,
+    duplicate_nbt: usize,
     matching_geometry: usize,
     read_only: BTreeMap<&'static str, usize>,
     without_edit_blocker: usize,
@@ -813,6 +816,7 @@ fn count_records(
                     input_bytes,
                     status,
                     matching_geometry,
+                    duplicate_nbt,
                     edit,
                     external,
                 } => {
@@ -826,6 +830,7 @@ fn count_records(
                         ChunkStatus::Noncanonical => deep.noncanonical += 1,
                     }
                     deep.matching_geometry += usize::from(matching_geometry);
+                    deep.duplicate_nbt += usize::from(duplicate_nbt);
                     if external {
                         deep.external += 1;
                         deep.sidecars_present += 1;
@@ -868,6 +873,7 @@ enum Payload {
         input_bytes: usize,
         status: ChunkStatus,
         matching_geometry: bool,
+        duplicate_nbt: bool,
         edit: EditEstimate,
         external: bool,
     },
@@ -1054,7 +1060,7 @@ impl DeepReader {
                 "chunk coordinates ({x}, {z}) do not match Anvil slot {expected:?}"
             )));
         }
-        let status = if *version != DATA_VERSION_1_21_11 {
+        let status = if *version != DATA_VERSION_1_21_11 || duplicate_keys {
             ChunkStatus::Noncanonical
         } else {
             match chunk.get_str("Status") {
@@ -1078,9 +1084,10 @@ impl DeepReader {
         let matching_geometry = chunk.get("yPos") == Some(&Tag::Int(self.expected_y_pos));
         let edit = if external {
             EditEstimate::NotApplicable
+        } else if duplicate_keys {
+            EditEstimate::ReadOnly("duplicate NBT key")
         } else {
             match status {
-                ChunkStatus::Full if duplicate_keys => EditEstimate::ReadOnly("duplicate NBT key"),
                 ChunkStatus::Full if matching_geometry => {
                     match morecore_server::game::world_disk::terrain_edit_blocker(chunk) {
                         Ok(Some(reason)) => EditEstimate::ReadOnly(reason),
@@ -1098,6 +1105,7 @@ impl DeepReader {
             input_bytes: payload_len,
             status,
             matching_geometry,
+            duplicate_nbt: duplicate_keys,
             edit,
             external,
         })
@@ -1640,6 +1648,43 @@ mod tests {
                 .unwrap_err()
                 .contains("do not match Anvil slot")
         );
+    }
+
+    #[test]
+    fn ambiguous_chunk_nbt_is_not_reported_as_canonical_import_metadata() {
+        let root = Temp::new();
+        let path = root.0.join("r.0.0.mca");
+        let body = Compound::new()
+            .with("DataVersion", DATA_VERSION_1_21_11)
+            .with("xPos", 0i32)
+            .with("zPos", 0i32)
+            .with("yPos", -4i32)
+            .with("Status", "minecraft:full");
+        let mut raw = Vec::new();
+        morecore_nbt::write_named(&mut raw, "", &body).unwrap();
+        let mut repeated = Vec::new();
+        morecore_nbt::write_named(&mut repeated, "", &Compound::new().with("xPos", 0i32)).unwrap();
+        raw.pop().unwrap();
+        raw.extend_from_slice(&repeated[3..]);
+        let mut bytes = vec![0; 3 * SECTOR as usize];
+        set_record(&mut bytes, 0, 2, 3, &raw);
+        fs::write(&path, &bytes).unwrap();
+        let stats = scan_regions(&root.0, true, -4).unwrap().unwrap();
+        let deep = stats.deep.as_ref().unwrap();
+        assert_eq!((deep.full, deep.noncanonical, deep.duplicate_nbt), (0, 1, 1));
+        assert_eq!(deep.read_only.get("duplicate NBT key"), Some(&1));
+        let mut report = String::new();
+        write_readiness(
+            &mut report,
+            "minecraft:overworld",
+            Some(DATA_VERSION_1_21_11),
+            true,
+            &stats,
+            -4,
+        );
+        assert!(report.contains("ambiguous duplicate NBT keys; import refuses"));
+        assert!(!report.contains("canonical finished metadata found"));
+        assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
     #[test]

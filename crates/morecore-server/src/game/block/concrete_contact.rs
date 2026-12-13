@@ -37,9 +37,21 @@ pub fn powder_free_water(state: BlockState) -> bool {
         )
 }
 
+fn wet_lantern(state: BlockState) -> bool {
+    super::place::is_known_lantern(state) && state.get("waterlogged") == Some("true")
+}
+
+/// A changed cell that may supply concrete moisture. Deliberately separate
+/// from the other fluid classifiers (including the lava cooling subset).
+pub fn powder_water_source(state: BlockState) -> bool {
+    powder_free_water(state) || exposed_wet_stone_slab(state) || wet_lantern(state)
+}
+
 /// The actual face of a changed neighbor that can wake nearby powder.
 pub fn powder_contact_face(state: BlockState, side: Direction) -> bool {
-    powder_free_water(state) || (side.is_horizontal() && exposed_wet_stone_slab(state))
+    powder_free_water(state)
+        || (side.is_horizontal() && exposed_wet_stone_slab(state))
+        || (side != Direction::Down && wet_lantern(state))
 }
 
 pub fn harden(
@@ -86,6 +98,32 @@ mod tests {
                 assert_eq!(harden(p, powder, None, read(dry)), None);
             }
             assert_eq!(harden(p, powder, Some(wet), |_| None), None);
+        }
+    }
+
+    #[test]
+    fn exact_waterlogged_lantern_reaches_powder_from_above_or_lateral_but_not_below() {
+        let p = BlockPos::new(8, 4, 8);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let powder = parse("blue_concrete_powder");
+        let blue = Some(parse("blue_concrete"));
+        for name in ["lantern", "soul_lantern", "waxed_oxidized_copper_lantern"] {
+            for hanging in [false, true] {
+                let wet = parse(&format!("{name}[waterlogged=true,hanging={hanging}]"));
+                let dry = wet.with("waterlogged", "false").unwrap();
+                assert!(powder_water_source(wet));
+                assert!(!powder_water_source(dry));
+                assert!(!contact_source(wet), "do not change lava cooling");
+                for face in Direction::ALL {
+                    let neighbor = |state| move |q| (q == p.relative(face)).then_some(state);
+                    assert_eq!(
+                        harden(p, powder, None, neighbor(wet)),
+                        if face == Direction::Down { None } else { blue }
+                    );
+                    assert_eq!(harden(p, powder, None, neighbor(dry)), None);
+                }
+                assert_eq!(harden(p, powder, Some(wet), |_| None), None);
+            }
         }
     }
 

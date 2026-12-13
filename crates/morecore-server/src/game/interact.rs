@@ -1172,6 +1172,10 @@ impl Region {
                 p.mining.start_shroomlight(ctx.tick, sample)
             } else if ctx.config.experimental_sponge_harvest && super::mining::ordinary_sponge(sample.state) {
                 p.mining.start_sponge(ctx.tick, sample)
+            } else if ctx.config.experimental_glowstone_harvest
+                && super::mining::ordinary_glowstone(sample.state)
+            {
+                p.mining.start_glowstone(ctx.tick, sample)
             } else {
                 p.mining.start(ctx.tick, sample)
             };
@@ -1299,6 +1303,8 @@ impl Region {
             super::mining::shroomlight_drop(state)
         } else if super::mining::ordinary_sponge(state) {
             super::mining::sponge_drop(state)
+        } else if super::mining::ordinary_glowstone(state) {
+            super::mining::glowstone_drop(state, rng.gen_range(2..=4))
         } else {
             super::mining::ripe_fruit_drop(state, rng.gen_range(3..=7))
         }?;
@@ -2911,9 +2917,7 @@ impl Region {
     }
 
     fn refresh_concrete_contact(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
-        use block::concrete_contact::{
-            CONTACT_FACES, contact_source, harden, powder_contact_face, powder_free_water,
-        };
+        use block::concrete_contact::{CONTACT_FACES, harden, powder_contact_face, powder_water_source};
 
         if changes.len() > 32 {
             return;
@@ -2929,7 +2933,7 @@ impl Region {
             if loaded(edited) != Some(new) {
                 continue;
             }
-            if contact_source(new) || powder_free_water(new) {
+            if powder_water_source(new) {
                 for side in CONTACT_FACES {
                     if !powder_contact_face(new, side) {
                         continue;

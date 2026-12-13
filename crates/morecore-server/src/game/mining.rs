@@ -153,12 +153,24 @@ pub(super) fn sponge_drop(state: BlockState) -> Option<ItemStack> {
     Some(ItemStack::new(item_by_name(state.block().name)?, 1))
 }
 
+pub(super) fn ordinary_glowstone(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "glowstone"
+}
+
+pub(super) fn glowstone_drop(state: BlockState, count: i32) -> Option<ItemStack> {
+    if !ordinary_glowstone(state) || !(2..=4).contains(&count) {
+        return None;
+    }
+    Some(ItemStack::new(item_by_name("glowstone_dust")?, count))
+}
+
 pub(super) fn plain_harvest_drops(config: &crate::config::ServerConfig, state: BlockState) -> bool {
     (config.experimental_ripe_fruit_harvest && ripe_fruit(state))
         || (config.experimental_sea_lantern_harvest && sea_lantern(state))
         || (config.experimental_clay_harvest && ordinary_clay(state))
         || (config.experimental_shroomlight_harvest && ordinary_shroomlight(state))
         || (config.experimental_sponge_harvest && ordinary_sponge(state))
+        || (config.experimental_glowstone_harvest && ordinary_glowstone(state))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -214,6 +226,10 @@ impl MiningState {
     pub(super) fn start_sponge(&mut self, tick: u64, sample: MiningSample) -> bool {
         // Both normal forms have 0.6 hardness and no correct-tool requirement.
         self.start_with_budget(tick, sample, ordinary_sponge(sample.state).then_some(18))
+    }
+
+    pub(super) fn start_glowstone(&mut self, tick: u64, sample: MiningSample) -> bool {
+        self.start_with_budget(tick, sample, ordinary_glowstone(sample.state).then_some(9))
     }
 
     fn start_with_budget(&mut self, tick: u64, sample: MiningSample, budget: Option<u64>) -> bool {
@@ -451,6 +467,36 @@ mod tests {
         for other in ["glass_pane", "white_stained_glass", "white_stained_glass_pane"] {
             assert!(empty_hand_break_ticks(BlockState::parse(other).unwrap()).is_none());
         }
+    }
+
+    #[test]
+    fn exact_glowstone_needs_nine_ticks_and_pays_only_two_to_four_dust() {
+        let block = |name| BlockState::default_of(name).unwrap();
+        let glow = MiningSample {
+            state: block("glowstone"),
+            ..sample()
+        };
+        let lantern = MiningSample {
+            state: block("sea_lantern"),
+            ..glow
+        };
+        let mut mining = MiningState::default();
+        assert!(mining.start_glowstone(10, glow));
+        assert!(!mining.finish(18, glow));
+        assert!(mining.start_glowstone(20, glow));
+        assert!(!mining.finish(29, lantern));
+        assert!(mining.start_glowstone(30, glow));
+        assert!(mining.finish(39, glow));
+        assert!(!mining.finish(39, glow));
+        for count in 2..=4 {
+            assert_eq!(
+                glowstone_drop(glow.state, count),
+                Some(ItemStack::new(item_by_name("glowstone_dust").unwrap(), count))
+            );
+        }
+        assert_eq!(glowstone_drop(glow.state, 1), None);
+        assert_eq!(glowstone_drop(glow.state, 5), None);
+        assert_eq!(glowstone_drop(lantern.state, 2), None);
     }
 
     #[test]

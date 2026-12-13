@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const concreteWetLanternFixture = process.env.MC_PLAIN_CONCRETE_WET_LANTERN === '1'
 const concreteWetSlabFixture = process.env.MC_PLAIN_CONCRETE_WET_SLAB === '1'
 const concreteFixture = process.env.MC_PLAIN_CONCRETE_WATER === '1'
 const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
@@ -214,7 +215,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -294,8 +295,8 @@ async function launch (label, experimental) {
       ((lavaFixture || lavaWetSlabFixture) && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
-      (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
-      ((concreteFixture || concreteWetSlabFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
+      ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
+      ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
@@ -412,7 +413,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - (powderSnowyGroundFixture ? 2 : 1), Math.floor(z)))?.name === (powderSnowyGroundFixture ? 'dirt' : netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice' : tallSeagrassFloorFixture ? 'tall_seagrass' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - (powderSnowyGroundFixture ? 2 : 1), Math.floor(z)))?.name === (powderSnowyGroundFixture ? 'dirt' : netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice' : tallSeagrassFloorFixture ? 'tall_seagrass' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || concreteWetLanternFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -3519,6 +3520,38 @@ async function check (server, actor, viewer, enabled) {
     }
     assert.ok(have(untouched, 'lava'), 'unrelated generated contact was activated')
     console.log(`PASS ${actor.version}: ${enabled ? 'opt-in' : 'default-off'} direct lava/water contact (${lavaCobble ? 'horizontal flow to cobblestone' : lavaFlowing ? 'flowing lava negative' : 'source, contained, untouched controls'}).`)
+    return
+  }
+  if (concreteWetLanternFixture) {
+    const fixture = at(-1, 2).offset(0, -1, 0)
+    const red = fixture.offset(1, 0, 0)
+    const above = fixture.offset(0, 1, 0)
+    const seal = [red.offset(1, 0, 0), red.offset(0, 0, 1), red.offset(0, 0, -1)]
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const lantern = actor.bot.registry.itemsByName.waxed_oxidized_copper_lantern
+      ? 'waxed_oxidized_copper_lantern' : 'lantern'
+    for (const cell of [red, ...seal]) await place('stone', 0, cell)
+    await place(lantern, 1, fixture)
+    await wait(() => prop(fixture, 'waterlogged', true) && prop(fixture, 'hanging', false),
+      'actual lantern did not retain the free source in the sealed test pocket')
+    select(4)
+    actor.bot._client.write('block_dig', { status: 0, location: red, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(red, 'air') && seal.every(cell => have(cell, 'stone')),
+      'isolated target was not dry and free of all other lateral sources')
+    await place('white_concrete_powder', 2, above)
+    const powder = new Item(actor.bot.registry.itemsByName.red_concrete_powder.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 39, item: Item.toNotch(powder) })
+    select(3)
+    use(red.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+    await wait(() => have(red, 'red_concrete_powder') || have(red, 'red_concrete'),
+      'physical red powder result did not reach both clients')
+    console.log(`CONTROL ${actor.version}: genuine red powder placed in the dry pocket beside wet ${lantern}, with every other side sealed.`)
+    await wait(() => have(red, enabled ? 'red_concrete' : 'red_concrete_powder'),
+      'only the lateral wet lantern should react with the exact red powder')
+    assert.ok(have(above, 'white_concrete_powder') && have(fixture, lantern) &&
+      prop(fixture, 'waterlogged', true), 'water from below hardened white powder or consumed the contained source')
+    console.log(`PASS ${actor.version}: ${enabled ? 'lateral contained lantern water hardens powder without wetting the block above' : 'contained lantern contact remains disabled'}.`)
     return
   }
   if (concreteWetSlabFixture) {

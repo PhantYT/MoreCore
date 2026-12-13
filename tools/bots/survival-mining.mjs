@@ -26,8 +26,9 @@ const spongeBlock = process.env.MC_SURVIVAL_MINING_SPONGE ?? null
 assert.ok(spongeBlock === null || ['sponge', 'wet_sponge'].includes(spongeBlock), 'choose a sponge variant')
 const testShroomlight = process.env.MC_SURVIVAL_MINING_SHROOMLIGHT === '1'
 const testClay = process.env.MC_SURVIVAL_MINING_CLAY === '1'
-const testExactHarvest = testClay || testShroomlight || spongeBlock !== null
-const initialBlock = spongeBlock ?? (testShroomlight ? 'shroomlight' : testClay ? 'clay' : testGlass ? 'glass' : testLantern ? 'sea_lantern' : 'stone')
+const testGlowstone = process.env.MC_SURVIVAL_MINING_GLOWSTONE === '1'
+const testExactHarvest = testGlowstone || testClay || testShroomlight || spongeBlock !== null
+const initialBlock = spongeBlock ?? (testGlowstone ? 'glowstone' : testShroomlight ? 'shroomlight' : testClay ? 'clay' : testGlass ? 'glass' : testLantern ? 'sea_lantern' : 'stone')
 const servers = []
 const clients = new Set()
 // Stone requires 150 authoritative ticks (nominally 7.5 s). Give loopback fixtures margin.
@@ -74,6 +75,7 @@ async function launch (label, experimental) {
       (experimental && testLantern ? 'experimental-sea-lantern-harvest = true\n' : '') +
       (experimental && testClay ? 'experimental-clay-harvest = true\n' : '') +
       (experimental && testShroomlight ? 'experimental-shroomlight-harvest = true\n' : '') +
+      (experimental && testGlowstone ? 'experimental-glowstone-harvest = true\n' : '') +
       (experimental && spongeBlock ? 'experimental-sponge-harvest = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -363,8 +365,8 @@ async function checkOptIn (server, state) {
 
 async function checkExactHarvest (server, state, enabled) {
   const { bot, first, second } = state
-  const itemName = spongeBlock ?? (testShroomlight ? 'shroomlight' : 'clay_ball')
-  const expected = testShroomlight || spongeBlock ? 1 : 4
+  const itemName = spongeBlock ?? (testGlowstone ? 'glowstone_dust' : testShroomlight ? 'shroomlight' : 'clay_ball')
+  const allowed = testGlowstone ? [2, 3, 4] : [testShroomlight || spongeBlock ? 1 : 4]
   const label = state.version + ': '
   const wait = (ready, message) => until(ready, label + message, () => problem(server, state))
   const ids = () => state.itemSpawns.filter(p =>
@@ -386,9 +388,10 @@ async function checkExactHarvest (server, state, enabled) {
     return
   }
   const mined = bot.registry.itemsByName[itemName].id
-  await wait(() => ids().length === 1 && state.stacks.some(p => p.entityId === ids()[0] && p.metadata.some(m =>
-    m.key === (state.legacy ? 7 : 8) && m.value?.itemId === mined && m.value.itemCount === expected)),
-  'exact harvested item entity did not spawn')
+  const loot = () => state.stacks.filter(p => p.entityId === ids()[0]).flatMap(p => p.metadata).find(m =>
+    m.key === (state.legacy ? 7 : 8) && m.value?.itemId === mined && allowed.includes(m.value.itemCount))
+  await wait(() => ids().length === 1 && loot(), 'exact harvested item entity did not spawn')
+  const expected = loot().value.itemCount
   const id = ids()[0]
   assert.equal(inventory(), 0, 'item entered inventory without pickup')
   await dig(server, state, first, 2)
