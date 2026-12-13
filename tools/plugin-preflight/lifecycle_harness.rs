@@ -342,6 +342,23 @@ fn main() {
     transcript(
         &java,
         &classes,
+        b"REGISTERED\nHELLO J0-1\nREGISTERED\nLOAD\nREGISTERED\nENABLE\nREGISTERED\nCOMMAND ping\nDISABLE fail\nREGISTERED\nCOMPLETE p\nSTOP\n",
+        true,
+        "ERR STATE\nOK READY\nOK REGISTERED\nOK LOAD\nOK REGISTERED\nOK ENABLE\nOK REGISTERED ping\nOK COMMAND pong\nERR CALLBACK\nOK REGISTERED\nERR STATE\nOK STOP\n",
+    );
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE fail\nREGISTERED\nCOMMAND ping\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nERR CALLBACK\nOK REGISTERED\nERR STATE\nOK TRACE 1 1 0 0 1\nOK STOP\n",
+    );
+    println!(
+        "J0 owned registry: fixed command registered on enable, revoked on activation or teardown failure"
+    );
+    transcript(
+        &java,
+        &classes,
         b"HELLO J0-1\nLOAD\nENABLE\nSCHEDULE repeat-fail\nTICK\nTRACE\nTICK\nTICK\nTICK\nTICK\nCOMMAND ping\nSCHEDULE 2\nDISABLE\nTRACE\nSTOP\n",
         true,
         "OK READY\nOK LOAD\nOK ENABLE\nOK SCHEDULE\nOK TICK idle\nOK TRACE 1 1 0 0 0\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nOK TRACE 1 1 0 1 1\nOK STOP\n",

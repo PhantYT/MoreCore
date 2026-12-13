@@ -94,6 +94,15 @@ pub fn absorb(
                     super::place::wet_amethyst_after_full_face_loss(state, backing, out)?;
                 }
                 state.with("waterlogged", "false")?
+            } else if state.block().name == "pointed_dripstone" && state.get("waterlogged") == Some("true") {
+                let dry = state.with("waterlogged", "false")?;
+                let floor = loaded(neighbor.relative(Direction::Down)).filter(|floor| floor.is_valid())?;
+                if !super::place::isolated_stalagmite_uses_floor(dry, floor, Direction::Up, || {
+                    loaded(neighbor.relative(Direction::Up))
+                }) {
+                    return None;
+                }
+                dry
             } else if let Some((face, supported_on)) = contained_decoration_mount(state) {
                 let dry = state.with("waterlogged", "false")?;
                 let mount = loaded(neighbor.relative(face.opposite())).filter(|mount| mount.is_valid())?;
@@ -458,6 +467,50 @@ mod tests {
             assert_eq!(plan(wet, None), None);
             assert_eq!(plan(wet.with("facing", "up").unwrap(), Some(stone)), None);
         }
+    }
+
+    #[test]
+    fn exact_wet_upright_dripstone_drains_only_with_confirmed_floor_and_clear_tip() {
+        let start = BlockPos::new(8, 40, 8);
+        let tip = start.relative(Direction::East);
+        let floor = tip.relative(Direction::Down);
+        let cap = tip.relative(Direction::Up);
+        let next = tip.relative(Direction::East);
+        let parse = |s| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        let water = parse("water[level=0]");
+        let wet = parse("pointed_dripstone[vertical_direction=up,thickness=tip,waterlogged=true]");
+        let dry = wet.with("waterlogged", "false").unwrap();
+        let air = Some(BlockState::AIR);
+        let plan = |mounted, support, above| {
+            absorb(start, |p| {
+                if p == tip {
+                    Some(mounted)
+                } else if p == floor {
+                    support
+                } else if p == cap {
+                    above
+                } else if p == next {
+                    Some(water)
+                } else {
+                    air
+                }
+            })
+        };
+        assert_eq!(
+            plan(wet, Some(stone), air),
+            Some(vec![(tip, dry), (next, BlockState::AIR)])
+        );
+        assert_eq!(plan(wet, None, air), None);
+        assert_eq!(plan(wet, Some(stone), Some(dry)), None);
+        assert_eq!(
+            plan(wet.with("thickness", "tip_merge").unwrap(), Some(stone), air),
+            None
+        );
+        assert_eq!(
+            plan(wet.with("vertical_direction", "down").unwrap(), Some(stone), air),
+            None
+        );
     }
 
     #[test]

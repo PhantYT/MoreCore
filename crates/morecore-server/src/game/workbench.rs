@@ -11,102 +11,118 @@ const BACKPACK: usize = 36;
 const MAX_SHIFT_CRAFTS: i32 = 64;
 const CELLS: u16 = (1 << GRID) - 1;
 const HOLLOW_RING: u16 = CELLS ^ (1 << 4);
-const DYE_COLORS: [(&str, &str, &str, &str); 16] = [
+const DYE_COLORS: [(&str, &str, &str, &str, &str); 16] = [
     (
         "white_dye",
         "white_stained_glass",
         "white_stained_glass_pane",
         "white_terracotta",
+        "white_concrete_powder",
     ),
     (
         "orange_dye",
         "orange_stained_glass",
         "orange_stained_glass_pane",
         "orange_terracotta",
+        "orange_concrete_powder",
     ),
     (
         "magenta_dye",
         "magenta_stained_glass",
         "magenta_stained_glass_pane",
         "magenta_terracotta",
+        "magenta_concrete_powder",
     ),
     (
         "light_blue_dye",
         "light_blue_stained_glass",
         "light_blue_stained_glass_pane",
         "light_blue_terracotta",
+        "light_blue_concrete_powder",
     ),
     (
         "yellow_dye",
         "yellow_stained_glass",
         "yellow_stained_glass_pane",
         "yellow_terracotta",
+        "yellow_concrete_powder",
     ),
     (
         "lime_dye",
         "lime_stained_glass",
         "lime_stained_glass_pane",
         "lime_terracotta",
+        "lime_concrete_powder",
     ),
     (
         "pink_dye",
         "pink_stained_glass",
         "pink_stained_glass_pane",
         "pink_terracotta",
+        "pink_concrete_powder",
     ),
     (
         "gray_dye",
         "gray_stained_glass",
         "gray_stained_glass_pane",
         "gray_terracotta",
+        "gray_concrete_powder",
     ),
     (
         "light_gray_dye",
         "light_gray_stained_glass",
         "light_gray_stained_glass_pane",
         "light_gray_terracotta",
+        "light_gray_concrete_powder",
     ),
     (
         "cyan_dye",
         "cyan_stained_glass",
         "cyan_stained_glass_pane",
         "cyan_terracotta",
+        "cyan_concrete_powder",
     ),
     (
         "purple_dye",
         "purple_stained_glass",
         "purple_stained_glass_pane",
         "purple_terracotta",
+        "purple_concrete_powder",
     ),
     (
         "blue_dye",
         "blue_stained_glass",
         "blue_stained_glass_pane",
         "blue_terracotta",
+        "blue_concrete_powder",
     ),
     (
         "brown_dye",
         "brown_stained_glass",
         "brown_stained_glass_pane",
         "brown_terracotta",
+        "brown_concrete_powder",
     ),
     (
         "green_dye",
         "green_stained_glass",
         "green_stained_glass_pane",
         "green_terracotta",
+        "green_concrete_powder",
     ),
     (
         "red_dye",
         "red_stained_glass",
         "red_stained_glass_pane",
         "red_terracotta",
+        "red_concrete_powder",
     ),
     (
         "black_dye",
         "black_stained_glass",
         "black_stained_glass_pane",
         "black_terracotta",
+        "black_concrete_powder",
     ),
 ];
 
@@ -301,6 +317,8 @@ enum Ingredient {
     GlassPane,
     Terracotta,
     ColorDye,
+    Sand,
+    Gravel,
     StainedGlass,
     Sandstone,
     RedSandstone,
@@ -381,14 +399,16 @@ impl Ingredient {
             "mossy_stone_bricks" => Some(Self::MossyStoneBricks),
             "smooth_stone" => Some(Self::SmoothStone),
             "stone" => Some(Self::Stone),
+            "sand" => Some(Self::Sand),
+            "gravel" => Some(Self::Gravel),
             "glass" => Some(Self::Glass),
             "glass_pane" => Some(Self::GlassPane),
             "terracotta" => Some(Self::Terracotta),
-            name if name.ends_with("_dye") && DYE_COLORS.iter().any(|&(dye, _, _, _)| dye == name) => {
+            name if name.ends_with("_dye") && DYE_COLORS.iter().any(|&(dye, _, _, _, _)| dye == name) => {
                 Some(Self::ColorDye)
             }
             name if name.ends_with("_stained_glass")
-                && DYE_COLORS.iter().any(|&(_, glass, _, _)| glass == name) =>
+                && DYE_COLORS.iter().any(|&(_, glass, _, _, _)| glass == name) =>
             {
                 Some(Self::StainedGlass)
             }
@@ -781,9 +801,9 @@ impl Workbench {
             {
                 let dye = self.backpack[self.grid[4]?.source]?;
                 let name = ITEMS.get(usize::from(dye.item))?.name;
-                let (_, glass, pane, terracotta) = DYE_COLORS
+                let (_, glass, pane, terracotta, _) = DYE_COLORS
                     .iter()
-                    .find(|&&(candidate, _, _, _)| candidate == name)?;
+                    .find(|&&(candidate, _, _, _, _)| candidate == name)?;
                 (
                     match materials[0]? {
                         Ingredient::Glass => *glass,
@@ -793,6 +813,28 @@ impl Workbench {
                     },
                     8,
                 )
+            }
+            CELLS
+                if materials
+                    .iter()
+                    .filter(|&&kind| kind == Some(Ingredient::Sand))
+                    .count()
+                    == 4
+                    && materials
+                        .iter()
+                        .filter(|&&kind| kind == Some(Ingredient::Gravel))
+                        .count()
+                        == 4 =>
+            {
+                let dye_cell = materials
+                    .iter()
+                    .position(|&kind| kind == Some(Ingredient::ColorDye))?;
+                let dye = self.backpack[self.grid[dye_cell]?.source]?;
+                let name = ITEMS.get(usize::from(dye.item))?.name;
+                let (_, _, _, _, powder) = DYE_COLORS
+                    .iter()
+                    .find(|&&(candidate, _, _, _, _)| candidate == name)?;
+                (*powder, 8)
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
@@ -1098,7 +1140,7 @@ impl Workbench {
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::StainedGlass) => {
                 let name =
                     self.exact_material(&materials, |ingredient| ingredient == Ingredient::StainedGlass)?;
-                let (_, _, pane, _) = DYE_COLORS.iter().find(|&&(_, glass, _, _)| glass == name)?;
+                let (_, _, pane, _, _) = DYE_COLORS.iter().find(|&&(_, glass, _, _, _)| glass == name)?;
                 (*pane, 16)
             }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::Glass) => ("glass_pane", 16),
@@ -2677,8 +2719,38 @@ mod tests {
     }
 
     #[test]
+    fn exact_concrete_powder_is_shapeless_and_one_dye_fixes_color() {
+        for (dye, _, _, _, powder) in DYE_COLORS {
+            let parts = [
+                ("sand", &[2, 4, 8, 9][..]),
+                ("gravel", &[3, 5, 6, 7][..]),
+                (dye, &[1][..]),
+            ];
+            let mut backpack = [None; BACKPACK];
+            for (i, (name, cells)) in parts.iter().enumerate() {
+                backpack[27 + i] = Some(item(name, cells.len() as i32 + 1));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (i, (_, cells)) in parts.iter().enumerate() {
+                assert!(bench.result().is_none());
+                let source = 37 + i as i16;
+                assert!(bench.pickup(source, 0));
+                for &cell in *cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[35], Some(item(powder, 8)));
+            for (i, (name, _)) in parts.iter().enumerate() {
+                assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+            }
+        }
+    }
+
+    #[test]
     fn exact_direct_dye_recipes_keep_the_base_material_and_color() {
-        for (dye, _, pane, terracotta) in DYE_COLORS {
+        for (dye, _, pane, terracotta, _) in DYE_COLORS {
             for (base, output) in [("glass_pane", pane), ("terracotta", terracotta)] {
                 let mut backpack = [None; BACKPACK];
                 backpack[27] = Some(item(base, 9));
@@ -2703,7 +2775,7 @@ mod tests {
 
     #[test]
     fn exact_stained_glass_blocks_and_panes_preserve_color() {
-        for (dye, glass, pane, _) in DYE_COLORS {
+        for (dye, glass, pane, _, _) in DYE_COLORS {
             let mut first = [None; BACKPACK];
             first[27] = Some(item("glass", 9));
             first[28] = Some(item(dye, 2));

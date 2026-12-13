@@ -2,6 +2,7 @@
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.TreeSet;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -42,6 +43,7 @@ public final class J0LifecycleWorker {
         int loaded, enabled, commands, scheduled, disabled;
         int joins, chats, quits;
         int chatObserved, chatDelivered;
+        private final TreeSet<String> registered = new TreeSet<>();
         private final FixtureLog log = new FixtureLog();
         // Private logger, not a process/global log sink or an extension point.
         private final Logger logger = new Logger("morecore-owned-fixture", null) {};
@@ -64,13 +66,23 @@ public final class J0LifecycleWorker {
         }
         void onEnable(boolean fail) {
             ++enabled;
+            if (!registered.add("ping")) throw new IllegalStateException("duplicate owned registration");
             if (fail) throw new FixtureCallbackFailure();
         }
-        String onCommand() { ++commands; return "pong"; }
-        String onComplete(String prefix) {
-            // Fixed fixture vocabulary; no console command and no user-controlled response.
-            return "ping".startsWith(prefix) ? " ping" : "";
+        String onCommand() {
+            if (!registered.contains("ping")) throw new IllegalStateException("unregistered owned command");
+            ++commands;
+            return "pong";
         }
+        String onComplete(String prefix) {
+            // Fixed fixture registry; no console command or external registration.
+            return registered.stream().filter(name -> name.startsWith(prefix))
+                .map(name -> " " + name).reduce("", String::concat);
+        }
+        String commandRegistration() {
+            return registered.isEmpty() ? "OK REGISTERED" : "OK REGISTERED " + String.join(" ", registered);
+        }
+        void revokeCommands() { registered.clear(); }
         void onFailedCommand() { throw new FixtureCallbackFailure(); }
         void onScheduledCallback(boolean fail) {
             ++scheduled;
@@ -131,6 +143,10 @@ public final class J0LifecycleWorker {
                 if (state != State.ENABLED) yield "ERR STATE";
                 String prefix = command.length() == 8 ? "" : command.substring(9);
                 yield "OK COMPLETE" + hooks.onComplete(prefix);
+            }
+            case "REGISTERED" -> {
+                if (state == State.NEW || state == State.STOPPED) yield "ERR STATE";
+                yield hooks.commandRegistration();
             }
             case "COMMAND fail" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
@@ -237,6 +253,7 @@ public final class J0LifecycleWorker {
         // Revoke callback admission before teardown; even a failing teardown
         // does not reactivate this fixture or cause a second disable attempt.
         state = State.DISABLED;
+        hooks.revokeCommands();
         hooks.onDisable(fail);
     }
 
