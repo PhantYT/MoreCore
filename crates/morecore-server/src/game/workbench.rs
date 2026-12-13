@@ -11,6 +11,37 @@ const BACKPACK: usize = 36;
 const MAX_SHIFT_CRAFTS: i32 = 64;
 const CELLS: u16 = (1 << GRID) - 1;
 const HOLLOW_RING: u16 = CELLS ^ (1 << 4);
+const GLASS_COLORS: [(&str, &str, &str); 16] = [
+    ("white_dye", "white_stained_glass", "white_stained_glass_pane"),
+    ("orange_dye", "orange_stained_glass", "orange_stained_glass_pane"),
+    (
+        "magenta_dye",
+        "magenta_stained_glass",
+        "magenta_stained_glass_pane",
+    ),
+    (
+        "light_blue_dye",
+        "light_blue_stained_glass",
+        "light_blue_stained_glass_pane",
+    ),
+    ("yellow_dye", "yellow_stained_glass", "yellow_stained_glass_pane"),
+    ("lime_dye", "lime_stained_glass", "lime_stained_glass_pane"),
+    ("pink_dye", "pink_stained_glass", "pink_stained_glass_pane"),
+    ("gray_dye", "gray_stained_glass", "gray_stained_glass_pane"),
+    (
+        "light_gray_dye",
+        "light_gray_stained_glass",
+        "light_gray_stained_glass_pane",
+    ),
+    ("cyan_dye", "cyan_stained_glass", "cyan_stained_glass_pane"),
+    ("purple_dye", "purple_stained_glass", "purple_stained_glass_pane"),
+    ("blue_dye", "blue_stained_glass", "blue_stained_glass_pane"),
+    ("brown_dye", "brown_stained_glass", "brown_stained_glass_pane"),
+    ("green_dye", "green_stained_glass", "green_stained_glass_pane"),
+    ("red_dye", "red_stained_glass", "red_stained_glass_pane"),
+    ("black_dye", "black_stained_glass", "black_stained_glass_pane"),
+];
+
 const SQUARE_TOP_LEFT: u16 = 0b011_011;
 const SQUARE_TOP_RIGHT: u16 = SQUARE_TOP_LEFT << 1;
 const SQUARE_BOTTOM_LEFT: u16 = SQUARE_TOP_LEFT << 3;
@@ -199,6 +230,8 @@ enum Ingredient {
     SmoothStoneSlab,
     PolishedBlackstone,
     Glass,
+    GlassDye,
+    StainedGlass,
     Sandstone,
     RedSandstone,
     SugarCane,
@@ -279,6 +312,14 @@ impl Ingredient {
             "smooth_stone" => Some(Self::SmoothStone),
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
+            name if name.ends_with("_dye") && GLASS_COLORS.iter().any(|&(dye, _, _)| dye == name) => {
+                Some(Self::GlassDye)
+            }
+            name if name.ends_with("_stained_glass")
+                && GLASS_COLORS.iter().any(|&(_, glass, _)| glass == name) =>
+            {
+                Some(Self::StainedGlass)
+            }
             "sandstone" => Some(Self::Sandstone),
             "red_sandstone" => Some(Self::RedSandstone),
             "sugar_cane" => Some(Self::SugarCane),
@@ -656,6 +697,19 @@ impl Workbench {
                     self.exact_material(&materials, |ingredient| ingredient == Ingredient::CarvableSlab)?;
                 (chiseled_masonry(slab)?, 1)
             }
+            CELLS
+                if materials[4] == Some(Ingredient::GlassDye)
+                    && [0, 1, 2, 3, 5, 6, 7, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::Glass)) =>
+            {
+                let dye = self.backpack[self.grid[4]?.source]?;
+                let name = ITEMS.get(usize::from(dye.item))?.name;
+                let (_, glass, _) = GLASS_COLORS
+                    .iter()
+                    .find(|&&(candidate, _, _)| candidate == name)?;
+                (*glass, 8)
+            }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
             0b000_000_011 | 0b000_000_110 | 0b000_011_000 | 0b000_110_000 | 0b011_000_000 | 0b110_000_000
@@ -957,6 +1011,12 @@ impl Workbench {
                 (self.wooden_output(&materials, WoodenRecipe::Gate)?, 1)
             }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::StainedGlass) => {
+                let name =
+                    self.exact_material(&materials, |ingredient| ingredient == Ingredient::StainedGlass)?;
+                let (_, _, pane) = GLASS_COLORS.iter().find(|&&(_, glass, _)| glass == name)?;
+                (*pane, 16)
+            }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::Glass) => ("glass_pane", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER
                 if {
@@ -2530,6 +2590,50 @@ mod tests {
                 assert_eq!(bench.backpack, backpack);
             }
         }
+    }
+
+    #[test]
+    fn exact_stained_glass_blocks_and_panes_preserve_color() {
+        for (dye, glass, pane) in GLASS_COLORS {
+            let mut first = [None; BACKPACK];
+            first[27] = Some(item("glass", 9));
+            first[28] = Some(item(dye, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), first);
+            assert!(bench.pickup(37, 0));
+            for cell in [1, 2, 3, 4, 6, 7, 8, 9] {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(5, 1));
+            assert!(bench.pickup(38, 0));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[35], Some(item(glass, 8)));
+            assert_eq!(plan.backpack[27], Some(item("glass", 1)));
+            assert_eq!(plan.backpack[28], Some(item(dye, 1)));
+            let mut bench = Workbench::new(2, BlockPos::new(0, 0, 0), plan.backpack);
+            assert!(bench.pickup(45, 0));
+            for cell in [4, 5, 6, 7, 8, 9] {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(45, 0));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[34], Some(item(pane, 16)));
+            assert_eq!(plan.backpack[35], Some(item(glass, 2)));
+        }
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("red_stained_glass", 6));
+        backpack[28] = Some(item("blue_stained_glass", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in [1, 2, 3, 4, 5] {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(6, 1));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.craft_plan(false).is_none());
     }
 
     #[test]

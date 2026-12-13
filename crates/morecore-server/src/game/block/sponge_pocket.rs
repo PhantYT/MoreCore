@@ -71,6 +71,18 @@ pub fn absorb(
                     return None;
                 }
                 dry
+            } else if state.block().name == "ladder" && state.get("waterlogged") == Some("true") {
+                let out = Direction::ALL
+                    .into_iter()
+                    .find(|side| side.is_horizontal() && state.get("facing") == Some(side.name()))?;
+                let wall = neighbor.relative(out.opposite());
+                if wall.chunk() != center.chunk() {
+                    return None;
+                }
+                let backing = loaded(wall).filter(|s| s.is_valid())?;
+                // Reuse the same mounted wet-ladder scope as exact support recovery.
+                super::place::wet_ladder_after_support_loss(state, backing, out)?;
+                state.with("waterlogged", "false")?
             } else if let Some(supported_on) = contained_decoration_floor(state) {
                 let dry = state.with("waterlogged", "false")?;
                 let floor = loaded(neighbor.relative(Direction::Down)).filter(|floor| floor.is_valid())?;
@@ -329,6 +341,39 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn exact_wet_ladder_drains_only_with_confirmed_stone_backing() {
+        let start = BlockPos::new(8, 40, 8);
+        let ladder = start.relative(Direction::East);
+        let backing = ladder.relative(Direction::South);
+        let next = ladder.relative(Direction::East);
+        let parse = |s| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        let water = parse("water[level=0]");
+        let wet = parse("ladder[facing=north,waterlogged=true]");
+        let dry = wet.with("waterlogged", "false").unwrap();
+        let plan = |mounted, support| {
+            absorb(start, |p| {
+                if p == ladder {
+                    Some(mounted)
+                } else if p == backing {
+                    support
+                } else if p == next {
+                    Some(water)
+                } else {
+                    Some(BlockState::AIR)
+                }
+            })
+        };
+        assert_eq!(
+            plan(wet, Some(stone)),
+            Some(vec![(ladder, dry), (next, BlockState::AIR)])
+        );
+        assert_eq!(plan(wet, None), None);
+        assert_eq!(plan(wet, Some(BlockState::AIR)), None);
+        assert_eq!(plan(wet.with("facing", "south").unwrap(), Some(stone)), None);
     }
 
     #[test]

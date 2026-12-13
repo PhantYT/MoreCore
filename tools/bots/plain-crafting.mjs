@@ -82,7 +82,8 @@ const testWorkbenchMossyBricks = process.env.MC_PLAIN_WORKBENCH_MOSSY_BRICKS ===
 const testWorkbenchChiseled = process.env.MC_PLAIN_WORKBENCH_CHISELED === '1'
 const testWorkbenchNetherMasonry = process.env.MC_PLAIN_WORKBENCH_NETHER_MASONRY === '1'
 const testWorkbenchQuartzMasonry = process.env.MC_PLAIN_WORKBENCH_QUARTZ_MASONRY === '1'
-const testWorkbenchCoalBlock = testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchStainedGlass = process.env.MC_PLAIN_WORKBENCH_STAINED_GLASS === '1'
+const testWorkbenchCoalBlock = testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1681,6 +1682,39 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchStainedGlass) {
+      for (const [ingredient, count, slot] of [
+        ['glass', 17, 37], ['red_dye', 2, 38], ['blue_dye', 2, 39]
+      ]) await receiveFurnaceMaterial(ingredient, count, slot, true)
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      const ring = [1, 2, 3, 4, 6, 7, 8, 9]
+      for (const [dye, color] of [[39, 'red'], [40, 'blue']]) {
+        let live = await stage(await open(), 38, ring)
+        assert.equal(itemName(live.items[0]), null, 'the empty dye center must not preview')
+        live = await stage(live, dye, [5])
+        assert.equal(itemName(live.items[0]), `${color}_stained_glass:8`)
+        await close(await action(live, 0, 1, 0))
+      }
+      let live = await stage(await open(), 45, [1, 2, 3, 4, 5])
+      live = await stage(live, 44, [6])
+      assert.equal(itemName(live.items[0]), null, 'stained panes must not mix colors')
+      await close(await action(live, 0, 1, 0, false))
+      for (const [source, color] of [[45, 'red'], [44, 'blue']]) {
+        live = await stage(await open(), source, [4, 5, 6, 7, 8, 9])
+        assert.equal(itemName(live.items[0]), `${color}_stained_glass_pane:16`)
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'glass:1', 38: 'red_dye:1', 39: 'blue_dye:1',
+        41: 'blue_stained_glass_pane:16', 42: 'red_stained_glass_pane:16', 43: 'blue_stained_glass:2', 44: 'red_stained_glass:2' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: dye fixes each glass and pane color, and a mixed-color pane is refused.`)
       return
     }
 

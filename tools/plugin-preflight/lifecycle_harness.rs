@@ -1,6 +1,6 @@
 //! Offline stdio probe for the fixed repository Java worker; not linked into MoreCore.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -8,16 +8,7 @@ use std::time::{Duration, Instant};
 
 const CAP: u64 = 4096;
 
-fn run_worker(
-    java: &Path,
-    class_dir: &Path,
-    frames: &[u8],
-    timeout: Duration,
-    hang_fixture: bool,
-) -> Result<Option<(bool, Vec<u8>)>, String> {
-    if frames.len() as u64 > CAP {
-        return Err("fixture input bound".to_owned());
-    }
+fn worker_command(java: &Path, class_dir: &Path, hang_fixture: bool) -> Command {
     let mut command = Command::new(java);
     command
         // Intentionally differ from the wire encoding to catch accidental default-charset output.
@@ -37,6 +28,20 @@ fn run_worker(
     if hang_fixture {
         command.arg("--fixture-hang");
     }
+    command
+}
+
+fn run_worker(
+    java: &Path,
+    class_dir: &Path,
+    frames: &[u8],
+    timeout: Duration,
+    hang_fixture: bool,
+) -> Result<Option<(bool, Vec<u8>)>, String> {
+    if frames.len() as u64 > CAP {
+        return Err("fixture input bound".to_owned());
+    }
+    let mut command = worker_command(java, class_dir, hang_fixture);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let out = child.stdout.take().expect("piped");
     let err = child.stderr.take().expect("piped");
@@ -139,6 +144,84 @@ fn chat_reply_handoff(java: &Path, classes: &Path) {
     println!(
         "J0 owned chat reply handoff: Rust applies two deliveries, no cancellation or unrelated response"
     );
+}
+
+fn interactive_chat_reply(java: &Path, classes: &Path) {
+    let mut worker = worker_command(java, classes, false)
+        .spawn()
+        .expect("owned Java worker");
+    let mut stdin = worker.stdin.take().expect("piped stdin");
+    let mut stdout = BufReader::new(worker.stdout.take().expect("piped stdout"));
+    let stderr = worker.stderr.take().expect("piped stderr");
+    let err_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.take(CAP + 1).read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    let requests = thread::spawn(move || -> Result<usize, String> {
+        let mut replies = |request: &str| -> Result<String, String> {
+            // Send a new request only after consuming exactly one complete reply.
+            writeln!(stdin, "{request}")
+                .and_then(|_| stdin.flush())
+                .map_err(|e| e.to_string())?;
+            let mut line = Vec::new();
+            (&mut stdout)
+                .take(257)
+                .read_until(b'\n', &mut line)
+                .map_err(|e| e.to_string())?;
+            if line.len() > 256 || line.pop() != Some(b'\n') {
+                return Err("missing/oversized owned reply".into());
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            String::from_utf8(line).map_err(|e| e.to_string())
+        };
+        for (request, expected) in [
+            ("HELLO J0-1", "OK READY"),
+            ("LOAD", "OK LOAD"),
+            ("ENABLE", "OK ENABLE"),
+            ("EVENT join", "OK EVENT join"),
+        ] {
+            if replies(request)? != expected {
+                return Err(format!("invalid reply to {request}"));
+            }
+        }
+        let mut deliveries = 0;
+        for (request, expected) in [("CHAT allow", 1), ("CHAT cancel", 1), ("CHAT allow", 2)] {
+            apply_owned_chat_reply(&replies(request)?, &mut deliveries)?;
+            if deliveries != expected {
+                return Err("unexpected fixture delivery count".into());
+            }
+        }
+        if replies("DISABLE")? != "OK DISABLE" || replies("STOP")? != "OK STOP" {
+            return Err("invalid owned shutdown reply".into());
+        }
+        // The worker must exit after its terminal reply without trailing frames.
+        let mut extra = [0; 1];
+        if stdout.read(&mut extra).map_err(|e| e.to_string())? != 0 {
+            return Err("trailing owned reply".into());
+        }
+        Ok(deliveries)
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let status = loop {
+        if let Some(status) = worker.try_wait().expect("worker status") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = worker.kill();
+            worker.wait().expect("wait for stopped worker");
+            let _ = requests.join();
+            let _ = err_reader.join();
+            panic!("interactive owned worker deadline");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success());
+    assert_eq!(requests.join().unwrap().unwrap(), 2);
+    assert!(err_reader.join().unwrap().is_empty());
+    println!("J0 interactive owned worker: one request/reply at a time, two deliveries, no trailing frames");
 }
 
 fn main() {
@@ -260,6 +343,7 @@ fn main() {
         "J0 owned cancelable chat: fixture monitor saw all three callbacks; two reached the downstream effect"
     );
     chat_reply_handoff(&java, &classes);
+    interactive_chat_reply(&java, &classes);
     transcript(
         &java,
         &classes,
