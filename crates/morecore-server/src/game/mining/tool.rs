@@ -93,6 +93,8 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                     | "diamond_ore"
                     | "iron_ore"
                     | "deepslate_iron_ore"
+                    | "copper_ore"
+                    | "deepslate_copper_ore"
                     | "emerald_ore"
                     | "redstone_ore"
                     | "lapis_ore"

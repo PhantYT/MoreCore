@@ -22,12 +22,13 @@ const testCoalTorch = process.env.MC_PICKAXE_MINING_COAL_TORCH === '1'
 const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? (testCoalTorch ? 'coal_ore' : 'stone')
 assert.ok(!testCoalTorch || mineTarget === 'coal_ore', 'Torch progression requires an actual coal ore block')
 const tierRocks = ['obsidian', 'crying_obsidian', 'ancient_debris', 'netherite_block']
-const stoneTierStorage = ['iron_block', 'lapis_block', 'lapis_ore', 'iron_ore', 'deepslate_iron_ore'].includes(mineTarget)
+const copperOre = ['copper_ore', 'deepslate_copper_ore'].includes(mineTarget)
+const stoneTierStorage = copperOre || ['iron_block', 'lapis_block', 'lapis_ore', 'iron_ore', 'deepslate_iron_ore'].includes(mineTarget)
 const ironTierTargets = ['gold_block', 'diamond_block', 'emerald_block', 'diamond_ore', 'emerald_ore', 'redstone_ore'].includes(mineTarget)
 const highTierRock = tierRocks.includes(mineTarget)
 const quartzRocks = ['quartz_block', 'quartz_bricks', 'quartz_pillar', 'chiseled_quartz_block', 'smooth_quartz']
 const modernRocks = [
-  'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles', 'deepslate_iron_ore'
+  'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles', 'deepslate_iron_ore', 'copper_ore', 'deepslate_copper_ore'
 ]
 assert.ok([
   'stone', 'coal_ore', 'diamond_ore', 'iron_ore', 'emerald_ore', 'redstone_ore', 'lapis_ore', 'nether_quartz_ore', 'nether_gold_ore', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
@@ -47,6 +48,8 @@ const canonicalMinedDrop = new Map([
   ['diamond_ore', 'diamond'],
   ['iron_ore', 'raw_iron'],
   ['deepslate_iron_ore', 'raw_iron'],
+  ['copper_ore', 'raw_copper'],
+  ['deepslate_copper_ore', 'raw_copper'],
   ['emerald_ore', 'emerald'],
   ['redstone_ore', 'redstone'],
   ['lapis_ore', 'lapis_lazuli'],
@@ -469,7 +472,7 @@ async function checkOptIn (server, state) {
   const atTarget = () => state.stacks.filter(p => p.entityId === itemId).flatMap(p => p.metadata)
     .find(entry => entry.key === (state.legacy ? 7 : 8) &&
       entry.value?.itemId === bot.registry.itemsByName[minedDrop].id &&
-      (mineTarget === 'nether_gold_ore' ? [2, 3, 4, 5, 6] : mineTarget === 'lapis_ore' ? [4, 5, 6, 7, 8, 9] : mineTarget === 'redstone_ore' ? [4, 5] : [1]).includes(entry.value.itemCount))
+      (copperOre ? [2, 3, 4, 5] : mineTarget === 'nether_gold_ore' ? [2, 3, 4, 5, 6] : mineTarget === 'lapis_ore' ? [4, 5, 6, 7, 8, 9] : mineTarget === 'redstone_ore' ? [4, 5] : [1]).includes(entry.value.itemCount))
   await until(atTarget, label + 'expected real matching item stack metadata', fail)
   const expectedLoot = atTarget().value.itemCount
   assert.equal(inventoryCount(state, minedDrop), 0, label + 'drop reached inventory before pickup')

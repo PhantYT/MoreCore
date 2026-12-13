@@ -14,7 +14,8 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
-const concreteWetLanternFixture = process.env.MC_PLAIN_CONCRETE_WET_LANTERN === '1'
+const concreteWetAmethystFixture = process.env.MC_PLAIN_CONCRETE_WET_AMETHYST === '1'
+const concreteWetLanternFixture = concreteWetAmethystFixture || process.env.MC_PLAIN_CONCRETE_WET_LANTERN === '1'
 const concreteWetSlabFixture = process.env.MC_PLAIN_CONCRETE_WET_SLAB === '1'
 const concreteFixture = process.env.MC_PLAIN_CONCRETE_WATER === '1'
 const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
@@ -3589,12 +3590,17 @@ async function check (server, actor, viewer, enabled) {
     const seal = [red.offset(1, 0, 0), red.offset(0, 0, 1), red.offset(0, 0, -1)]
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
-    const lantern = actor.bot.registry.itemsByName.waxed_oxidized_copper_lantern
+    const wetBud = concreteWetAmethystFixture && !actor.legacy
+    const source = wetBud ? 'amethyst_cluster' : actor.bot.registry.itemsByName.waxed_oxidized_copper_lantern
       ? 'waxed_oxidized_copper_lantern' : 'lantern'
+    if (concreteWetAmethystFixture && actor.legacy) {
+      assert.equal(actor.bot.registry.itemsByName.amethyst_cluster, undefined)
+    }
     for (const cell of [red, ...seal]) await place('stone', 0, cell)
-    await place(lantern, 1, fixture)
-    await wait(() => prop(fixture, 'waterlogged', true) && prop(fixture, 'hanging', false),
-      'actual lantern did not retain the free source in the sealed test pocket')
+    await place(source, 1, fixture)
+    const sourceIntact = () => have(fixture, source) && prop(fixture, 'waterlogged', true) &&
+      (wetBud ? prop(fixture, 'facing', 'up') : prop(fixture, 'hanging', false))
+    await wait(sourceIntact, 'actual source-bearing block did not retain the free source in the sealed test pocket')
     select(4)
     actor.bot._client.write('block_dig', { status: 0, location: red, face: 1, sequence: ++actor.sequence })
     await wait(() => have(red, 'air') && seal.every(cell => have(cell, 'stone')),
@@ -3606,12 +3612,11 @@ async function check (server, actor, viewer, enabled) {
     use(red.offset(0, -1, 0), 1, [0.5, 1, 0.5])
     await wait(() => have(red, 'red_concrete_powder') || have(red, 'red_concrete'),
       'physical red powder result did not reach both clients')
-    console.log(`CONTROL ${actor.version}: genuine red powder placed in the dry pocket beside wet ${lantern}, with every other side sealed.`)
+    console.log(`CONTROL ${actor.version}: genuine red powder placed in the dry pocket beside wet ${source}, with every other side sealed.`)
     await wait(() => have(red, enabled ? 'red_concrete' : 'red_concrete_powder'),
-      'only the lateral wet lantern should react with the exact red powder')
-    assert.ok(have(above, 'white_concrete_powder') && have(fixture, lantern) &&
-      prop(fixture, 'waterlogged', true), 'water from below hardened white powder or consumed the contained source')
-    console.log(`PASS ${actor.version}: ${enabled ? 'lateral contained lantern water hardens powder without wetting the block above' : 'contained lantern contact remains disabled'}.`)
+      'only the lateral contained water should react with the exact red powder')
+    assert.ok(have(above, 'white_concrete_powder') && sourceIntact(), 'water from below hardened white powder or consumed the contained source')
+    console.log(`PASS ${actor.version}: ${enabled ? 'lateral contained water hardens powder without wetting the block above' : 'contained contact remains disabled'}.`)
     return
   }
   if (concreteWetSlabFixture) {

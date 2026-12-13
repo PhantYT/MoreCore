@@ -1368,7 +1368,7 @@ pub(in crate::game) fn cake_uses_known_floor(cake: BlockState, support: BlockSta
         }
 }
 
-fn is_amethyst_growth(name: &str) -> bool {
+pub(super) fn is_amethyst_growth(name: &str) -> bool {
     matches!(
         name,
         "small_amethyst_bud" | "medium_amethyst_bud" | "large_amethyst_bud" | "amethyst_cluster"

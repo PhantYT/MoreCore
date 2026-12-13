@@ -343,8 +343,8 @@ pub struct PickaxeMiningOutcome {
 
 impl PickaxeMiningOutcome {
     /// Ordinary iron ore stayed a block in 1.16.5. Newer clients share the raw
-    /// iron item; a legacy client cannot commit a break of its substituted
-    /// deepslate iron state.
+    /// iron item. A legacy client cannot commit a break of a substituted
+    /// deepslate iron or copper ore state.
     pub(super) fn ground_drop_for_version(
         self,
         version: ProtocolVersion,
@@ -353,7 +353,7 @@ impl PickaxeMiningOutcome {
         if version == ProtocolVersion::V1_16_5 {
             match self.state.block().name {
                 "iron_ore" => return Some(ItemStack::new(item_by_name("iron_ore")?, 1)),
-                "deepslate_iron_ore" => return None,
+                "deepslate_iron_ore" | "copper_ore" | "deepslate_copper_ore" => return None,
                 _ => {}
             }
         }
@@ -367,6 +367,7 @@ impl PickaxeMiningOutcome {
             "redstone_ore" => 1,
             "lapis_ore" => 5,
             "nether_gold_ore" => 4,
+            "copper_ore" | "deepslate_copper_ore" => 3,
             _ => return self.drop,
         };
         ItemStack::new(
@@ -683,6 +684,47 @@ mod tests {
             position: s.position,
             tool,
             on_ground: s.on_ground,
+        }
+    }
+
+    #[test]
+    fn exact_copper_mining_samples_one_bounded_drop_on_modern_clients_only() {
+        let copper = item_by_name("raw_copper").unwrap();
+        for (ore, budget) in [("copper_ore", 23), ("deepslate_copper_ore", 34)] {
+            let state = BlockState::default_of(ore).unwrap();
+            let stone = PickaxeIdentity::from_trusted_slot(8, 41, pickaxe("stone_pickaxe", 0)).unwrap();
+            let gold = PickaxeIdentity::from_trusted_slot(8, 42, pickaxe("golden_pickaxe", 0)).unwrap();
+            let sample = PickaxeMiningSample {
+                state,
+                ..pickaxe_sample(stone)
+            };
+            let mut mining = PickaxeMiningState::default();
+            assert!(!mining.start(10, Some(PickaxeMiningSample { tool: gold, ..sample })));
+            assert!(mining.start(20, Some(sample)));
+            assert_eq!(mining.finish(20 + budget - 1, Some(sample)), None);
+            assert!(mining.start(100, Some(sample)));
+            let plan = mining.finish(100 + budget, Some(sample)).unwrap();
+            assert_eq!(plan.tool_after, Some(stone.stack().with_damage(1)));
+            assert_eq!(plan.drop, ItemStack::new(copper, 2));
+            assert_eq!(
+                plan.ground_drop_for_version(ProtocolVersion::V1_16_5, |_| unreachable!()),
+                None
+            );
+            for version in [ProtocolVersion::V1_21_4, ProtocolVersion::V1_21_11] {
+                for (value, count) in [(-1, 2), (0, 2), (1, 3), (2, 4), (3, 5), (9, 5)] {
+                    let called = std::cell::Cell::new(0);
+                    assert_eq!(
+                        plan.ground_drop_for_version(version, |max| {
+                            assert_eq!(max, 3);
+                            called.set(called.get() + 1);
+                            value
+                        }),
+                        Some(ItemStack::new(copper, count))
+                    );
+                    assert_eq!(called.get(), 1);
+                }
+            }
+            assert_eq!(mining.finish(100 + budget + 1, Some(sample)), None);
         }
     }
 

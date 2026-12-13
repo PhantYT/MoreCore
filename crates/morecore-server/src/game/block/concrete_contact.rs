@@ -41,17 +41,26 @@ fn wet_lantern(state: BlockState) -> bool {
     super::place::is_known_lantern(state) && state.get("waterlogged") == Some("true")
 }
 
+fn wet_amethyst_growth(state: BlockState) -> bool {
+    state.is_valid()
+        && super::place::is_amethyst_growth(state.block().name)
+        && state.get("waterlogged") == Some("true")
+}
+
 /// A changed cell that may supply concrete moisture. Deliberately separate
 /// from the other fluid classifiers (including the lava cooling subset).
 pub fn powder_water_source(state: BlockState) -> bool {
-    powder_free_water(state) || exposed_wet_stone_slab(state) || wet_lantern(state)
+    powder_free_water(state)
+        || exposed_wet_stone_slab(state)
+        || wet_lantern(state)
+        || wet_amethyst_growth(state)
 }
 
 /// The actual face of a changed neighbor that can wake nearby powder.
 pub fn powder_contact_face(state: BlockState, side: Direction) -> bool {
     powder_free_water(state)
         || (side.is_horizontal() && exposed_wet_stone_slab(state))
-        || (side != Direction::Down && wet_lantern(state))
+        || (side != Direction::Down && (wet_lantern(state) || wet_amethyst_growth(state)))
 }
 
 pub fn harden(
@@ -99,6 +108,40 @@ mod tests {
             }
             assert_eq!(harden(p, powder, Some(wet), |_| None), None);
         }
+    }
+
+    #[test]
+    fn exact_wet_amethyst_contacts_powder_without_becoming_free_water() {
+        let p = BlockPos::new(8, 4, 8);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let powder = parse("red_concrete_powder");
+        let concrete = Some(parse("red_concrete"));
+        for name in [
+            "small_amethyst_bud",
+            "medium_amethyst_bud",
+            "large_amethyst_bud",
+            "amethyst_cluster",
+        ] {
+            for facing in Direction::ALL {
+                let wet = parse(&format!("{name}[waterlogged=true,facing={}]", facing.name()));
+                let dry = wet.with("waterlogged", "false").unwrap();
+                assert!(powder_water_source(wet));
+                assert!(!powder_water_source(dry));
+                assert!(!powder_free_water(wet));
+                assert!(!contact_source(wet));
+                for face in Direction::ALL {
+                    let neighbor = |state| move |q| (q == p.relative(face)).then_some(state);
+                    assert_eq!(
+                        harden(p, powder, None, neighbor(wet)),
+                        if face == Direction::Down { None } else { concrete }
+                    );
+                    assert_eq!(harden(p, powder, None, neighbor(dry)), None);
+                }
+                assert_eq!(harden(p, powder, Some(wet), |_| None), None);
+            }
+        }
+        assert!(!powder_water_source(parse("amethyst_block")));
+        assert!(!powder_water_source(BlockState(u16::MAX)));
     }
 
     #[test]

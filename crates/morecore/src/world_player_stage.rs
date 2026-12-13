@@ -22,6 +22,7 @@ use crate::world_inspect::{
 };
 
 const MARKER: &str = "PLAYER_STAGING_COMPLETE.txt";
+const MARKER_DRAFT: &str = ".morecore-player-stage-complete.tmp";
 
 #[derive(Default)]
 struct Plan {
@@ -307,6 +308,34 @@ fn flush_dir(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// A complete marker is first synced under a private draft name, then
+/// linked into place without replacing any existing path.
+fn publish_completion_marker_with(
+    dest: &Path,
+    bytes: &[u8],
+    install: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    sync: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let draft = dest.join(MARKER_DRAFT);
+    let marker = dest.join(MARKER);
+    new_file(&draft, bytes)?;
+    let mut installed = false;
+    let result = (|| {
+        install(&draft, &marker)?;
+        installed = true;
+        fs::remove_file(&draft)?;
+        sync(dest)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&draft);
+        if installed {
+            let _ = fs::remove_file(marker);
+            let _ = flush_dir(dest);
+        }
+    }
+    result
+}
+
 pub fn stage(source: &Path, destination: &Path, write: bool) -> Result<String, String> {
     if source
         .components()
@@ -394,19 +423,14 @@ fn publish_stage(
     plan.verify_source(source).map_err(|_| {
         "Source profile files or level.dat no longer match preflight. No completion marker was written; use a stopped source and a new staging directory."
     })?;
-    let marker = dest.join(MARKER);
-    (|| {
-        new_file(
-            &marker,
-            format!(
-                "Standalone offline copies only. {summary}. No live import, profile activation or identity transfer was performed. Verify authentication, destination and game state separately before any future import.\n"
-            ).as_bytes(),
-        )?;
-        flush_dir(dest)
-    })().map_err(|_: io::Error| {
-        let _ = fs::remove_file(marker);
-        INCOMPLETE
-    })
+    publish_completion_marker_with(
+        dest,
+        format!(
+            "Standalone offline copies only. {summary}. No live import, profile activation or identity transfer was performed. Verify authentication, destination and game state separately before any future import.\n"
+        ).as_bytes(),
+        |draft, marker| fs::hard_link(draft, marker),
+        flush_dir,
+    ).map_err(|_| INCOMPLETE)
 }
 
 #[cfg(test)]
@@ -506,6 +530,64 @@ mod tests {
             assert_eq!(fs::metadata(&dest).unwrap().permissions().mode() & 0o077, 0);
             assert_eq!(fs::metadata(&copied).unwrap().permissions().mode() & 0o077, 0);
         }
+    }
+
+    #[test]
+    fn staging_completion_marker_is_full_on_install_and_does_not_replace_existing_files() {
+        let temp = Temp::new();
+        let marker = temp.0.join(MARKER);
+        let draft = temp.0.join(MARKER_DRAFT);
+        let bytes = b"full owned test marker\n";
+
+        let error = publish_completion_marker_with(
+            &temp.0,
+            bytes,
+            |from, to| {
+                assert_eq!(fs::read(from).unwrap(), bytes);
+                assert!(!to.exists());
+                Err(io::Error::other("installation refused by test"))
+            },
+            |_| panic!("no directory sync expected before install succeeds"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "installation refused by test");
+        assert!(!marker.exists() && !draft.exists());
+
+        fs::write(&marker, b"existing complete file").unwrap();
+        assert!(
+            publish_completion_marker_with(&temp.0, bytes, |a, b| fs::hard_link(a, b), flush_dir).is_err()
+        );
+        assert_eq!(fs::read(&marker).unwrap(), b"existing complete file");
+        assert!(!draft.exists());
+        fs::remove_file(&marker).unwrap();
+
+        fs::write(&draft, b"draft from another attempt").unwrap();
+        assert!(
+            publish_completion_marker_with(&temp.0, bytes, |_, _| panic!("draft already exists"), flush_dir)
+                .is_err()
+        );
+        assert_eq!(fs::read(&draft).unwrap(), b"draft from another attempt");
+        assert!(!marker.exists());
+        fs::remove_file(&draft).unwrap();
+
+        assert!(
+            publish_completion_marker_with(
+                &temp.0,
+                bytes,
+                |a, b| fs::hard_link(a, b),
+                |dir| {
+                    assert_eq!(fs::read(dir.join(MARKER)).unwrap(), bytes);
+                    assert!(!dir.join(MARKER_DRAFT).exists());
+                    Err(io::Error::other("directory sync failed"))
+                },
+            )
+            .is_err()
+        );
+        assert!(!marker.exists() && !draft.exists());
+
+        publish_completion_marker_with(&temp.0, bytes, |a, b| fs::hard_link(a, b), flush_dir).unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), bytes);
+        assert!(!draft.exists());
     }
 
     #[test]
