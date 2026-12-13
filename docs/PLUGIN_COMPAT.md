@@ -107,7 +107,8 @@ morecore plugin-plan fixture.txt other-fixture.txt
 `plugin-plan --target-api 1.21.4` отклоняет объявленные версии API выше
 заданной. Версии сравниваются численно, отсутствующий patch считается нулём.
 Отсутствие API остаётся отдельной пометкой; это не подтверждает совместимость
-при запуске.
+при запуске. `plugin-plan --explain` показывает фактические связи порядка
+и исходное имя зависимости, включая псевдонимы.
 [Механизм libraries в Paper](https://docs.papermc.io/paper/dev/plugin-yml/#libraries)
 
 ## Отдельный отчёт Paper

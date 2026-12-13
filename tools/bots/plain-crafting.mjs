@@ -74,7 +74,8 @@ const testWorkbenchWoodShops = process.env.MC_PLAIN_WORKBENCH_WOOD_SHOPS === '1'
 const testWorkbenchEnderChest = process.env.MC_PLAIN_WORKBENCH_ENDER_CHEST === '1'
 const testWorkbenchBeacon = process.env.MC_PLAIN_WORKBENCH_BEACON === '1'
 const testWorkbenchExploration = process.env.MC_PLAIN_WORKBENCH_EXPLORATION === '1'
-const testWorkbenchCoalBlock = testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchHarvestBuild = process.env.MC_PLAIN_WORKBENCH_HARVEST_BUILD === '1'
+const testWorkbenchCoalBlock = testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1673,6 +1674,37 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchHarvestBuild) {
+      for (const [ingredient, count, slot] of [
+        ['wheat', 10, 37], ['redstone', 5, 38], ['carved_pumpkin', 2, 39], ['torch', 2, 40]
+      ]) await receiveFurnaceMaterial(ingredient, count, slot, true)
+      const stage = async (window, source, cells, spare = true) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return spare ? action(live, source, 0, 0) : live
+      }
+      let live = await stage(await open(), 38, [1, 2, 3, 4, 5, 6, 7, 8, 9])
+      assert.equal(itemName(live.items[0]), 'hay_block:1')
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 39, [2, 4, 6, 8])
+      live = await stage(live, 45, [5], false)
+      assert.equal(itemName(live.items[0]), 'target:1')
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 40, [9])
+      live = await stage(live, 41, [6])
+      assert.equal(itemName(live.items[0]), null, 'the inverted lantern must not preview')
+      await close(await action(live, 0, 1, 0, false))
+      live = await stage(await open(), 40, [6])
+      live = await stage(live, 41, [9])
+      assert.equal(itemName(live.items[0]), 'jack_o_lantern:1')
+      await close(await action(live, 0, 1, 0))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'wheat:1', 38: 'redstone:1', 39: 'carved_pumpkin:1',
+        40: 'torch:1', 43: 'jack_o_lantern:1', 44: 'target:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: a paid hay bale becomes a target, while a lantern only crafts pumpkin-above-torch.`)
       return
     }
 

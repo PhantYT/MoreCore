@@ -32,11 +32,38 @@ pub struct PluginMetadata<'a> {
     pub phase: PluginPhase,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PluginOrderingKind {
+    Required,
+    Optional,
+    LoadBefore,
+}
+
+impl PluginOrderingKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Required => "depend",
+            Self::Optional => "softdepend",
+            Self::LoadBefore => "loadbefore",
+        }
+    }
+}
+
+/// A resolved declaration that actually contributed an ordering constraint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PluginOrdering<'a> {
+    pub before: &'a str,
+    pub after: &'a str,
+    pub kind: PluginOrderingKind,
+    pub declared: &'a str,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginPreflight<'a> {
     /// An offline order, not a loaded or loadable plugin list.
     pub order: Vec<&'a str>,
     pub startup_count: usize,
+    pub ordering: Vec<PluginOrdering<'a>>,
     pub absent_soft: Vec<(&'a str, &'a str)>,
     pub unresolved_libraries: Vec<(&'a str, &'a str)>,
 }
@@ -187,6 +214,7 @@ pub fn plan_plugins<'a>(
         }
     }
     let mut extra = BTreeSet::new();
+    let mut ordering = BTreeSet::new();
     let mut absent = BTreeSet::new();
     for p in metadata {
         for (refs, required, reversed) in [
@@ -231,6 +259,19 @@ pub fn plan_plugins<'a>(
                     if phases[before] > phases[after] {
                         return Err(ReversePhaseEdge { before, after });
                     }
+                    let kind = if required {
+                        PluginOrderingKind::Required
+                    } else if reversed {
+                        PluginOrderingKind::LoadBefore
+                    } else {
+                        PluginOrderingKind::Optional
+                    };
+                    ordering.insert(PluginOrdering {
+                        before,
+                        after,
+                        kind,
+                        declared: target,
+                    });
                     if required {
                         graph.get_mut(before).expect("checked node").insert(after);
                     } else {
@@ -255,6 +296,7 @@ pub fn plan_plugins<'a>(
             .values()
             .filter(|&&phase| phase == PluginPhase::Startup)
             .count(),
+        ordering: ordering.into_iter().collect(),
         absent_soft: absent.into_iter().collect(),
         unresolved_libraries: unresolved.into_iter().collect(),
     })
@@ -282,6 +324,32 @@ mod tests {
         let expected = PluginPreflight {
             order: vec!["Reports", "Vocabulary", "LogicNet", "After"],
             startup_count: 0,
+            ordering: vec![
+                PluginOrdering {
+                    before: "LogicNet",
+                    after: "After",
+                    kind: PluginOrderingKind::LoadBefore,
+                    declared: "After",
+                },
+                PluginOrdering {
+                    before: "Reports",
+                    after: "LogicNet",
+                    kind: PluginOrderingKind::Optional,
+                    declared: "Reports",
+                },
+                PluginOrdering {
+                    before: "Vocabulary",
+                    after: "LogicNet",
+                    kind: PluginOrderingKind::Required,
+                    declared: "Vocabulary",
+                },
+                PluginOrdering {
+                    before: "Vocabulary",
+                    after: "LogicNet",
+                    kind: PluginOrderingKind::Optional,
+                    declared: "Vocabulary",
+                },
+            ],
             absent_soft: vec![("LogicNet", "AbsentSoft")],
             unresolved_libraries: vec![],
         };

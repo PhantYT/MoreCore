@@ -11,7 +11,7 @@ use super::concrete_contact::free_source;
 const MAX_SOURCES: usize = 8;
 const MAX_DEPTH: u8 = 6;
 
-/// Traverse only connected free still water, short seagrass and contained water in stone slabs.
+/// Traverse only connected free still water, short seagrass and exact contained cells.
 /// In an open/oversized pocket or at unknown terrain, change nothing.
 pub fn absorb(
     center: BlockPos,
@@ -37,6 +37,15 @@ pub fn absorb(
                 && matches!(state.get("type"), Some("top" | "bottom"))
             {
                 state.with("waterlogged", "false")?
+            } else if state.block().name == "sea_pickle" && state.get("waterlogged") == Some("true") {
+                let dry = state.with("waterlogged", "false")?;
+                let floor = loaded(neighbor.relative(Direction::Down)).filter(|floor| floor.is_valid())?;
+                if !super::place::dry_sea_pickle_uses_support(dry, floor, Direction::Up) {
+                    // A possibly unsupported plant is not a trusted part of
+                    // the all-or-nothing pocket.
+                    return None;
+                }
+                dry
             } else {
                 continue;
             };
@@ -128,6 +137,49 @@ mod tests {
                     BlockState::AIR
                 }))
                 .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn wet_sea_pickles_count_as_one_source_without_removing_the_stack() {
+        let start = BlockPos::new(8, 40, 8);
+        let pickles = start.relative(Direction::East);
+        let source = pickles.relative(Direction::East);
+        let floor = pickles.relative(Direction::Down);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let water = parse("water[level=0]");
+        let stone = parse("stone");
+        for count in 1..=4 {
+            let wet = parse(&format!("sea_pickle[pickles={count},waterlogged=true]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let loaded = |p, support| {
+                if p == floor {
+                    support
+                } else if p == pickles {
+                    Some(wet)
+                } else if p == source {
+                    Some(water)
+                } else {
+                    Some(BlockState::AIR)
+                }
+            };
+            assert_eq!(
+                absorb(start, |p| loaded(p, Some(stone))),
+                Some(vec![(pickles, dry), (source, BlockState::AIR)])
+            );
+            for invalid in [None, Some(parse("stone_slab[type=bottom]"))] {
+                assert_eq!(absorb(start, |p| loaded(p, invalid)), None);
+            }
+            assert_eq!(
+                absorb(start, |p| {
+                    if p == pickles {
+                        Some(dry)
+                    } else {
+                        loaded(p, Some(stone))
+                    }
+                }),
+                None
             );
         }
     }

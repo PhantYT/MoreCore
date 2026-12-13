@@ -72,6 +72,12 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("sticky_piston", 1)
         }
+        0b0101 | 0b1010
+            if materials[0].or(materials[1]) == Some("carved_pumpkin")
+                && materials[2].or(materials[3]) == Some("torch") =>
+        {
+            ("jack_o_lantern", 1)
+        }
         0b0110 | 0b1001 if materials.iter().flatten().all(|&item| item == "iron_ingot") => ("shears", 1),
         m if m.count_ones() == 2 && materials.contains(&Some("minecart")) => {
             if materials.contains(&Some("chest")) {
@@ -712,6 +718,20 @@ mod tests {
         wrong[3] = Some(item("quartz_block", 1));
         assert_eq!(plan(wrong), None);
         assert_eq!(plan([Some(item("quartz", 4)), None, None, None]), None);
+    }
+
+    #[test]
+    fn exact_jack_o_lantern_personal() {
+        let carve = Some(item("carved_pumpkin", 2));
+        let torch = Some(item("torch", 1));
+        let plan_one = plan([None, carve, None, torch]).unwrap();
+        assert_eq!(plan_one.output, item("jack_o_lantern", 1));
+        assert_eq!(
+            plan_one.remaining,
+            [None, Some(item("carved_pumpkin", 1)), None, None]
+        );
+        assert!(plan([None, torch, None, carve]).is_none());
+        assert!(plan([carve, torch, None, None]).is_none());
     }
 
     #[test]

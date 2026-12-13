@@ -67,9 +67,10 @@ const firstCompostFixture = firstPlantsCompostFixture || process.env.MC_PLAIN_CO
 const heldCompostExtractFixture = process.env.MC_PLAIN_COMPOSTER_HELD_EXTRACT === '1'
 const composterFixture = heldCompostExtractFixture || firstCompostFixture || process.env.MC_PLAIN_COMPOSTERS === '1'
 const survivalSpongeFixture = process.env.MC_PLAIN_SURVIVAL_SPONGE_POCKET === '1'
+const spongePickleFixture = process.env.MC_PLAIN_SPONGE_SEA_PICKLE === '1'
 const spongeSlabFixture = process.env.MC_PLAIN_SPONGE_WET_SLAB === '1'
 const spongePlantFixture = process.env.MC_PLAIN_SPONGE_SEAGRASS === '1'
-const spongeFixture = survivalSpongeFixture || spongePlantFixture || spongeSlabFixture || process.env.MC_PLAIN_SPONGE_POCKETS === '1'
+const spongeFixture = spongePickleFixture || survivalSpongeFixture || spongePlantFixture || spongeSlabFixture || process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyFrostFixture = process.env.MC_PLAIN_LILY_PADS_FROSTED_ICE === '1'
 const lilyIceFixture = lilyFrostFixture || process.env.MC_PLAIN_LILY_PADS_ICE === '1'
@@ -280,7 +281,7 @@ async function launch (label, experimental) {
       (stoneSlabBucketFixture && experimental ? 'experimental-water-bucket-slab = true\n' : '') +
       (slabDrainFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:stone,minecraft:${drainSlabName}[waterlogged=true]"\n` : '') +
       ((slabDrainFixture || campfireDrainFixture || candleDrainFixture || seededContainedDrain || railBucketFixture) && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
-      (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
+      (spongeFixture ? `flat-layers = "minecraft:bedrock,${spongePickleFixture ? 'minecraft:dirt,minecraft:stone' : '2*minecraft:dirt'},minecraft:water[level=0]"\n` : '') +
       ((spongeFixture && experimental) || survivalSpongeFixture ? 'experimental-sponge-source-pockets = true\n' : '') +
       (survivalSpongeFixture ? 'experimental-ground-items = true\nexperimental-plain-inventory = true\nexperimental-plain-crafting = true\n' : '') +
       (survivalSpongeFixture && experimental ? 'experimental-survival-sponge-pockets = true\n' : '') +
@@ -2313,6 +2314,18 @@ async function check (server, actor, viewer, enabled) {
     const slab = wet => have(source, 'stone_slab') && both(state =>
       property(state, source, 'type') === 'bottom' &&
       property(state, source, 'waterlogged') === String(wet))
+    const pickles = wet => have(source, 'sea_pickle') && both(state =>
+      property(state, source, 'pickles') === '4' && property(state, source, 'waterlogged') === String(wet))
+    if (spongePickleFixture) {
+      await place('sea_pickle', 0, source)
+      for (let count = 2; count <= 4; count++) {
+        use(source, 1)
+        await wait(() => both(state => property(state, source, 'pickles') === String(count)),
+          'actual sea pickle item did not stack in the sealed source')
+      }
+      assert.ok(pickles(true), 'actual four pickles did not retain the exact source')
+      console.log(`CONTROL ${actor.version}: actual wet four-pickle stack holds the sole enclosed water (flag ${enabled}).`)
+    }
     if (spongeSlabFixture) {
       await place('stone_slab', 0, source)
       assert.ok(slab(true), 'actual held stone slab did not start waterlogged')
@@ -2374,11 +2387,11 @@ async function check (server, actor, viewer, enabled) {
     select(1)
     use(center.offset(0, -1, 0), 1, [0.5, 1, 0.5])
     if (enabled) {
-      await wait(() => have(center, 'wet_sponge') && (spongeSlabFixture ? slab(false) : have(source, 'air')),
+      await wait(() => have(center, 'wet_sponge') && (spongeSlabFixture ? slab(false) : spongePickleFixture ? pickles(false) : have(source, 'air')),
         'bounded pocket did not absorb its exact water cells atomically')
     } else {
       await wait(() => have(center, 'sponge'), 'default off did not leave the sponge dry')
-      assert.ok(spongeSlabFixture ? slab(true) : spongePlantFixture ? have(source, 'seagrass') : isSource(source), 'default off drained neighboring source')
+      assert.ok(spongeSlabFixture ? slab(true) : spongePickleFixture ? pickles(true) : spongePlantFixture ? have(source, 'seagrass') : isSource(source), 'default off drained neighboring source')
     }
     await place('sponge', 1, open)
     await sendFence()

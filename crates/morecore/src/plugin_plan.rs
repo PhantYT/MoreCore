@@ -22,7 +22,7 @@ const KEYS: [&str; 7] = [
     "softdepend",
     "loadbefore",
 ];
-pub const USAGE: &str = "Usage: morecore plugin-plan [--library-versions] [--target-api <major.minor[.patch]>] <descriptor-export> [<descriptor-export> ...]";
+pub const USAGE: &str = "Usage: morecore plugin-plan [--explain] [--library-versions] [--target-api <major.minor[.patch]>] <descriptor-export> [<descriptor-export> ...]";
 
 struct Export<'a> {
     identity: &'a str,
@@ -254,6 +254,7 @@ fn append_library_version_differences(out: &mut String, declarations: &[(&str, &
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let mut args = args.peekable();
     let mut library_versions = false;
+    let mut explain = false;
     let mut target_api = None;
     loop {
         if args.next_if(|arg| arg == "--library-versions").is_some() {
@@ -261,6 +262,11 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
                 return Err(USAGE.to_owned());
             }
             library_versions = true;
+        } else if args.next_if(|arg| arg == "--explain").is_some() {
+            if explain {
+                return Err(USAGE.to_owned());
+            }
+            explain = true;
         } else if args.next_if(|arg| arg == "--target-api").is_some() {
             if target_api.is_some() {
                 return Err(USAGE.to_owned());
@@ -325,6 +331,14 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     }
     for &(name, coordinate) in &plan.unresolved_libraries {
         out.push_str(&format!("Unresolved library: {name} -> {coordinate}\n"));
+    }
+    if explain {
+        for edge in plan.ordering {
+            let (before, after, kind, declared) = (edge.before, edge.after, edge.kind.label(), edge.declared);
+            out.push_str(&format!(
+                "Ordering constraint: {before} -> {after} ({kind}: {declared})\n"
+            ));
+        }
     }
     if library_versions {
         append_library_version_differences(&mut out, &plan.unresolved_libraries);

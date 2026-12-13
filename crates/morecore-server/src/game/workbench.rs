@@ -184,6 +184,7 @@ enum Ingredient {
     SugarCane,
     Wheat,
     HayBale,
+    CarvedPumpkin,
     Coal,
     Charcoal,
     OakLog,
@@ -253,6 +254,7 @@ impl Ingredient {
             "sugar_cane" => Some(Self::SugarCane),
             "wheat" => Some(Self::Wheat),
             "hay_block" => Some(Self::HayBale),
+            "carved_pumpkin" => Some(Self::CarvedPumpkin),
             "coal" => Some(Self::Coal),
             "charcoal" => Some(Self::Charcoal),
             "oak_log" => Some(Self::OakLog),
@@ -590,6 +592,24 @@ impl Workbench {
                         .all(|index| materials[index] == Some(Stick)) =>
             {
                 ("armor_stand", 1)
+            }
+            0b010_111_010
+                if materials[4] == Some(Ingredient::HayBale)
+                    && [1, 3, 5, 7]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Redstone)) =>
+            {
+                ("target", 1)
+            }
+            m if {
+                let top = m.trailing_zeros() as usize;
+                top < 6
+                    && m == (0b1001 << top)
+                    && materials[top] == Some(Ingredient::CarvedPumpkin)
+                    && materials[top + 3] == Some(Ingredient::Torch)
+            } =>
+            {
+                ("jack_o_lantern", 1)
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
@@ -2389,6 +2409,54 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_harvest_build_recipes_reject_wrong_orientation_and_center() {
+        for (ingredients, output) in [
+            (
+                [("carved_pumpkin", &[3][..]), ("torch", &[6][..])],
+                Some("jack_o_lantern"),
+            ),
+            (
+                [("carved_pumpkin", &[5][..]), ("torch", &[8][..])],
+                Some("jack_o_lantern"),
+            ),
+            ([("carved_pumpkin", &[8][..]), ("torch", &[5][..])], None),
+            ([("carved_pumpkin", &[1][..]), ("soul_torch", &[4][..])], None),
+            (
+                [("redstone", &[2, 4, 6, 8][..]), ("hay_block", &[5][..])],
+                Some("target"),
+            ),
+            (
+                [("redstone", &[2, 4, 6, 8][..]), ("carved_pumpkin", &[5][..])],
+                None,
+            ),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            for (i, (name, cells)) in ingredients.iter().enumerate() {
+                backpack[27 + i] = Some(item(name, cells.len() as i32 + 1));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (i, (_, cells)) in ingredients.iter().enumerate() {
+                let source = 37 + i as i16;
+                assert!(bench.pickup(source, 0));
+                for &cell in *cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            assert_eq!(bench.result(), output.map(|name| item(name, 1)));
+            if let Some(output) = output {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                for (i, (name, _)) in ingredients.iter().enumerate() {
+                    assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                }
+            } else {
+                assert!(bench.craft_plan(false).is_none());
             }
         }
     }

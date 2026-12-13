@@ -60,6 +60,11 @@ def run(binary, yaml, jdk):
         assert "newer than target API 1.21.3" in execute(["--target-api", "1.21.3", *inputs]).stderr
         for bad in ["LEGACY", "1.21.999.0", "1.+21", "1"]:
             execute(["--target-api", bad, *inputs])
+        execute(["--explain", *inputs], EXPECTED + [
+            "Ordering constraint: LogicNet -> After (loadbefore: After)",
+            "Ordering constraint: Reports -> LogicNet (softdepend: Reports)",
+            "Ordering constraint: Vocabulary -> LogicNet (depend: Vocabulary)",
+        ])
         windows = root / "windows.txt"
         windows.write_bytes(logic.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         execute([after, vocabulary, windows, reports], EXPECTED)
@@ -79,6 +84,12 @@ def run(binary, yaml, jdk):
         soft = export("Soft", b"softdepend: [Other,compat]\n")
         execute([soft, hard, provider], [
             EXPECTED[0], "Provider", "Hard", "Soft", "Optional dependency absent: Soft -> compat",
+        ])
+        execute(["--explain", soft, hard, provider], [
+            EXPECTED[0], "Provider", "Hard", "Soft", "Optional dependency absent: Soft -> compat",
+            "Ordering constraint: Provider -> Hard (depend: Compat)",
+            "Ordering constraint: Provider -> Hard (depend: Other)",
+            "Ordering constraint: Provider -> Soft (softdepend: Other)",
         ])
         assert "AmbiguousAlias" in execute([provider, export("Compat")]).stderr
         assert "AmbiguousAlias" in execute([provider, export("Competing", b"provides: [cOmPaT]\n")]).stderr
