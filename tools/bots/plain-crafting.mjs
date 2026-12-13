@@ -125,6 +125,7 @@ const testFurnaceSmoothStone = process.env.MC_PLAIN_FURNACE_SMOOTH_STONE === '1'
 const testFurnaceSmoothQuartz = process.env.MC_PLAIN_FURNACE_SMOOTH_QUARTZ === '1'
 const testFurnaceGlazed = process.env.MC_PLAIN_FURNACE_GLAZED === '1'
 const testFurnaceIron = process.env.MC_PLAIN_FURNACE_IRON === '1'
+const testFurnaceGold = process.env.MC_PLAIN_FURNACE_GOLD === '1'
 const testFurnaceCopper = process.env.MC_PLAIN_FURNACE_COPPER === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
 const testFurnaceOutputHotbar = process.env.MC_PLAIN_FURNACE_OUTPUT_HOTBAR === '1'
@@ -168,7 +169,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
-const testFurnace = testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
+const testFurnace = testFurnaceGold || testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchIronConversion = process.env.MC_PLAIN_WORKBENCH_IRON_CONVERSION === '1'
 const testWorkbenchMetalConversion = testWorkbenchIronConversion ||
@@ -1274,11 +1275,12 @@ async function check (server, state, index, enabled, stems) {
         return
       }
 
-      if (testFurnaceGlazed || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper) {
+      if (testFurnaceGold || testFurnaceGlazed || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper) {
         const ironIngredient = { '1.16.5': 'iron_ore', '1.21.4': 'deepslate_iron_ore', '1.21.11': 'raw_iron' }[state.version]
+        const goldIngredient = { '1.16.5': 'nether_gold_ore', '1.21.4': 'deepslate_gold_ore', '1.21.11': 'raw_gold' }[state.version]
         const glazeColor = state.version === '1.21.4' ? 'blue' : 'red'
-        const ingredient = testFurnaceGlazed ? `${glazeColor}_terracotta` : testFurnaceCopper ? 'raw_copper' : testFurnaceIron ? ironIngredient : testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceNetherrack ? 'netherrack' : testFurnaceCactus ? 'cactus' : testFurnaceSponge ? 'wet_sponge' : testFurnaceClay ? 'clay_ball' : testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
-        const smelted = testFurnaceGlazed ? `${glazeColor}_glazed_terracotta` : testFurnaceCopper ? 'copper_ingot' : testFurnaceIron ? 'iron_ingot' : testFurnaceSmoothQuartz ? 'smooth_quartz' : testFurnaceNetherrack ? 'nether_brick' : testFurnaceCactus ? 'green_dye' : testFurnaceSponge ? 'sponge' : testFurnaceClay ? 'brick' : testFurnaceGlass ? 'glass' : 'stone'
+        const ingredient = testFurnaceGold ? goldIngredient : testFurnaceGlazed ? `${glazeColor}_terracotta` : testFurnaceCopper ? 'raw_copper' : testFurnaceIron ? ironIngredient : testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceNetherrack ? 'netherrack' : testFurnaceCactus ? 'cactus' : testFurnaceSponge ? 'wet_sponge' : testFurnaceClay ? 'clay_ball' : testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
+        const smelted = testFurnaceGold ? 'gold_ingot' : testFurnaceGlazed ? `${glazeColor}_glazed_terracotta` : testFurnaceCopper ? 'copper_ingot' : testFurnaceIron ? 'iron_ingot' : testFurnaceSmoothQuartz ? 'smooth_quartz' : testFurnaceNetherrack ? 'nether_brick' : testFurnaceCactus ? 'green_dye' : testFurnaceSponge ? 'sponge' : testFurnaceClay ? 'brick' : testFurnaceGlass ? 'glass' : 'stone'
         let remainder = testFurnaceSponge || testFurnaceSmoothQuartz ? 0 : testFurnaceClay ? 3 : 1
         if (testFurnaceClay || testFurnaceSponge || testFurnaceSmoothQuartz || testFurnaceCopper) {
           const copperOre = state.version === '1.21.4' ? 'copper_ore' : 'deepslate_copper_ore'

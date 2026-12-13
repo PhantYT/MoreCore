@@ -1005,6 +1005,9 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
+    "nether_gold_ore",
+    "deepslate_gold_ore",
+    "raw_gold",
     "bone_meal",
     "dried_kelp",
     "emerald",

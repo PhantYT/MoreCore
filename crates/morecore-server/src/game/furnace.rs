@@ -23,6 +23,10 @@ const RECIPES: &[(&str, &str)] = &[
     ("iron_ore", "iron_ingot"),
     ("deepslate_iron_ore", "iron_ingot"),
     ("raw_iron", "iron_ingot"),
+    ("gold_ore", "gold_ingot"),
+    ("deepslate_gold_ore", "gold_ingot"),
+    ("nether_gold_ore", "gold_ingot"),
+    ("raw_gold", "gold_ingot"),
     ("copper_ore", "copper_ingot"),
     ("deepslate_copper_ore", "copper_ingot"),
     ("raw_copper", "copper_ingot"),
@@ -1040,6 +1044,39 @@ mod tests {
             assert!(f.tick(402).is_none());
         }
         for wrong in ["raw_iron_block", "iron_block", "iron_ingot"] {
+            assert_eq!(recipe_output(item(wrong, 1).item), None);
+        }
+    }
+
+    #[test]
+    fn exact_gold_ore_recipes_produce_one_ingot_after_paid_heat() {
+        for input in ["gold_ore", "deepslate_gold_ore", "nether_gold_ore", "raw_gold"] {
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item("beef", 2));
+            backpack[28] = Some(item("coal", 2));
+            backpack[29] = Some(item(input, 2));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            stage(&mut f);
+            for tick in 0..200 {
+                assert!(f.tick(tick).is_none());
+            }
+            let first = f.tick(200).unwrap();
+            f.adopt(first);
+            assert!(f.click(2, 1, 0));
+            assert!(f.click(32, 1, 0));
+            for tick in 201..401 {
+                assert!(f.tick(tick).is_none());
+            }
+            let second = f.tick(401).unwrap();
+            f.adopt(second);
+            assert_eq!(f.contents().0[2], Some(item("gold_ingot", 1)));
+            assert!(f.click(2, 1, 0));
+            assert_eq!(f.backpack[28], Some(item("coal", 1)));
+            assert_eq!(f.backpack[29], Some(item(input, 1)));
+            assert_eq!(f.backpack[34], Some(item("gold_ingot", 1)));
+            assert!(f.tick(402).is_none());
+        }
+        for wrong in ["raw_gold_block", "gold_block", "gold_nugget", "gold_ingot"] {
             assert_eq!(recipe_output(item(wrong, 1).item), None);
         }
     }

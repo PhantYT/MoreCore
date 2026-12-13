@@ -101,6 +101,44 @@ public final class J0ClassIsolationFixture {
         return updated;
     }
 
+    private static void scheduledOwnedContext(Class<?> left, Class<?> right) throws Exception {
+        Thread caller = Thread.currentThread();
+        ClassLoader host = caller.getContextClassLoader();
+        // This worker is created lazily while submitting from the left callback.
+        // Set the host context explicitly rather than inheriting the caller's loader.
+        var scheduler = Executors.newSingleThreadExecutor(task -> {
+            Thread worker = new Thread(task, "j0-owned-scheduler");
+            worker.setContextClassLoader(host);
+            return worker;
+        });
+        try {
+            var scheduled = scoped(left, () -> {
+                require(caller.getContextClassLoader() == left.getClassLoader());
+                return scheduler.submit(() -> {
+                    Thread worker = Thread.currentThread();
+                    require(worker.getContextClassLoader() == host);
+                    require(scoped(right, () -> {
+                        require("mode=right".equals(right.getMethod("readOwnedConfig").invoke(null)));
+                        return advance(right, 18, 19);
+                    }) == 19);
+                    require(worker.getContextClassLoader() == host);
+                    return worker;
+                });
+            });
+            require(caller.getContextClassLoader() == host);
+            Thread worker = scheduled.get(5, TimeUnit.SECONDS);
+            // Reuse the same worker for an unscoped host task, not a fresh thread.
+            require(scheduler.submit(() -> {
+                require(Thread.currentThread().getContextClassLoader() == host);
+                return Thread.currentThread();
+            }).get(5, TimeUnit.SECONDS) == worker);
+            require(scopedAdvance(left, 10, 11) == 11);
+        } finally {
+            scheduler.shutdownNow();
+            require(scheduler.awaitTermination(3, TimeUnit.SECONDS));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         byte[] image;
@@ -185,6 +223,10 @@ public final class J0ClassIsolationFixture {
         require(scopedAdvance(left, 9, 10) == 10);
         require(scopedAdvance(right, 17, 18) == 18);
         System.out.println("J0 owned overlapping contexts: threads retain separate loaders, config and static state");
+
+        scheduledOwnedContext(left, right);
+        require(caller.getContextClassLoader() == original);
+        System.out.println("J0 owned scheduler context: lazy worker starts and resumes in host scope, owned callback gets its own loader");
 
         try {
             a.loadClass("morecore.bridgefixture.NotOwned");

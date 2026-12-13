@@ -69,6 +69,12 @@ pub fn absorb(
                 }
                 // Straight stone stairs have no support or block-entity state.
                 state.with("waterlogged", "false")?
+            } else if matches!(state.block().name, "chain" | "iron_chain")
+                && state.get("waterlogged") == Some("true")
+                && matches!(state.get("axis"), Some("x" | "y" | "z"))
+            {
+                // A free-standing iron chain retains its exact axis.
+                state.with("waterlogged", "false")?
             } else if state.block().name == "rail" && state.get("waterlogged") == Some("true") {
                 if !matches!(state.get("shape"), Some("north_south" | "east_west")) {
                     return None;
@@ -624,6 +630,32 @@ mod tests {
             }
         }
         assert_eq!(plan(parse("cobblestone_stairs[waterlogged=true]")), None);
+    }
+
+    #[test]
+    fn exact_wet_iron_chain_retains_axis_and_admits_connected_water() {
+        let start = BlockPos::new(8, 40, 8);
+        let chain = start.relative(Direction::East);
+        let next = chain.relative(Direction::East);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let water = parse("water[level=0]");
+        let plan = |link| {
+            absorb(start, |p| {
+                Some(if p == chain {
+                    link
+                } else if p == next {
+                    water
+                } else {
+                    BlockState::AIR
+                })
+            })
+        };
+        for axis in ["x", "y", "z"] {
+            let wet = parse(&format!("iron_chain[axis={axis},waterlogged=true]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            assert_eq!(plan(wet), Some(vec![(chain, dry), (next, BlockState::AIR)]));
+            assert_eq!(plan(dry), None);
+        }
     }
 
     #[test]

@@ -94,6 +94,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         "J0 owned config: identical resource name isolated per loader; wrong context refused",
         "J0 owned nested context: failed and successful inner calls restore the outer loader",
         "J0 owned overlapping contexts: threads retain separate loaders, config and static state",
+        "J0 owned scheduler context: lazy worker starts and resumes in host scope, owned callback gets its own loader",
         "J0 owned class identity: repeated stable; static state isolated; platform shared",
     ]
     assert isolated.returncode == 0 and not isolated.stderr and isolated.stdout.splitlines() == expected, (
