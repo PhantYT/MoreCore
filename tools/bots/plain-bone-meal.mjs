@@ -18,9 +18,10 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-bone-meal-'))
 const binary = process.env.MC_PLAIN_BONE_MEAL_BINARY
   ? resolve(process.env.MC_PLAIN_BONE_MEAL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const rootedMeal = process.env.MC_PLAIN_ROOTED_DIRT_BONE_MEAL === '1'
 const berryMeal = process.env.MC_PLAIN_BERRY_BONE_MEAL === '1'
 const stemHarvest = process.env.MC_PLAIN_STEM_HARVEST === '1'
-assert.ok(!(berryMeal && stemHarvest), 'choose one specialized bone meal fixture')
+assert.ok([rootedMeal, berryMeal, stemHarvest].filter(Boolean).length <= 1, 'choose one specialized bone meal fixture')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -181,13 +182,70 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
     // Like a modern Creative client, predict these raw slot writes (no echo).
     // Only the real pickup below tests the authoritative Survival item count.
-    if (berryMeal && !actor.legacy) actor.bot._setSlot(36 + slot, item)
+    if ((berryMeal || rootedMeal) && !actor.legacy) actor.bot._setSlot(36 + slot, item)
     select(slot)
   }
   const use = (support, cursorY = 1, sequence = ++actor.sequence, direction = 1) => actor.bot._client.write('block_place', {
     hand: 0, location: support, direction, cursorX: direction === 5 ? 1 : 0.5, cursorY, cursorZ: 0.5,
     insideBlock: false, worldBorderHit: false, sequence
   })
+  if (rootedMeal) {
+    const soil = corner
+    if (!actor.bot.registry.itemsByName.rooted_dirt) {
+      provision('farmland', 0)
+      use(soil.offset(0, -1, 0))
+      await wait(() => has(soil, 'farmland'), 'legacy control farmland did not place')
+      const wheat = soil.offset(0, 1, 0)
+      provision('wheat_seeds', 1)
+      use(soil)
+      await wait(() => has(wheat, 'wheat') && ageIs(wheat, 0), 'legacy control wheat did not plant')
+      provision('bone_meal', 2)
+      use(wheat)
+      if (enabled) {
+        await wait(() => clients.every(state => (age(state, wheat) >= 2 && age(state, wheat) <= 5)),
+          'legacy ordinary wheat fertilizer no longer works')
+      } else {
+        await sendFence()
+        assert.ok(ageIs(wheat, 0), 'legacy control changed disabled wheat')
+      }
+      console.log(`PASS ${actor.version}: pre-rooted-dirt client retains ordinary wheat fertilization setting ${enabled}.`)
+      return
+    }
+    const below = soil.offset(0, -1, 0)
+    const cap = soil.offset(0, 1, 0)
+    const dig = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(pos, 'air'), 'native dirt fixture edit did not commit')
+    }
+    provision('rooted_dirt', 0)
+    use(below)
+    await wait(() => has(soil, 'rooted_dirt'), 'native rooted dirt did not place')
+    provision('bone_meal', 2, 2)
+    use(soil)
+    await sendFence()
+    assert.ok(has(below, 'grass_block'), 'fertilizer overwrote occupied ground below the rooted dirt')
+    await dig(below)
+    provision('stone', 1)
+    use(soil)
+    await wait(() => has(cap, 'stone'), 'native upper obstruction did not place')
+    select(2)
+    use(soil)
+    await sendFence()
+    assert.ok(has(below, 'air'), 'fertilizer reached the rooted dirt through an opaque cap')
+    await dig(cap)
+    select(2)
+    use(soil)
+    console.log(`CONTROL ${actor.version}: real Creative bone meal used on visible rooted dirt with the lower cell confirmed air.`)
+    await wait(() => has(below, enabled ? 'hanging_roots' : 'air'), 'rooted dirt fertilizer did not add one hanging roots state below')
+    use(soil)
+    await sendFence()
+    assert.ok(has(soil, 'rooted_dirt') && has(below.offset(0, -1, 0), 'dirt') &&
+      has(below, enabled ? 'hanging_roots' : 'air') && actor.bot.inventory.slots[38]?.count === 2,
+      'repeat fertilizer changed rooted dirt, lower terrain, or Creative inventory')
+    console.log(`PASS ${actor.version}: ${enabled ? 'rooted dirt grows exactly one hanging roots into air' : 'rooted dirt fertilizer remains disabled'}.`)
+    return
+  }
   if (berryMeal) {
     const open = corner.offset(0, 1, 0)
     const covered = open.offset(2, 0, 0)

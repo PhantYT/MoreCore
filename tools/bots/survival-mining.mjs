@@ -26,7 +26,8 @@ const spongeBlock = process.env.MC_SURVIVAL_MINING_SPONGE ?? null
 assert.ok(spongeBlock === null || ['sponge', 'wet_sponge'].includes(spongeBlock), 'choose a sponge variant')
 const testShroomlight = process.env.MC_SURVIVAL_MINING_SHROOMLIGHT === '1'
 const testClay = process.env.MC_SURVIVAL_MINING_CLAY === '1'
-const testGlowstone = process.env.MC_SURVIVAL_MINING_GLOWSTONE === '1'
+const testGlowstoneRecraft = process.env.MC_SURVIVAL_MINING_GLOWSTONE_RECRAFT === '1'
+const testGlowstone = testGlowstoneRecraft || process.env.MC_SURVIVAL_MINING_GLOWSTONE === '1'
 const testExactHarvest = testGlowstone || testClay || testShroomlight || spongeBlock !== null
 const initialBlock = spongeBlock ?? (testGlowstone ? 'glowstone' : testShroomlight ? 'shroomlight' : testClay ? 'clay' : testGlass ? 'glass' : testLantern ? 'sea_lantern' : 'stone')
 const servers = []
@@ -76,6 +77,7 @@ async function launch (label, experimental) {
       (experimental && testClay ? 'experimental-clay-harvest = true\n' : '') +
       (experimental && testShroomlight ? 'experimental-shroomlight-harvest = true\n' : '') +
       (experimental && testGlowstone ? 'experimental-glowstone-harvest = true\n' : '') +
+      (experimental && testGlowstoneRecraft ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\n' : '') +
       (experimental && spongeBlock ? 'experimental-sponge-harvest = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -224,7 +226,7 @@ async function setup (server, profile) {
     state.anchor = [base + 5.5, 4.5, 2.5]
   }
   bot.setQuickBarSlot(2)
-  if (testShroomlight || spongeBlock) await bot.creative.setInventorySlot(36, null)
+  if (testShroomlight || spongeBlock || testGlowstoneRecraft) await bot.creative.setInventorySlot(36, null)
   await gameMode(server, state, 'survival')
   assert.equal(bot.heldItem, null, label + ': mining hand is not empty')
   return state
@@ -402,7 +404,95 @@ async function checkExactHarvest (server, state, enabled) {
   assert.equal(removed.filter(gone => gone === id).length, 1)
   assert.equal(inventory(), expected)
   assert.equal(bot.blockAt(second)?.name, initialBlock, 'unrelated neighboring block was broken')
+  if (testGlowstoneRecraft) {
+    await recraftGlowstoneFromTwoHarvests(server, state, expected, removed)
+  }
+
   console.log(`PASS ${state.version}: one timed hand harvest gives ${expected} ${itemName} only through pickup; early/duplicate STOP conserved inventory.`)
+}
+
+// Prove the square recipe spends dust picked up from two real block
+// breaks, not separately issued ingredients or Creative inventory.
+async function recraftGlowstoneFromTwoHarvests (server, state, firstCount, removed) {
+  const { bot, second } = state
+  const label = state.version + ': '
+  const wait = (ready, message) => until(ready, label + message, () => problem(server, state))
+  const empty = bot.inventory.slots.slice(36, 45).findIndex(item => !item)
+  assert.ok(empty >= 0)
+  bot.setQuickBarSlot(empty)
+  // The first pickup left the player level with the second block; return
+  // to the north-side anchor before claiming that same exposed face again.
+  positionPacket(state, state.anchor)
+  await sleep(150)
+  assert.equal(bot.heldItem, null)
+  const dustId = bot.registry.itemsByName.glowstone_dust.id
+  const currentDust = () => bot.inventory.items().filter(item => item.name === 'glowstone_dust')
+    .reduce((n, item) => n + item.count, 0)
+  const spawn = () => state.itemSpawns.find(p =>
+    p.x === second.x + 0.5 && p.y === second.y + 0.125 && p.z === second.z + 0.5)
+  const metadata = () => state.stacks.filter(p => p.entityId === spawn()?.entityId).flatMap(p => p.metadata)
+    .find(m => m.key === (state.legacy ? 7 : 8) && m.value?.itemId === dustId && [2, 3, 4].includes(m.value.itemCount))
+  await dig(server, state, second, 0)
+  await sleep(1000)
+  await dig(server, state, second, 2, 'air')
+  await wait(metadata, 'second genuine dust stack missing')
+  const total = firstCount + metadata().value.itemCount
+  positionPacket(state, [second.x + 0.5, second.y, second.z + 0.5])
+  await wait(() => currentDust() === total && removed.includes(spawn().entityId), 'second dust stack not picked up')
+  const itemName = item => item?.itemCount
+    ? bot.registry.items[item.itemId]?.name + ':' + item.itemCount
+    : null
+  let snapshot
+  let cursor
+  let serial = 0
+  const acks = new Map()
+  bot._client.on('window_items', packet => {
+    if (packet.windowId === 0) snapshot = packet
+  })
+  if (state.legacy) {
+    bot._client.on('set_slot', packet => {
+      if (packet.windowId === -1 && packet.slot === -1) cursor = packet.item
+    })
+    bot._client.on('transaction', packet => {
+      if (packet.windowId === 0) acks.set(packet.action, packet.accepted)
+    })
+  }
+  bot._client.write('close_window', { windowId: 0 })
+  await wait(() => snapshot, 'initial canonical inventory snapshot missing')
+  const source = snapshot.items.findIndex((stack, index) => index >= 9 && index < 45 && itemName(stack) === 'glowstone_dust:' + total)
+  assert.ok(source >= 9, 'the two attested pickups did not merge into one source')
+  assert.ok(!snapshot.items.some(stack => itemName(stack)?.startsWith('glowstone:')), 'Creative block leaked into recipe output')
+  const click = async (slot, mouseButton, expected, carried) => {
+    const before = snapshot
+    const action = ++serial
+    const base = { windowId: 0, slot, mouseButton, mode: 0 }
+    if (state.legacy) bot._client.write('window_click', { ...base, action, item: { present: false } })
+    else bot._client.write('window_click', {
+      ...base, stateId: before.stateId, changedSlots: [],
+      cursorItem: state.version === '1.21.4' ? { itemCount: 0 } : undefined
+    })
+    await wait(() => snapshot !== before, 'canonical click snapshot missing: ' + slot)
+    if (state.legacy) {
+      await wait(() => acks.has(action), 'legacy click was not acknowledged')
+      assert.equal(acks.get(action), true, label + 'valid click rejected: ' + slot)
+    }
+    await wait(() => itemName(state.legacy ? cursor : snapshot.carriedItem) === carried, 'incorrect canonical cursor')
+    for (const [at, item] of Object.entries(expected)) assert.equal(itemName(snapshot.items[at]), item)
+  }
+  const formatDust = count => count > 0 ? 'glowstone_dust:' + count : null
+  await click(source, 0, { [source]: null }, formatDust(total))
+  for (let cell = 1; cell <= 4; cell++) {
+    await click(cell, 1, { 0: cell === 4 ? 'glowstone:1' : null, [cell]: 'glowstone_dust:1' }, formatDust(total - cell))
+  }
+  if (total > 4) await click(source, 0, { [source]: formatDust(total - 4) }, null)
+  await click(0, 0, { 0: null, 1: null, 2: null, 3: null, 4: null }, 'glowstone:1')
+  const destination = total === 4 ? source : snapshot.items.findIndex((stack, index) => index >= 36 && index < 45 && !itemName(stack))
+  assert.ok(destination >= 9)
+  await click(destination, 0, { [destination]: 'glowstone:1' }, null)
+  assert.equal(snapshot.items.filter(stack => itemName(stack) === 'glowstone:1').length, 1)
+  assert.equal(snapshot.items.filter(stack => itemName(stack)?.startsWith('glowstone_dust:'))
+    .reduce((n, stack) => n + stack.itemCount, 0), total - 4)
+  console.log(`PASS ${state.version}: four dust from two real harvests rebuilt one glowstone block, exact spare dust retained.`)
 }
 
 async function checkSeaLantern (server, state, enabled) {

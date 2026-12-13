@@ -112,6 +112,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
         0b1111 if materials == [Some("clay_ball"); 4] => ("clay", 1),
+        0b1111 if materials == [Some("glowstone_dust"); 4] => ("glowstone", 1),
         0b1111 if materials == [Some("nether_brick"); 4] => ("nether_bricks", 1),
         0b1111
             if matches!(
@@ -598,6 +599,32 @@ mod tests {
         for other in ["melon", "carved_pumpkin", "jack_o_lantern"] {
             assert_eq!(plan([None, Some(item(other, 1)), None, None]), None);
         }
+    }
+
+    #[test]
+    fn exact_glowstone_needs_four_dust_and_preserves_every_extra_unit() {
+        let grid = [
+            Some(item("glowstone_dust", 4)),
+            Some(item("glowstone_dust", 3)),
+            Some(item("glowstone_dust", 1)),
+            Some(item("glowstone_dust", 1)),
+        ];
+        let result = plan(grid).unwrap();
+        assert_eq!(result.output, item("glowstone", 1));
+        assert_eq!(
+            result.remaining,
+            [
+                Some(item("glowstone_dust", 3)),
+                Some(item("glowstone_dust", 2)),
+                None,
+                None
+            ]
+        );
+        let mut wrong = grid;
+        wrong[3] = Some(item("redstone", 1));
+        assert_eq!(plan(wrong), None);
+        wrong[3] = None;
+        assert_eq!(plan(wrong), None);
     }
 
     #[test]

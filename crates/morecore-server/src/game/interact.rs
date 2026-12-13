@@ -7306,6 +7306,34 @@ impl Region {
             )
             .is_some_and(|(bottom, top)| self.change_blocks(ctx, &[(pos, bottom), (upper, top)], None));
         }
+        if p.game_mode == GameMode::Creative
+            && p.version != ProtocolVersion::V1_16_5
+            && hand == Hand::Main
+            && let Some(rooted) = self
+                .chunks
+                .loaded_terrain_block(pos)
+                .filter(|s| s.is_valid() && s.block().name == "rooted_dirt")
+        {
+            let Some(y) = pos.y.checked_sub(1).filter(|&y| y >= ctx.world.min_y()) else {
+                return false;
+            };
+            let below = BlockPos::new(pos.x, y, pos.z);
+            let Some(hanging) =
+                block::crop_grow::rooted_dirt_bone_meal(rooted, self.chunks.loaded_terrain_block(below))
+            else {
+                return false;
+            };
+            let [x, y, z] = p.pos;
+            return self.vetted_terrain_item_target(ctx, player, below)
+                && clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+                    self.may_use(sample.chunk())
+                        && self
+                            .chunks
+                            .loaded_terrain_block(sample)
+                            .is_some_and(BlockState::is_air)
+                })
+                && self.change_blocks(ctx, &[(below, hanging)], None);
+        }
         let consume = match p.game_mode {
             GameMode::Creative => None,
             GameMode::Survival => {

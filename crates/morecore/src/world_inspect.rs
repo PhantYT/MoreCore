@@ -573,7 +573,9 @@ fn write_readiness(
     expected_y_pos: i32,
 ) {
     let Some(deep) = &region.deep else { return };
-    let status = if region.records == 0 && !region.truncated {
+    let status = if deep.unreferenced_sidecars != 0 {
+        "unreferenced external sidecars; import refuses"
+    } else if region.records == 0 && !region.truncated {
         "no chunk records"
     } else if deep.examined != region.records || region.truncated || deep.skipped != 0 {
         "partial sample; readiness unknown"
@@ -628,6 +630,7 @@ struct DeepStats {
     sidecars_decoded: usize,
     sidecars_missing: usize,
     sidecars_invalid: usize,
+    unreferenced_sidecars: usize,
 }
 
 impl fmt::Display for RegionStats {
@@ -662,6 +665,13 @@ impl fmt::Display for RegionStats {
                     deep.sidecars_invalid,
                 )?;
             }
+            if deep.unreferenced_sidecars != 0 {
+                write!(
+                    out,
+                    "; {} unreferenced external sidecars",
+                    deep.unreferenced_sidecars
+                )?;
+            }
             if self.empty_placeholders != 0 {
                 write!(out, "; zero-byte placeholders: {}", self.empty_placeholders)?;
             }
@@ -686,12 +696,24 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
         ..RegionStats::default()
     };
     let mut reader = deep.then(|| DeepReader::new(expected_y_pos));
+    let mut sidecar_slots: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
     for (i, entry) in fs::read_dir(path)?.enumerate() {
         if i >= MAX_ENTRIES_PER_DIMENSION {
             stats.truncated = true;
             break;
         }
         let path = entry?.path();
+        if deep {
+            let sidecar = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(morecore_server::game::persistent_level::terrain_sidecar_position);
+            if let Some(sidecar) = sidecar {
+                let key = (sidecar.x.div_euclid(32), sidecar.z.div_euclid(32));
+                let slot = (sidecar.z.rem_euclid(32) * 32 + sidecar.x.rem_euclid(32)) as usize;
+                sidecar_slots.entry(key).or_default().push(slot);
+            }
+        }
         let parsed = region_coords(&path);
         if deep
             && path
@@ -722,7 +744,45 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
             None => stats.empty_placeholders += 1,
         }
     }
+    if !stats.truncated {
+        if let Some(deep) = &mut stats.deep {
+            for ((x, z), slots) in sidecar_slots {
+                let region = path.join(format!("r.{x}.{z}.mca"));
+                deep.unreferenced_sidecars += count_unreferenced_sidecars(&region, &slots)?;
+            }
+        }
+    }
     Ok(Some(stats))
+}
+
+/// Check slot marker ownership without reading any sidecar data. The region
+/// header was already validated by the main scan, independent of payload budget.
+fn count_unreferenced_sidecars(region: &Path, slots: &[usize]) -> io::Result<usize> {
+    let mut file = match open_file(region) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(slots.len()),
+        Err(error) => return Err(error),
+    };
+    if file.metadata()?.len() == 0 {
+        return Ok(slots.len());
+    }
+    let mut locations = [0; 4096];
+    file.read_exact(&mut locations)?;
+    let mut unmatched = 0;
+    for &slot in slots {
+        let start = slot * 4;
+        let number = u32::from_be_bytes(locations[start..start + 4].try_into().expect("fixed location"));
+        if number == 0 {
+            unmatched += 1;
+            continue;
+        }
+        let marker_at = u64::from(number >> 8) * SECTOR + 4;
+        file.seek(SeekFrom::Start(marker_at))?;
+        let mut marker = [0];
+        file.read_exact(&mut marker)?;
+        unmatched += usize::from(marker[0] & 0x80 == 0);
+    }
+    Ok(unmatched)
 }
 
 enum SidecarState {
@@ -1663,6 +1723,64 @@ mod tests {
                 .unwrap_err()
                 .contains("do not match Anvil slot")
         );
+    }
+
+    #[test]
+    fn deep_inspection_reports_sidecars_without_matching_external_slots() {
+        let root = Temp::new();
+        let region = root.0.join("r.-1.0.mca");
+        let body = |x| {
+            Compound::new()
+                .with("DataVersion", DATA_VERSION_1_21_11)
+                .with("xPos", x)
+                .with("zPos", 0i32)
+                .with("yPos", -4i32)
+                .with("Status", "minecraft:full")
+        };
+        let encode = |x| {
+            let mut raw = Vec::new();
+            morecore_nbt::write_named(&mut raw, "", &body(x)).unwrap();
+            raw
+        };
+        let mut records = vec![0; 4 * SECTOR as usize];
+        set_record(&mut records, 0, 2, 0x83, &[]);
+        set_record(&mut records, 1, 3, 3, &encode(-31i32));
+        fs::write(&region, &records).unwrap();
+        let owned = encode(-32i32);
+        for (name, data) in [
+            ("c.-32.0.mcc", owned.as_slice()), // matching external
+            ("c.-31.0.mcc", &[7][..]),         // inline, not external
+            ("c.-30.0.mcc", &[8][..]),         // unused slot
+            ("c.0.0.mcc", &[9][..]),           // no matching region file
+        ] {
+            fs::write(root.0.join(name), data).unwrap();
+        }
+        let stats = scan_regions(&root.0, true, -4).unwrap().unwrap();
+        let deep = stats.deep.as_ref().unwrap();
+        assert_eq!((deep.sidecars_decoded, deep.unreferenced_sidecars), (1, 3));
+        assert!(stats.to_string().contains("3 unreferenced external sidecars"));
+        let mut report = String::new();
+        write_readiness(
+            &mut report,
+            "minecraft:overworld",
+            Some(DATA_VERSION_1_21_11),
+            true,
+            &stats,
+            -4,
+        );
+        assert!(report.contains("unreferenced external sidecars; import refuses"));
+        assert!(
+            !scan_regions(&root.0, false, -4)
+                .unwrap()
+                .unwrap()
+                .to_string()
+                .contains("sidecar")
+        );
+        assert_eq!(fs::read(region).unwrap(), records);
+        assert_eq!(fs::read(root.0.join("c.-32.0.mcc")).unwrap(), owned);
+        assert_eq!(fs::read(root.0.join("c.-31.0.mcc")).unwrap(), [7]);
+        assert_eq!(fs::read(root.0.join("c.-30.0.mcc")).unwrap(), [8]);
+        assert_eq!(fs::read(root.0.join("c.0.0.mcc")).unwrap(), [9]);
     }
 
     #[test]

@@ -1375,7 +1375,8 @@ pub fn terrain_import_chunk_in_bounds(x: i64, z: i64) -> bool {
     (-1_875_000..1_875_000).contains(&x) && (-1_875_000..1_875_000).contains(&z)
 }
 
-fn import_sidecar_position(name: &str) -> Option<morecore_types::ChunkPos> {
+/// Parse a canonical terrain sidecar name in the playable chunk range.
+pub fn terrain_sidecar_position(name: &str) -> Option<morecore_types::ChunkPos> {
     let (x, z) = name.strip_prefix("c.")?.strip_suffix(".mcc")?.split_once('.')?;
     let pos = morecore_types::ChunkPos::new(x.parse().ok()?, z.parse().ok()?);
     (format!("c.{}.{}.mcc", pos.x, pos.z) == name
@@ -1461,7 +1462,7 @@ fn import_selected(
             .checked_add(revision.len)
             .filter(|n| *n <= (8u64 << 30))
             .ok_or("terrain import exceeds 8 GiB")?;
-        if let Some(pos) = pregen_only.then(|| import_sidecar_position(file)).flatten() {
+        if let Some(pos) = pregen_only.then(|| terrain_sidecar_position(file)).flatten() {
             if revision.len == 0 || revision.len > super::world_disk::MAX_COMPRESSED as u64 {
                 return Err(format!("invalid size of external terrain sidecar {file}"));
             }

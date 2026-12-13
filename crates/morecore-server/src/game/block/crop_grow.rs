@@ -361,8 +361,43 @@ pub(in crate::game) fn grow_naturally(
     state.with("age", AGES[next_age])
 }
 
+/// A rooted dirt block grows one static hanging root only into witnessed
+/// air directly beneath it. The original rooted dirt remains untouched.
+pub(in crate::game) fn rooted_dirt_bone_meal(
+    rooted: BlockState,
+    below: Option<BlockState>,
+) -> Option<BlockState> {
+    (rooted.is_valid()
+        && rooted.block().name == "rooted_dirt"
+        && below.is_some_and(|s| s.is_valid() && s.is_air()))
+    .then(|| BlockState::default_of("hanging_roots"))
+    .flatten()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_rooted_dirt_bone_meal_only_adds_hanging_roots_to_known_air() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let rooted = block("rooted_dirt");
+        assert_eq!(
+            rooted_dirt_bone_meal(rooted, Some(BlockState::AIR)),
+            Some(block("hanging_roots"))
+        );
+        for below in [
+            None,
+            Some(block("hanging_roots")),
+            Some(block("water[level=0]")),
+            Some(block("stone")),
+            Some(BlockState(u16::MAX)),
+        ] {
+            assert_eq!(rooted_dirt_bone_meal(rooted, below), None);
+        }
+        for substitute in [block("dirt"), block("mud"), BlockState(u16::MAX)] {
+            assert_eq!(rooted_dirt_bone_meal(substitute, Some(BlockState::AIR)), None);
+        }
+    }
+
     use super::*;
 
     fn block(name: &str) -> BlockState {
