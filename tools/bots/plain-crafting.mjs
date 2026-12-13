@@ -67,6 +67,7 @@ const testFurnaceGlass = testFurnaceRedSand || process.env.MC_PLAIN_FURNACE_GLAS
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceSmoothStone = process.env.MC_PLAIN_FURNACE_SMOOTH_STONE === '1'
 const testFurnaceSmoothQuartz = process.env.MC_PLAIN_FURNACE_SMOOTH_QUARTZ === '1'
+const testFurnaceIron = process.env.MC_PLAIN_FURNACE_IRON === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
 const testFurnaceOutputHotbar = process.env.MC_PLAIN_FURNACE_OUTPUT_HOTBAR === '1'
 const testFurnaceHotbarReturn = process.env.MC_PLAIN_FURNACE_HOTBAR_RETURN === '1'
@@ -109,7 +110,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
-const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz ||
+const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchGoldConversion = process.env.MC_PLAIN_WORKBENCH_GOLD_CONVERSION === '1'
 const testWorkbenchGoldenCarrot = process.env.MC_PLAIN_WORKBENCH_GOLDEN_CARROT === '1'
@@ -1213,9 +1214,10 @@ async function check (server, state, index, enabled, stems) {
         return
       }
 
-      if (testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothQuartz) {
-        const ingredient = testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceNetherrack ? 'netherrack' : testFurnaceCactus ? 'cactus' : testFurnaceSponge ? 'wet_sponge' : testFurnaceClay ? 'clay_ball' : testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
-        const smelted = testFurnaceSmoothQuartz ? 'smooth_quartz' : testFurnaceNetherrack ? 'nether_brick' : testFurnaceCactus ? 'green_dye' : testFurnaceSponge ? 'sponge' : testFurnaceClay ? 'brick' : testFurnaceGlass ? 'glass' : 'stone'
+      if (testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothQuartz || testFurnaceIron) {
+        const ironIngredient = { '1.16.5': 'iron_ore', '1.21.4': 'deepslate_iron_ore', '1.21.11': 'raw_iron' }[state.version]
+        const ingredient = testFurnaceIron ? ironIngredient : testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceNetherrack ? 'netherrack' : testFurnaceCactus ? 'cactus' : testFurnaceSponge ? 'wet_sponge' : testFurnaceClay ? 'clay_ball' : testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
+        const smelted = testFurnaceIron ? 'iron_ingot' : testFurnaceSmoothQuartz ? 'smooth_quartz' : testFurnaceNetherrack ? 'nether_brick' : testFurnaceCactus ? 'green_dye' : testFurnaceSponge ? 'sponge' : testFurnaceClay ? 'brick' : testFurnaceGlass ? 'glass' : 'stone'
         const remainder = testFurnaceSponge || testFurnaceSmoothQuartz ? 0 : testFurnaceClay ? 3 : 1
         if (testFurnaceClay || testFurnaceSponge || testFurnaceSmoothQuartz) {
           const minedBlock = testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceSponge ? 'wet_sponge' : 'clay'

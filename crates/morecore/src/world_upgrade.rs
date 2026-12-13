@@ -5,6 +5,7 @@ use std::{
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read},
     path::{Component, Path, PathBuf},
+    time::SystemTime,
 };
 
 use morecore_server::game::level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, LevelData};
@@ -22,9 +23,40 @@ struct Plan {
     bytes: u64,
 }
 
+#[derive(PartialEq, Eq)]
 enum Entry {
     Directory,
-    File(u64),
+    File(Revision),
+}
+
+#[derive(PartialEq, Eq)]
+struct Revision {
+    size: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl Revision {
+    fn new(meta: &Metadata) -> io::Result<Self> {
+        plain_file(meta)?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(Self {
+            size: meta.len(),
+            modified: meta.modified()?,
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+
+    fn verify(&self, meta: &Metadata) -> io::Result<()> {
+        if *self == Self::new(meta)? {
+            Ok(())
+        } else {
+            Err(invalid("file changed after preflight; use an offline snapshot"))
+        }
+    }
 }
 
 /// Make an exclusive server-ready staging directory without modifying the source or upgrading it.
@@ -78,7 +110,7 @@ pub fn prepare(source: &Path, dest: &Path) -> Result<String, String> {
                 Entry::Directory => {
                     plain_directory(&fs::symlink_metadata(&from)?).and_then(|()| fs::create_dir(&to))
                 }
-                Entry::File(size) => copy_file(&from, &to, *size),
+                Entry::File(revision) => copy_file(&from, &to, revision),
             };
             result.map_err(|error| invalid(format!("{rel:?}: {error}")))?;
         }
@@ -92,6 +124,7 @@ pub fn prepare(source: &Path, dest: &Path) -> Result<String, String> {
         // entries bottom-up before reporting that the staging world is ready.
         #[cfg(unix)]
         plan.sync_destination(&world, &dest, &parent, |path| File::open(path)?.sync_all())?;
+        plan.verify_source(&source)?;
         Ok::<(), io::Error>(())
     })();
     copy_result.map_err(|error| {
@@ -138,6 +171,23 @@ impl Plan {
         Ok(())
     }
 
+    /// Compare membership and metadata without loading contents again. This detects
+    /// observed changes, not a transactional snapshot of a running source server.
+    fn verify_source(&self, root: &Path) -> io::Result<()> {
+        let mut current = Self::default();
+        current.visit(root, Path::new(""), 0)?;
+        let mut expected = self.entries.iter().collect::<Vec<_>>();
+        let mut actual = current.entries.iter().collect::<Vec<_>>();
+        expected.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        actual.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        if actual != expected {
+            return Err(invalid(
+                "source files or directory entries changed; use an offline snapshot",
+            ));
+        }
+        Ok(())
+    }
+
     fn visit(&mut self, root: &Path, rel: &Path, depth: usize) -> io::Result<()> {
         if depth > MAX_DEPTH {
             return Err(invalid("source exceeds directory depth 32"));
@@ -160,14 +210,15 @@ impl Plan {
                 self.entries.push((child.clone(), Entry::Directory));
                 self.visit(root, &child, depth + 1)?;
             } else {
-                plain_file(&meta).map_err(|error| invalid(format!("{child:?}: {error}")))?;
-                let size = meta.len();
+                let revision =
+                    Revision::new(&meta).map_err(|error| invalid(format!("{child:?}: {error}")))?;
+                let size = revision.size;
                 if size > MAX_BYTES - self.bytes {
                     return Err(invalid("source exceeds 64 GiB copy limit"));
                 }
                 self.bytes += size;
                 self.files += 1;
-                self.entries.push((child, Entry::File(size)));
+                self.entries.push((child, Entry::File(revision)));
             }
         }
         Ok(())
@@ -284,16 +335,16 @@ fn read_level(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn copy_file(from: &Path, to: &Path, size: u64) -> io::Result<()> {
+fn copy_file(from: &Path, to: &Path, revision: &Revision) -> io::Result<()> {
     let mut input = read_file(from)?;
-    if input.metadata()?.len() != size {
-        return Err(invalid("file changed after preflight; use an offline snapshot"));
-    }
+    revision.verify(&input.metadata()?)?;
     let mut output = OpenOptions::new().write(true).create_new(true).open(to)?;
-    let copied = io::copy(&mut (&mut input).take(size), &mut output)?;
-    if copied != size || input.read(&mut [0])? != 0 {
+    let copied = io::copy(&mut (&mut input).take(revision.size), &mut output)?;
+    if copied != revision.size || input.read(&mut [0])? != 0 {
         return Err(invalid("file changed while copying; use an offline snapshot"));
     }
+    revision.verify(&input.metadata()?)?;
+    revision.verify(&fs::symlink_metadata(from)?)?;
     output.sync_all()
 }
 
@@ -392,7 +443,14 @@ mod tests {
             entries: vec![
                 ("DIM-1".into(), Entry::Directory),
                 ("DIM-1/region".into(), Entry::Directory),
-                ("DIM-1/region/r.-1.2.mca".into(), Entry::File(3)),
+                (
+                    "DIM-1/region/r.-1.2.mca".into(),
+                    Entry::File(Revision {
+                        size: 3,
+                        modified: SystemTime::UNIX_EPOCH,
+                        identity: (0, 0, 0, 0),
+                    }),
+                ),
                 ("empty".into(), Entry::Directory),
             ],
             ..Plan::default()
@@ -429,6 +487,61 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("could not flush world entries"));
         assert_eq!(attempts, synced[..4]);
+    }
+
+    #[test]
+    fn legacy_copy_refuses_changed_revisions_and_changed_membership() {
+        let root = Temp::new();
+        let source = root.0.join("source");
+        let nested = source.join("region");
+        fs::create_dir_all(&nested).unwrap();
+        let region = nested.join("r.0.0.mca");
+        fs::write(&region, b"old").unwrap();
+        let capture = || {
+            let mut plan = Plan::default();
+            plan.visit(&source, Path::new(""), 0).unwrap();
+            plan
+        };
+        let plan = capture();
+        let output = root.0.join("copy.mca");
+        let revision = Revision::new(&fs::metadata(&region).unwrap()).unwrap();
+        copy_file(&region, &output, &revision).unwrap();
+        plan.verify_source(&source).unwrap();
+
+        let nested_entry = nested.join("r.1.0.mca");
+        fs::write(&nested_entry, b"extra").unwrap();
+        assert!(plan.verify_source(&source).is_err());
+        fs::remove_file(nested_entry).unwrap();
+        plan.verify_source(&source).unwrap();
+
+        fs::write(&region, b"save after copy").unwrap();
+        assert!(plan.verify_source(&source).is_err());
+        let stale_output = root.0.join("uncopied.mca");
+        assert!(copy_file(&region, &stale_output, &revision).is_err());
+        assert!(!stale_output.exists());
+        assert_eq!(fs::read(&output).unwrap(), b"old");
+        assert_eq!(fs::read(&region).unwrap(), b"save after copy");
+
+        let plan = capture();
+        fs::remove_file(region).unwrap();
+        assert!(plan.verify_source(&source).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_copy_detects_same_size_region_replacement() {
+        let root = Temp::new();
+        let region = root.0.join("r.0.0.mca");
+        let replacement = root.0.join("replacement");
+        fs::write(&region, b"old").unwrap();
+        let revision = Revision::new(&fs::metadata(&region).unwrap()).unwrap();
+        // Keep the new inode alive while replacing the first path.
+        fs::write(&replacement, b"new").unwrap();
+        fs::rename(replacement, &region).unwrap();
+        let destination = root.0.join("copy.mca");
+        assert!(copy_file(&region, &destination, &revision).is_err());
+        assert!(!destination.exists());
+        assert_eq!(fs::read(region).unwrap(), b"new");
     }
 
     #[test]

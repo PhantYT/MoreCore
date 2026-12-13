@@ -76,7 +76,8 @@ const slabDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SLAB === '1' || oakSl
 const drainSlabName = oakSlabDrainFixture ? 'oak_slab' : 'stone_slab'
 const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
 const tallFlowerFertilizer = process.env.MC_PLAIN_TALL_FLOWER_FERTILIZER === '1'
-const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
+const tallGrassSoilFixture = process.env.MC_PLAIN_TALL_GRASS_SOIL === '1'
+const tallFlowerSoilFixture = tallGrassSoilFixture || process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
 const spongeDryingFixture = process.env.MC_PLAIN_NETHER_SPONGE_DRYING === '1'
 const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
 const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
@@ -1824,8 +1825,11 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (tallFlowerSoilFixture) {
-    const sunflower = at(0, 2)
-    const rose = at(0, -2)
+    const primary = at(0, 2)
+    const control = at(0, -2)
+    const [mainPlant, otherPlant, badSoilPlant, blockedPlant] = tallGrassSoilFixture
+      ? ['tall_grass', 'large_fern', 'large_fern', 'tall_grass']
+      : ['sunflower', 'rose_bush', 'lilac', 'peony']
     const stone = at(2, 0)
     const blocked = at(-2, 0)
     const have = (pos, name) => both(state => block(state, pos)?.name === name)
@@ -1838,33 +1842,34 @@ async function check (server, actor, viewer, enabled) {
       select(slot)
       use(floor, 1, [0.5, 1, 0.5])
     }
-    await place('sunflower', 0, sunflower, top(sunflower))
-    await place('rose_bush', 1, rose, top(rose))
+    await place(mainPlant, 0, primary, top(primary))
+    await place(otherPlant, 1, control, top(control))
     await place('stone', 2, stone)
-    plant('lilac', 3, stone)
+    plant(badSoilPlant, 3, stone)
     if (enabled) {
       await sendFence()
+      console.log(`CONTROL ${actor.version}: planted native ${mainPlant} and ${otherPlant} pairs, then tested ${badSoilPlant} on stone.`)
       assert.ok(have(top(stone), 'air') && have(top(top(stone)), 'air'), 'stone accepted a paired tall flower')
     } else {
-      await wait(() => pair(top(stone), 'lilac'), 'default legacy tall-flower placement changed')
+      await wait(() => pair(top(stone), badSoilPlant), 'default legacy tall-flower placement changed')
     }
     const obstruction = top(blocked)
     actor.bot.chat(`/setblock ${obstruction.x} ${obstruction.y} ${obstruction.z} stone`)
     await wait(() => have(obstruction, 'stone'), 'missing upper obstruction')
-    plant('peony', 4, blocked.offset(0, -1, 0))
+    plant(blockedPlant, 4, blocked.offset(0, -1, 0))
     await sendFence()
     assert.ok(have(blocked, 'air') && have(obstruction, 'stone'), 'blocked upper half left a lower fragment')
-    const floor = sunflower.offset(0, -1, 0)
+    const floor = primary.offset(0, -1, 0)
     actor.bot._client.write('block_dig', { status: 0, location: floor, face: 1, sequence: ++actor.sequence })
     await wait(() => have(floor, 'air'), 'tall-flower ground did not break')
     if (enabled) {
-      await wait(() => have(sunflower, 'air') && have(top(sunflower), 'air'),
+      await wait(() => have(primary, 'air') && have(top(primary), 'air'),
         'direct soil removal did not clear the exact tall-flower pair')
     } else {
       await sendFence()
-      assert.ok(pair(sunflower, 'sunflower'), 'default legacy tall flower support removal unexpectedly ran')
+      assert.ok(pair(primary, mainPlant), 'default legacy tall flower support removal unexpectedly ran')
     }
-    assert.ok(pair(rose, 'rose_bush'), 'unrelated intact flower pair changed')
+    assert.ok(pair(control, otherPlant), 'unrelated intact flower pair changed')
     console.log(`PASS ${actor.version}: ${enabled ? 'tall flowers validate both cells and remove only the matching pair on direct soil loss' : 'legacy tall-flower behavior unchanged'}.`)
     return
   }

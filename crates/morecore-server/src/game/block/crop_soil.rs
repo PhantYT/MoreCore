@@ -204,9 +204,13 @@ pub(in crate::game) fn bamboo_sapling_loses_floor(
         && dry_air(new_floor)
 }
 
-pub(in crate::game) fn is_lower_tall_flower(state: BlockState) -> bool {
+/// Known dry two-cell plants for the opted-in Creative soil path.
+pub(in crate::game) fn is_lower_tall_land_plant(state: BlockState) -> bool {
     state.is_valid()
-        && matches!(state.block().name, "sunflower" | "lilac" | "rose_bush" | "peony")
+        && matches!(
+            state.block().name,
+            "sunflower" | "lilac" | "rose_bush" | "peony" | "tall_grass" | "large_fern"
+        )
         && state.get("half") == Some("lower")
 }
 
@@ -214,11 +218,11 @@ pub(in crate::game) fn tall_flower_floor(floor: BlockState) -> bool {
     floor.is_valid() && ordinary_bush_soil(floor)
 }
 
-pub(in crate::game) fn matching_tall_flower_pair(
+pub(in crate::game) fn matching_tall_land_plant_pair(
     lower: Option<BlockState>,
     upper: Option<BlockState>,
 ) -> bool {
-    lower.filter(|&s| is_lower_tall_flower(s)).is_some_and(|s| {
+    lower.filter(|&s| is_lower_tall_land_plant(s)).is_some_and(|s| {
         s.with("half", "upper")
             .is_some_and(|expected| upper == Some(expected))
     })
@@ -226,6 +230,22 @@ pub(in crate::game) fn matching_tall_flower_pair(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_tall_grass_and_large_fern_pairs_qualify_for_soil_updates() {
+        for (lower, upper) in [("tall_grass", "large_fern"), ("large_fern", "tall_grass")] {
+            let root = BlockState::parse(&format!("{lower}[half=lower]")).unwrap();
+            let top = root.with("half", "upper").unwrap();
+            let unrelated = BlockState::parse(&format!("{upper}[half=upper]")).unwrap();
+            assert!(is_lower_tall_land_plant(root));
+            assert!(!is_lower_tall_land_plant(top));
+            assert!(matching_tall_land_plant_pair(Some(root), Some(top)));
+            assert!(!matching_tall_land_plant_pair(Some(root), Some(unrelated)));
+            assert!(!matching_tall_land_plant_pair(Some(root), None));
+        }
+        let seagrass = BlockState::parse("tall_seagrass[half=lower]").unwrap();
+        assert!(!is_lower_tall_land_plant(seagrass));
+    }
+
     use super::*;
 
     fn block(name: &str) -> BlockState {
@@ -450,13 +470,13 @@ mod tests {
         for name in ["sunflower", "lilac", "rose_bush", "peony"] {
             let lower = block(name).with("half", "lower").unwrap();
             let upper = lower.with("half", "upper").unwrap();
-            assert!(is_lower_tall_flower(lower));
-            assert!(!is_lower_tall_flower(upper));
-            assert!(matching_tall_flower_pair(Some(lower), Some(upper)));
-            assert!(!matching_tall_flower_pair(Some(lower), Some(lower)));
-            assert!(!matching_tall_flower_pair(Some(lower), None));
+            assert!(is_lower_tall_land_plant(lower));
+            assert!(!is_lower_tall_land_plant(upper));
+            assert!(matching_tall_land_plant_pair(Some(lower), Some(upper)));
+            assert!(!matching_tall_land_plant_pair(Some(lower), Some(lower)));
+            assert!(!matching_tall_land_plant_pair(Some(lower), None));
             let other = if name == "lilac" { "peony" } else { "lilac" };
-            assert!(!matching_tall_flower_pair(
+            assert!(!matching_tall_land_plant_pair(
                 Some(lower),
                 block(other).with("half", "upper")
             ));

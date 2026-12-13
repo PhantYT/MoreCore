@@ -1758,7 +1758,7 @@ impl Region {
                     .chunks
                     .loaded_terrain_block(pos)
                     .is_some_and(block::crop_soil::tall_flower_floor)
-                    && block::crop_soil::matching_tall_flower_pair(
+                    && block::crop_soil::matching_tall_land_plant_pair(
                         self.chunks.loaded_terrain_block(lower),
                         self.chunks.loaded_terrain_block(upper),
                     )
@@ -7757,7 +7757,7 @@ impl Region {
         }
         if creative
             && ctx.config.experimental_tall_flower_soil
-            && block::crop_soil::is_lower_tall_flower(placement.parts[0].1)
+            && block::crop_soil::is_lower_tall_land_plant(placement.parts[0].1)
         {
             let (lower, _) = placement.parts[0];
             let floor = lower.relative(Direction::Down);
