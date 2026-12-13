@@ -195,7 +195,7 @@ pub(super) struct SimulationPin {
 }
 
 struct ChunkHolder {
-    furnace_heat: Option<(BlockPos, super::furnace::CoolingHeat)>,
+    furnace_heat: super::furnace::FurnaceHeatCache,
     stored: StoredChunk,
     placeholder: bool,
     nether_portals: FxHashSet<BlockPos>,
@@ -493,7 +493,7 @@ impl Chunks {
         let has_block_light = stored.chunk().block_light().iter().any(|layer| !layer.is_dark());
         let nether_portals = index_nether_portals(stored.chunk());
         slot.insert(ChunkHolder {
-            furnace_heat: None,
+            furnace_heat: Default::default(),
             stored,
             placeholder,
             nether_portals,
@@ -538,11 +538,7 @@ impl Chunks {
 
     pub(super) fn take_furnace_heat(&mut self, pos: BlockPos) -> Option<super::furnace::CoolingHeat> {
         let h = self.map.get_mut(&pos.chunk()).filter(|h| !h.placeholder)?;
-        if h.furnace_heat.is_some_and(|(saved, _)| saved == pos) {
-            h.furnace_heat.take().map(|(_, heat)| heat)
-        } else {
-            None
-        }
+        h.furnace_heat.take(pos)
     }
 
     pub(super) fn store_furnace_heat(
@@ -550,11 +546,11 @@ impl Chunks {
         pos: BlockPos,
         stamp: TerrainStamp,
         heat: super::furnace::CoolingHeat,
+        tick: u64,
     ) {
         if let Some(h) = self.map.get_mut(&pos.chunk()).filter(|h| !h.placeholder) {
             if stamp == TerrainStamp(h.incarnation, h.revision) {
-                // One record per loaded chunk; the latest valid close evicts the previous record.
-                h.furnace_heat = Some((pos, heat));
+                h.furnace_heat.store(pos, heat, tick);
             }
         }
     }
@@ -822,7 +818,7 @@ impl Chunks {
         let h = self.map.get_mut(&pos.chunk())?;
         let old = h.stored.edit_block(pos, state)?;
         if old != state {
-            h.furnace_heat = None;
+            h.furnace_heat.clear();
             if NETHER_PORTAL_STATES.contains(&state.0) {
                 h.nether_portals.insert(pos);
             } else if NETHER_PORTAL_STATES.contains(&old.0) {

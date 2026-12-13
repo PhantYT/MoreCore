@@ -66,6 +66,7 @@ fn known_wall_mount(
 
 #[derive(Clone, Copy)]
 pub(in crate::game) struct BellPowerSources {
+    pub repeaters: bool,
     pub ordinary_plates: bool,
     pub weighted_plates: bool,
     pub comparator: Option<bool>,
@@ -103,11 +104,17 @@ pub fn direct_mounted_power(
     if !mounted {
         return None;
     }
-    let powered = adjacent.into_iter().flatten().any(|source| {
+    let powered = Direction::ALL.into_iter().zip(adjacent).any(|(side, source)| {
+        let Some(source) = source else {
+            return false;
+        };
         use super::toggle_use::{ButtonPress, press_button};
         source.block().name == "redstone_block"
             || (source.block().name == "lever" && source.get("powered") == Some("true"))
             || press_button(source) == Some(ButtonPress::AlreadyPowered)
+            || (sources.repeaters
+                && super::repeater_state::output_direction(source) == Some(side.opposite())
+                && source.get("powered") == Some("true"))
             || (sources.ordinary_plates && super::plate_state::powered(source) == Some(true))
             || (sources.weighted_plates
                 && super::plate_state::weighted_power(source).is_some_and(|power| power > 0))
@@ -125,10 +132,40 @@ mod tests {
     use super::*;
 
     const BELL_BASIC: BellPowerSources = BellPowerSources {
+        repeaters: false,
         ordinary_plates: false,
         weighted_plates: false,
         comparator: Some(false),
     };
+
+    #[test]
+    fn exact_repeater_output_rings_once_and_direct_handoff_remains_powered() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let off = parse("bell[attachment=floor,facing=north,powered=false]");
+        let on = off.with("powered", "true").unwrap();
+        let mut cells = [Some(BlockState::AIR); 6];
+        cells[Direction::Down.id() as usize] = Some(parse("stone"));
+        let east = Direction::East.id() as usize;
+        let sources = BellPowerSources {
+            repeaters: true,
+            ..BELL_BASIC
+        };
+        let aimed = parse("repeater[facing=east,powered=true]");
+        cells[east] = Some(aimed);
+        assert_eq!(direct_mounted_power(off, cells, BELL_BASIC), None);
+        assert_eq!(
+            direct_mounted_power(off, cells, sources),
+            Some((on, Some(Direction::North)))
+        );
+        assert_eq!(direct_mounted_power(on, cells, sources), None);
+        cells[east] = aimed.with("facing", "north");
+        assert_eq!(direct_mounted_power(off, cells, sources), None);
+        cells[east] = aimed.with("powered", "false");
+        cells[Direction::West.id() as usize] = Some(parse("redstone_block"));
+        assert_eq!(direct_mounted_power(on, cells, sources), None);
+        cells[Direction::West.id() as usize] = Some(BlockState::AIR);
+        assert_eq!(direct_mounted_power(on, cells, sources), Some((off, None)));
+    }
 
     #[test]
     fn exact_plate_source_rings_bell_once_and_weight_change_is_not_a_new_edge() {

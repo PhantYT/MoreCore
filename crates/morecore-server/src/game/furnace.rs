@@ -125,6 +125,36 @@ pub(super) struct CoolingHeat {
     duration: i16,
 }
 
+/// Volatile, position-scoped escrow of paid heat only. It never keeps recipe
+/// progress, an item reservation, fuel items, or player/window state.
+#[derive(Default)]
+pub(super) struct FurnaceHeatCache(Vec<(BlockPos, CoolingHeat)>);
+
+const RETAINED_HEAT_PER_CHUNK: usize = 4;
+
+impl FurnaceHeatCache {
+    pub(super) fn take(&mut self, pos: BlockPos) -> Option<CoolingHeat> {
+        let index = self.0.iter().position(|&(saved, _)| saved == pos)?;
+        Some(self.0.remove(index).1)
+    }
+
+    pub(super) fn store(&mut self, pos: BlockPos, heat: CoolingHeat, now: u64) {
+        self.0
+            .retain(|&(saved, previous)| saved != pos && previous.expires > now);
+        if heat.expires <= now {
+            return;
+        }
+        if self.0.len() == RETAINED_HEAT_PER_CHUNK {
+            self.0.remove(0);
+        }
+        self.0.push((pos, heat));
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 pub(super) struct Furnace {
     pub window_id: u8,
     pub pos: BlockPos,
@@ -1493,6 +1523,48 @@ mod tests {
         assert_eq!(f.backpack[29], Some(item("dirt", 1)));
         assert_eq!(f.backpack[34], Some(item("cooked_beef", 1)));
         assert_eq!(f.backpack[35], Some(item("beef", 3)));
+    }
+
+    #[test]
+    fn retained_heat_keeps_distinct_positions_and_bounds_ready_records() {
+        let pos = |x| BlockPos::new(x, 3, 5);
+        let heat = |expires| CoolingHeat {
+            expires,
+            duration: 1600,
+        };
+        let mut cache = FurnaceHeatCache::default();
+        for x in 0..4 {
+            cache.store(pos(x), heat(200 + x as u64), 100);
+        }
+        assert!(cache.take(pos(6)).is_none());
+        assert_eq!(cache.take(pos(2)).unwrap().expires, 202);
+        assert!(
+            cache.take(pos(2)).is_none(),
+            "taking paid heat must consume the record"
+        );
+        cache.store(pos(1), heat(250), 105);
+        cache.store(pos(4), heat(300), 106);
+        cache.store(pos(5), heat(310), 107);
+        assert_eq!(cache.0.len(), RETAINED_HEAT_PER_CHUNK);
+        cache.store(pos(6), heat(320), 108);
+        assert!(
+            cache.take(pos(0)).is_none(),
+            "a fifth valid close evicts the oldest"
+        );
+        assert_eq!(
+            cache.take(pos(1)).unwrap().expires,
+            250,
+            "a close replaces, not duplicates"
+        );
+        cache.store(pos(7), heat(330), 301);
+        assert!(
+            cache.take(pos(4)).is_none(),
+            "expired entries are pruned on insertion"
+        );
+        assert_eq!(cache.take(pos(5)).unwrap().expires, 310);
+        cache.clear();
+        assert!(cache.take(pos(6)).is_none());
+        assert!(cache.take(pos(7)).is_none());
     }
 
     #[test]

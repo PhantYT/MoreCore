@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const repeaterBellFixture = process.env.MC_PLAIN_REPEATER_BELL === '1'
 const delayEditFixture = process.env.MC_PLAIN_REPEATER_DELAY_EDIT === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-repeater-pulse-'))
 const binary = process.env.MC_PLAIN_REPEATER_PULSE_BINARY
@@ -56,7 +57,8 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\nexperimental-flat-wire = true\n' +
-    (experimental ? 'experimental-repeaters = true\n' : ''))
+    ((experimental || repeaterBellFixture) ? 'experimental-repeaters = true\n' : '') +
+    (experimental && repeaterBellFixture ? 'experimental-floor-bell-ring = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -197,6 +199,54 @@ async function check (server, actor, viewer, enabled) {
   await place('repeater', 0, repeater)
   assert.ok(prop(repeater, 'facing', 'north') && prop(repeater, 'delay', 1) &&
     prop(repeater, 'locked', false) && powered(false), 'unexpected target repeater geometry or delay')
+  if (repeaterBellFixture) {
+    for (const bell of [output, side]) {
+      const floor = bell.offset(0, -1, 0)
+      await dig(floor)
+      await place('stone', 1, floor)
+      await place('bell', 1, bell)
+      assert.ok(prop(bell, 'attachment', 'floor') && prop(bell, 'facing', 'south'))
+    }
+    await place('lever', 3, input)
+    for (const delay of [2, 3, 4]) {
+      clickRepeater()
+      await wait(() => prop(repeater, 'delay', delay), 'repeater delay was not set')
+    }
+    const actions = states.map(() => [])
+    const sounds = states.map(() => [])
+    for (const [i, state] of states.entries()) {
+      state.bot._client.on('block_action', event => {
+        if (output.equals(event.location) || side.equals(event.location)) actions[i].push(event)
+      })
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.bell.use') sounds[i].push(event)
+        })
+      }
+    }
+    const rings = n => actions.every(list => list.length === n) && sounds.every(list => list.length === n)
+    const bellOn = value => prop(output, 'powered', value) && prop(side, 'powered', false)
+    const toggle = () => { select(4); use(input, 1, [0.5, 1, 0.5]) }
+    for (const count of [1, 2]) {
+      assert.ok(powered(false) && bellOn(false) && rings(enabled ? count - 1 : 0))
+      toggle()
+      await wait(() => prop(input, 'powered', true), 'physical lever did not activate')
+      assert.ok(powered(false) && bellOn(false), 'bell/repeater changed before eight-tick repeater delay')
+      await wait(() => powered(true), 'committed delayed repeater rise was not replicated')
+      console.log(`CONTROL ${actor.version}: actual delayed repeater output reached both clients (bell flag ${enabled}, edge ${count}).`)
+      await wait(() => bellOn(enabled) && rings(enabled ? count : 0), 'aimed bell did not have the exact rising-edge outcome')
+      await sendFence(actor)
+      assert.ok(rings(enabled ? count : 0))
+      toggle()
+      await wait(() => powered(false) && bellOn(false), 'scheduled fall did not reset the bell latch')
+      await sendFence(actor)
+      assert.ok(rings(enabled ? count : 0), 'fall caused a ring')
+    }
+    assert.ok(actions.every(list => list.every(packet => output.equals(packet.location) && packet.byte1 === 1 && packet.byte2 === 3)),
+      'side bell rang or wrong strike direction sent')
+    console.log(`PASS ${actor.version}: only the aimed floor bell responds to committed repeater rises (bell flag ${enabled}).`)
+    return
+  }
   await place('redstone_lamp', 1, output)
   await place('lever', 3, input)
   assert.ok(prop(input, 'powered', false) && lit(false))

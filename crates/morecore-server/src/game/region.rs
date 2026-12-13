@@ -1815,7 +1815,7 @@ impl Region {
                         let pos = view.pos;
                         if !p.removed && p.inventory.workbench_backpack() == Some(view.backpack) {
                             if let Some((stamp, heat)) = view.terrain_stamp.zip(view.cooling_heat(ctx.tick)) {
-                                self.chunks.store_furnace_heat(pos, stamp, heat);
+                                self.chunks.store_furnace_heat(pos, stamp, heat, ctx.tick);
                             }
                         }
                         p.close_furnace(false);

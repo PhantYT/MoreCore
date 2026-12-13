@@ -5,13 +5,11 @@ import { resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { summarizePair } from './load-report.mjs'
+import { comparisonOrders, summarizePair, summarizeRepeatedPairs } from './load-report.mjs'
 
 const runner = fileURLToPath(new URL('./load.mjs', import.meta.url))
-const order = process.env.MC_BENCH_COMPARE_ORDER ?? 'regions,single'
-if (!['regions,single', 'single,regions'].includes(order)) {
-  throw new Error('MC_BENCH_COMPARE_ORDER must be regions,single or single,regions')
-}
+const orders = comparisonOrders(process.env.MC_BENCH_COMPARE_ORDER ?? 'regions,single',
+  process.env.MC_BENCH_COMPARE_PAIRS)
 const binary = process.env.MC_BENCH_BINARY ? resolve(process.env.MC_BENCH_BINARY)
   : fileURLToPath(new URL('../../target/release/morecore', import.meta.url))
 const digest = async () => {
@@ -23,27 +21,37 @@ const binarySha256 = await digest()
 const requireSameBinary = async () => {
   if (await digest() !== binarySha256) throw new Error('Benchmark binary changed between samples')
 }
-const results = {}
-for (const mode of order.split(',')) {
-  await requireSameBinary()
-  console.log(`Starting ${mode} scheduler`)
-  results[mode] = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [runner], {
-      env: { ...process.env, MC_BENCH_BINARY: binary, MC_BENCH_TOPOLOGY: 'spread', MC_BENCH_THREAD_MODE: mode },
-      stdio: ['ignore', 'pipe', 'inherit']
+async function takePair (order) {
+  const results = {}
+  for (const mode of order.split(',')) {
+    await requireSameBinary()
+    console.log(`Starting ${mode} scheduler`)
+    results[mode] = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [runner], {
+        env: { ...process.env, MC_BENCH_BINARY: binary, MC_BENCH_TOPOLOGY: 'spread', MC_BENCH_THREAD_MODE: mode },
+        stdio: ['ignore', 'pipe', 'inherit']
+      })
+      let result
+      createInterface({ input: child.stdout }).on('line', line => {
+        console.log(line)
+        if (!line.startsWith('{"result":')) return
+        result = JSON.parse(line)
+      })
+      child.once('error', reject)
+      child.once('close', (code, signal) => {
+        if (code === 0 && result?.mode === mode) resolve(result)
+        else reject(new Error(`Benchmark failed in ${mode} mode (${signal ?? code})`))
+      })
     })
-    let result
-    createInterface({ input: child.stdout }).on('line', line => {
-      console.log(line)
-      if (!line.startsWith('{"result":')) return
-      result = JSON.parse(line)
-    })
-    child.once('error', reject)
-    child.once('close', (code, signal) => {
-      if (code === 0 && result?.mode === mode) resolve(result)
-      else reject(new Error(`Benchmark failed in ${mode} mode (${signal ?? code})`))
-    })
-  })
+  }
+  return { order, ...results }
 }
+const pairs = []
+for (const order of orders) pairs.push(await takePair(order))
 await requireSameBinary()
-console.log(JSON.stringify({ comparison: results, binarySha256, ...summarizePair(results.regions, results.single) }))
+if (pairs.length === 1) {
+  const { regions, single } = pairs[0]
+  console.log(JSON.stringify({ comparison: { regions, single }, binarySha256, ...summarizePair(regions, single) }))
+} else {
+  console.log(JSON.stringify({ comparisons: pairs, binarySha256, ...summarizeRepeatedPairs(pairs) }))
+}

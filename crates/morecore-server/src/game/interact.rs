@@ -2839,6 +2839,7 @@ impl Region {
             }
         });
         let sources = block::bell_ring::BellPowerSources {
+            repeaters: ctx.config.experimental_repeaters,
             ordinary_plates: ctx.config.experimental_pressure_plates,
             weighted_plates: ctx.config.experimental_weighted_plates,
             comparator: self.direct_comparator_power(ctx, pos, adjacent),

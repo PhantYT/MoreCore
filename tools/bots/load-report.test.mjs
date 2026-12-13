@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair, summarizeSpreadWaves, createDriverDelay, createDriverStalls, classifyHoldWindow } from './load-report.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair, summarizeSpreadWaves, createDriverDelay, createDriverStalls, classifyHoldWindow, comparisonOrders, summarizeRepeatedPairs } from './load-report.mjs'
 
 test('waves are bounded and preserve exact order, groups and the final remainder', () => {
   assert.equal(spreadWaveSize(), 0)
@@ -271,4 +271,31 @@ test('rolling hold samples must exclude the command boundary tick', () => {
   assert.equal(summarizePair(regions, single).holdWindows.bothPostBoundary, false)
   single.result.completedTicks++
   assert.equal(summarizePair(regions, single).holdWindows.bothPostBoundary, true)
+})
+
+
+test('repeated pairs alternate order and keep mixed hold windows out of paired deltas', () => {
+  assert.deepEqual(comparisonOrders('single,regions', '4'),
+    ['single,regions', 'regions,single', 'single,regions', 'regions,single'])
+  for (const value of ['0', '5', '01', '-1', '1.0', '']) {
+    assert.throws(() => comparisonOrders('regions,single', value), /COMPARE_PAIRS/)
+  }
+  const trial = (order, a, b, clean) => {
+    const regions = leg('regions')
+    const single = leg('single')
+    for (const [mode, elapsedSec, p95] of [[regions, a, 1], [single, b, 2]]) {
+      Object.assign(mode.redistribution, { elapsedSec, completedTicks: 10 })
+      Object.assign(mode.result, { p95, completedTicks: clean ? 100 : 20, msptSamples: 18 })
+    }
+    return { order, regions, single }
+  }
+  const first = trial('regions,single', 3, 5, true)
+  const second = trial('single,regions', 8, 4, false)
+  const report = summarizeRepeatedPairs([first, second])
+  assert.deepEqual(report.balance, { regionsFirst: 1, singleFirst: 1 })
+  assert.deepEqual(report.pairedDeltas.redistributionSeconds, { pairs: 2, min: -2, median: 1, max: 4 })
+  assert.deepEqual(report.pairedDeltas.cleanHoldP95Ms, { pairs: 1, min: -1, median: -1, max: -1 })
+  assert.throws(() => summarizeRepeatedPairs([first, first]), /alternate/)
+  second.single.hold += 1
+  assert.throws(() => summarizeRepeatedPairs([first, second]), /paired workload/)
 })

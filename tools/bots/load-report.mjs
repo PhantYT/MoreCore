@@ -245,6 +245,65 @@ export function summarizePair (regions, single) {
   }
 }
 
+// A small crossover run avoids unbounded test time. The ordinary pair stays the default.
+export function comparisonOrders (first, count = '1') {
+  if (!['regions,single', 'single,regions'].includes(first)) {
+    throw new Error('MC_BENCH_COMPARE_ORDER must be regions,single or single,regions')
+  }
+  if (!/^[1-4]$/.test(count)) throw new Error('MC_BENCH_COMPARE_PAIRS must be 1..4')
+  const reversed = first.split(',').reverse().join(',')
+  return Array.from({ length: Number(count) }, (_, index) => index % 2 === 0 ? first : reversed)
+}
+
+export function summarizeRepeatedPairs (pairs) {
+  if (pairs.length === 0 || pairs.length > 4) throw new Error('Invalid comparison pair count')
+  const expected = comparisonOrders(pairs[0].order, String(pairs.length))
+  const cleanHoldDeltas = []
+  const redistributionDeltas = []
+  const anchor = pairs[0].regions
+  const trials = pairs.map(({ order, regions, single }, index) => {
+    if (order !== expected[index]) throw new Error('Repeated comparison did not alternate order')
+    const summary = summarizePair(regions, single)
+    // Also cross-check each pair against the first run's workload and telemetry settings.
+    summarizePair(anchor, single)
+    const redistribution = [regions, single].map(leg => leg.redistribution?.elapsedSec)
+    if (!redistribution.every(value => Number.isFinite(value) && value >= 0)) {
+      throw new Error('Invalid repeated redistribution time')
+    }
+    redistributionDeltas.push(redistribution[0] - redistribution[1])
+    if (summary.holdWindows.bothPostBoundary) {
+      const mspt = [regions, single].map(leg => leg.result?.p95)
+      if (!mspt.every(value => Number.isFinite(value) && value >= 0)) throw new Error('Invalid repeated hold p95')
+      cleanHoldDeltas.push(mspt[0] - mspt[1])
+    }
+    return { order, ...summary }
+  })
+  const stats = items => {
+    const sorted = [...items].sort((a, b) => a - b)
+    const n = sorted.length
+    if (n === 0) return { pairs: 0 }
+    const mid = Math.floor(n / 2)
+    return {
+      pairs: n,
+      min: sorted[0],
+      median: n % 2 ? sorted[mid] : sorted[mid - 1] / 2 + sorted[mid] / 2,
+      max: sorted[n - 1]
+    }
+  }
+  return {
+    trials,
+    balance: {
+      regionsFirst: expected.filter(order => order === 'regions,single').length,
+      singleFirst: expected.filter(order => order === 'single,regions').length
+    },
+    pairedDeltas: {
+      subtraction: 'regions-minus-single',
+      redistributionSeconds: stats(redistributionDeltas),
+      cleanHoldP95Ms: stats(cleanHoldDeltas)
+    }
+  }
+}
+
 // Client-observed wave timing. The last ack may belong to a different
 // client than the max or percentile of any individual interval.
 export function summarizeSpreadWaves (waves, startedAt, driverWindows) {
