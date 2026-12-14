@@ -166,6 +166,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
+        0b1111 if materials == [Some("resin_brick"); 4] => ("resin_bricks", 1),
         0b1111 if materials == [Some("magma_cream"); 4] => ("magma_block", 1),
         0b1111 if materials == [Some("honeycomb"); 4] => ("honeycomb_block", 1),
         0b1111 if materials == [Some("clay_ball"); 4] => ("clay", 1),
@@ -690,6 +691,17 @@ mod tests {
         assert_eq!(plan([powder, blaze, None, None]), None);
         assert_eq!(plan([powder, blaze, Some(item("coal_block", 1)), None]), None);
         assert_eq!(plan([powder, blaze, Some(item("coal", 1)), powder]), None);
+    }
+
+    #[test]
+    fn exact_resin_bricks_personal_grid_rejects_mixed_bricks_and_leaves_spares() {
+        let resin = Some(item("resin_brick", 1));
+        let extra = Some(item("resin_brick", 2));
+        let built = plan([resin, extra, resin, resin]).unwrap();
+        assert_eq!(built.output, item("resin_bricks", 1));
+        assert_eq!(built.remaining, [None, resin, None, None]);
+        assert_eq!(plan([resin, resin, Some(item("brick", 1)), resin]), None);
+        assert_eq!(plan([resin, resin, resin, None]), None);
     }
 
     #[test]

@@ -219,6 +219,8 @@ const wetCopperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_WAX === '1
 const liveBulbWaxFixture = process.env.MC_PLAIN_COPPER_BULB_WAX === '1'
 const copperBarsWaxFixture = process.env.MC_PLAIN_COPPER_BARS_WAX === '1'
 const copperLanternWaxFixture = process.env.MC_PLAIN_COPPER_LANTERN_WAX === '1'
+const copperChainWaxFixture = process.env.MC_PLAIN_COPPER_CHAIN_WAX === '1'
+const wetCopperDecorationFixture = copperLanternWaxFixture || copperChainWaxFixture
 const copperFixture = copperBarsWaxFixture || liveBulbWaxFixture || wetCopperTrapdoorFixture || process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const multipartCollision = process.env.MC_PLAIN_MULTIPART_COLLISION === '1'
@@ -275,7 +277,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || wetRailFloorFixture || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || copperLanternWaxFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || wetRailFloorFixture || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetCopperDecorationFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       ((wetRailFloorFixture || seededContainedDrain) ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone,minecraft:water"\n' : '') +
       ((floorBellFixture || poweredFloorBellFixture) && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
@@ -334,7 +336,7 @@ async function launch (label, experimental) {
       (deadBushSoilFixture && experimental ? 'experimental-dead-bush-soil = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
-      (seagrassFixture || seaPickleWetFixture || copperLanternWaxFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:${seagrassSandFixture ? 'sand' : 'dirt'},${seagrassFertilizeFixture ? '2*' : ''}minecraft:water[level=0]"\n` : '') +
+      (seagrassFixture || seaPickleWetFixture || wetCopperDecorationFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:${seagrassSandFixture ? 'sand' : 'dirt'},${seagrassFertilizeFixture ? '2*' : ''}minecraft:water[level=0]"\n` : '') +
       (tallSeagrassFloorFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:tall_seagrass[half=lower],minecraft:tall_seagrass[half=upper]"\n' : '') +
       (tallSeagrassFloorFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seagrassFertilizeFixture ? 'experimental-seagrass-support = true\n' : '') +
@@ -476,7 +478,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - (powderSnowyGroundFixture ? 2 : 1), Math.floor(z)))?.name === (powderSnowyGroundFixture ? 'dirt' : netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice'  : (wetRailFloorFixture || seededContainedDrain) ? 'water': tallSeagrassFloorFixture ? 'tall_seagrass' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || concreteWetLanternFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || copperLanternWaxFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - (powderSnowyGroundFixture ? 2 : 1), Math.floor(z)))?.name === (powderSnowyGroundFixture ? 'dirt' : netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice'  : (wetRailFloorFixture || seededContainedDrain) ? 'water': tallSeagrassFloorFixture ? 'tall_seagrass' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || concreteWetLanternFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetCopperDecorationFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -5888,23 +5890,30 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: Creative axe preserves log/stem axis and respects flag ${enabled}.`)
     return
   }
-  if (copperLanternWaxFixture) {
+  if (wetCopperDecorationFixture) {
     const target = at(0, 2).offset(0, -1, 0)
     const control = at(-2, 0).offset(0, -1, 0)
-    const hasCopper = Boolean(actor.bot.registry.itemsByName.oxidized_copper_lantern)
+    const registry = actor.bot.registry.itemsByName
+    const family = copperChainWaxFixture ? 'chain' : 'lantern'
+    const fullyOxidized = `oxidized_copper_${family}`
+    const hasCopper = Boolean(registry[fullyOxidized])
+    const ironChain = registry.iron_chain ? 'iron_chain' : 'chain'
+    const ordinary = copperChainWaxFixture ? ironChain : 'lantern'
+    const controlName = copperChainWaxFixture ? ironChain : 'soul_lantern'
+    const [key, value] = copperChainWaxFixture ? ['axis', 'y'] : ['hanging', 'false']
     if (!hasCopper) assert.notEqual(actor.version, '1.21.11')
     const exact = (pos, name) => both(state => block(state, pos)?.name === name &&
-      property(state, pos, 'hanging') === 'false' && property(state, pos, 'waterlogged') === 'true')
-    const startingName = hasCopper ? 'oxidized_copper_lantern' : 'lantern'
+      property(state, pos, key) === value && property(state, pos, 'waterlogged') === 'true')
+    const startingName = hasCopper ? fullyOxidized : ordinary
     for (const pos of [target, control]) {
       const floor = pos.offset(0, -1, 0)
       actor.bot.chat(`/setblock ${floor.x} ${floor.y} ${floor.z} stone`)
-      await wait(() => both(state => block(state, floor)?.name === 'stone'), 'stone lantern floor missing')
+      await wait(() => both(state => block(state, floor)?.name === 'stone'), 'stone beneath the wet copper fixture is missing')
     }
     await place(startingName, 0, target)
-    await place('soul_lantern', 1, control)
-    await wait(() => exact(target, startingName) && exact(control, 'soul_lantern'),
-      'actual placed lanterns did not retain the free sources')
+    await place(controlName, 1, control)
+    await wait(() => exact(target, startingName) && exact(control, controlName),
+      'actual placed decorations did not retain the free sources')
     for (const [slot, name] of [[5, 'honeycomb'], [6, 'wooden_axe']]) {
       const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
       actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
@@ -5915,21 +5924,21 @@ async function check (server, actor, viewer, enabled) {
       await sendFence()
     }
     const expect = async name => wait(() => exact(target, enabled && hasCopper ? name : startingName),
-      'unexpected lantern finish, mount or water state')
+      'unexpected copper finish, orientation or water state')
     await click(control, 5)
     await click(control, 6)
     await click(target, 5)
-    await expect('waxed_oxidized_copper_lantern')
+    await expect(`waxed_${fullyOxidized}`)
     await click(target, 5)
-    await expect('waxed_oxidized_copper_lantern')
-    for (const name of ['oxidized_copper_lantern', 'weathered_copper_lantern', 'exposed_copper_lantern', 'copper_lantern']) {
+    await expect(`waxed_${fullyOxidized}`)
+    for (const name of [fullyOxidized, `weathered_copper_${family}`, `exposed_copper_${family}`, `copper_${family}`]) {
       await click(target, 6)
       await expect(name)
     }
     await click(target, 6)
-    await expect('copper_lantern')
-    assert.ok(exact(control, 'soul_lantern'), 'copper tools modified a normal lantern')
-    console.log(`PASS ${actor.version}: ${hasCopper ? 'actual wet copper lantern finish transitions' : 'ordinary lantern controls'} (flag ${enabled}).`)
+    await expect(`copper_${family}`)
+    assert.ok(exact(control, controlName), 'copper tools modified the non-copper control')
+    console.log(`PASS ${actor.version}: ${hasCopper ? `actual wet copper ${family} finish transitions` : `ordinary ${family} controls`} (flag ${enabled}).`)
     return
   }
   if (copperBarsWaxFixture && actor.bot.registry.itemsByName.oxidized_copper_bars) {

@@ -252,7 +252,10 @@ const testWorkbenchFishingRod = process.env.MC_PLAIN_WORKBENCH_FISHING_ROD === '
 const testWorkbenchSnowLayers = process.env.MC_PLAIN_WORKBENCH_SNOW_LAYERS === '1'
 const testWorkbenchHoneycombBlock = process.env.MC_PLAIN_WORKBENCH_HONEYCOMB_BLOCK === '1'
 const testWorkbenchFireCharge = process.env.MC_PLAIN_WORKBENCH_FIRE_CHARGE === '1'
-const brickMasonry = process.env.MC_PLAIN_WORKBENCH_BRICK_MASONRY ?? null
+const resinMasonry = process.env.MC_PLAIN_WORKBENCH_RESIN_MASONRY ?? null
+const ordinaryBrickMasonry = process.env.MC_PLAIN_WORKBENCH_BRICK_MASONRY ?? null
+assert.ok(resinMasonry === null || ordinaryBrickMasonry === null, 'choose one brick material')
+const brickMasonry = resinMasonry ?? ordinaryBrickMasonry
 const brickMasonryRecipes = {
   slab: { cells: [4, 5, 6], output: 'brick_slab:6' },
   stairs: { cells: [3, 5, 6, 7, 8, 9], output: 'brick_stairs:4' },
@@ -2140,19 +2143,30 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchBrickMasonry) {
-      await receiveFurnaceMaterial('brick', 28, 37, true)
+      const prefix = resinMasonry === null ? '' : 'resin_'
+      const brick = `${prefix}brick`
+      const block = `${prefix}bricks`
+      if (resinMasonry !== null && state.version === '1.16.5') {
+        assert.equal(state.bot.registry.itemsByName[brick], undefined)
+        assert.equal(state.bot.registry.itemsByName[block], undefined)
+        assertFurnaceGround()
+        console.log('PASS 1.16.5: resin masonry has no native ingredients or output.')
+        return
+      }
+      await receiveFurnaceMaterial(brick, 28, 37, true)
       let live = await action(await open(), 38, 0, 0)
       for (const cell of [1, 2, 4, 5]) {
         for (let count = 0; count < 7; count++) live = await action(live, cell, 0, 1)
       }
       await verifyCursor(live, null)
-      assert.equal(itemName(live.items[0]), 'bricks:1')
+      assert.equal(itemName(live.items[0]), `${block}:1`)
       live = await action(live, 0, 1, 0)
       assert.equal(itemName(live.items[0]), null)
       await close(live)
-      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 44: 'bricks:7' })
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 44: `${block}:7` })
 
-      const { cells, output } = brickMasonryRecipes[brickMasonry]
+      const { cells, output: ordinaryOutput } = brickMasonryRecipes[brickMasonry]
+      const output = `${prefix}${ordinaryOutput}`
       live = await action(await open(), 45, 0, 0)
       for (const cell of cells) live = await action(live, cell, 0, 1)
       live = await action(live, 45, 0, 0)
@@ -2160,7 +2174,7 @@ async function check (server, state, index, enabled, stems) {
       live = await action(live, 0, 2, 7)
       assert.equal(itemName(live.items[0]), null)
       await close(live)
-      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 43: output, 44: `bricks:${7 - cells.length}` })
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 43: output, 44: `${block}:${7 - cells.length}` })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: seven crafted brick blocks supply ${output} with the exact spare blocks returned.`)
       return

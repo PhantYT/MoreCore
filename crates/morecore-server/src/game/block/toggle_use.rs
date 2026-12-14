@@ -99,9 +99,9 @@ pub(in super::super) fn strip_pillar(state: BlockState) -> Option<BlockState> {
 }
 
 /// Wax or scrape known single-cell copper without resetting any properties,
-/// including live trapdoor position, lantern mount, contained water, bar connections and bulb memory.
+/// including live trapdoor position, lantern mount, contained water, bar connections, chain axes and bulb memory.
 pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Option<BlockState> {
-    const FAMILIES: [[&str; 4]; 10] = [
+    const FAMILIES: [[&str; 4]; 11] = [
         [
             "copper_block",
             "exposed_copper",
@@ -161,6 +161,12 @@ pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Opti
             "exposed_copper_lantern",
             "weathered_copper_lantern",
             "oxidized_copper_lantern",
+        ],
+        [
+            "copper_chain",
+            "exposed_copper_chain",
+            "weathered_copper_chain",
+            "oxidized_copper_chain",
         ],
     ];
     if !state.is_valid() {
@@ -2063,6 +2069,36 @@ mod tests {
         for name in ["lantern", "soul_lantern", "jack_o_lantern"] {
             assert_eq!(use_copper(parse(name), CopperUse::Wax), None);
             assert_eq!(use_copper(parse(name), CopperUse::Scrape), None);
+        }
+    }
+
+    #[test]
+    fn exact_copper_chain_wax_and_scrape_keep_axis_and_contained_water() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let stages = [
+            "copper_chain",
+            "exposed_copper_chain",
+            "weathered_copper_chain",
+            "oxidized_copper_chain",
+        ];
+        for axis in ["x", "y", "z"] {
+            for wet in [false, true] {
+                let properties = format!("[axis={axis},waterlogged={wet}]");
+                for (i, name) in stages.iter().enumerate() {
+                    let bare = parse(&format!("{name}{properties}"));
+                    let waxed = parse(&format!("waxed_{name}{properties}"));
+                    assert_eq!(use_copper(bare, CopperUse::Wax), Some(waxed));
+                    assert_eq!(use_copper(waxed, CopperUse::Wax), None);
+                    assert_eq!(use_copper(waxed, CopperUse::Scrape), Some(bare));
+                    let prior = i
+                        .checked_sub(1)
+                        .map(|p| parse(&format!("{}{properties}", stages[p])));
+                    assert_eq!(use_copper(bare, CopperUse::Scrape), prior);
+                }
+                let iron = parse(&format!("iron_chain{properties}"));
+                assert_eq!(use_copper(iron, CopperUse::Wax), None);
+                assert_eq!(use_copper(iron, CopperUse::Scrape), None);
+            }
         }
     }
 

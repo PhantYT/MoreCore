@@ -325,6 +325,8 @@ enum Ingredient {
     SnowBlock,
     Brick,
     BrickBlock,
+    ResinBrick,
+    ResinBricks,
     StoneBricks,
     NetherBricks,
     RedNetherBricks,
@@ -432,6 +434,8 @@ impl Ingredient {
             "snow_block" => Some(Self::SnowBlock),
             "brick" => Some(Self::Brick),
             "bricks" => Some(Self::BrickBlock),
+            "resin_brick" => Some(Self::ResinBrick),
+            "resin_bricks" => Some(Self::ResinBricks),
             "stone_bricks" => Some(Self::StoneBricks),
             "nether_bricks" => Some(Self::NetherBricks),
             "red_nether_bricks" => Some(Self::RedNetherBricks),
@@ -1018,6 +1022,7 @@ impl Workbench {
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Sandstone) => ("sandstone_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::RedSandstone) => ("red_sandstone_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::BrickBlock) => ("brick_stairs", 4),
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::ResinBricks) => ("resin_brick_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::StoneBricks) => ("stone_brick_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Stone) => ("stone_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::CutCopper) => {
@@ -1135,6 +1140,7 @@ impl Workbench {
                 ("red_sandstone_wall", 6)
             }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::BrickBlock) => ("brick_wall", 6),
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::ResinBricks) => ("resin_brick_wall", 6),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::StoneBricks) => ("stone_brick_wall", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::OrdinaryQuartzMasonry) => {
                 self.exact_material(&materials, |ingredient| {
@@ -1147,6 +1153,7 @@ impl Workbench {
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SnowBlock) => ("snow", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::BrickBlock) => ("brick_slab", 6),
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::ResinBricks) => ("resin_brick_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::StoneBricks) => ("stone_brick_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Stone) => ("stone_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SmoothStone) => ("smooth_stone_slab", 6),
@@ -1273,6 +1280,11 @@ impl Workbench {
                 if uniform(Ingredient::Honeycomb) =>
             {
                 ("honeycomb_block", 1)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::ResinBrick) =>
+            {
+                ("resin_bricks", 1)
             }
             BUCKET_UPPER | BUCKET_LOWER if uniform(Ingredient::Glass) => ("glass_bottle", 3),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
@@ -2985,6 +2997,59 @@ mod tests {
                 }
                 assert_eq!(bench.backpack, backpack);
             }
+        }
+    }
+
+    #[test]
+    fn exact_resin_masonry_preserves_recipe_layout_counts_and_color() {
+        for (cells, ingredient, expected) in [
+            (&[1, 2, 4, 5][..], "resin_brick", Some(("resin_bricks", 1))),
+            (&[2, 3, 5, 6][..], "resin_brick", Some(("resin_bricks", 1))),
+            (&[4, 5, 7, 8][..], "resin_brick", Some(("resin_bricks", 1))),
+            (&[5, 6, 8, 9][..], "resin_brick", Some(("resin_bricks", 1))),
+            (&[1, 2, 3][..], "resin_bricks", Some(("resin_brick_slab", 6))),
+            (&[4, 5, 6][..], "resin_bricks", Some(("resin_brick_slab", 6))),
+            (&[7, 8, 9][..], "resin_bricks", Some(("resin_brick_slab", 6))),
+            (
+                &[1, 4, 5, 7, 8, 9][..],
+                "resin_bricks",
+                Some(("resin_brick_stairs", 4)),
+            ),
+            (
+                &[3, 5, 6, 7, 8, 9][..],
+                "resin_bricks",
+                Some(("resin_brick_stairs", 4)),
+            ),
+            (
+                &[1, 2, 3, 4, 5, 6][..],
+                "resin_bricks",
+                Some(("resin_brick_wall", 6)),
+            ),
+            (
+                &[4, 5, 6, 7, 8, 9][..],
+                "resin_bricks",
+                Some(("resin_brick_wall", 6)),
+            ),
+            (&[1, 2, 3][..], "resin_brick", None),
+            (&[1, 2, 3, 5, 6, 8][..], "resin_bricks", None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(ingredient, cells.len() as i32 + 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), expected.map(|(name, count)| item(name, count)));
+            if let Some((name, count)) = expected {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item(ingredient, 1)));
+                assert_eq!(plan.backpack[35], Some(item(name, count)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
         }
     }
 

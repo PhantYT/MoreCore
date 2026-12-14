@@ -7,12 +7,23 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Random;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.chunk.storage.RegionFileVersion;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.ticks.SavedTick;
+import net.minecraft.world.ticks.TickPriority;
 
 class RegionFileInterop {
     // An empty compound with the empty root name.
@@ -39,7 +50,8 @@ class RegionFileInterop {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         boolean persistedFixture = args[0].equals("write-lz4") || args[0].equals("write-gzip")
-            || args[0].equals("verify-nbt") || args[0].equals("unpack-nbt");
+            || args[0].equals("verify-nbt") || args[0].equals("unpack-nbt")
+            || args[0].equals("write-scheduled-ticks") || args[0].equals("verify-scheduled-ticks");
         var target = persistedFixture
             ? new ChunkPos(Integer.parseInt(args[2]), Integer.parseInt(args[3])) : new ChunkPos(-1, -32);
         var unused = new ChunkPos(-32, -1);
@@ -124,6 +136,43 @@ class RegionFileInterop {
                     var bytes = readOwnedChunkFixture(args[4]);
                     try (var output = region.getChunkDataOutputStream(target)) {
                         output.write(bytes);
+                    }
+                }
+                case "write-scheduled-ticks", "verify-scheduled-ticks" -> {
+                    var blocks = SavedTick.codec(BuiltInRegistries.BLOCK.byNameCodec());
+                    var fluids = SavedTick.codec(BuiltInRegistries.FLUID.byNameCodec());
+                    var block = new SavedTick<>(Blocks.OAK_LEAVES,
+                        new BlockPos(target.x * 16 + 2, 68, target.z * 16 + 2),
+                        -18, TickPriority.EXTREMELY_HIGH);
+                    var fluid = new SavedTick<Fluid>(Fluids.WATER,
+                        new BlockPos(target.x * 16 + 6, 68, target.z * 16 + 6),
+                        21, TickPriority.VERY_LOW);
+                    if (args[0].equals("write-scheduled-ticks")) {
+                        var root = NbtIo.read(new DataInputStream(
+                            new java.io.ByteArrayInputStream(readOwnedChunkFixture(args[4]))),
+                            NbtAccounter.create(1L << 20));
+                        var blockList = new ListTag();
+                        var fluidList = new ListTag();
+                        blockList.add(0, blocks.encodeStart(NbtOps.INSTANCE, block).getOrThrow());
+                        fluidList.add(0, fluids.encodeStart(NbtOps.INSTANCE, fluid).getOrThrow());
+                        root.put("block_ticks", blockList);
+                        root.put("fluid_ticks", fluidList);
+                        try (var output = region.getChunkDataOutputStream(target)) {
+                            NbtIo.write(root, output);
+                        }
+                    } else {
+                        try (var input = region.getChunkDataInputStream(target)) {
+                            if (input == null) throw new AssertionError("Missing scheduled-tick chunk");
+                            var root = NbtIo.read(input, NbtAccounter.create(1L << 20));
+                            var blockList = root.getListOrEmpty("block_ticks");
+                            var fluidList = root.getListOrEmpty("fluid_ticks");
+                            if (root.getIntOr("xPos", 0) != target.x || root.getIntOr("zPos", 0) != target.z
+                                || blockList.size() != 1 || fluidList.size() != 1
+                                || !blocks.parse(NbtOps.INSTANCE, blockList.get(0)).getOrThrow().equals(block)
+                                || !fluids.parse(NbtOps.INSTANCE, fluidList.get(0)).getOrThrow().equals(fluid)) {
+                                throw new AssertionError("Mojang did not recover exact saved block and fluid ticks");
+                            }
+                        }
                     }
                 }
                 case "unpack-nbt" -> {

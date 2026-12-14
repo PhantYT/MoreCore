@@ -1881,6 +1881,110 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
+    fn java_saved_ticks_survive_scoped_terrain_checkpoint() {
+        use morecore_nbt::{ReadLimits, read_named};
+
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../morecore-world/tests/fixtures/RegionFileInterop.java");
+        let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+        let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+        let image = f.0.join("terrain.nbt");
+        let run_java = |operation: &str| {
+            let out = std::process::Command::new(&java)
+                .current_dir(&f.0)
+                .arg("-XX:ActiveProcessorCount=2")
+                .arg("--class-path")
+                .arg(&cp)
+                .arg(&fixture)
+                .arg(operation)
+                .arg(&path)
+                .arg(POS.x.to_string())
+                .arg(POS.z.to_string())
+                .arg(&image)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "Java {operation}: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        let at = |x, z| BlockPos::new(POS.x * 16 + x, 68, POS.z * 16 + z);
+        let block = at(2, 2);
+        let fluid = at(6, 6);
+        let distant = at(12, 12);
+        let leaves = BlockState::parse("oak_leaves[distance=3,persistent=true]").unwrap();
+        let water = BlockState::parse("water[level=0]").unwrap();
+        let mut source = fresh();
+        assert_eq!(source.edit_block(block, leaves), Some(BlockState::AIR));
+        assert_eq!(source.edit_block(fluid, water), Some(BlockState::AIR));
+        fs::write(&image, source.document.encode().unwrap()).unwrap();
+        run_java("write-scheduled-ticks");
+        let original = fs::read(&path).unwrap();
+
+        let read_ticks = || {
+            let record = RegionFile::open(&path, region)
+                .unwrap()
+                .read_chunk(POS)
+                .unwrap()
+                .unwrap();
+            let ChunkPayload::Inline(data) = record.payload else {
+                panic!("expected an inline native chunk");
+            };
+            let bytes = inflate(record.compression, data).unwrap();
+            let (_, root) = read_named(&mut bytes.as_slice(), ReadLimits::trusted()).unwrap();
+            (
+                root.get("block_ticks").unwrap().clone(),
+                root.get("fluid_ticks").unwrap().clone(),
+            )
+        };
+        let original_ticks = read_ticks();
+        let mut disk = f.open();
+        let mut chunk = load(&mut disk).unwrap().unwrap();
+        assert!(!chunk.permits_terrain_edit());
+        for pos in [block, fluid] {
+            for [dx, dy, dz] in [
+                [0, 0, 0],
+                [1, 0, 0],
+                [-1, 0, 0],
+                [0, 1, 0],
+                [0, -1, 0],
+                [0, 0, 1],
+                [0, 0, -1],
+            ] {
+                let protected = pos.offset(dx, dy, dz);
+                assert!(chunk.blocks_neighbor_edits(protected));
+                assert_eq!(chunk.edit_block(protected, stone()), None);
+            }
+        }
+        disk.save_chunk(&mut chunk).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(chunk.can_edit_block(distant));
+        assert_eq!(chunk.edit_block(distant, stone()), Some(BlockState::AIR));
+        disk.save_chunk(&mut chunk).unwrap();
+        drop(disk);
+
+        let edited = fs::read(&path).unwrap();
+        assert_ne!(edited, original);
+        assert_eq!(read_ticks(), original_ticks);
+        run_java("verify-scheduled-ticks");
+        let mut reopened = f.open();
+        let mut restored = load(&mut reopened).unwrap().unwrap();
+        assert_eq!(restored.chunk().block(distant.x, distant.y, distant.z), stone());
+        assert_eq!(restored.chunk().block(block.x, block.y, block.z), leaves);
+        assert_eq!(restored.chunk().block(fluid.x, fluid.y, fluid.z), water);
+        assert!(!restored.can_edit_block(block));
+        assert!(!restored.can_edit_block(fluid));
+        reopened.save_chunk(&mut restored).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), edited);
+    }
+
+    #[test]
     #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
     fn vanilla_lz4_chunk_loads_and_reopens_as_modified_zlib() {
         vanilla_chunk_recompression("write-lz4", Compression::Lz4);
