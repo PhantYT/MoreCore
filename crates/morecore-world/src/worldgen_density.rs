@@ -825,6 +825,61 @@ impl SeededDryNether {
         Some(output)
     }
 
+    /// Classify a canonical base-noise column when the caller has independently
+    /// resolved the whole column to Nether Wastes. The result is a static surface,
+    /// not a playable chunk: no structures, scheduled ticks or lighting.
+    pub fn classify_wastes_natural_column(
+        &self,
+        x: i32,
+        z: i32,
+        base: &[morecore_data::BlockState; 128],
+    ) -> Option<[morecore_data::BlockState; 128]> {
+        use morecore_data::BlockState;
+
+        let rock = BlockState::default_of("netherrack")?;
+        let bedrock = BlockState::default_of("bedrock")?;
+        let lava = BlockState::parse("lava[level=0]")?;
+        let souls = BlockState::default_of("soul_sand")?;
+        let gravel = BlockState::default_of("gravel")?;
+        if base
+            .iter()
+            .any(|&b| b != rock && b != lava && b != BlockState::AIR)
+        {
+            return None;
+        }
+        let (depth, _) = self.surface.sample(x, z)?;
+        let (soul_layer, gravel_layer) = self.surface.wastes_noises(x, z)?;
+        let mut output = *base;
+        let mut start = 0;
+        while start < base.len() {
+            if base[start] != rock {
+                start += 1;
+                continue;
+            }
+            let end = (start + 1..base.len())
+                .find(|&at| base[at] != rock)
+                .unwrap_or(base.len());
+            let in_band = (30..35).contains(&end);
+            for (relative, dst) in output[start..end].iter_mut().enumerate() {
+                let y = start + relative;
+                let down = end - y;
+                *dst = if self.bedrock.selects([x, y as i32, z]) {
+                    bedrock
+                } else if down == 1 && y < 32 && depth <= 0 {
+                    lava
+                } else if (down as i32) <= depth + 1 && soul_layer >= -0.012 {
+                    if depth > 0 && in_band { souls } else { rock }
+                } else if down == 1 && y >= 31 && in_band && gravel_layer >= -0.012 {
+                    gravel
+                } else {
+                    rock
+                };
+            }
+            start = end;
+        }
+        Some(output)
+    }
+
     /// Reuse the attested terrain and climate to locate the next unsupported
     /// cases. This builds no playable chunk, and reports counts, not block edits.
     pub fn coverage(&self, pos: morecore_types::ChunkPos) -> Option<NetherSurfaceCoverage> {
@@ -2553,6 +2608,39 @@ mod tests {
             assert_eq!(observed, f[9], "{row}");
             input[126] = BlockState::AIR;
             assert!(surface.classify_wastes_lava_with_roof(x, z, &input).is_none());
+        }
+    }
+
+    #[test]
+    fn natural_wastes_columns_match_java_base_and_surface_with_uniform_biome() {
+        use morecore_data::BlockState;
+        let data = include_str!("../../../tools/datagen/worldgen-nether-wastes-natural-1.21.11.txt");
+        let encode = |states: &[BlockState; 128]| {
+            states
+                .iter()
+                .map(|b| match b.block().name {
+                    "air" => 'a',
+                    "netherrack" => 'n',
+                    "lava" => 'l',
+                    "bedrock" => 'b',
+                    "soul_sand" => 's',
+                    "gravel" => 'g',
+                    _ => panic!("unexpected local surface result"),
+                })
+                .collect::<String>()
+        };
+        assert_eq!(data.lines().count(), 144);
+        for row in data.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let seed = f[0].parse().unwrap();
+            let x = f[1].parse().unwrap();
+            let z = f[2].parse().unwrap();
+            let density = LegacyNetherDensity::from_seed(seed).unwrap();
+            let surface = SeededDryNether::from_seed(seed).unwrap();
+            let base = density.base_column(x, z).unwrap();
+            assert_eq!(encode(&base), f[6], "{row}");
+            let result = surface.classify_wastes_natural_column(x, z, &base).unwrap();
+            assert_eq!(encode(&result), f[7], "{row}");
         }
     }
 
