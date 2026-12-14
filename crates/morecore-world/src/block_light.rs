@@ -387,9 +387,10 @@ mod tests {
             let value = layers[layer].get(index);
             writeln!(actual, "block {x} {y} {z} {value}").unwrap();
         }
-        assert_eq!(
-            actual,
-            include_str!("../../../tools/datagen/worldgen-nether-block-light-1.21.11.txt")
-        );
+        let reference = include_str!("../../../tools/datagen/worldgen-nether-block-light-1.21.11.txt");
+        assert_eq!(actual, reference.replace("\r\n", "\n"));
+        // The Windows checkout previously used CRLF even though light levels matched.
+        let windows_checkout = reference.replace("\r\n", "\n").replace('\n', "\r\n");
+        assert_eq!(actual, windows_checkout.replace("\r\n", "\n"));
     }
 }

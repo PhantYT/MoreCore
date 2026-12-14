@@ -1,0 +1,2 @@
+# These Java-generated references are checked byte-for-byte.
+tools/datagen/worldgen-nether-*.txt text eol=lf
