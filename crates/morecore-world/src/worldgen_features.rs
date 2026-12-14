@@ -398,6 +398,29 @@ pub fn plan_nether_fire_patch(
     Some(result)
 }
 
+/// Enumerate the standard Java 1.21.11 Nether normal-fire placed-feature prefix
+/// (step 7, index 4), before the biome filter. The caller receives the borrowed
+/// feature stream so any downstream draws occur before the subsequent origin.
+pub fn seeded_nether_fire_origins(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    mut visit: impl FnMut([i32; 3], &mut DecorationRandom),
+) -> Option<(i64, DecorationRandom)> {
+    let x = chunk.x.checked_mul(16)?;
+    let z = chunk.z.checked_mul(16)?;
+    x.checked_add(15)?;
+    z.checked_add(15)?;
+    let (decoration, mut random) = DecorationRandom::feature(seed, x, z, 4, 7);
+    let count = random.next_bounded(6)?;
+    for _ in 0..count {
+        let px = x + random.next_bounded(16)?;
+        let pz = z + random.next_bounded(16)?;
+        let py = 4 + random.next_bounded(120)?;
+        visit([px, py, pz], &mut random);
+    }
+    Some((decoration, random))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -847,5 +870,37 @@ mod tests {
         let mut rng = LegacyRandom::from_seed(0);
         assert!(plan_nether_fire_patch([0, 70, 0], &mut rng, |_| None).is_none());
         assert_eq!(rng.next_u64(), LegacyRandom::from_seed(0).next_u64());
+    }
+    #[test]
+    fn nether_fire_placed_feature_prefix_matches_native_java() {
+        use morecore_types::ChunkPos;
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-fire-placement-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 4);
+        let mut count = 0;
+        for row in vectors.lines() {
+            let mut fields = row.split_ascii_whitespace();
+            assert_eq!(fields.next(), Some("patch_fire"));
+            let seed = fields.next().unwrap().parse().unwrap();
+            let pos = ChunkPos::new(
+                fields.next().unwrap().parse().unwrap(),
+                fields.next().unwrap().parse().unwrap(),
+            );
+            assert_eq!(fields.next(), Some("4"));
+            assert_eq!(fields.next(), Some("7"));
+            let salt = fields.next().unwrap();
+            let end = fields.next().unwrap();
+            let (decoration, mut rng) = seeded_nether_fire_origins(seed, pos, |[x, y, z], rng| {
+                assert_eq!(
+                    fields.next().unwrap(),
+                    format!("{x},{y},{z}:{}", rng.next_bounded(7).unwrap())
+                );
+                count += 1;
+            })
+            .unwrap();
+            assert_eq!(format!("{decoration:016x}"), salt);
+            assert_eq!(format!("{:016x}", rng.next_u64()), end);
+            assert!(fields.next().is_none());
+        }
+        assert_eq!(count, 11);
     }
 }
