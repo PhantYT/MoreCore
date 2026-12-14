@@ -60,6 +60,24 @@ def run(binary, yaml, jdk):
                     "Declared classpath (Server): A -> B = true",
                     "Declared classpath (Server): A -> Optional = false"]
         execute([b, a], expected)
+        if jdk:
+            def bridge(*arguments):
+                return subprocess.run([str(binary), "bridge-preflight", *map(str, arguments)],
+                                      cwd=root, capture_output=True, text=True, timeout=10)
+
+            good = bridge("--paper", jdk, b, a)
+            assert good.returncode == 0 and not good.stderr, (good.stdout, good.stderr)
+            assert good.stdout.splitlines()[0] == "Bridge preparation only: runtime not enabled."
+            assert good.stdout.splitlines()[-len(expected):] == expected
+            legacy = report("Classic", legacy=True)
+            plain = bridge(jdk, legacy)
+            assert plain.returncode == 0 and not plain.stderr, (plain.stdout, plain.stderr)
+            for args in [(jdk, a, b), ("--paper", jdk, legacy), ("--paper", jdk, a, legacy),
+                         ("--paper", jdk, "--dot", a)]:
+                refused = bridge(*args)
+                assert refused.returncode != 0 and not refused.stdout and refused.stderr, args
+            assert not (root / "eula.txt").exists()
+
         execute(["--target-api", "1.21.11", b, a], expected)
         execute(["--target-api", "1.21.4", b, a], expected)
         assert "newer than target API 1.21.3" in execute(["--target-api", "1.21.3", b, a]).stderr
