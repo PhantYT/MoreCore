@@ -826,6 +826,7 @@ dependencies = [
  "morecore-nbt",
  "morecore-protocol",
  "morecore-types",
+ "sha2",
 ]
 
 [[package]]

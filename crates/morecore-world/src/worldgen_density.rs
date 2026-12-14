@@ -1,5 +1,12 @@
 //! Bounded Java 1.21.11 scalar density-router primitives, not wired to terrain.
 
+/// Derive Java 1.21.11's biome zoom seed without exposing the original seed to a sampler.
+pub fn biome_zoom_seed(seed: i64) -> i64 {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(seed.to_le_bytes());
+    i64::from_le_bytes(std::array::from_fn(|i| hash[i]))
+}
+
 /// Locate the quart sampled for a block by the Java 1.21.11 biome zoom.
 ///
 /// The caller supplies the already-obfuscated zoom seed and owns the quart data,
@@ -1384,6 +1391,19 @@ mod tests {
     }
 
     #[test]
+    fn java_biome_zoom_seed_matches_public_api_vectors() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-biome-zoom-seed-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 7);
+        for row in vectors.lines() {
+            let (seed, hash) = row.split_once(' ').unwrap();
+            assert_eq!(
+                biome_zoom_seed(seed.parse().unwrap()),
+                u64::from_str_radix(hash, 16).unwrap() as i64
+            );
+        }
+    }
+
+    #[test]
     fn biome_zoom_only_uses_the_eight_candidate_quarts_even_at_signed_boundaries() {
         for seed in [i64::MIN, 0, i64::MAX] {
             for pos in [[i32::MIN, 0, i32::MAX], [-16, -1, 15], [16, 127, -16]] {
@@ -1515,11 +1535,7 @@ mod tests {
             let signals = LegacyNetherSurfaceSignals::from_seed(seed).unwrap();
             let pos = ChunkPos::new(f[1].parse().unwrap(), f[2].parse().unwrap());
             let bits = |word| u64::from_str_radix(word, 16).unwrap();
-            let zoom = match seed {
-                0 => 0x7a0b_81a1_f570_55af,
-                -1 => 0x5dce_6156_44ae_a312,
-                _ => panic!("missing independently verified zoom seed"),
-            };
+            let zoom = biome_zoom_seed(seed);
             let (mut h_blocks, mut h_heights, mut h_quarts) = (
                 0xcbf2_9ce4_8422_2325,
                 0xcbf2_9ce4_8422_2325,

@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 md-5.workspace = true
+sha2.workspace = true
 morecore-types.workspace = true
 morecore-data.workspace = true
 morecore-protocol.workspace = true
