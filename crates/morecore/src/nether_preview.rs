@@ -6,7 +6,7 @@ use morecore_world::worldgen_density::{
 };
 
 pub(crate) const USAGE: &str =
-    "Usage: morecore nether-preview [--bedrock | --coverage] <seed> <chunk-x> <chunk-z>";
+    "Usage: morecore nether-preview [--bedrock | --coverage | --surface] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -17,7 +17,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     }
     let bedrock = first == "--bedrock";
     let coverage = first == "--coverage";
-    let seed: i64 = (if bedrock || coverage {
+    let surface = first == "--surface";
+    let seed: i64 = (if bedrock || coverage || surface {
         args.next().ok_or(USAGE)?
     } else {
         first
@@ -65,8 +66,13 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     } else {
         stage_base_nether_chunk
     };
-    let chunk =
-        stage(seed, pos).ok_or("Preview unavailable: ambiguous climate or unsupported coordinates.")?;
+    let chunk = if surface {
+        SeededDryNether::from_seed(seed)
+            .and_then(|preview| preview.stage_uniform_wastes_surface(pos))
+            .ok_or("Surface preview requires a naturally uniform Nether Wastes chunk and its biome margin.")?
+    } else {
+        stage(seed, pos).ok_or("Preview unavailable: ambiguous climate or unsupported coordinates.")?
+    };
     let mut blocks = BTreeMap::new();
     for y in 0..128 {
         for z in 0..16 {
@@ -80,7 +86,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         "Offline Nether chunk ({}, {})\nStage: {}\nNo world was read or written; not playable terrain.\nBiome quart cells: {palettes}\n",
         pos.x,
         pos.z,
-        if bedrock {
+        if surface {
+            "uniform Nether Wastes surface"
+        } else if bedrock {
             "base + bedrock mask"
         } else {
             "base only"
@@ -123,5 +131,17 @@ mod tests {
         assert_eq!(counts[..7].iter().sum::<u16>(), 256);
         assert_eq!(counts[6], counts[7..].iter().sum::<u16>());
         assert!(run("--coverage --bedrock 0 0 -16").is_err());
+    }
+
+    #[test]
+    fn surface_mode_reports_supported_wastes_without_falling_back_on_mixed_biomes() {
+        let run = |s: &str| run(s.split_ascii_whitespace().map(OsString::from));
+        let output = run("--surface 0 -32 -32").unwrap();
+        assert!(output.contains("Stage: uniform Nether Wastes surface"));
+        assert!(output.contains("\nbedrock: 1549\n"));
+        assert!(output.contains("\nsoul_sand: 8\n"));
+        let refusal = run("--surface 0 0 -16").unwrap_err();
+        assert!(refusal.contains("requires a naturally uniform Nether Wastes chunk"));
+        assert!(run("--surface --coverage 0 -32 -32").is_err());
     }
 }
