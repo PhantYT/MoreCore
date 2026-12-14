@@ -44,8 +44,18 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
             .and_then(|preview| preview.coverage(pos))
             .ok_or("Coverage unavailable for the selected coordinates.")?;
         return Ok(format!(
-            "Offline Nether surface coverage ({}, {})\nAir columns: {}\nSupported dry: {}\nSupported lava platform: {}\nUnsupported: {}\nNo world was read or written; not playable terrain.\n",
-            pos.x, pos.z, c.air, c.dry, c.lava_platform, c.unsupported,
+            "Offline Nether surface coverage ({}, {})\nAir columns: {}\nSupported dry: {}\nSupported lava platform: {}\nSupported fully solid: {}\nUnsupported: {}\n  Lava: {}\n  Boundary: {}\n  Biome: {}\n  Other dry shapes: {}\nNo world was read or written; not playable terrain.\n",
+            pos.x,
+            pos.z,
+            c.air,
+            c.dry,
+            c.lava_platform,
+            c.fully_solid,
+            c.unsupported,
+            c.unsupported_lava,
+            c.unsupported_edge,
+            c.unsupported_biome,
+            c.unsupported_dry_shape,
         ));
     }
     let stage = if bedrock {
@@ -107,9 +117,10 @@ mod tests {
             .lines()
             .filter_map(|line| line.split_once(": ")?.1.parse().ok())
             .collect();
-        assert_eq!(counts.len(), 4);
-        assert_eq!(counts.iter().sum::<u16>(), 256);
-        assert!(counts[3] > 0);
+        assert_eq!(counts.len(), 9);
+        assert_eq!(counts[..5].iter().sum::<u16>(), 256);
+        assert_eq!(counts[4], counts[5..].iter().sum::<u16>());
+        assert!(counts[4] > 0);
         assert!(run("--coverage --bedrock 0 0 -16").is_err());
     }
 }

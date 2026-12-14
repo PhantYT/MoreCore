@@ -728,6 +728,7 @@ pub struct NetherSurfaceCoverage {
     pub air: u16,
     pub dry: u16,
     pub lava_platform: u16,
+    pub fully_solid: u16,
     pub unsupported: u16,
     /// One conservative primary reason per unsupported column.
     pub unsupported_lava: u16,
@@ -738,6 +739,7 @@ pub struct NetherSurfaceCoverage {
 
 /// Reusable offline interpolation inputs tied to one world seed.
 pub struct SeededDryNether {
+    bedrock: LegacyNetherBedrock,
     seed: i64,
     surface: LegacyNetherSurfaceSignals,
     climate: crate::worldgen_climate::LegacyNetherClimate,
@@ -747,6 +749,7 @@ pub struct SeededDryNether {
 impl SeededDryNether {
     pub fn from_seed(seed: i64) -> Option<Self> {
         Some(Self {
+            bedrock: LegacyNetherBedrock::from_seed(seed),
             seed,
             surface: LegacyNetherSurfaceSignals::from_seed(seed)?,
             climate: crate::worldgen_climate::LegacyNetherClimate::from_seed(seed)?,
@@ -784,6 +787,17 @@ impl SeededDryNether {
                     let q = nearest_biome_quart(self.zoom_seed, [absolute_x, y as i32, absolute_z]);
                     *cache.entry(q).or_insert_with(|| self.biome_at(q))
                 });
+                if let Some(biome) = labels[0] {
+                    if labels.iter().all(|&b| b == Some(biome))
+                        && self
+                            .bedrock
+                            .classify_solid_column(absolute_x, absolute_z, &col, biome)
+                            .is_some()
+                    {
+                        counts.fully_solid += 1;
+                        continue;
+                    }
+                }
                 if col.contains(&lava) {
                     let end = col.iter().rposition(|&b| b != BlockState::AIR)?;
                     let first_lava = col.iter().position(|&b| b == lava)?;
@@ -2319,7 +2333,7 @@ mod tests {
             let pipeline = SeededDryNether::from_seed(seed).unwrap();
             let counts = pipeline.coverage(pos).unwrap();
             assert_eq!(
-                counts.air + counts.dry + counts.lava_platform + counts.unsupported,
+                counts.air + counts.dry + counts.lava_platform + counts.fully_solid + counts.unsupported,
                 256
             );
             assert!(counts.unsupported > 0);
