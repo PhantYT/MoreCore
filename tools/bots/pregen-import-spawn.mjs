@@ -203,6 +203,23 @@ try {
   await writeFile(sourceAnvil, region)
   console.log('Contradictory FULL below-zero retrogen reported and rejected for inline and external records; source bytes unchanged.')
 
+  const duplicateSections = syntheticRegion(-4, 'minecraft:deepslate', 0, 0, 0, {
+    sections: nbt.list(nbt.comp([4, 4].map(y => ({
+      Y: nbt.byte(y),
+      block_states: nbt.comp({ palette: nbt.list(nbt.comp([{ Name: nbt.string('minecraft:deepslate') }])) })
+    }))))
+  })
+  await writeFile(sourceAnvil, duplicateSections)
+  const badLayoutReport = run(['world-inspect', '--deep', source], 0).stdout
+  assert.match(badLayoutReport, /readiness: incompatible section layout; import refuses/)
+  assert.match(badLayoutReport, /FULL records with incompatible section layout: 1/)
+  const badLayoutDestination = join(root, 'duplicate-section-destination')
+  assert.match(run(at(3, 80, 3, badLayoutDestination), 1).stderr, /duplicate or out-of-range section Y/)
+  await assert.rejects(readdir(badLayoutDestination), { code: 'ENOENT' })
+  assert.deepEqual(await readFile(sourceAnvil), duplicateSections)
+  await writeFile(sourceAnvil, region)
+  console.log('Duplicate section Y: inspection and import agree; no destination or source change.')
+
   const unknownBiome = syntheticRegion(-4, 'minecraft:deepslate', 0, 0, 0, {
     sections: nbt.list(nbt.comp([{
       Y: nbt.byte(4),

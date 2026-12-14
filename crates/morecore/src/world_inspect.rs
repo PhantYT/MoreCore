@@ -676,6 +676,8 @@ fn write_readiness(
         "FULL records retain below_zero_retrogen; import refuses"
     } else if deep.external_proto != 0 {
         "unfinished external chunks; import refuses"
+    } else if deep.invalid_section_layout != 0 {
+        "incompatible section layout; import refuses"
     } else if deep.invalid_biome_sections != 0 {
         "incompatible biome section data; import refuses"
     } else if deep.invalid_block_sections != 0 {
@@ -745,6 +747,7 @@ struct DeepStats {
     duplicate_nbt: usize,
     full_retrogen: usize,
     invalid_biome_sections: usize,
+    invalid_section_layout: usize,
     invalid_block_sections: usize,
     matching_geometry: usize,
     read_only: BTreeMap<&'static str, usize>,
@@ -824,6 +827,13 @@ impl fmt::Display for RegionStats {
                     out,
                     "; FULL records with incompatible biome section data: {}",
                     deep.invalid_biome_sections
+                )?;
+            }
+            if deep.invalid_section_layout != 0 {
+                write!(
+                    out,
+                    "; FULL records with incompatible section layout: {}",
+                    deep.invalid_section_layout
                 )?;
             }
             if deep.invalid_block_sections != 0 {
@@ -1218,6 +1228,7 @@ fn count_records_with_placeholders(
                     duplicate_nbt,
                     full_retrogen,
                     invalid_biome_sections,
+                    invalid_section_layout,
                     invalid_block_sections,
                     edit,
                     external,
@@ -1241,6 +1252,7 @@ fn count_records_with_placeholders(
                     deep.duplicate_nbt += usize::from(duplicate_nbt);
                     deep.full_retrogen += usize::from(full_retrogen);
                     deep.invalid_biome_sections += usize::from(invalid_biome_sections);
+                    deep.invalid_section_layout += usize::from(invalid_section_layout);
                     deep.invalid_block_sections += usize::from(invalid_block_sections);
                     if external {
                         deep.external += 1;
@@ -1292,6 +1304,7 @@ enum Payload {
         duplicate_nbt: bool,
         full_retrogen: bool,
         invalid_biome_sections: bool,
+        invalid_section_layout: bool,
         invalid_block_sections: bool,
         edit: EditEstimate,
         external: bool,
@@ -1545,14 +1558,16 @@ impl DeepReader {
         } else {
             Dimension::Nether.height()
         };
-        let invalid_biome_sections = matches!(status, ChunkStatus::Full)
-            && matching_geometry
-            && morecore_world::chunk_nbt::validate_chunk_biome_data(chunk, self.expected_y_pos * 16, height)
-                .is_err();
-        let invalid_block_sections = matches!(status, ChunkStatus::Full)
-            && matching_geometry
-            && morecore_world::chunk_nbt::validate_chunk_block_data(chunk, self.expected_y_pos * 16, height)
-                .is_err();
+        let inspect_sections = matches!(status, ChunkStatus::Full) && matching_geometry;
+        let min_y = self.expected_y_pos * 16;
+        let invalid_section_layout = inspect_sections
+            && morecore_world::chunk_nbt::validate_chunk_section_layout(chunk, min_y, height).is_err();
+        let invalid_biome_sections = inspect_sections
+            && !invalid_section_layout
+            && morecore_world::chunk_nbt::validate_chunk_biome_data(chunk, min_y, height).is_err();
+        let invalid_block_sections = inspect_sections
+            && !invalid_section_layout
+            && morecore_world::chunk_nbt::validate_chunk_block_data(chunk, min_y, height).is_err();
         Ok(Payload::Valid {
             compression,
             version: *version,
@@ -1562,6 +1577,7 @@ impl DeepReader {
             matching_geometry,
             duplicate_nbt: duplicate_keys,
             invalid_biome_sections,
+            invalid_section_layout,
             invalid_block_sections,
             full_retrogen: matches!(status, ChunkStatus::Full) && chunk.get("below_zero_retrogen").is_some(),
             edit,

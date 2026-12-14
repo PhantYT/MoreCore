@@ -218,6 +218,32 @@ pub fn validate_chunk_block_data(document: &Compound, min_y: i32, height: u32) -
     })
 }
 
+/// Check the section layout using the same bounds as the full chunk reader.
+pub fn validate_chunk_section_layout(document: &Compound, min_y: i32, height: u32) -> Result<()> {
+    let (bottom, top) = section_bounds(min_y, height)?;
+    checked_section_entries(document, bottom, top).map(|_| ())
+}
+
+fn checked_section_entries(document: &Compound, bottom: i32, top: i32) -> Result<&[Compound]> {
+    let entries = section_entries(document).map_err(ChunkNbtError::Invalid)?;
+    if entries.len() > (top - bottom + 2) as usize {
+        return Err(ChunkNbtError::Invalid("sections"));
+    }
+    let mut occupied = [false; 256];
+    for entry in entries {
+        let y = section_y(entry)?;
+        if y < bottom - 1 || y > top || std::mem::replace(&mut occupied[(y + 128) as usize], true) {
+            return Err(ChunkNbtError::Invalid("duplicate or out-of-range section Y"));
+        }
+        if !(bottom..top).contains(&y)
+            && (entry.get("block_states").is_some() || entry.get("biomes").is_some())
+        {
+            return Err(ChunkNbtError::Invalid("data-bearing section outside dimension"));
+        }
+    }
+    Ok(entries)
+}
+
 fn validate_chunk_section_data(
     document: &Compound,
     min_y: i32,
@@ -984,21 +1010,12 @@ impl ChunkNbt {
         if !matches!(original.get_str("Status"), Some("minecraft:full" | "full")) {
             return Err(ChunkNbtError::Invalid("Status (only full chunks are supported)"));
         }
-        let entries = section_entries(&original).map_err(ChunkNbtError::Invalid)?;
-        if entries.len() > (height / 16 + 2) as usize {
-            return Err(ChunkNbtError::Invalid("sections"));
-        }
+        let entries = checked_section_entries(&original, bottom, top)?;
         let mut chunk = Chunk::new_in_dimension(expected_pos, min_y, height, default_biome, dimension);
-        let mut occupied = BTreeMap::new();
         for entry in entries {
             let y = section_y(entry)?;
-            if occupied.insert(y, ()).is_some() || y < bottom - 1 || y > top {
-                return Err(ChunkNbtError::Invalid("duplicate or out-of-range section Y"));
-            }
             if (bottom..top).contains(&y) {
                 chunk.sections[(y - bottom) as usize] = read_section(entry, default_biome)?;
-            } else if entry.get("block_states").is_some() || entry.get("biomes").is_some() {
-                return Err(ChunkNbtError::Invalid("data-bearing section outside dimension"));
             }
         }
         chunk.recalculate_heightmaps();
