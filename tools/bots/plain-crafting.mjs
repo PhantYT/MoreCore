@@ -131,6 +131,7 @@ const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
 const testFurnaceOutputHotbar = process.env.MC_PLAIN_FURNACE_OUTPUT_HOTBAR === '1'
 const testFurnaceHotbarReturn = process.env.MC_PLAIN_FURNACE_HOTBAR_RETURN === '1'
 const testFurnaceHotbar = testFurnaceHotbarReturn || testFurnaceOutputHotbar || process.env.MC_PLAIN_FURNACE_HOTBAR === '1'
+const testFurnaceStaleTerrain = process.env.MC_PLAIN_FURNACE_STALE_TERRAIN === '1'
 const testFurnaceRetainNeighbors = process.env.MC_PLAIN_FURNACE_RETAIN_NEIGHBORS === '1'
 const testFurnaceRetainHeat = process.env.MC_PLAIN_FURNACE_RETAIN_HEAT === '1'
 const charcoalWood = process.env.MC_PLAIN_FURNACE_CHARCOAL_WOOD ??
@@ -170,7 +171,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
-const testFurnace = testFurnaceRetainNeighbors || testFurnaceGold || testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
+const testFurnace = testFurnaceStaleTerrain || testFurnaceRetainNeighbors || testFurnaceGold || testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchIronConversion = process.env.MC_PLAIN_WORKBENCH_IRON_CONVERSION === '1'
 const testWorkbenchMetalConversion = testWorkbenchIronConversion ||
@@ -239,7 +240,7 @@ async function launch (label, experimental, stems) {
     ((testWorkbenchObserver || testQuartzBlock || testQuartzFinishes || testFurnaceSmoothQuartz || testFurnaceCopper) && experimental ? 'experimental-survival-mining = true\nexperimental-pickaxe-mining = true\n' : '') +
     ((testWorkbenchRabbitStew || testWorkbenchGoldenCarrot) && experimental ? 'experimental-vitals = true\nexperimental-food = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
-    ((testFurnaceRetainHeat || testFurnaceRetainNeighbors) && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
+    ((testFurnaceRetainHeat || testFurnaceRetainNeighbors || testFurnaceStaleTerrain) && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
     (testOutputThrow || testInputThrow ? 'experimental-ground-drops = true\n' : '') +
     (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
     (stems ? 'experimental-survival-stem-planting = true\n' : ''))
@@ -637,6 +638,43 @@ async function check (server, state, index, enabled, stems) {
         await perform(37, {}, true, { 36: beef, 37: `${fixturePlanks}:4` }, 'store crafted fuel')
       } else {
         await receiveFurnaceMaterial(testFurnaceCharcoal ? 'charcoal' : 'coal', 2, 37, true)
+      }
+      if (testFurnaceStaleTerrain) {
+        let live = await open()
+        let first = state.packets.length
+        live = await action(live, 30, 1, 0)
+        live = await action(live, 31, 1, 0)
+        const done = () => state.packets.slice(first).find(p => p.name === 'window_items'
+          && p.windowId === live.windowId && itemName(p.items[2]) === 'cooked_beef:1')
+        await wait(done, 'the first cook did not establish paid heat')
+        live = await action(done(), 2, 1, 0)
+        first = state.packets.length
+        live = await action(live, 30, 1, 0)
+        const window = live.windowId
+        await wait(() => state.packets.slice(first).some(p => p.name === 'craft_progress_bar'
+          && p.windowId === window && p.property === 2 && p.value >= 10),
+        'second cook did not start without fueling again')
+
+        const edit = new Vec3(table.x + 1, 4, table.z + 1)
+        assert.equal(edit.x >> 4, table.x >> 4)
+        assert.equal(edit.z >> 4, table.z >> 4)
+        assert.equal(state.bot.blockAt(edit)?.name, 'air')
+        first = state.packets.length
+        state.bot.chat(`/setblock ${edit.x} ${edit.y} ${edit.z} minecraft:stone`)
+        await wait(() => state.bot.blockAt(edit)?.name === 'stone' && since(first, 'close_window', window)
+          && since(first, 'window_items', 0), 'real same-chunk edit did not close and reconcile the stale menu')
+        assert.deepEqual(liveState(), { 36: 'beef:1', 37: 'coal:1', 44: 'cooked_beef:1' })
+        first = state.packets.length
+        live = await open()
+        await wait(() => state.packets.slice(first).some(p => p.name === 'craft_progress_bar'
+          && p.windowId === live.windowId && p.property === 0 && p.value === 0), 'stale heat survived reopen')
+        assert.equal(itemName(live.items[0]), null)
+        assert.equal(itemName(live.items[1]), null)
+        assert.equal(itemName(live.items[2]), null)
+        await close(live)
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: an authoritative chunk edit fence-closes a paid furnace and does not debit its pending cook or retain stale heat.`)
+        return
       }
       if (testFurnaceRetainNeighbors) {
         const a = new Vec3(table.x, table.y, table.z)

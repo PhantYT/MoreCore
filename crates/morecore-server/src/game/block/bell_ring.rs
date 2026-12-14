@@ -67,6 +67,7 @@ fn known_wall_mount(
 #[derive(Clone, Copy)]
 pub(in crate::game) struct BellPowerSources {
     pub repeaters: bool,
+    pub torches: bool,
     pub ordinary_plates: bool,
     pub weighted_plates: bool,
     pub comparator: Option<bool>,
@@ -115,6 +116,7 @@ pub fn direct_mounted_power(
             || (sources.repeaters
                 && super::repeater_state::output_direction(source) == Some(side.opposite())
                 && source.get("powered") == Some("true"))
+            || (sources.torches && super::torch_state::emits_towards(source, side.opposite()))
             || (sources.ordinary_plates && super::plate_state::powered(source) == Some(true))
             || (sources.weighted_plates
                 && super::plate_state::weighted_power(source).is_some_and(|power| power > 0))
@@ -133,6 +135,7 @@ mod tests {
 
     const BELL_BASIC: BellPowerSources = BellPowerSources {
         repeaters: false,
+        torches: false,
         ordinary_plates: false,
         weighted_plates: false,
         comparator: Some(false),
@@ -164,6 +167,32 @@ mod tests {
         cells[Direction::West.id() as usize] = Some(parse("redstone_block"));
         assert_eq!(direct_mounted_power(on, cells, sources), None);
         cells[Direction::West.id() as usize] = Some(BlockState::AIR);
+        assert_eq!(direct_mounted_power(on, cells, sources), Some((off, None)));
+    }
+
+    #[test]
+    fn exact_torch_rings_only_from_emitting_side_and_fall_is_silent() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let off = parse("bell[attachment=floor,facing=north,powered=false]");
+        let on = off.with("powered", "true").unwrap();
+        let mut cells = [Some(BlockState::AIR); 6];
+        cells[Direction::Down.id() as usize] = Some(parse("stone"));
+        let east = Direction::East.id() as usize;
+        let sources = BellPowerSources {
+            torches: true,
+            ..BELL_BASIC
+        };
+        let attached_away = parse("redstone_wall_torch[facing=west,lit=true]");
+        cells[east] = Some(attached_away);
+        assert_eq!(direct_mounted_power(off, cells, BELL_BASIC), None);
+        assert_eq!(
+            direct_mounted_power(off, cells, sources),
+            Some((on, Some(Direction::North)))
+        );
+        assert_eq!(direct_mounted_power(on, cells, sources), None);
+        cells[east] = attached_away.with("facing", "east");
+        assert_eq!(direct_mounted_power(off, cells, sources), None);
+        cells[east] = attached_away.with("lit", "false");
         assert_eq!(direct_mounted_power(on, cells, sources), Some((off, None)));
     }
 

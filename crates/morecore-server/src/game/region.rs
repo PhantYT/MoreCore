@@ -2595,10 +2595,10 @@ impl Region {
         let claim = claim_of(center, radius);
         if claim != p.claim {
             // New sections first, so a section in both never drops to no references.
-            for s in claim.iter().filter(|s| !p.claim.contains(*s)) {
+            for s in claim.difference(p.claim) {
                 self.sections.add_ref(s);
             }
-            for s in p.claim.iter().filter(|s| !claim.contains(*s)) {
+            for s in p.claim.difference(claim) {
                 self.sections.remove_ref(s);
             }
             p.claim = claim;

@@ -2840,6 +2840,7 @@ impl Region {
         });
         let sources = block::bell_ring::BellPowerSources {
             repeaters: ctx.config.experimental_repeaters,
+            torches: ctx.config.experimental_redstone_torches,
             ordinary_plates: ctx.config.experimental_pressure_plates,
             weighted_plates: ctx.config.experimental_weighted_plates,
             comparator: self.direct_comparator_power(ctx, pos, adjacent),
@@ -5233,15 +5234,19 @@ impl Region {
         view.last_properties = Some(properties);
     }
 
+    fn furnace_projection_current(&self, player: &Player, view: &super::furnace::Furnace) -> bool {
+        self.projected_menu_accessible(player, view.pos, "furnace")
+            && self.chunks.furnace_stamp_is_current(view.pos, view.terrain_stamp)
+            && player.inventory.workbench_backpack().as_ref() == Some(&view.backpack)
+    }
+
     pub(super) fn tick_furnaces(&mut self, tick: u64) {
         for i in 0..self.players.len() {
             let p = &self.players[i];
             let Some(view) = p.open_furnace.as_ref() else {
                 continue;
             };
-            if !self.projected_menu_accessible(p, view.pos, "furnace")
-                || p.inventory.workbench_backpack().as_ref() != Some(&view.backpack)
-            {
+            if !self.furnace_projection_current(p, view) {
                 let p = &mut self.players[i];
                 p.close_furnace(true);
                 Self::send_plain_inventory_snapshot(p);
@@ -5281,9 +5286,7 @@ impl Region {
         if click.window != i32::from(view.window_id) {
             return;
         }
-        if !self.projected_menu_accessible(p, view.pos, "furnace")
-            || p.inventory.workbench_backpack().as_ref() != Some(&view.backpack)
-        {
+        if !self.furnace_projection_current(p, view) {
             let p = &mut self.players[i];
             p.close_furnace(true);
             Self::send_plain_inventory_snapshot(p);

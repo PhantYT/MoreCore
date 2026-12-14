@@ -536,6 +536,12 @@ impl Chunks {
         })
     }
 
+    /// A paid window must still belong to the same loaded, unchanged terrain.
+    /// Non-retained windows have no stamp and keep their old validation rules.
+    pub(super) fn furnace_stamp_is_current(&self, pos: BlockPos, expected: Option<TerrainStamp>) -> bool {
+        expected.is_none_or(|stamp| self.light_status(pos.chunk()).is_some_and(|s| s.stamp == stamp))
+    }
+
     pub(super) fn take_furnace_heat(&mut self, pos: BlockPos) -> Option<super::furnace::CoolingHeat> {
         let h = self.map.get_mut(&pos.chunk()).filter(|h| !h.placeholder)?;
         h.furnace_heat.take(pos)
@@ -931,6 +937,38 @@ impl Chunks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn furnace_stamp_rejects_an_edited_or_replaced_chunk_without_loading_it() {
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let pos = BlockPos::new(1, 3, 5);
+        let chunk = pos.chunk();
+        let other = BlockPos::new(2, 5, 5);
+        let mut chunks = Chunks::default();
+        assert!(chunks.furnace_stamp_is_current(pos, None));
+        assert!(chunks.load(chunk, 0, &world));
+        let stamp = chunks.light_status(chunk).unwrap().stamp;
+        assert!(chunks.furnace_stamp_is_current(pos, Some(stamp)));
+        assert!(chunks.set_block(other, BlockState::AIR).is_some());
+        assert!(
+            chunks.furnace_stamp_is_current(pos, Some(stamp)),
+            "a no-op is not a revision"
+        );
+        assert!(
+            chunks
+                .set_block(other, BlockState::default_of("stone").unwrap())
+                .is_some()
+        );
+        assert!(!chunks.furnace_stamp_is_current(pos, Some(stamp)));
+        let before_unload = chunks.light_status(chunk).unwrap().stamp;
+        assert!(chunks.furnace_stamp_is_current(pos, Some(before_unload)));
+        chunks.map.remove(&chunk);
+        assert!(!chunks.furnace_stamp_is_current(pos, Some(before_unload)));
+        assert_eq!(chunks.len(), 0, "validating a projection must not reload a chunk");
+        assert!(chunks.load(chunk, 1, &world));
+        assert!(!chunks.furnace_stamp_is_current(pos, Some(before_unload)));
+        assert!(chunks.furnace_stamp_is_current(pos, None));
+    }
 
     #[test]
     fn loaded_terrain_biomes_are_observed_without_loading_or_clamping() {

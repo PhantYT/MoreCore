@@ -62,6 +62,7 @@ impl SectionRect {
         }
     }
 
+    #[cfg(test)]
     pub fn contains(&self, s: SectionPos) -> bool {
         (self.min.x..=self.max.x).contains(&s.x) && (self.min.z..=self.max.z).contains(&s.z)
     }
@@ -69,6 +70,27 @@ impl SectionRect {
     pub fn iter(&self) -> impl Iterator<Item = SectionPos> {
         let (min, max) = (self.min, self.max);
         (min.x..=max.x).flat_map(move |x| (min.z..=max.z).map(move |z| SectionPos::new(x, z)))
+    }
+
+    /// Sections in self but not other, preserving iter()'s x-then-z order.
+    /// Enumerate only the uncovered bands, not the shared interior of the two claims.
+    pub fn difference(self, other: Self) -> impl Iterator<Item = SectionPos> {
+        let (x0, x1) = (i64::from(self.min.x), i64::from(self.max.x) + 1);
+        let (z0, z1) = (i64::from(self.min.z), i64::from(self.max.z) + 1);
+        let left = i64::from(other.min.x).clamp(x0, x1);
+        let right = (i64::from(other.max.x) + 1).clamp(left, x1);
+        let bottom = i64::from(other.min.z).clamp(z0, z1);
+        let top = (i64::from(other.max.z) + 1).clamp(bottom, z1);
+        let whole_row = move |x| (z0..z1).map(move |z| SectionPos::new(x as i32, z as i32));
+        let middle_start = if bottom == z0 && top == z1 { right } else { left };
+        (x0..left)
+            .flat_map(whole_row)
+            .chain((middle_start..right).flat_map(move |x| {
+                (z0..bottom)
+                    .chain(top..z1)
+                    .map(move |z| SectionPos::new(x as i32, z as i32))
+            }))
+            .chain((right..x1).flat_map(whole_row))
     }
 }
 
@@ -744,6 +766,39 @@ mod tests {
             }
         }
         assert_eq!(outcomes[0], outcomes[1]);
+    }
+
+    #[test]
+    fn rectangular_claim_difference_matches_filter_in_exact_order() {
+        let cases: Vec<SectionRect> = (-2..=2)
+            .flat_map(|x| {
+                (-2..=2).flat_map(move |z| {
+                    (0..=2).flat_map(move |w| {
+                        (0..=2).map(move |h| SectionRect {
+                            min: s(x, z),
+                            max: s(x + w, z + h),
+                        })
+                    })
+                })
+            })
+            .collect();
+        for &a in &cases {
+            for &b in &cases {
+                assert!(a.difference(b).eq(a.iter().filter(|pos| !b.contains(*pos))));
+            }
+        }
+        let edge = SectionRect {
+            min: s(i32::MAX - 1, i32::MIN),
+            max: s(i32::MAX, i32::MIN + 1),
+        };
+        let corner = SectionRect {
+            min: s(i32::MAX, i32::MIN),
+            max: s(i32::MAX, i32::MIN),
+        };
+        assert!(
+            edge.difference(corner)
+                .eq(edge.iter().filter(|pos| !corner.contains(*pos)))
+        );
     }
 
     #[test]

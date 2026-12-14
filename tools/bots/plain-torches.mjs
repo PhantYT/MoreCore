@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const torchBellFixture = process.env.MC_PLAIN_TORCH_BELL === '1'
 const bulbTorchFixture = process.env.MC_PLAIN_COPPER_BULB_TORCH === '1'
 const hopperTorchFixture = process.env.MC_PLAIN_TORCH_HOPPER_LOCK === '1'
 const repeaterFixture = process.env.MC_PLAIN_TORCH_REPEATER === '1'
@@ -64,7 +65,8 @@ async function launch (label, experimental) {
     (comparatorFixture ? 'experimental-comparators = true\n' : '') +
     (plateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (repeaterFixture ? 'experimental-repeaters = true\n' : '') +
-    ((experimental || stoneBackingFixture || hopperTorchFixture) ? 'experimental-redstone-torches = true\n' : '') +
+    ((experimental || stoneBackingFixture || hopperTorchFixture || torchBellFixture) ? 'experimental-redstone-torches = true\n' : '') +
+    (experimental && torchBellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
     (experimental && hopperTorchFixture ? 'experimental-direct-hopper-lock = true\n' : '') +
     (experimental && stoneBackingFixture ? 'experimental-neighbor-connections = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -193,6 +195,56 @@ async function check (server, actor, viewer, enabled) {
   const lamp = support.offset(2, 0, 0)
   await place('stone', 0, support)
   await place('redstone_torch', 1, torch, [support, 5, [1, 0.5, 0.5]])
+  if (torchBellFixture) {
+    const output = lamp
+    const decoy = output.offset(0, 0, -2)
+    const toggle = () => { select(4); use(lever, 1, [0.5, 1, 0.5]) }
+    await place('lever', 3, lever)
+    toggle()
+    await wait(() => prop(lever, 'powered', true) && prop(torch, 'lit', false),
+      'actual switch did not schedule torch extinguish before test setup')
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+    for (const bell of [output, decoy]) {
+      const floor = bell.offset(0, -1, 0)
+      actor.bot._client.write('block_dig', { status: 0, location: floor, face: 1, sequence: ++actor.sequence })
+      await wait(() => both(state => block(state, floor)?.name === 'air'), 'could not open exact bell footing')
+      await place('stone', 0, floor)
+      await place('bell', 2, bell)
+      assert.ok(prop(bell, 'attachment', 'floor') && prop(bell, 'facing', 'south'))
+    }
+    const sounds = states.map(() => [])
+    const actions = states.map(() => [])
+    for (const [i, state] of states.entries()) {
+      state.bot._client.on('block_action', event => {
+        if (output.equals(event.location) || decoy.equals(event.location)) actions[i].push(event)
+      })
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.bell.use') sounds[i].push(event)
+        })
+      }
+    }
+    const rings = n => actions.every(list => list.length === n) && sounds.every(list => list.length === n)
+    const bellOn = value => prop(output, 'powered', value) && prop(decoy, 'powered', false)
+    for (const count of [1, 2]) {
+      assert.ok(prop(torch, 'lit', false) && bellOn(false) && rings(enabled ? count - 1 : 0))
+      toggle()
+      await wait(() => prop(lever, 'powered', false) && prop(torch, 'lit', true), 'scheduled torch relight missing')
+      console.log(`CONTROL ${actor.version}: actual east-facing wall torch relit adjacent to bell (bell flag ${enabled}, edge ${count}).`)
+      await wait(() => bellOn(enabled) && rings(enabled ? count : 0), 'adjacent bell did not detect only the torch rising edge')
+      toggle()
+      await wait(() => prop(lever, 'powered', true) && prop(torch, 'lit', false) && bellOn(false),
+        'scheduled extinguish did not release the previously powered bell')
+      await sendFence()
+      assert.ok(rings(enabled ? count : 0), 'fall caused a ring')
+    }
+    assert.ok(actions.every(list => list.every(packet => output.equals(packet.location) && packet.byte1 === 1 && packet.byte2 === 3)),
+      'wrong bell or strike direction')
+    console.log(`PASS ${actor.version}: scheduled torch relight rings exactly once; extinguish is silent (bell flag ${enabled}).`)
+    return
+  }
   if (bulbTorchFixture) {
     const hasBulb = !!actor.bot.registry.itemsByName.waxed_oxidized_copper_bulb
     const rear = (lit, latch) => prop(lamp, 'lit', lit) && prop(lamp, 'powered', latch)
