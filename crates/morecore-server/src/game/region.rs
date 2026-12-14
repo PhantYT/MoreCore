@@ -1532,11 +1532,14 @@ impl Region {
             ),
             Some(PlayPacket::ContainerClick(click))
                 if config.experimental_ground_drops
-                    && click.slot == -999
-                    && click.mode == 0
-                    && matches!(click.button, 0 | 1)
                     && p.open_workbench.as_ref().is_some_and(|view| {
-                        click.window == i32::from(view.window_id) && view.has_output_cursor()
+                        click.window == i32::from(view.window_id)
+                            && (((click.mode, click.slot, click.button) == (4, 0, 0)
+                                && view.throw_result_plan().is_some())
+                                || (click.slot == -999
+                                    && click.mode == 0
+                                    && matches!(click.button, 0 | 1)
+                                    && view.has_output_cursor()))
                     }) =>
             {
                 1

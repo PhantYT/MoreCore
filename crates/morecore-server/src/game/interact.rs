@@ -5247,13 +5247,19 @@ impl Region {
             click.action.is_none() && click.state_id == Some(view.state_id)
         };
         let outside = click.mode == 0 && click.slot == -999 && matches!(click.button, 0 | 1);
-        let prepared = if outside
+        let throw_result = (click.mode, click.slot, click.button) == (4, 0, 0);
+        let ground_action = outside || throw_result;
+        let prepared = if ground_action
             && wire_ok
             && view.legacy_rejection.is_none()
             && ctx.config.experimental_ground_drops
         {
-            view.drop_output_plan(click.button == 0)
-                .and_then(|(stack, edit)| self.plain_drop_entity(ctx, i, stack).map(|entity| (entity, edit)))
+            let plan = if throw_result {
+                view.throw_result_plan()
+            } else {
+                view.drop_output_plan(click.button == 0)
+            };
+            plan.and_then(|(stack, edit)| self.plain_drop_entity(ctx, i, stack).map(|entity| (entity, edit)))
         } else {
             None
         };
@@ -5264,7 +5270,7 @@ impl Region {
         };
         let accepted = wire_ok
             && view.legacy_rejection.is_none()
-            && if outside {
+            && if ground_action {
                 prepared.is_some_and(|(entity, edit)| {
                     if !p
                         .inventory
@@ -6269,7 +6275,14 @@ impl Region {
         let Some(water_bucket) = morecore_data::item_by_name("water_bucket") else {
             return true;
         };
-        if self.vetted_terrain_item_target(ctx, player, pos) && self.change_blocks(ctx, &[(pos, dry)], None) {
+        if !self.vetted_terrain_item_target(ctx, player, pos) {
+            return true;
+        }
+        let mut changes = vec![(pos, dry)];
+        if dry.block().name == "stone_slab" {
+            self.append_creative_crop_removals(ctx, player, &mut changes);
+        }
+        if self.change_blocks(ctx, &changes, None) {
             let inventory = &mut self.players[player].inventory;
             inventory.sync_slot(inventory.hand_slot(hand));
             // Creative use retains the empty bucket. It only acquires one

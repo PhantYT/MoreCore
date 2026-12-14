@@ -55,7 +55,11 @@ pub(in crate::game) fn loses_lateral_wet_source(before: BlockState, after: Block
     before.is_valid()
         && after.is_valid()
         && ((super::concrete_contact::free_source(before) && after.block().name == "stone")
-            || (before.block().name == "frosted_ice" && after.is_air()))
+            || (before.block().name == "frosted_ice" && after.is_air())
+            || (before.block().name == "stone_slab"
+                && before.get("waterlogged") == Some("true")
+                && matches!(before.get("type"), Some("top" | "bottom"))
+                && before.with("waterlogged", "false") == Some(after)))
 }
 
 /// Ordinary Java block loot is exactly one cane, irrespective of age.
@@ -67,6 +71,23 @@ pub(in crate::game) fn drop(state: BlockState) -> Option<ItemStack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_drained_stone_slab_can_remove_the_last_lateral_hydration() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let sand = Some(block("sand"));
+        let air = Some(BlockState::AIR);
+        for half in ["bottom", "top"] {
+            let wet = block(&format!("stone_slab[type={half},waterlogged=true]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            assert!(loses_lateral_wet_source(wet, dry));
+            assert!(!loses_lateral_wet_source(wet, BlockState::AIR));
+            assert!(!loses_lateral_wet_source(wet, block("stone")));
+            assert!(!loses_lateral_wet_source(wet, block("oak_slab")));
+            assert!(!soil_known_dry(sand, [air, Some(wet), Some(dry), air]));
+            assert!(soil_known_dry(sand, [air, Some(dry), Some(dry), air]));
+        }
+    }
 
     #[test]
     fn exact_frosted_ice_break_triggers_dry_check_but_melt_does_not() {

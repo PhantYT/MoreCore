@@ -25,9 +25,10 @@ const caneHarvest = caneColumn || process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1
 const caneGrowth = process.env.MC_PLAIN_SUGAR_CANE_GROWTH === '1'
 const caneSupport = process.env.MC_PLAIN_CANE_SUPPORT_LOSS === '1'
 const canePlanting = process.env.MC_PLAIN_SURVIVAL_CANE_PLANTING === '1'
+const caneSlabDrainLoss = process.env.MC_PLAIN_CANE_LAST_SLAB_DRAIN === '1'
 const caneFrostedLoss = process.env.MC_PLAIN_CANE_LAST_FROSTED_ICE === '1'
 const caneLateral = process.env.MC_PLAIN_CANE_LAST_SOURCE === '1'
-const cane = caneFrostedLoss || canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const cane = caneSlabDrainLoss || caneFrostedLoss || canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
 const floweringCactusLateralLoss = process.env.MC_PLAIN_FLOWERING_CACTUS_LATERAL_LOSS === '1'
 const floweringCactusFloorLoss = process.env.MC_PLAIN_FLOWERING_CACTUS_FLOOR_LOSS === '1'
 const cactusFlowerLoss = floweringCactusLateralLoss || floweringCactusFloorLoss || process.env.MC_PLAIN_CACTUS_FLOWER_SUPPORT_LOSS === '1'
@@ -75,7 +76,8 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
-    (cane ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:${caneFrostedLoss ? 'frosted_ice[age=2]' : 'water'}"\n` : '') +
+    (cane ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:${caneSlabDrainLoss ? 'stone_slab[waterlogged=true]' : caneFrostedLoss ? 'frosted_ice[age=2]' : 'water'}"\n` : '') +
+    (caneSlabDrainLoss ? 'experimental-empty-bucket-slab = true\n' : '') +
     (growth ? 'natural-crop-growth-chance-denominator = 1\n' : '') +
     (experimental ? (growth ? 'experimental-natural-crop-growth = true\n' : 'experimental-crop-soil = true\n') : '') +
     ((caneHarvest || canePlanting || cactusPlanting) ? 'experimental-ground-items = true\n' : '') +
@@ -178,7 +180,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (caneFrostedLoss ? 'frosted_ice' : cane ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (caneSlabDrainLoss ? 'stone_slab' : caneFrostedLoss ? 'frosted_ice' : cane ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -549,6 +551,59 @@ async function check (server, actor, viewer, enabled) {
     return
   }
 
+  if (caneSlabDrainLoss) {
+    const soil = corner.offset(-1, -1, 0)
+    const west = soil.offset(-1, 0, 0)
+    const east = soil.offset(1, 0, 0)
+    const shores = [soil.offset(0, 0, -1), soil.offset(0, 0, 1)]
+    const root = up(soil)
+    const tip = up(root)
+    const select = slotId => actor.bot._client.write('held_item_slot', { slotId })
+    const wet = (pos, expected) => has(pos, 'stone_slab') && [actor, viewer].every(state => {
+      const props = state.bot.blockAt(pos)?.getProperties()
+      return props?.type === 'bottom' && String(props?.waterlogged) === String(expected)
+    })
+    for (const pos of [soil, ...shores]) {
+      select(7)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(pos, 'water'), 'actual wet slab break did not leave its source')
+      await prepareSoil(pos, pos === soil ? 'sand' : 'stone')
+    }
+    assert.ok(wet(west, true) && wet(east, true))
+    place('sugar_cane', 1, soil)
+    await wait(() => has(root, 'sugar_cane'), 'actual cane did not root beside wet slabs')
+    place('sugar_cane', 1, root)
+    await wait(() => has(tip, 'sugar_cane'), 'actual cane tip did not stack')
+    const bucket = new Item(actor.bot.registry.itemsByName.bucket.id, 1)
+    actor.bot.inventory.updateSlot(38, bucket)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(bucket) })
+    select(2)
+    const drain = async pos => {
+      const eyeColumn = [pos.x + 0.5, 6, pos.z + 0.5]
+      const previous = actor.positions
+      actor.bot.chat('/tp ' + eyeColumn.join(' '))
+      await wait(() => actor.positions > previous && equal(actor.position, eyeColumn), 'bucket column teleport did not arrive')
+      positionPacket(actor, eyeColumn, false)
+      await sendFence()
+      const flags = actor.legacy ? { onGround: false } :
+        { flags: { onGround: false, hasHorizontalCollision: false } }
+      actor.bot._client.write('look', { yaw: 0, pitch: 90, ...flags })
+      actor.bot._client.write('use_item', { hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 90 } })
+      await wait(() => wet(pos, false), 'real empty bucket did not drain exact adjacent bottom slab')
+    }
+    await drain(west)
+    await sendFence()
+    assert.ok(has(root, 'sugar_cane') && has(tip, 'sugar_cane') && wet(east, true),
+      'the first slab drainage improperly changed the cane')
+    await drain(east)
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual empty bucket drained the last adjacent wet stone slab (soil flag ${enabled}).`)
+    await wait(() => [root, tip].every(pos => has(pos, enabled ? 'air' : 'sugar_cane')),
+      'last adjacent drained stone slab did not retire the known dry column')
+    assert.ok(has(soil, 'sand') && shores.every(pos => has(pos, 'stone')) && wet(west, false) && wet(east, false))
+    console.log(`PASS ${actor.version}: last admissible bucket drain only affects the exact cane column (soil flag ${enabled}).`)
+    return
+  }
   if (caneFrostedLoss) {
     const soil = corner.offset(-1, -1, 0)
     const neighbors = [soil.offset(-1, 0, 0), soil.offset(1, 0, 0), soil.offset(0, 0, -1), soil.offset(0, 0, 1)]

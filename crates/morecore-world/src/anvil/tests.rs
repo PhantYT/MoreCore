@@ -139,6 +139,44 @@ fn refuses_overlapping_out_of_bounds_and_header_sector_references() {
 }
 
 #[test]
+fn replacing_a_record_refuses_malformed_headers_without_changing_archive() {
+    let dir = Temp::new();
+    let file = dir.file(REGION);
+    for record in [
+        b"\x00\x00\x00".as_slice(),
+        b"\xff\xff\xff\xff\x02",
+        b"\x00\x00\x00\x03\x02X",
+        b"\x00\x00\x00\x01\x05",
+        b"\x00\x00\x00\x02\x82X",
+        b"\x00\x00\x00\x00\x02",
+    ] {
+        fixture(&file, &[(A, 0x201)], record);
+        let before = std::fs::read(&file).unwrap();
+        let mut writer = RegionFile::open_for_update(&file, REGION).unwrap();
+        assert_eq!(
+            writer
+                .write_chunk(A, Compression::Uncompressed, 42, b"replace")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData,
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+    fixture(&file, &[(A, 0x201)], b"\x00\x00\x00\x02\x03X");
+    let mut writer = RegionFile::open_for_update(&file, REGION).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 42, b"replace")
+        .unwrap();
+    let actual = RegionFile::open(&file, REGION)
+        .unwrap()
+        .read_chunk(A)
+        .unwrap()
+        .unwrap();
+    assert_eq!(actual.payload, ChunkPayload::Inline(b"replace".to_vec()));
+    assert_eq!(actual.timestamp, 42);
+}
+
+#[test]
 fn validates_lengths_and_external_markers_before_reading_payload() {
     let dir = Temp::new();
     let file = dir.file(REGION);

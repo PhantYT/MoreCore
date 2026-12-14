@@ -1709,6 +1709,29 @@ impl Workbench {
         })
     }
 
+    /// One exact recipe paid directly into a ground result rather than the
+    /// inventory. The caller must preflight release before adopting this plan.
+    pub(super) fn throw_result_plan(&self) -> Option<(ItemStack, WorkbenchEdit)> {
+        if self.cursor.is_some() || self.output_home.is_some() {
+            return None;
+        }
+        let result = self.result()?;
+        let limit = i32::from(ITEMS.get(usize::from(result.item))?.max_stack);
+        if !(1..=limit).contains(&result.count) {
+            return None;
+        }
+        let mut next = self.backpack;
+        self.consume_one(&mut next)?;
+        Some((
+            result,
+            WorkbenchEdit {
+                backpack: next,
+                output_home: None,
+                crafts_paid: 1,
+            },
+        ))
+    }
+
     /// Turn only already-backed cursor units into an exact debit plan.
     /// No ingredient gets charged again and a shared home keeps its visible units.
     pub(super) fn drop_output_plan(&self, all: bool) -> Option<(ItemStack, WorkbenchEdit)> {
@@ -2086,6 +2109,31 @@ mod tests {
         assert_eq!(bench.contents().1, None);
         assert_eq!(bench.backpack[35], Some(item("dirt", 2)));
         assert_eq!(bench.backpack[27], Some(item("cobblestone", 1)));
+    }
+
+    #[test]
+    fn exact_workbench_result_throw_pays_one_recipe_and_keeps_staged_surplus() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("stick", 15));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in [1, 3, 4, 5, 6, 7, 9] {
+            assert!(bench.pickup(cell, 1));
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.throw_result_plan().is_none());
+        assert!(bench.pickup(37, 0));
+        let (output, edit) = bench.throw_result_plan().unwrap();
+        assert_eq!(output, item("ladder", 3));
+        assert_eq!(bench.backpack, backpack);
+        bench.adopt(edit);
+        assert_eq!(bench.backpack[27], Some(item("stick", 8)));
+        assert_eq!(bench.contents().1, None);
+        assert_eq!(bench.result(), Some(item("ladder", 3)));
+        let (_, edit) = bench.throw_result_plan().unwrap();
+        bench.adopt(edit);
+        assert_eq!(bench.backpack[27], Some(item("stick", 1)));
+        assert!(bench.throw_result_plan().is_none());
     }
 
     #[test]

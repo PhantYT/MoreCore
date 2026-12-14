@@ -250,6 +250,25 @@ impl RegionFile {
             return Ok(None);
         }
 
+        let (compression, data_len, external) = self.read_record_header(location)?;
+        let payload = if external {
+            ChunkPayload::External {
+                file_name: format!("c.{}.{}.mcc", pos.x, pos.z),
+            }
+        } else {
+            let mut data = vec![0; data_len];
+            self.file.read_exact(&mut data)?;
+            ChunkPayload::Inline(data)
+        };
+        Ok(Some(ChunkRecord {
+            compression,
+            timestamp: location.timestamp,
+            payload,
+        }))
+    }
+
+    /// Reads the record header and positions the file at the start of the encoded payload.
+    fn read_record_header(&mut self, location: Location) -> io::Result<(Compression, usize, bool)> {
         let offset = location.offset();
         let actual = self.file.metadata()?.len().saturating_sub(offset);
         if actual < RECORD_HEADER as u64 {
@@ -268,23 +287,11 @@ impl RegionFile {
         let marker = header[4];
         let compression = Compression::from_marker(marker)?;
         let data_len = length as usize - 1;
-        let payload = if marker & EXTERNAL != 0 {
-            if data_len != 0 {
-                return Err(invalid("Anvil external chunk has an unexpected inline payload"));
-            }
-            ChunkPayload::External {
-                file_name: format!("c.{}.{}.mcc", pos.x, pos.z),
-            }
-        } else {
-            let mut data = vec![0; data_len];
-            self.file.read_exact(&mut data)?;
-            ChunkPayload::Inline(data)
-        };
-        Ok(Some(ChunkRecord {
-            compression,
-            timestamp: location.timestamp,
-            payload,
-        }))
+        let external = marker & EXTERNAL != 0;
+        if external && data_len != 0 {
+            return Err(invalid("Anvil external chunk has an unexpected inline payload"));
+        }
+        Ok((compression, data_len, external))
     }
 
     /// Save a pre-encoded inline payload without replacing an external sidecar reference.
@@ -319,12 +326,9 @@ impl RegionFile {
 
         let current = self.slots[slot];
         if current.count != 0 {
-            // Inline-only writes do not own sidecars. Do not orphan an
-            // existing .mcc even if the caller did not pre-read the slot.
-            self.file.seek(SeekFrom::Start(current.offset() + 4))?;
-            let mut marker = [0];
-            self.file.read_exact(&mut marker)?;
-            if marker[0] & EXTERNAL != 0 {
+            // Match the read path's structural checks without allocating the old payload.
+            // Neither corrupt records nor external sidecars may be silently overwritten.
+            if self.read_record_header(current)?.2 {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     "cannot replace an Anvil external .mcc record with an inline record",
