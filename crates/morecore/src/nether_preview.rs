@@ -6,8 +6,7 @@ use morecore_world::worldgen_density::{
     stage_bedrock_nether_chunk,
 };
 
-pub(crate) const USAGE: &str =
-    "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit] <seed> <chunk-x> <chunk-z>";
+pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -20,7 +19,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let coverage = first == "--coverage";
     let surface = first == "--surface";
     let lit = first == "--lit";
-    let seed: i64 = (if bedrock || coverage || surface || lit {
+    let carved_lit = first == "--carved-lit";
+    let seed: i64 = (if bedrock || coverage || surface || lit || carved_lit {
         args.next().ok_or(USAGE)?
     } else {
         first
@@ -68,7 +68,16 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     } else {
         stage_base_nether_chunk
     };
-    let (chunk, description) = if lit {
+    let (chunk, description) = if carved_lit {
+        let chunk = morecore_server::offline_nether_batch::stage_lit_carved_nether_center(seed, pos, 2)
+            .map_err(|error| {
+                format!("Carved and lit preview unavailable for this 3x3 neighborhood: {error:?}")
+            })?;
+        (
+            chunk,
+            "seeded Nether surface after default caves with block light",
+        )
+    } else if lit {
         let chunk = morecore_server::offline_nether_batch::stage_lit_nether_center(seed, pos, 2)
             .map_err(|error| format!("Lit preview unavailable for this 3x3 neighborhood: {error:?}"))?;
         (chunk, "seeded Nether surface with block light")
@@ -115,7 +124,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         "Offline Nether chunk ({}, {})\nStage: {}\nNo world was read or written; not playable terrain.\nBiome quart cells: {palettes}\n",
         pos.x, pos.z, description,
     );
-    if lit {
+    if lit || carved_lit {
         let mut count = 0;
         let mut maximum = 0;
         for y in 0..chunk.height() as i32 {
