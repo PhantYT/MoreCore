@@ -361,6 +361,43 @@ pub fn place_seeded_offline_nether_glowstone_pair(
     Some(results)
 }
 
+/// Plan a single native-style configured fire patch over an owned snapshot reader.
+/// Reports ordered new fire cells; no fluid ticks or runtime block updates are made.
+/// A missing cell rejects the patch and leaves the supplied RNG untouched.
+pub fn plan_nether_fire_patch(
+    origin: [i32; 3],
+    random: &mut LegacyRandom,
+    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<Vec<[i32; 3]>> {
+    let [x, y, z] = origin;
+    for coordinate in [x, z] {
+        coordinate.checked_sub(7)?;
+        coordinate.checked_add(7)?;
+    }
+    if !(4..=124).contains(&y) {
+        return None;
+    }
+    let mut rng = random.clone();
+    let mut occupied = HashSet::new();
+    let mut result = Vec::new();
+    for _ in 0..96 {
+        let px = x + (rng.next_bounded(8)? - rng.next_bounded(8)?);
+        let py = y + rng.next_bounded(4)? - rng.next_bounded(4)?;
+        let pz = z + (rng.next_bounded(8)? - rng.next_bounded(8)?);
+        let pos = [px, py, pz];
+        // The real placement filter tests the exact air block, not BlockState::isAir.
+        if !occupied.contains(&pos)
+            && read(pos)?.block().name == "air"
+            && read([px, py - 1, pz])?.block().name == "netherrack"
+        {
+            occupied.insert(pos);
+            result.push(pos);
+        }
+    }
+    *random = rng;
+    Some(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -776,5 +813,39 @@ mod tests {
             final_paths[0], final_paths[1],
             "native witness must depend on relative feature order"
         );
+    }
+    #[test]
+    fn configured_nether_fire_patch_matches_native_order_and_rng() {
+        let fixture = include_str!("../../../tools/datagen/worldgen-nether-fire-patch-1.21.11.txt");
+        assert_eq!(fixture.lines().count(), 3);
+        for row in fixture.lines() {
+            let mut fields = row.split_ascii_whitespace();
+            assert_eq!(fields.next(), Some("patch_fire"));
+            let seed = fields.next().unwrap().parse().unwrap();
+            let expected = fields.next().unwrap().parse::<bool>().unwrap();
+            let after = fields.next().unwrap();
+            let mut rng = LegacyRandom::from_seed(seed);
+            let writes = plan_nether_fire_patch([-1, 70, 15], &mut rng, |[x, y, z]| {
+                let pattern = ((x + 1) * 7 + (z - 15) * 11).rem_euclid(6);
+                BlockState::default_of(match (y, pattern) {
+                    (69, p) if p % 2 == 0 => "netherrack",
+                    (69, _) => "soul_soil",
+                    (70, 4) => "cave_air",
+                    (70, 5) => "lava",
+                    _ => "air",
+                })
+            })
+            .unwrap();
+            assert_eq!(!writes.is_empty(), expected);
+            assert!(expected);
+            for [x, y, z] in writes {
+                assert_eq!(fields.next().unwrap(), format!("{x},{y},{z}"));
+            }
+            assert!(fields.next().is_none());
+            assert_eq!(format!("{:016x}", rng.next_u64()), after);
+        }
+        let mut rng = LegacyRandom::from_seed(0);
+        assert!(plan_nether_fire_patch([0, 70, 0], &mut rng, |_| None).is_none());
+        assert_eq!(rng.next_u64(), LegacyRandom::from_seed(0).next_u64());
     }
 }
