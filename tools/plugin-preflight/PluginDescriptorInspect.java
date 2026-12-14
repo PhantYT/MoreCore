@@ -207,6 +207,7 @@ public final class PluginDescriptorInspect {
         // This is a header-only check for the stock JVM without preview flags.
         require(header.major() <= release + 44, "classfile-major-above-target-java");
         require(header.minor() != 65535, "preview-classfile-not-supported-by-target-check");
+        require(header.major() < 56 || header.minor() == 0, "invalid-modern-classfile-minor");
     }
 
     private static void reportEntrypoint(ZipFile jar, Metadata metadata, Integer release, boolean effective, int ceiling)

@@ -162,7 +162,7 @@ fn parse_for(text: &str, checked: bool) -> Result<PaperExport<'_>, &'static str>
                 .filter(|n| (45..=69).contains(n))
                 .ok_or("invalid checked Java major")?;
             let minor = number(fields.next(), "minor:")
-                .filter(|n| *n != u16::MAX)
+                .filter(|n| *n != u16::MAX && (major < 56 || *n == 0))
                 .ok_or("invalid checked Java minor")?;
             // Initial checked exports are base-only and omitted this field.
             let variant = match fields.next() {

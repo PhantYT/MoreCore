@@ -116,6 +116,14 @@ def run(library, jdk):
         expect(preview, ["base-entrypoint=net.acme.LogicNet", "classfile-major=65", "classfile-minor=65535"],
                entrypoint=True)
         expect(preview, entrypoint=True, target=21, reason="preview-classfile-not-supported-by-target-check")
+        modern_minor = archive("modern-minor-header-only",
+                               [root_yml, (entry_name, bytes.fromhex("cafebabe00010038"))])
+        expect(modern_minor, ["base-entrypoint=net.acme.LogicNet", "classfile-major=56", "classfile-minor=1"],
+               entrypoint=True)
+        expect(modern_minor, entrypoint=True, target=25, reason="invalid-modern-classfile-minor")
+        older_minor = archive("older-minor-header-only", [root_yml, (entry_name, bytes.fromhex("cafebabe00010037"))])
+        expect(older_minor, ["target-java=25", "base-entrypoint=net.acme.LogicNet", "classfile-major=55",
+                             "classfile-minor=1"], entrypoint=True, target=25)
         legacy = VALID.replace(b"api-version: 1.21\n", b"")
         expect(archive("legacy", [("plugin.yml", legacy)]),
                [value if not value.startswith("api-version=") else "api-version=LEGACY" for value in OUTPUT])
@@ -298,7 +306,7 @@ dependencies:
         ]
         for name, entries in paper_cases:
             expect(archive(name, entries), paper=True)
-        print(f"Plugin descriptor inspector: {44 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {47 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":

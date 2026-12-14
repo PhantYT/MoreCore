@@ -85,7 +85,7 @@ def run(binary, yaml, jdk):
                 subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(owned), str(src)],
                                check=True, timeout=10)
             archive = root / "checked.jar"
-            def checked_report(omit=None, multi_release=False, broken_effective=False, variants=False):
+            def checked_report(omit=None, multi_release=False, broken_effective=False, variants=False, modern_minor=False):
                 with zipfile.ZipFile(archive, "w") as z:
                     z.writestr("paper-plugin.yml", "name: OwnedCheck\nmain: fixture.Entry\n"
                                "version: 1\napi-version: 1.21.11\nbootstrapper: fixture.Boot\nloader: fixture.Loader\n")
@@ -99,7 +99,8 @@ def run(binary, yaml, jdk):
                         source = (owned / "fixture/Entry.class").read_bytes()
                         older = source[:6] + (65).to_bytes(2, "big") + source[8:]
                         z.writestr("META-INF/versions/21/fixture/Entry.class", older)
-                        z.writestr("META-INF/versions/25/fixture/Entry.class", b"BAD" if broken_effective else source)
+                        selected = source[:4] + b"\x00\x01" + source[6:] if modern_minor else source
+                        z.writestr("META-INF/versions/25/fixture/Entry.class", b"BAD" if broken_effective else selected)
                         z.writestr("META-INF/versions/26/fixture/Entry.class", b"not examined")
 
                 return subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", "--paper-checked", str(archive)],
@@ -121,10 +122,14 @@ def run(binary, yaml, jdk):
                 refused = bridge(*args)
                 assert refused.returncode != 0 and not refused.stdout and refused.stderr, args
             for needle, replacement in [(b"checked.main=fixture.Entry", b"checked.main=fixture.Boot"),
-                                        (b"major:69", b"major:70"), (b"minor:0", b"minor:65535")]:
+                                        (b"major:69", b"major:70"), (b"minor:0", b"minor:65535"),
+                                        (b"minor:0", b"minor:1")]:
                 checked_path.write_bytes(checked.stdout.replace(needle, replacement, 1))
                 refused = bridge("--paper-checked", jdk, checked_path)
                 assert refused.returncode != 0 and not refused.stdout and refused.stderr
+            bad_minor = checked_report(multi_release=True, variants=True, modern_minor=True)
+            assert bad_minor.returncode != 0 and not bad_minor.stdout
+            assert b"main: invalid-modern-classfile-minor" in bad_minor.stderr
             mr = checked_report(multi_release=True, variants=True)
             assert mr.returncode == 0 and not mr.stderr, mr.stderr
             assert b"checked.main=fixture.Entry,major:69,minor:0,entry-version:25" in mr.stdout
