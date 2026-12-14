@@ -13,6 +13,7 @@ import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.server.Bootstrap;
@@ -22,6 +23,7 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.chunk.storage.RegionFileVersion;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
@@ -43,14 +45,24 @@ class PostProcessingInterop {
         var where = new BlockPos(pos.getMinBlockX() + 2, 68, pos.getMinBlockZ() + 6);
         int section = heights.getSectionIndex(where.getY());
         var info = new RegionStorageInfo("post-processing-interop", Level.OVERWORLD, "chunk");
+        var upgradeTag = new CompoundTag();
+        var indices = new CompoundTag();
+        indices.putIntArray(Integer.toString(section), new int[]{0x462});
+        upgradeTag.put("Indices", indices);
+        upgradeTag.putByte("Sides", (byte)1);
+        var upgrade = new UpgradeData(upgradeTag, heights);
+        if (upgrade.isEmpty()) throw new AssertionError("upgrade fixture has no pending work");
+        boolean upgradeMode = args[0].endsWith("-upgrade");
+        String operation = args[0].replace("-upgrade", "");
         try (var region = new RegionFile(info, path, path.getParent(), RegionFileVersion.VERSION_DEFLATE, true)) {
-            if (args[0].equals("write")) {
+            if (operation.equals("write")) {
                 try (var source = new DataInputStream(Files.newInputStream(Path.of(args[4])))) {
                     var root = NbtIo.read(source, NbtAccounter.create(1L << 22));
+                    if (upgradeMode) root.put("UpgradeData", upgrade.write());
                     var parsed = SerializableChunkData.parse(heights, factory, root);
                     if (parsed == null || !parsed.chunkPos().equals(pos)) throw new AssertionError("input");
                     var pending = new ShortList[heights.getSectionsCount()];
-                    pending[section] = ShortArrayList.of(ProtoChunk.packOffsetCoordinates(where));
+                    if (!upgradeMode) pending[section] = ShortArrayList.of(ProtoChunk.packOffsetCoordinates(where));
                     var nativeData = new SerializableChunkData(
                         parsed.containerFactory(), parsed.chunkPos(), parsed.minSectionY(), parsed.lastUpdateTime(),
                         parsed.inhabitedTime(), parsed.chunkStatus(), parsed.blendingData(), parsed.belowZeroRetrogen(),
@@ -61,12 +73,17 @@ class PostProcessingInterop {
                         NbtIo.write(nativeData.write(), output);
                     }
                 }
-            } else if (args[0].equals("verify")) {
+            } else if (operation.equals("verify")) {
                 try (var input = region.getChunkDataInputStream(pos)) {
                     if (input == null) throw new AssertionError("missing chunk");
                     var root = NbtIo.read(input, NbtAccounter.create(1L << 22));
                     var parsed = SerializableChunkData.parse(heights, factory, root);
                     if (parsed == null || !parsed.chunkPos().equals(pos)) throw new AssertionError("output");
+                    if (upgradeMode) {
+                        if (parsed.upgradeData().isEmpty() || !parsed.upgradeData().write().equals(upgrade.write()))
+                            throw new AssertionError("native pending upgrade data changed");
+                        return;
+                    }
                     var pending = parsed.postProcessingSections();
                     if (pending.length != heights.getSectionsCount()) throw new AssertionError("queue span");
                     for (int i = 0; i < pending.length; i++) {

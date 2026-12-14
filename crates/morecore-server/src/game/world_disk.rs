@@ -2079,6 +2079,16 @@ mod tests {
     #[test]
     #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
     fn java_post_processing_is_exact_and_read_only_after_neighbor_checkpoint() {
+        java_deferred_work_survives_checkpoint(false);
+    }
+
+    #[test]
+    #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
+    fn java_upgrade_data_is_exact_and_read_only_after_neighbor_checkpoint() {
+        java_deferred_work_survives_checkpoint(true);
+    }
+
+    fn java_deferred_work_survives_checkpoint(upgrade: bool) {
         let f = Fixture::new();
         let (region, path) = f.region(POS);
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2093,7 +2103,11 @@ mod tests {
                 .arg("--class-path")
                 .arg(&cp)
                 .arg(&fixture)
-                .arg(operation)
+                .arg(if upgrade {
+                    format!("{operation}-upgrade")
+                } else {
+                    operation.into()
+                })
                 .arg(&path)
                 .arg(POS.x.to_string())
                 .arg(POS.z.to_string())

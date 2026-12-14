@@ -272,6 +272,24 @@ fn active_or_malformed_post_processing(document: &Compound) -> bool {
     }
 }
 
+// Vanilla applies this work when loading converted terrain. Its shape fixes
+// and deferred neighbor ticks can invalidate subsequent terrain mutations.
+fn active_or_malformed_upgrade_data(document: &Compound) -> bool {
+    match document.get("UpgradeData") {
+        None => false,
+        Some(Tag::Compound(upgrade)) => upgrade.iter().any(|(key, value)| match (key, value) {
+            ("Sides", Tag::Byte(0)) => false,
+            ("Indices", Tag::Compound(indices)) => !indices.is_empty(),
+            ("neighbor_block_ticks" | "neighbor_fluid_ticks", Tag::List(List::End)) => false,
+            ("neighbor_block_ticks" | "neighbor_fluid_ticks", Tag::List(List::Compound(ticks))) => {
+                !ticks.is_empty()
+            }
+            _ => true,
+        }),
+        Some(_) => true,
+    }
+}
+
 fn known_terrain_edit_blocker(
     document: &Compound,
     sections: &[Compound],
@@ -290,6 +308,7 @@ fn known_terrain_edit_blocker(
                 .is_some_and(|tag| !matches!(tag, Tag::List(items) if items.is_empty()))
         })
         .or_else(|| active_or_malformed_post_processing(document).then_some("PostProcessing"))
+        .or_else(|| active_or_malformed_upgrade_data(document).then_some("UpgradeData"))
         .or_else(|| {
             sections
                 .iter()
@@ -1766,6 +1785,51 @@ mod tests {
             assert!(matches!(
                 guarded.encode(),
                 Err(ChunkNbtError::UnsafeEdit("PostProcessing"))
+            ));
+        }
+    }
+
+    #[test]
+    fn upgrade_data_blocks_terrain_only_when_work_is_pending_or_unknown() {
+        let chunk = flat();
+        let pos = chunk.pos();
+        let cell = BlockPos::new(pos.x * 16 + 2, 72, pos.z * 16 + 3);
+        let state = BlockState::default_of("stone").unwrap();
+        let base = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap());
+        let empty = Compound::new()
+            .with("Sides", 0_i8)
+            .with("Indices", Compound::new())
+            .with("neighbor_fluid_ticks", List::End);
+        let root = base.clone().with("UpgradeData", empty);
+        let mut safe = decode(&serialized(&root)).unwrap();
+        assert!(safe.edit_block(cell, state, true).is_some());
+        assert_eq!(
+            parsed(&safe.encode().unwrap()).get("UpgradeData"),
+            root.get("UpgradeData")
+        );
+        for upgrade in [
+            Tag::Compound(Compound::new().with("Sides", 1_i8)),
+            Tag::Compound(
+                Compound::new().with("Indices", Compound::new().with("4", Tag::IntArray(vec![4095]))),
+            ),
+            Tag::Compound(
+                Compound::new().with("neighbor_block_ticks", List::Compound(vec![Compound::new()])),
+            ),
+            Tag::Compound(Compound::new().with("Sides", 0_i32)),
+            Tag::Compound(Compound::new().with("future", 0_i32)),
+            Tag::Int(0),
+        ] {
+            let root = base.clone().with("UpgradeData", upgrade);
+            let bytes = serialized(&root);
+            let mut doc = decode(&bytes).unwrap();
+            assert_eq!(terrain_edit_blocker(&root), Ok(Some("UpgradeData")));
+            assert!(!doc.permits_terrain_edit());
+            assert_eq!(doc.edit_block(cell, state, true), None);
+            assert_eq!(doc.encode().unwrap(), bytes);
+            doc.chunk_mut();
+            assert!(matches!(
+                doc.encode(),
+                Err(ChunkNbtError::UnsafeEdit("UpgradeData"))
             ));
         }
     }
