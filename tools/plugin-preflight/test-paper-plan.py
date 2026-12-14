@@ -85,7 +85,7 @@ def run(binary, yaml, jdk):
                 subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(owned), str(src)],
                                check=True, timeout=10)
             archive = root / "checked.jar"
-            def checked_report(omit=None, multi_release=False):
+            def checked_report(omit=None, multi_release=False, broken_effective=False, variants=False):
                 with zipfile.ZipFile(archive, "w") as z:
                     z.writestr("paper-plugin.yml", "name: OwnedCheck\nmain: fixture.Entry\n"
                                "version: 1\napi-version: 1.21.11\nbootstrapper: fixture.Boot\nloader: fixture.Loader\n")
@@ -95,6 +95,13 @@ def run(binary, yaml, jdk):
                             z.write(owned / entry, entry)
                     if multi_release:
                         z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nMulti-Release: true\n\n")
+                    if variants:
+                        source = (owned / "fixture/Entry.class").read_bytes()
+                        older = source[:6] + (65).to_bytes(2, "big") + source[8:]
+                        z.writestr("META-INF/versions/21/fixture/Entry.class", older)
+                        z.writestr("META-INF/versions/25/fixture/Entry.class", b"BAD" if broken_effective else source)
+                        z.writestr("META-INF/versions/26/fixture/Entry.class", b"not examined")
+
                 return subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", "--paper-checked", str(archive)],
                                       capture_output=True, timeout=10)
             checked = checked_report()
@@ -113,7 +120,20 @@ def run(binary, yaml, jdk):
                 checked_path.write_bytes(checked.stdout.replace(needle, replacement, 1))
                 refused = bridge("--paper-checked", jdk, checked_path)
                 assert refused.returncode != 0 and not refused.stdout and refused.stderr
-            for malformed in [checked_report(omit="Loader"), checked_report(multi_release=True)]:
+            mr = checked_report(multi_release=True, variants=True)
+            assert mr.returncode == 0 and not mr.stderr, mr.stderr
+            assert b"checked.main=fixture.Entry,major:69,minor:0,entry-version:25" in mr.stdout
+            assert b"checked.loader=fixture.Loader,major:69,minor:0,entry-version:base" in mr.stdout
+            checked_path.write_bytes(mr.stdout)
+            assert bridge("--paper-checked", jdk, checked_path).returncode == 0
+            checked_path.write_bytes(mr.stdout.replace(b"entry-version:25", b"entry-version:26"))
+            assert bridge("--paper-checked", jdk, checked_path).returncode != 0
+            checked_path.write_bytes(checked.stdout.replace(b",entry-version:base", b""))
+            assert bridge("--paper-checked", jdk, checked_path).returncode == 0
+            unmarked = checked_report(variants=True, broken_effective=True)
+            assert unmarked.returncode == 0 and b"checked.main=fixture.Entry,major:69,minor:0,entry-version:base" in unmarked.stdout
+            for malformed in [checked_report(omit="Loader"),
+                              checked_report(multi_release=True, variants=True, broken_effective=True)]:
                 assert malformed.returncode != 0 and not malformed.stdout and malformed.stderr
 
 

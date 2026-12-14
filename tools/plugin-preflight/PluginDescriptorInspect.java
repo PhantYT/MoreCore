@@ -522,8 +522,8 @@ public final class PluginDescriptorInspect {
         if (checked != null) {
             System.out.println("checked-target-java=25");
             for (var entry : checked) {
-                System.out.printf("checked.%s=%s,major:%d,minor:%d%n", entry.role(), entry.className(),
-                    entry.header().major(), entry.header().minor());
+                System.out.printf("checked.%s=%s,major:%d,minor:%d,entry-version:%s%n", entry.role(), entry.className(),
+                    entry.header().major(), entry.header().minor(), entry.header().variantLabel());
             }
         }
         for (var dependency : metadata.dependencies()) {
@@ -562,11 +562,11 @@ public final class PluginDescriptorInspect {
                 if (paperEntrypoints) reportPaperEntrypoints(jar, metadata, release, effective, ceiling);
                 else if (checkedPaper) {
                     require(!descriptor.legacyPresent(), "paper-checked-requires-pure-paper");
-                    require(!hasMultiReleaseManifest(jar), "paper-checked-does-not-select-multi-release-entries");
+                    int checkedCeiling = hasMultiReleaseManifest(jar) ? 25 : 0;
                     var entries = new ArrayList<PaperEntrypoint>(3);
-                    entries.add(paperEntrypoint(jar, "main", metadata.main(), 25, 0));
-                    if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper(), 25, 0));
-                    if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader(), 25, 0));
+                    entries.add(paperEntrypoint(jar, "main", metadata.main(), 25, checkedCeiling));
+                    if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper(), 25, checkedCeiling));
+                    if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader(), 25, checkedCeiling));
                     reportPaper(descriptor, metadata, entries);
                 } else reportPaper(descriptor, metadata, null);
                 return;

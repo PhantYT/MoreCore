@@ -150,10 +150,16 @@ fn parse_for(text: &str, checked: bool) -> Result<PaperExport<'_>, &'static str>
             };
             let major = number(fields.next(), "major:");
             let minor = number(fields.next(), "minor:");
+            // Initial checked exports are base-only and omitted this field.
+            let variant_ok = match fields.next() {
+                None | Some("entry-version:base") => true,
+                field => number(field, "entry-version:").is_some_and(|n| (9..=25).contains(&n)),
+            };
             if key.strip_prefix("checked.") != Some(role)
                 || !class_ok
                 || !major.is_some_and(|n| (45..=69).contains(&n))
                 || !minor.is_some_and(|n| n != u16::MAX)
+                || !variant_ok
                 || fields.next().is_some()
             {
                 return Err("invalid checked role, class or Java header");
