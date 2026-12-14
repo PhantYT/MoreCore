@@ -1464,6 +1464,25 @@ impl Region {
                     )
                 {
                     changes.push((upper, BlockState::AIR));
+                } else if [upper, top]
+                    .into_iter()
+                    .all(|cell| self.may_build_at(ctx, i, cell) && !changes.iter().any(|&(p, _)| p == cell))
+                {
+                    let above_top = top.relative(Direction::Up);
+                    let canopy = if above_top.y > ctx.world.max_y() {
+                        Some(BlockState::AIR)
+                    } else {
+                        self.chunks.loaded_terrain_block(above_top)
+                    };
+                    if block::crop_soil::first_bamboo_stalk_loses_floor(
+                        self.chunks.loaded_terrain_block(upper),
+                        crown,
+                        canopy,
+                        self.chunks.loaded_terrain_block(pos),
+                        changes[0].1,
+                    ) {
+                        changes.extend([(upper, BlockState::AIR), (top, BlockState::AIR)]);
+                    }
                 }
             }
         }

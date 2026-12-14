@@ -19,11 +19,12 @@ const binary = process.env.MC_PLAIN_BONE_MEAL_BINARY
   ? resolve(process.env.MC_PLAIN_BONE_MEAL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const grassFernMeal = process.env.MC_PLAIN_GRASS_FERN_BONE_MEAL === '1'
+const bambooSupportLoss = process.env.MC_PLAIN_BAMBOO_STALK_SUPPORT_LOSS === '1'
 const bambooMeal = process.env.MC_PLAIN_BAMBOO_SAPLING_BONE_MEAL === '1'
 const rootedMeal = process.env.MC_PLAIN_ROOTED_DIRT_BONE_MEAL === '1'
 const berryMeal = process.env.MC_PLAIN_BERRY_BONE_MEAL === '1'
 const stemHarvest = process.env.MC_PLAIN_STEM_HARVEST === '1'
-assert.ok([grassFernMeal, bambooMeal, rootedMeal, berryMeal, stemHarvest].filter(Boolean).length <= 1, 'choose one specialized bone meal fixture')
+assert.ok([grassFernMeal, bambooMeal, bambooSupportLoss, rootedMeal, berryMeal, stemHarvest].filter(Boolean).length <= 1, 'choose one specialized bone meal fixture')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -61,7 +62,8 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-crop-soil = true\nexperimental-ground-items = true\n' +
-    (experimental ? 'experimental-crop-fertilization = true\n' : '') +
+    ((experimental || bambooSupportLoss) ? 'experimental-crop-fertilization = true\n' : '') +
+    (experimental && bambooSupportLoss ? 'experimental-bamboo-sapling-support = true\n' : '') +
     (experimental && stemHarvest ? 'experimental-stem-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -222,6 +224,43 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(result() && has(pos.offset(0, 2, 0), 'air'), 'repeat fertilizer changed a matching pair')
     }
     console.log(`PASS ${actor.version}: grass and fern use exact two-cell fertilizer transitions (flag ${enabled}).`)
+    return
+  }
+  if (bambooSupportLoss) {
+    const base = corner
+    const tip = base.offset(0, 1, 0)
+    const floor = base.offset(0, -1, 0)
+    const control = base.offset(2, 0, 0)
+    const controlTip = control.offset(0, 1, 0)
+    const dig = async location => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(location, 'air'), 'actual floor removal not observed')
+    }
+    const stalk = (pos, leaves) => has(pos, 'bamboo') && clients.every(state => {
+      const props = state.bot.blockAt(pos)?.getProperties()
+      return String(props?.age) === '0' && props?.leaves === leaves && String(props?.stage) === '0'
+    })
+    for (const pos of [base, control]) {
+      provision('bamboo', 0)
+      use(pos.offset(0, -1, 0))
+      await wait(() => has(pos, 'bamboo_sapling'), 'actual bamboo sapling did not place on grass')
+      provision('bone_meal', 2)
+      use(pos)
+      await wait(() => stalk(pos, 'none') && stalk(pos.offset(0, 1, 0), 'small'),
+        'actual fertilizer did not produce both exact initial stalks')
+    }
+    const remoteFloor = base.offset(-1, -1, 0)
+    await dig(remoteFloor)
+    await sendFence()
+    assert.ok(stalk(base, 'none') && stalk(tip, 'small'), 'side soil edit removed bamboo')
+    console.log(`CONTROL ${actor.version}: actual first bamboo stalk over directly mined grass (flag ${enabled}).`)
+    await dig(floor)
+    await sendFence()
+    await wait(() => enabled ? has(base, 'air') && has(tip, 'air') : stalk(base, 'none') && stalk(tip, 'small'),
+      'direct soil removal did not retire both exact bamboo segments')
+    assert.ok(stalk(control, 'none') && stalk(controlTip, 'small'), 'direct soil removal affected separate bamboo')
+    console.log(`PASS ${actor.version}: direct floor loss only affects the exact first bamboo pair (flag ${enabled}).`)
     return
   }
   if (bambooMeal) {

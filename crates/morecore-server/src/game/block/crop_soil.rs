@@ -204,6 +204,25 @@ pub(in crate::game) fn bamboo_sapling_loses_floor(
         && dry_air(new_floor)
 }
 
+/// The exact first stalk produced by the bounded fertilizer feature.
+pub(in crate::game) fn first_bamboo_stalk_loses_floor(
+    base: Option<BlockState>,
+    tip: Option<BlockState>,
+    above_tip: Option<BlockState>,
+    old_floor: Option<BlockState>,
+    new_floor: BlockState,
+) -> bool {
+    let Some(initial) = BlockState::default_of("bamboo") else {
+        return false;
+    };
+    let air = |s: BlockState| s.is_valid() && s.is_air();
+    base == Some(initial)
+        && tip == initial.with("leaves", "small")
+        && above_tip.is_some_and(air)
+        && old_floor.is_some_and(bamboo_sapling_floor)
+        && air(new_floor)
+}
+
 /// Known dry two-cell plants for the opted-in Creative soil path.
 pub(in crate::game) fn is_lower_tall_land_plant(state: BlockState) -> bool {
     state.is_valid()
@@ -465,6 +484,29 @@ mod tests {
             block("sand")
         ));
     }
+    #[test]
+    fn exact_first_bamboo_stalk_loses_only_known_floor_with_a_clear_crown() {
+        let base = BlockState::default_of("bamboo");
+        let tip = base.unwrap().with("leaves", "small");
+        let air = Some(BlockState::AIR);
+        let soil = Some(block("grass_block"));
+        let check =
+            |base, tip, above, soil, after| first_bamboo_stalk_loses_floor(base, tip, above, soil, after);
+        assert!(check(base, tip, air, soil, BlockState::AIR));
+        assert!(!check(base, tip, None, soil, BlockState::AIR));
+        assert!(!check(base, tip, base, soil, BlockState::AIR));
+        assert!(!check(base, base, air, soil, BlockState::AIR));
+        assert!(!check(base, tip, air, None, BlockState::AIR));
+        assert!(!check(base, tip, air, soil, block("sand")));
+        assert!(!check(
+            base,
+            tip.unwrap().with("stage", "1"),
+            air,
+            soil,
+            BlockState::AIR
+        ));
+    }
+
     #[test]
     fn tall_flower_soil_and_exact_pair_are_not_interchangeable() {
         for name in ["sunflower", "lilac", "rose_bush", "peony"] {

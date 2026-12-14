@@ -1655,13 +1655,59 @@ impl ImportRegionRevision {
     }
 }
 
+/// The final listing must come from the original ordinary region directory.
+#[derive(PartialEq, Eq)]
+struct ImportRegionDirectory {
+    #[cfg(unix)]
+    device_and_inode: (u64, u64),
+}
+
+impl ImportRegionDirectory {
+    fn capture(path: &Path) -> io::Result<Self> {
+        let meta = path.symlink_metadata()?;
+        if !meta.is_dir() || import_path_is_reparse_point(&meta) {
+            return Err(io::Error::other(
+                "source region path is not an ordinary directory",
+            ));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(Self {
+            #[cfg(unix)]
+            device_and_inode: (meta.dev(), meta.ino()),
+        })
+    }
+
+    fn verify(&self, path: &Path) -> io::Result<()> {
+        if *self == Self::capture(path)? {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                "source region directory changed during import; stop the source server",
+            ))
+        }
+    }
+}
+
+fn import_path_is_reparse_point(_meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        _meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Recheck every previously selected source region and the directory membership
 /// before publishing a completed import. The source must still be offline:
 /// these observations do not make a transactional snapshot of a running world.
 fn verify_import_region_set<'a>(
     dir: &Path,
+    directory: &ImportRegionDirectory,
     regions: impl IntoIterator<Item = (&'a Path, &'a ImportRegionRevision)>,
 ) -> io::Result<()> {
+    directory.verify(dir)?;
     let mut expected = regions.into_iter().collect::<std::collections::BTreeMap<_, _>>();
     let changed = || io::Error::other("source region set changed during import; stop the source server");
     for entry in fs::read_dir(dir)? {
@@ -1672,7 +1718,7 @@ fn verify_import_region_set<'a>(
     if !expected.is_empty() {
         return Err(changed());
     }
-    Ok(())
+    directory.verify(dir)
 }
 
 /// Optional exact SavedData snapshot. The source must be offline.
@@ -1697,7 +1743,7 @@ impl ImportBorder {
         let Some(dir) = optional_meta(&data)? else {
             return Ok(None);
         };
-        if !dir.is_dir() || Self::reparse_point(&dir) {
+        if !dir.is_dir() || import_path_is_reparse_point(&dir) {
             return Err(invalid(
                 "world border data directory is not an ordinary directory",
             ));
@@ -1705,7 +1751,7 @@ impl ImportBorder {
         let Some(meta) = optional_meta(&path)? else {
             return Ok(None);
         };
-        if !meta.is_file() || Self::reparse_point(&meta) || meta.len() > MAX_BORDER_FILE as u64 {
+        if !meta.is_file() || import_path_is_reparse_point(&meta) || meta.len() > MAX_BORDER_FILE as u64 {
             return Err(invalid("world border SavedData is not a bounded ordinary file"));
         }
         let revision = ImportRegionRevision::of(meta)?;
@@ -1721,23 +1767,13 @@ impl ImportBorder {
 
     fn require_ordinary_root(root: &Path) -> io::Result<()> {
         let meta = root.symlink_metadata()?;
-        if !meta.is_dir() || Self::reparse_point(&meta) {
+        if !meta.is_dir() || import_path_is_reparse_point(&meta) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "world border dimension root is not an ordinary directory",
             ));
         }
         Ok(())
-    }
-
-    fn reparse_point(_meta: &fs::Metadata) -> bool {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            _meta.file_attributes() & 0x400 != 0
-        }
-        #[cfg(not(windows))]
-        false
     }
 
     fn verify(terrain: &Path, expected: Option<&Self>) -> io::Result<()> {
@@ -1766,6 +1802,7 @@ impl ImportBorder {
 
 struct ImportedSourceTerrain {
     dir: PathBuf,
+    directory: ImportRegionDirectory,
     regions: Vec<(PathBuf, ImportRegionRevision)>,
     border: Option<ImportBorder>,
 }
@@ -1780,6 +1817,7 @@ fn verify_group_import_sources(terrains: &[ImportedSourceTerrain]) -> io::Result
             .map_err(|error| io::Error::other(format!("{}: {error}", root.display())))?;
         verify_import_region_set(
             &terrain.dir,
+            &terrain.directory,
             terrain
                 .regions
                 .iter()
@@ -1983,7 +2021,7 @@ fn import_selected(
     let source_border = ImportBorder::capture(&source_terrain)
         .map_err(|e| format!("{}: {e}", source_terrain.join("data/world_border.dat").display()))?;
     let source_region_dir = source_terrain.join("region");
-    require_dir(&source_region_dir).map_err(|e| fmt(&e))?;
+    let source_directory = ImportRegionDirectory::capture(&source_region_dir).map_err(|e| fmt(&e))?;
     let mut regions = Vec::new();
     let mut sidecars = std::collections::BTreeMap::new();
     let mut bytes = 0u64;
@@ -2284,6 +2322,7 @@ fn import_selected(
             // No runnable configuration is published until the group verifies every member.
             group.terrain.push(ImportedSourceTerrain {
                 dir: source_region_dir,
+                directory: source_directory,
                 border: source_border,
                 regions: regions
                     .into_iter()
@@ -2300,6 +2339,7 @@ fn import_selected(
         // Standalone publication has its own source fence; grouped members defer theirs.
         verify_import_region_set(
             &source_region_dir,
+            &source_directory,
             regions
                 .iter()
                 .map(|(_, path, revision)| (path.as_path(), revision))
@@ -2816,6 +2856,33 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), b"new");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn import_activation_rejects_replaced_or_linked_region_directory() {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new();
+        let region = fixture.0.join("region");
+        let moved = fixture.0.join("moved");
+        fs::create_dir(&region).unwrap();
+        let snapshot = ImportRegionDirectory::capture(&region).unwrap();
+        let verify = || verify_import_region_set(&region, &snapshot, []);
+        verify().unwrap();
+        fs::rename(&region, &moved).unwrap();
+        symlink(&moved, &region).unwrap();
+        assert!(
+            verify()
+                .unwrap_err()
+                .to_string()
+                .contains("not an ordinary directory")
+        );
+        fs::remove_file(&region).unwrap();
+        fs::create_dir(&region).unwrap();
+        assert!(verify().unwrap_err().to_string().contains("directory changed"));
+        fs::remove_dir(&region).unwrap();
+        fs::rename(&moved, &region).unwrap();
+        verify().unwrap();
+    }
+
     #[test]
     fn import_activation_rechecks_copied_region_revisions_and_new_members() {
         let fixture = Fixture::new();
@@ -2825,7 +2892,14 @@ mod tests {
         fs::write(&later, b"second region").unwrap();
         let a = ImportRegionRevision::of(first.symlink_metadata().unwrap()).unwrap();
         let b = ImportRegionRevision::of(later.symlink_metadata().unwrap()).unwrap();
-        let verify = || verify_import_region_set(&fixture.0, [(first.as_path(), &a), (later.as_path(), &b)]);
+        let directory = ImportRegionDirectory::capture(&fixture.0).unwrap();
+        let verify = || {
+            verify_import_region_set(
+                &fixture.0,
+                &directory,
+                [(first.as_path(), &a), (later.as_path(), &b)],
+            )
+        };
         verify().unwrap();
 
         // Simulate a change after the earlier file's copy checks have passed.
@@ -2878,11 +2952,13 @@ mod tests {
 
         let group = [
             ImportedSourceTerrain {
+                directory: ImportRegionDirectory::capture(&earlier.join("region")).unwrap(),
                 dir: earlier.join("region"),
                 regions: Vec::new(),
                 border: Some(captured),
             },
             ImportedSourceTerrain {
+                directory: ImportRegionDirectory::capture(&later.join("region")).unwrap(),
                 dir: later.join("region"),
                 regions: Vec::new(),
                 border: None,
@@ -3003,6 +3079,7 @@ mod tests {
             fs::write(&path, label.as_bytes()).unwrap();
             ImportedSourceTerrain {
                 border: None,
+                directory: ImportRegionDirectory::capture(&dir).unwrap(),
                 dir,
                 regions: vec![(
                     path.clone(),
@@ -3053,6 +3130,7 @@ mod tests {
         fs::write(&region, b"saved before copy").unwrap();
         let captured = ImportedSourceTerrain {
             border: None,
+            directory: ImportRegionDirectory::capture(&terrain).unwrap(),
             dir: terrain,
             regions: vec![(
                 region.clone(),

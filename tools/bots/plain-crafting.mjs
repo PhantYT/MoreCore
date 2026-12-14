@@ -3469,7 +3469,11 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.slots[36]), 'cobblestone:64')
       let live = await open()
       live = await action(live, 37, 1, 0)
-      live = await action(live, 38, 1, 0, false)
+      live = await action(live, 38, 1, 0)
+      assert.equal(itemName(live.items[1]), 'cobblestone:64')
+      assert.equal(itemName(live.items[2]), 'cobblestone:9', 'separate origin must occupy its own cell')
+      live = await action(live, 2, 1, 0)
+      assert.equal(itemName(live.items[38]), 'cobblestone:9')
       live = await action(live, 38, 0, 0)
       live = await action(live, 2, 0, 1)
       live = await action(live, 38, 0, 0)
@@ -3481,7 +3485,7 @@ async function check (server, state, index, enabled, stems) {
       await close(live)
       assert.deepEqual(liveState(), { 36: 'cobblestone:64', 37: 'cobblestone:9' })
       assertFurnaceGround()
-      console.log(`PASS ${state.version}: Shift top-up uses the exact owned grid cell, not an earlier equal item.`)
+      console.log(`PASS ${state.version}: Same-item origins stage separately, return independently, and top up their exact cells.`)
       return
     }
 
