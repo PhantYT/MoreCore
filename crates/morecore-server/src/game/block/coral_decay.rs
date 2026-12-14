@@ -86,6 +86,38 @@ pub fn dry_replacement(
     }
 }
 
+/// Retire a wall coral fan from its broken known dry backing, preserving contained water.
+pub(in crate::game) fn wall_coral_after_support_loss(
+    coral: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> Option<BlockState> {
+    if !face.is_horizontal()
+        || !coral.is_valid()
+        || !support.is_valid()
+        || coral.get("facing") != Some(face.name())
+        || !matches!(coral.get("waterlogged"), Some("true" | "false"))
+    {
+        return None;
+    }
+    let name = coral.block().name;
+    if !matches!(
+        name.strip_prefix("dead_").unwrap_or(name),
+        "tube_coral_wall_fan"
+            | "brain_coral_wall_fan"
+            | "bubble_coral_wall_fan"
+            | "fire_coral_wall_fan"
+            | "horn_coral_wall_fan"
+    ) {
+        return None;
+    }
+    let backing = support.block().name == "stone"
+        || (support.block().name == "stone_slab"
+            && support.get("type") == Some("double")
+            && support.get("waterlogged") == Some("false"));
+    backing.then(|| super::remains_of(coral))
+}
+
 /// Retire an exact upright coral plant/fan from its broken known dry floor.
 pub(in crate::game) fn floor_coral_after_support_loss(
     coral: BlockState,
@@ -135,6 +167,46 @@ mod tests {
         loaded: impl FnMut(BlockPos) -> Option<BlockState>,
     ) -> Option<BlockState> {
         dry_replacement(pos, coral, full_blocks, floor_fans, wall_fans, false, loaded)
+    }
+
+    #[test]
+    fn exact_wall_coral_break_uses_matching_horizontal_face_and_restores_water() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let wet = parse("brain_coral_wall_fan[facing=east,waterlogged=true]");
+        let dry = parse("dead_horn_coral_wall_fan[facing=east,waterlogged=false]");
+        for backing in [parse("stone"), parse("stone_slab[type=double]")] {
+            assert_eq!(
+                wall_coral_after_support_loss(wet, backing, Direction::East),
+                Some(parse("water[level=0]"))
+            );
+            assert_eq!(
+                wall_coral_after_support_loss(dry, backing, Direction::East),
+                Some(BlockState::AIR)
+            );
+            for face in [
+                Direction::West,
+                Direction::North,
+                Direction::South,
+                Direction::Up,
+                Direction::Down,
+            ] {
+                assert_eq!(wall_coral_after_support_loss(wet, backing, face), None);
+            }
+            assert_eq!(
+                wall_coral_after_support_loss(parse("tube_coral_fan"), backing, Direction::East),
+                None
+            );
+        }
+        for backing in [
+            "stone_slab[type=top]",
+            "stone_slab[type=bottom]",
+            "oak_slab[type=double]",
+        ] {
+            assert_eq!(
+                wall_coral_after_support_loss(wet, parse(backing), Direction::East),
+                None
+            );
+        }
     }
 
     #[test]

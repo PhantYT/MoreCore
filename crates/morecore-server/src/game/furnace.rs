@@ -157,7 +157,13 @@ impl FurnaceHeatCache {
 
 pub(super) struct FurnaceDropEdit {
     pub(super) backpack: Backpack,
-    ingredient: Option<(usize, i32)>,
+    projection: DropProjection,
+}
+
+enum DropProjection {
+    Output,
+    Unchanged,
+    Ingredient { target: usize, count: i32 },
 }
 
 pub(super) struct Furnace {
@@ -531,7 +537,7 @@ impl Furnace {
     }
 
     pub(super) fn is_drop_click(mode: i32, slot: i16, button: i8) -> bool {
-        matches!((mode, slot, button), (4, 0..=2, 0 | 1) | (0, -999, 0 | 1))
+        matches!((mode, slot, button), (4, 0..=38, 0 | 1) | (0, -999, 0 | 1))
     }
 
     /// Describe a debit without altering the projection. The release geometry
@@ -551,7 +557,26 @@ impl Furnace {
                 stack,
                 FurnaceDropEdit {
                     backpack,
-                    ingredient: None,
+                    projection: DropProjection::Output,
+                },
+            ));
+        }
+        if slot >= FIRST_BACKPACK as i16 {
+            if self.cursor.is_some() || self.output_on_cursor() {
+                return None;
+            }
+            let index = usize::try_from(slot).ok()?.checked_sub(FIRST_BACKPACK)?;
+            let source = self.backpack[index]?;
+            let visible = self.source_visible(index)?;
+            let count = if button == 1 { visible.count } else { 1 };
+            let mut backpack = self.backpack;
+            backpack[index] =
+                (source.count > count).then_some(ItemStack::new(source.item, source.count - count));
+            return Some((
+                ItemStack::new(source.item, count),
+                FurnaceDropEdit {
+                    backpack,
+                    projection: DropProjection::Unchanged,
                 },
             ));
         }
@@ -575,17 +600,21 @@ impl Furnace {
             ItemStack::new(stack.item, count),
             FurnaceDropEdit {
                 backpack,
-                ingredient: Some((target, count)),
+                projection: DropProjection::Ingredient { target, count },
             },
         ))
     }
 
     pub(super) fn adopt_drop_click(&mut self, edit: FurnaceDropEdit) {
-        let Some((target, count)) = edit.ingredient else {
-            self.adopt_output_placement(edit.backpack);
-            return;
-        };
         self.backpack = edit.backpack;
+        let (target, count) = match edit.projection {
+            DropProjection::Ingredient { target, count } => (target, count),
+            DropProjection::Output => {
+                self.output = None;
+                return;
+            }
+            DropProjection::Unchanged => return,
+        };
         if target == 0 {
             self.input_count -= count;
             if self.input_count == 0 {
@@ -1603,6 +1632,35 @@ mod tests {
         assert_eq!(f.contents().1, None);
         assert_eq!(f.contents().0[30], Some(item("beef", 4)));
         assert_eq!(f.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_furnace_backpack_throw_keeps_input_fuel_and_active_clock() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 3));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        assert!(f.tick(10).is_none());
+        let timing = f.timing;
+        let (beef, edit) = f.drop_click_plan(4, 30, 1).unwrap();
+        assert_eq!(beef, item("beef", 2));
+        f.adopt_drop_click(edit);
+        assert!(f.timing == timing);
+        assert!(f.drop_click_plan(4, 30, 0).is_none());
+        let (coal, edit) = f.drop_click_plan(4, 31, 0).unwrap();
+        assert_eq!(coal, item("coal", 1));
+        f.adopt_drop_click(edit);
+        assert!(f.timing == timing);
+        assert!(f.drop_click_plan(4, 31, 0).is_none());
+        for tick in 11..210 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(210).unwrap();
+        f.adopt(done);
+        assert_eq!(f.backpack[27], None);
+        assert_eq!(f.backpack[28], None);
+        assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
     }
 
     #[test]

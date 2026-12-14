@@ -2187,6 +2187,10 @@ impl Region {
                     && let Some(water) = block::wet_amethyst_after_full_face_loss(attachment, before, face)
                 {
                     Some(water)
+                } else if let Some(replacement) =
+                    block::coral_decay::wall_coral_after_support_loss(attachment, before, face)
+                {
+                    Some(replacement)
                 } else if block::wall_torch_uses_face(attachment, face)
                     || (ctx.config.experimental_redstone_torches
                         && block::torch_state::loses_stone_backing(attachment, before, face))

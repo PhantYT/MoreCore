@@ -17,6 +17,7 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
 #[derive(Default)]
 struct Plan {
+    root_revision: Option<DirectoryRevision>,
     entries: Vec<(PathBuf, Entry)>,
     visited: usize,
     files: usize,
@@ -25,8 +26,34 @@ struct Plan {
 
 #[derive(PartialEq, Eq)]
 enum Entry {
-    Directory,
+    Directory(DirectoryRevision),
     File(Revision),
+}
+
+#[derive(PartialEq, Eq)]
+struct DirectoryRevision {
+    #[cfg(unix)]
+    device_and_inode: (u64, u64),
+}
+
+impl DirectoryRevision {
+    fn new(meta: &Metadata) -> io::Result<Self> {
+        plain_directory(meta)?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(Self {
+            #[cfg(unix)]
+            device_and_inode: (meta.dev(), meta.ino()),
+        })
+    }
+
+    fn verify(&self, path: &Path) -> io::Result<()> {
+        if *self == Self::new(&path.symlink_metadata()?)? {
+            Ok(())
+        } else {
+            Err(invalid("source directory changed; use an offline snapshot"))
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -122,14 +149,13 @@ fn prepare_with_mode(source: &Path, dest: &Path, write: bool) -> Result<String, 
     }
     fs::create_dir(&dest).map_err(|error| format!("cannot create destination {dest:?}: {error}"))?;
     let copy_result = (|| {
+        plan.verify_root(&source)?;
         fs::create_dir(&world)?;
         for (rel, entry) in &plan.entries {
             let from = source.join(rel);
             let to = world.join(rel);
             let result = match entry {
-                Entry::Directory => {
-                    plain_directory(&fs::symlink_metadata(&from)?).and_then(|()| fs::create_dir(&to))
-                }
+                Entry::Directory(revision) => revision.verify(&from).and_then(|()| fs::create_dir(&to)),
                 Entry::File(revision) => copy_file(&from, &to, revision),
             };
             result.map_err(|error| invalid(format!("{rel:?}: {error}")))?;
@@ -180,7 +206,7 @@ impl Plan {
         // visit records every parent before its descendants. Reverse that list so
         // each nested directory is durable before its entry in its parent.
         for (rel, entry) in self.entries.iter().rev() {
-            if matches!(entry, Entry::Directory) {
+            if matches!(entry, Entry::Directory(_)) {
                 let path = world.join(rel);
                 sync(&path).map_err(|error| invalid(format!("cannot sync {path:?}: {error}")))?;
             }
@@ -191,16 +217,24 @@ impl Plan {
         Ok(())
     }
 
+    fn verify_root(&self, root: &Path) -> io::Result<()> {
+        self.root_revision
+            .as_ref()
+            .ok_or_else(|| invalid("missing source directory revision"))?
+            .verify(root)
+    }
+
     /// Compare membership and metadata without loading contents again. This detects
     /// observed changes, not a transactional snapshot of a running source server.
     fn verify_source(&self, root: &Path) -> io::Result<()> {
+        self.verify_root(root)?;
         let mut current = Self::default();
         current.visit(root, Path::new(""), 0)?;
         let mut expected = self.entries.iter().collect::<Vec<_>>();
         let mut actual = current.entries.iter().collect::<Vec<_>>();
         expected.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         actual.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        if actual != expected {
+        if current.root_revision != self.root_revision || actual != expected {
             return Err(invalid(
                 "source files or directory entries changed; use an offline snapshot",
             ));
@@ -211,6 +245,9 @@ impl Plan {
     fn visit(&mut self, root: &Path, rel: &Path, depth: usize) -> io::Result<()> {
         if depth > MAX_DEPTH {
             return Err(invalid("source exceeds directory depth 32"));
+        }
+        if depth == 0 {
+            self.root_revision = Some(DirectoryRevision::new(&root.symlink_metadata()?)?);
         }
         for item in fs::read_dir(root.join(rel))? {
             let item = item?;
@@ -226,8 +263,9 @@ impl Plan {
                 continue;
             }
             if meta.is_dir() {
-                plain_directory(&meta).map_err(|error| invalid(format!("{child:?}: {error}")))?;
-                self.entries.push((child.clone(), Entry::Directory));
+                let revision =
+                    DirectoryRevision::new(&meta).map_err(|error| invalid(format!("{child:?}: {error}")))?;
+                self.entries.push((child.clone(), Entry::Directory(revision)));
                 self.visit(root, &child, depth + 1)?;
             } else {
                 let revision =
@@ -489,8 +527,18 @@ mod tests {
     fn staging_directories_sync_children_first_and_errors_stop_publication() {
         let plan = Plan {
             entries: vec![
-                ("DIM-1".into(), Entry::Directory),
-                ("DIM-1/region".into(), Entry::Directory),
+                (
+                    "DIM-1".into(),
+                    Entry::Directory(DirectoryRevision {
+                        device_and_inode: (0, 0),
+                    }),
+                ),
+                (
+                    "DIM-1/region".into(),
+                    Entry::Directory(DirectoryRevision {
+                        device_and_inode: (0, 0),
+                    }),
+                ),
                 (
                     "DIM-1/region/r.-1.2.mca".into(),
                     Entry::File(Revision {
@@ -499,7 +547,12 @@ mod tests {
                         identity: (0, 0, 0, 0),
                     }),
                 ),
-                ("empty".into(), Entry::Directory),
+                (
+                    "empty".into(),
+                    Entry::Directory(DirectoryRevision {
+                        device_and_inode: (0, 0),
+                    }),
+                ),
             ],
             ..Plan::default()
         };
@@ -573,6 +626,38 @@ mod tests {
         let plan = capture();
         fs::remove_file(region).unwrap();
         assert!(plan.verify_source(&source).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_copy_rejects_replaced_empty_directories_and_source_root() {
+        let fixture = Temp::new();
+        let source = fixture.0.join("source");
+        let empty = source.join("empty");
+        let displaced = fixture.0.join("displaced");
+        fs::create_dir_all(&empty).unwrap();
+        let mut plan = Plan::default();
+        plan.visit(&source, Path::new(""), 0).unwrap();
+        plan.verify_source(&source).unwrap();
+
+        fs::rename(&empty, &displaced).unwrap();
+        fs::create_dir(&empty).unwrap();
+        assert!(plan.verify_source(&source).is_err());
+        fs::remove_dir(&empty).unwrap();
+        fs::rename(&displaced, &empty).unwrap();
+        plan.verify_source(&source).unwrap();
+
+        fs::rename(&source, &displaced).unwrap();
+        fs::create_dir_all(&empty).unwrap();
+        assert!(
+            plan.verify_source(&source)
+                .unwrap_err()
+                .to_string()
+                .contains("source directory changed")
+        );
+        fs::remove_dir_all(&source).unwrap();
+        fs::rename(&displaced, &source).unwrap();
+        plan.verify_source(&source).unwrap();
     }
 
     #[cfg(unix)]

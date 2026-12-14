@@ -51,7 +51,8 @@ const coralFloorSupportLoss = process.env.MC_PLAIN_FLOOR_CORAL_SUPPORT_LOSS === 
 const coralPlantFixture = process.env.MC_PLAIN_DRY_CORAL_PLANT_DECAY === '1'
 const coralTopSlabFixture = process.env.MC_PLAIN_DRY_CORAL_TOP_SLAB === '1'
 const coralFanFixture = coralTopSlabFixture || process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
-const coralWallSlabFixture = process.env.MC_PLAIN_DRY_WALL_CORAL_SLAB === '1'
+const coralWallSupportLoss = process.env.MC_PLAIN_WALL_CORAL_SUPPORT_LOSS === '1'
+const coralWallSlabFixture = coralWallSupportLoss || process.env.MC_PLAIN_DRY_WALL_CORAL_SLAB === '1'
 const coralWallFanFixture = coralWallSlabFixture || process.env.MC_PLAIN_DRY_WALL_CORAL_FAN_DECAY === '1'
 const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture || coralWallFanFixture || coralPlantFixture || coralFloorSupportLoss
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
@@ -274,7 +275,7 @@ async function launch (label, experimental) {
       (redstoneOreStepFixture && experimental ? 'experimental-redstone-ore-step = true\n' : '') +
       (soulBubbleFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${soulBubbleFlowing ? 3 : 0}]"\n` : '') +
       (soulBubbleFixture && experimental ? `experimental-single-${magmaBubbleFixture ? 'magma' : 'soul'}-bubble = true\n` : '') +
-      (copperBarsWaxFixture || vineSupportFixture || vineCeilingFixture || ((diodeFloorFixture || railPowerFixture || wetAmethystFixture || wetCandleFloorFixture || wetRailFloorFixture || coralFloorSupportLoss) && experimental) ? 'experimental-neighbor-connections = true\n' : '') +
+      (copperBarsWaxFixture || vineSupportFixture || vineCeilingFixture || ((diodeFloorFixture || railPowerFixture || wetAmethystFixture || wetCandleFloorFixture || wetRailFloorFixture || coralFloorSupportLoss || coralWallSupportLoss) && experimental) ? 'experimental-neighbor-connections = true\n' : '') +
       (vineSupportFixture && experimental ? 'experimental-vine-support-loss = true\n' : '') +
       (netherVineTipFixture && experimental ? `experimental-nether-vine-${netherVineExtendFixture ? 'extension' : 'tip-support'} = true\n` : '') +
       (netherVineReformFixture || netherVineChainFixture ? 'flat-layers = "minecraft:bedrock,minecraft:netherrack,minecraft:twisting_vines_plant,minecraft:twisting_vines,minecraft:air,minecraft:weeping_vines,minecraft:weeping_vines_plant,minecraft:netherrack"\n' : '') +
@@ -332,7 +333,7 @@ async function launch (label, experimental) {
       ((scaffoldPillarFixture && experimental) || scaffoldCantileverFixture || scaffoldGroundingFixture ? 'experimental-scaffolding-stone-pillar = true\n' : '') +
       ((scaffoldCantileverFixture && experimental) || scaffoldGroundingFixture ? 'experimental-scaffolding-stone-cantilever = true\n' : '') +
       (scaffoldGroundingFixture && experimental ? 'experimental-scaffolding-grounding = true\n' : '') +
-      (coralDecayFixture && !coralFloorSupportLoss && experimental ? `experimental-dry-${coralWallFanFixture ? 'wall-' : ''}coral${coralPlantFixture ? '-plant' : coralFanFixture || coralWallFanFixture ? '-fan' : ''}-decay = true\n` : '') +
+      (coralDecayFixture && !coralFloorSupportLoss && !coralWallSupportLoss && experimental ? `experimental-dry-${coralWallFanFixture ? 'wall-' : ''}coral${coralPlantFixture ? '-plant' : coralFanFixture || coralWallFanFixture ? '-fan' : ''}-decay = true\n` : '') +
       (basaltFixture ? 'flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:soul_soil,minecraft:lava[level=3]"\n' : '') +
       (basaltFixture && experimental ? 'experimental-lava-basalt-contact = true\n' : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
@@ -3209,6 +3210,25 @@ async function check (server, actor, viewer, enabled) {
     }
     await attach(wet, 'brain', true)
     await attach(dry, 'fire', false)
+    if (coralWallSupportLoss) {
+      // The floor fixture also acts as a control that wall-only support loss stays local.
+      for (const fan of [dry, wet]) {
+        const pos = back(fan)
+        select(4)
+        actor.bot._client.write('block_dig', { status: 0, location: pos, face: 5, sequence: ++actor.sequence })
+        await wait(() => have(pos, 'air'), 'known wall backing excavation did not replicate')
+      }
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual double slab and stone walls broken behind east-facing dry and wet fans (flag ${enabled}).`)
+      await wait(() => enabled
+        ? have(dry, 'air') && have(wet, 'water') && prop(wet, 'level', 0)
+        : have(dry, 'fire_coral_wall_fan') && prop(dry, 'waterlogged', false) &&
+          have(wet, 'brain_coral_wall_fan') && prop(wet, 'waterlogged', true),
+      'broken walls did not give each exact coral wall fan state')
+      assert.ok(have(floorFan, 'tube_coral_fan'), 'unrelated floor fan changed')
+      console.log(`PASS ${actor.version}: known wall loss removes dry fan and restores one wet source (flag ${enabled}).`)
+      return
+    }
     if (coralWallSlabFixture) console.log(`CONTROL ${actor.version}: actual east-facing wall fan mounted on a dry double stone slab (flag ${enabled}).`)
     await sleep(900)
     assert.ok(have(dry, 'fire_coral_wall_fan'), 'wall fan decayed too early')
