@@ -495,6 +495,42 @@ try {
   }
   console.log('Native grouped sidecars: independently resolved same-named gzip, zlib and raw c.0.0.mcc in Overworld, Nether and End.')
 
+  // The missing file belongs to a non-spawn chunk, beyond all three spawn probes.
+  const remoteNether = syntheticRegion(0, 'minecraft:stone', 32, 0)
+  const remoteOffset = 2 * sector
+  const remotePayload = remoteNether.subarray(remoteOffset + 5, remoteOffset + 4 + remoteNether.readUInt32BE(remoteOffset))
+  const remoteHeader = Buffer.from(remoteNether)
+  remoteHeader.fill(0, remoteOffset)
+  remoteHeader.writeUInt32BE(1, remoteOffset)
+  remoteHeader[remoteOffset + 4] = 0x83
+  const originalNether = join(source, 'DIM-1', 'region')
+  const remoteRegionName = 'r.1.0.mca'
+  const remoteSidecarName = 'c.32.0.mcc'
+  await writeFile(join(originalNether, remoteRegionName), remoteHeader)
+  for (const [dimension, x] of [['overworld', 4], ['nether', 5], ['end', 6]]) {
+    assert.match(run(['world-check-spawn', dimension, String(x), '80', '3', source], 0).stdout, /No files written/)
+  }
+  const partialGroup = join(root, 'missing-remote-nether-sidecar')
+  assert.match(run(groupAt([4, 80, 3], 80, partialGroup), 1).stderr,
+    /missing referenced external terrain sidecar c\.32\.0\.mcc/)
+  await absent(join(partialGroup, 'morecore.toml'))
+  await absent(join(partialGroup, 'morecore-multiworld', '.morecore-pregen-group-v1'))
+  await absent(join(originalNether, remoteSidecarName))
+  assert.deepEqual(await readFile(join(originalNether, remoteRegionName)), remoteHeader)
+
+  await writeFile(join(originalNether, remoteSidecarName), remotePayload)
+  const completeGroup = join(root, 'verified-remote-nether-sidecar')
+  assert.match(run(groupAt([4, 80, 3], 80, completeGroup), 0).stdout, /Imported grouped pregen terrain/)
+  const completedRoot = join(completeGroup, 'morecore-multiworld')
+  await readFile(join(completedRoot, '.morecore-pregen-group-v1'))
+  const copiedNether = join(completedRoot, 'morecore-world-nether', 'DIM-1', 'region')
+  for (const [name, expected] of [[remoteRegionName, remoteHeader], [remoteSidecarName, remotePayload]]) {
+    assert.deepEqual(await readFile(join(copiedNether, name)), expected)
+    assert.deepEqual(await readFile(join(originalNether, name)), expected)
+    await rm(join(originalNether, name))
+  }
+  console.log('Native grouped publication: missing non-spawn Nether sidecar blocked activation despite three valid spawns; complete source imported unchanged.')
+
   for (const [label, changedLevel] of [
     ['large_biomes', levelWithSettings('minecraft:large_biomes')],
     ['amplified', levelWithSettings('minecraft:amplified')],

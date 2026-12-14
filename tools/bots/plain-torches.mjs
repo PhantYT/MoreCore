@@ -20,7 +20,8 @@ const hopperTorchFixture = process.env.MC_PLAIN_TORCH_HOPPER_LOCK === '1'
 const repeaterFixture = process.env.MC_PLAIN_TORCH_REPEATER === '1'
 const plateFixture = process.env.MC_PLAIN_TORCH_PLATE === '1'
 const comparatorFixture = process.env.MC_PLAIN_TORCH_COMPARATOR === '1'
-const stoneBackingFixture = process.env.MC_PLAIN_TORCH_STONE_BACKING === '1'
+const doubleSlabBackingFixture = process.env.MC_PLAIN_TORCH_DOUBLE_SLAB_BACKING === '1'
+const stoneBackingFixture = doubleSlabBackingFixture || process.env.MC_PLAIN_TORCH_STONE_BACKING === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-torches-'))
 const binary = process.env.MC_PLAIN_TORCHES_BINARY
   ? resolve(process.env.MC_PLAIN_TORCHES_BINARY)
@@ -193,7 +194,16 @@ async function check (server, actor, viewer, enabled) {
   const torch = support.offset(1, 0, 0)
   const lever = support.offset(0, 1, 0)
   const lamp = support.offset(2, 0, 0)
-  await place('stone', 0, support)
+  const mountName = doubleSlabBackingFixture ? 'stone_slab' : 'stone'
+  const placeMount = async pos => {
+    await place(mountName, 0, pos)
+    if (doubleSlabBackingFixture) {
+      use(pos, 1, [0.5, 1, 0.5])
+      await wait(() => prop(pos, 'type', 'double') && prop(pos, 'waterlogged', false),
+        'actual dry double stone slab mount did not form')
+    }
+  }
+  await placeMount(support)
   await place('redstone_torch', 1, torch, [support, 5, [1, 0.5, 0.5]])
   if (torchBellFixture) {
     const output = lamp
@@ -305,7 +315,7 @@ async function check (server, actor, viewer, enabled) {
     }
     await place('redstone_lamp', 3, lamp)
     await place('stone', 0, side)
-    await place('stone', 0, floorSupport)
+    await placeMount(floorSupport)
     await place('stone', 0, floorLampSupport)
     await place('redstone_torch', 1, floorTorch)
     await place('redstone_lamp', 3, floorLamp)
@@ -315,7 +325,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(torch, 'redstone_wall_torch') && prop(torch, 'facing', 'east') && prop(lamp, 'lit', true),
       'breaking a non-backing side stone removed the wall torch or changed its signal')
     await remove(support)
-    console.log(`CONTROL ${actor.version}: actual east wall torch powered lamp; exact stone backing broken after independent side check.`)
+    console.log(`CONTROL ${actor.version}: actual east wall torch powered lamp; exact ${mountName} backing broken after independent side check.`)
     await wait(() => have(torch, enabled ? 'air' : 'redstone_wall_torch') && prop(lamp, 'lit', !enabled),
       'exact stone wall backing loss left unsupported torch or ghost lamp power')
     assert.ok(have(floorTorch, 'redstone_torch') && prop(floorLamp, 'lit', true), 'wall edit affected independent floor circuit')

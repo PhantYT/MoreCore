@@ -29,10 +29,15 @@ pub(in crate::game) fn support_direction(state: BlockState) -> Option<Direction>
     }
 }
 
-/// Exact removal of an ordinary stone floor or wall backing. Unlit torches
-/// use the same backing; side edits must not detach or change either state.
+/// Exact removal of ordinary stone or a dry double stone slab. Unlit
+/// torches use the same backing; side edits must not change either state.
 pub(in crate::game) fn loses_stone_backing(state: BlockState, backing: BlockState, face: Direction) -> bool {
-    backing.is_valid() && backing.block().name == "stone" && support_direction(state) == Some(face.opposite())
+    backing.is_valid()
+        && (backing.block().name == "stone"
+            || (backing.block().name == "stone_slab"
+                && backing.get("type") == Some("double")
+                && backing.get("waterlogged") == Some("false")))
+        && support_direction(state) == Some(face.opposite())
 }
 
 /// Direct weak output: a lit torch does not emit toward its own mounting block.
@@ -85,6 +90,30 @@ mod tests {
     }
 
     #[test]
+    fn dry_double_stone_slab_supports_both_torch_mounts_on_the_exact_face() {
+        let slab = block("stone_slab[type=double,waterlogged=false]");
+        for lit in [false, true] {
+            for (name, mount) in [("redstone_torch", Up), ("redstone_wall_torch[facing=east]", East)] {
+                let torch = block(name)
+                    .with("lit", if lit { "true" } else { "false" })
+                    .unwrap();
+                for face in Direction::ALL {
+                    assert_eq!(loses_stone_backing(torch, slab, face), face == mount);
+                }
+                for excluded in [
+                    "stone_slab[type=bottom]",
+                    "stone_slab[type=top]",
+                    "stone_slab[type=top,waterlogged=true]",
+                    "oak_slab[type=double]",
+                ] {
+                    assert!(!loses_stone_backing(torch, block(excluded), mount));
+                }
+            }
+        }
+        assert!(!loses_stone_backing(block("torch"), slab, Up));
+    }
+
+    #[test]
     fn lit_and_unlit_redstone_torches_use_only_their_own_stone_attachment() {
         let stone = block("stone");
         for lit in [false, true] {
@@ -100,7 +129,6 @@ mod tests {
                         removed_face == face
                     );
                 }
-                assert!(!loses_stone_backing(wall, block("stone_slab[type=double]"), face));
             }
         }
         assert!(!loses_stone_backing(block("torch"), stone, Up));

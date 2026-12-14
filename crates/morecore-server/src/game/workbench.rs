@@ -319,6 +319,8 @@ enum Ingredient {
     StoneSlab,
     CarvableSlab,
     MagmaCream,
+    Snowball,
+    SnowBlock,
     Brick,
     BrickBlock,
     StoneBricks,
@@ -419,6 +421,8 @@ impl Ingredient {
             "stone_slab" => Some(Self::StoneSlab),
             name if chiseled_masonry(name).is_some() => Some(Self::CarvableSlab),
             "magma_cream" => Some(Self::MagmaCream),
+            "snowball" => Some(Self::Snowball),
+            "snow_block" => Some(Self::SnowBlock),
             "brick" => Some(Self::Brick),
             "bricks" => Some(Self::BrickBlock),
             "stone_bricks" => Some(Self::StoneBricks),
@@ -1122,6 +1126,7 @@ impl Workbench {
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SmoothQuartz) => {
                 ("smooth_quartz_slab", 6)
             }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SnowBlock) => ("snow", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::BrickBlock) => ("brick_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::StoneBricks) => ("stone_brick_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Stone) => ("stone_slab", 6),
@@ -1228,6 +1233,11 @@ impl Workbench {
                 } =>
             {
                 ("brewing_stand", 1)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::Snowball) =>
+            {
+                ("snow_block", 1)
             }
             BUCKET_UPPER | BUCKET_LOWER if uniform(Ingredient::Brick) => ("flower_pot", 1),
             SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
@@ -2685,6 +2695,42 @@ mod tests {
         assert_eq!(bench.backpack[29], Some(item("iron_ingot", 1)));
         assert_eq!(bench.backpack[35], Some(item("clock", 1)));
         assert!(bench.craft_plan(false).is_none());
+    }
+
+    #[test]
+    fn exact_snow_block_and_layer_shapes_take_only_one_batch() {
+        for (cells, ingredient, expected) in [
+            (&[1, 2, 4, 5][..], "snowball", Some(("snow_block", 1))),
+            (&[2, 3, 5, 6][..], "snowball", Some(("snow_block", 1))),
+            (&[4, 5, 7, 8][..], "snowball", Some(("snow_block", 1))),
+            (&[5, 6, 8, 9][..], "snowball", Some(("snow_block", 1))),
+            (&[1, 2, 3][..], "snow_block", Some(("snow", 6))),
+            (&[4, 5, 6][..], "snow_block", Some(("snow", 6))),
+            (&[7, 8, 9][..], "snow_block", Some(("snow", 6))),
+            (&[1, 4, 7][..], "snow_block", None),
+            (&[1, 2, 3][..], "snowball", None),
+            (&[1, 2, 4, 5][..], "snow_block", None),
+        ] {
+            let count = cells.len() as i32;
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(ingredient, count + 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), expected.map(|(name, count)| item(name, count)));
+            let plan = bench.craft_plan(false);
+            if let Some((name, count)) = expected {
+                let plan = plan.unwrap();
+                assert_eq!(plan.backpack[27], Some(item(ingredient, 1)));
+                assert_eq!(plan.backpack[35], Some(item(name, count)));
+            } else {
+                assert!(plan.is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
     }
 
     #[test]
