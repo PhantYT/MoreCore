@@ -881,6 +881,42 @@ impl SeededDryNether {
         Some(output)
     }
 
+    /// Classify a canonical base-noise column independently attested as a
+    /// uniform Crimson or Warped Forest. The bedrock mask is applied first;
+    /// capped stone changes only at an exposed run top. No live light/ticks.
+    pub fn classify_forest_natural_column(
+        &self,
+        forest: NetherForestSurface,
+        x: i32,
+        z: i32,
+        base: &[morecore_data::BlockState; 128],
+    ) -> Option<[morecore_data::BlockState; 128]> {
+        use morecore_data::BlockState;
+        let rock = BlockState::default_of("netherrack")?;
+        let bedrock = BlockState::default_of("bedrock")?;
+        let lava = BlockState::parse("lava[level=0]")?;
+        if base
+            .iter()
+            .any(|&b| b != rock && b != lava && b != BlockState::AIR)
+        {
+            return None;
+        }
+        let (depth, _) = self.surface.sample(x, z)?;
+        let (netherrack, wart) = self.surface.forest_noises(x, z)?;
+        let mut output = *base;
+        for (y, block) in output.iter_mut().enumerate() {
+            if base[y] != rock {
+                continue;
+            }
+            if self.bedrock.selects([x, y as i32, z]) {
+                *block = bedrock;
+            } else if base.get(y + 1) != Some(&rock) {
+                *block = forest_floor_choice(forest, y as i32, depth, netherrack, wart)?;
+            }
+        }
+        Some(output)
+    }
+
     /// Build a complete offline surface snapshot only when the inner quart
     /// palette and its one-cell zoom margin are uniformly Nether Wastes.
     /// The legacy Nether climate ignores Y. This stage never writes a world,
@@ -2749,6 +2785,48 @@ mod tests {
                 .stage_uniform_wastes_surface(ChunkPos::new(0, -16))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn natural_forest_columns_match_nether_crimson_and_warped_java_surface_rules() {
+        use morecore_data::BlockState;
+        let data = include_str!("../../../tools/datagen/worldgen-nether-forest-natural-1.21.11.txt");
+        let encode = |states: &[BlockState; 128]| {
+            states
+                .iter()
+                .map(|b| match b.block().name {
+                    "air" => 'a',
+                    "netherrack" => 'n',
+                    "lava" => 'l',
+                    "bedrock" => 'b',
+                    "crimson_nylium" => 'c',
+                    "warped_nylium" => 'w',
+                    "nether_wart_block" => 'k',
+                    "warped_wart_block" => 'v',
+                    _ => panic!("unexpected local surface result"),
+                })
+                .collect::<String>()
+        };
+        assert_eq!(data.lines().count(), 288);
+        for row in data.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let forest = match f[0] {
+                "0" => NetherForestSurface::Crimson,
+                "1" => NetherForestSurface::Warped,
+                _ => unreachable!(),
+            };
+            let seed = f[1].parse().unwrap();
+            let x = f[2].parse().unwrap();
+            let z = f[3].parse().unwrap();
+            let density = LegacyNetherDensity::from_seed(seed).unwrap();
+            let surface = SeededDryNether::from_seed(seed).unwrap();
+            let base = density.base_column(x, z).unwrap();
+            assert_eq!(encode(&base), f[7], "{row}");
+            let result = surface
+                .classify_forest_natural_column(forest, x, z, &base)
+                .unwrap();
+            assert_eq!(encode(&result), f[8], "{row}");
+        }
     }
 
     #[test]

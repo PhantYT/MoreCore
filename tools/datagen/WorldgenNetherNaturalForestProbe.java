@@ -1,0 +1,80 @@
+// Offline Java 1.21.11 reference: run with the mapped server classpath.
+// Native noise columns with an intentionally uniform Nether forest biome supplied to SurfaceSystem.
+import net.minecraft.SharedConstants;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.levelgen.DensityFunctions;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.LegacyRandomSource;
+import net.minecraft.world.level.levelgen.NoiseChunk;
+import net.minecraft.world.level.levelgen.Aquifer;
+import net.minecraft.world.level.levelgen.blending.Blender;
+class WorldgenNetherNaturalForestProbe {
+ public static void main(String[] args) throws Exception {
+   var out=System.out;
+   SharedConstants.tryDetectVersion(); Bootstrap.bootStrap();
+   try {
+   var reg=VanillaRegistries.createLookup();
+   var settings=reg.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.NETHER).value();
+   var presetKey=ResourceKey.create(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST,Identifier.withDefaultNamespace("nether"));
+   var biome=net.minecraft.world.level.biome.MultiNoiseBiomeSource.createFromPreset(reg.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST).getOrThrow(presetKey));
+   var heights=net.minecraft.world.level.LevelHeightAccessor.create(0,128);
+   var generator=new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(biome,reg.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.NETHER));
+   var r=new net.minecraft.core.MappedRegistry<net.minecraft.world.level.biome.Biome>(Registries.BIOME,com.mojang.serialization.Lifecycle.stable());
+   reg.lookupOrThrow(Registries.BIOME).listElements().forEach(b->r.register(b.key(),b.value(),net.minecraft.core.RegistrationInfo.BUILT_IN));
+   var registryAccess=new net.minecraft.core.RegistryAccess.ImmutableRegistryAccess(java.util.List.of(r.freeze()));
+   var factory=net.minecraft.world.level.chunk.PalettedContainerFactory.create(registryAccess);
+   var context=new net.minecraft.world.level.levelgen.WorldGenerationContext(generator,heights);
+
+   var holders = java.util.List.of(r.getOrThrow(net.minecraft.world.level.biome.Biomes.CRIMSON_FOREST),r.getOrThrow(net.minecraft.world.level.biome.Biomes.WARPED_FOREST));
+   var marker = (DensityFunctions.BeardifierOrMarker) Class.forName(
+       "net.minecraft.world.level.levelgen.DensityFunctions$BeardifierMarker").getEnumConstants()[0];
+   long[][] samples = {{0,0,-16},{-1,-1,-16},{-123456789012345L,1,-16},{12345,-3,3}};
+   for (int forest=0;forest<2;forest++) for (var sample : samples) {
+     var holder=holders.get(forest);
+     long seed = sample[0];
+     var pos = new net.minecraft.world.level.ChunkPos((int)sample[1],(int)sample[2]);
+     var state=RandomState.create(reg,NoiseGeneratorSettings.NETHER,seed);
+     var depth = new DepthReference(state,settings,new LegacyRandomSource(seed).forkPositional());
+     var soul = state.getOrCreateNoise(net.minecraft.world.level.levelgen.Noises.NETHERRACK);
+     var gravel = state.getOrCreateNoise(net.minecraft.world.level.levelgen.Noises.NETHER_WART);
+     var manager = new net.minecraft.world.level.biome.BiomeManager(
+         (qx,qy,qz)->holder, net.minecraft.world.level.biome.BiomeManager.obfuscateSeed(seed));
+     var chunk = new net.minecraft.world.level.chunk.ProtoChunk(
+         pos, net.minecraft.world.level.chunk.UpgradeData.EMPTY, heights, factory, null);
+     for(int z=0;z<16;z++) for(int x=0;x<16;x++) {
+       int wx=pos.getMinBlockX()+x,wz=pos.getMinBlockZ()+z;
+       var col=generator.getBaseColumn(wx,wz,heights,state);
+       for(int y=0;y<128;y++) chunk.setBlockState(new net.minecraft.core.BlockPos(wx,y,wz),col.getBlock(y));
+     }
+     var noiseChunk = new NoiseChunk(4,state,pos.getMinBlockX(),pos.getMinBlockZ(),settings.noiseSettings(),
+         marker,settings,(a,b,c)->new Aquifer.FluidStatus(32,Blocks.LAVA.defaultBlockState()),Blender.empty());
+     state.surfaceSystem().buildSurface(state, manager, r, false, context, chunk, noiseChunk, settings.surfaceRule());
+     for(int z=0;z<16;z+=3) for(int x=0;x<16;x+=3) {
+       int wx=pos.getMinBlockX()+x,wz=pos.getMinBlockZ()+z;
+       var col=generator.getBaseColumn(wx,wz,heights,state);
+       StringBuilder before=new StringBuilder(),after=new StringBuilder();
+       for(int y=0;y<128;y++) {
+         before.append(code(settings,col.getBlock(y)));
+         after.append(code(settings,chunk.getBlockState(new net.minecraft.core.BlockPos(wx,y,wz))));
+       }
+       out.printf("%d %d %d %d %d %016x %016x %s %s%n",forest,seed,wx,wz,depth.depth(wx,wz),
+           Double.doubleToRawLongBits(soul.getValue(wx,0,wz)),Double.doubleToRawLongBits(gravel.getValue(wx,0,wz)),before,after);
+     }
+   }
+ } catch (Throwable t) { t.printStackTrace(out); throw t; }
+ }
+ static char code(NoiseGeneratorSettings s,net.minecraft.world.level.block.state.BlockState b) {
+   return b==s.defaultBlock()?'n':b==s.defaultFluid()?'l':b.isAir()?'a':b.is(Blocks.BEDROCK)?'b':b.is(Blocks.CRIMSON_NYLIUM)?'c':b.is(Blocks.WARPED_NYLIUM)?'w':b.is(Blocks.NETHER_WART_BLOCK)?'k':b.is(Blocks.WARPED_WART_BLOCK)?'v':'?';
+ }
+ static class DepthReference extends net.minecraft.world.level.levelgen.SurfaceSystem{
+   DepthReference(RandomState s,NoiseGeneratorSettings settings,net.minecraft.world.level.levelgen.PositionalRandomFactory r){super(s,settings.defaultBlock(),settings.seaLevel(),r);}
+   int depth(int x,int z){return getSurfaceDepth(x,z);}
+ }
+
+}
