@@ -21,6 +21,7 @@ pub enum BatchError {
     SnapshotUnavailable(ChunkPos),
     EnvelopeUnavailable(ChunkPos),
     GlowstoneUnavailable(ChunkPos),
+    FireUnavailable(ChunkPos),
 }
 
 /// Returns snapshots in caller order. The first failure is reported in caller
@@ -174,6 +175,22 @@ pub fn stage_lit_nether_glowstone_preview(
         center: light_center(chunks),
         variants,
     })
+}
+
+/// Run only the normal-fire feature over an owned natural carved neighborhood.
+pub fn stage_nether_fire_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<Vec<morecore_world::worldgen_features::NetherFireInvocation>, BatchError> {
+    let positions = neighborhood(center)?;
+    let snapshots = stage_nether_batch(seed, &positions, workers, true)?;
+    let mut chunks: [Chunk; 9] = snapshots
+        .try_into()
+        .map_err(|_| BatchError::FireUnavailable(center))?;
+    morecore_world::worldgen_features::place_seeded_offline_nether_fire(&mut chunks, seed)
+        .map(|(trace, _)| trace)
+        .ok_or(BatchError::FireUnavailable(center))
 }
 
 // Only called with the exact row-major 3×3 neighborhood above.

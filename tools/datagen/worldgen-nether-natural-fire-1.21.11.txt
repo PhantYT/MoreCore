@@ -1,0 +1,13 @@
+schema	morecore.nether-fire-preview.v1
+stage	carved_then_normal_fire_offline
+seed	0
+chunk_x	0
+chunk_z	-16
+origin	7	20	-246	0
+origin	11	44	-252	2
+fire	11	46	-255
+fire	13	46	-253
+origin	13	12	-255	0
+origin	0	14	-241	0
+origin	7	8	-249	0
+summary	5	2

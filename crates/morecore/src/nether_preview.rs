@@ -6,7 +6,7 @@ use morecore_world::worldgen_density::{
     stage_bedrock_nether_chunk,
 };
 
-pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv] <seed> <chunk-x> <chunk-z>";
+pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv | --fire-tsv] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -20,10 +20,11 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let surface = first == "--surface";
     let lit = first == "--lit";
     let tsv = first == "--carved-lit-tsv";
+    let fire = first == "--fire-tsv";
     let glowstone_lit = first == "--glowstone-lit-tsv";
     let glowstone = first == "--glowstone-tsv" || glowstone_lit;
     let carved_lit = first == "--carved-lit" || tsv;
-    let seed: i64 = (if bedrock || coverage || surface || lit || carved_lit || glowstone {
+    let seed: i64 = (if bedrock || coverage || surface || lit || carved_lit || glowstone || fire {
         args.next().ok_or(USAGE)?
     } else {
         first
@@ -44,6 +45,24 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let pos = ChunkPos::new(coord()?, coord()?);
     if args.next().is_some() {
         return Err(USAGE.into());
+    }
+    if fire {
+        let trace = morecore_server::offline_nether_batch::stage_nether_fire_preview(seed, pos, 2)
+            .map_err(|error| format!("Fire preview unavailable for this 3x3 neighborhood: {error:?}"))?;
+        let mut report = format!(
+            "schema\tmorecore.nether-fire-preview.v1\nstage\tcarved_then_normal_fire_offline\nseed\t{seed}\nchunk_x\t{}\nchunk_z\t{}\n",
+            pos.x, pos.z
+        );
+        for call in &trace {
+            let [x, y, z] = call.origin;
+            writeln!(report, "origin\t{x}\t{y}\t{z}\t{}", call.placements.len()).unwrap();
+            for [x, y, z] in &call.placements {
+                writeln!(report, "fire\t{x}\t{y}\t{z}").unwrap();
+            }
+        }
+        let writes = trace.iter().map(|call| call.placements.len()).sum::<usize>();
+        writeln!(report, "summary\t{}\t{writes}", trace.len()).unwrap();
+        return Ok(report);
     }
     if glowstone {
         return glowstone_report(seed, pos, glowstone_lit);
