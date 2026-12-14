@@ -62,6 +62,11 @@ pub(in crate::game) fn loses_lateral_wet_source(before: BlockState, after: Block
                 && before.with("waterlogged", "false") == Some(after)))
 }
 
+/// The admitted sponge batch can retire only an actual free source.
+pub(in crate::game) fn loses_sponge_lateral_wet_source(before: BlockState, after: BlockState) -> bool {
+    before.is_valid() && super::concrete_contact::free_source(before) && after.is_valid() && after.is_air()
+}
+
 /// Ordinary Java block loot is exactly one cane, irrespective of age.
 pub(in crate::game) fn drop(state: BlockState) -> Option<ItemStack> {
     is_cane(state).then_some(())?;
@@ -71,6 +76,18 @@ pub(in crate::game) fn drop(state: BlockState) -> Option<ItemStack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_sponge_drying_distinguishes_source_loss_from_flow_or_replacement() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let air = BlockState::AIR;
+        let water = block("water[level=0]");
+        assert!(loses_sponge_lateral_wet_source(water, air));
+        assert!(!loses_lateral_wet_source(water, air));
+        assert!(!loses_sponge_lateral_wet_source(block("water[level=3]"), air));
+        assert!(!loses_sponge_lateral_wet_source(block("stone"), air));
+        assert!(!loses_sponge_lateral_wet_source(water, block("wet_sponge")));
+    }
 
     #[test]
     fn exact_drained_stone_slab_can_remove_the_last_lateral_hydration() {

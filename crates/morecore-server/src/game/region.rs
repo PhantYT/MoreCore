@@ -1536,6 +1536,9 @@ impl Region {
                         click.window == i32::from(view.window_id)
                             && (((click.mode, click.slot, click.button) == (4, 0, 0)
                                 && view.throw_result_plan().is_some())
+                                || (click.mode == 4
+                                    && matches!(click.button, 0 | 1)
+                                    && view.throw_grid_plan(click.slot, click.button == 1).is_some())
                                 || (click.slot == -999
                                     && click.mode == 0
                                     && matches!(click.button, 0 | 1)

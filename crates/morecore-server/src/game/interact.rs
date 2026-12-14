@@ -1826,7 +1826,7 @@ impl Region {
             self.append_creative_pad_support_loss(ctx, i, &mut changes);
         }
         self.append_creative_attachment_updates(ctx, i, &mut changes);
-        self.append_creative_crop_removals(ctx, i, &mut changes);
+        self.append_creative_crop_removals(ctx, i, &mut changes, false);
         let actor = self.players[i].id;
         if !self.change_blocks(ctx, &changes, Some(actor)) {
             for &(test, _) in &changes {
@@ -2306,6 +2306,7 @@ impl Region {
         ctx: &Shared<'_>,
         player: usize,
         changes: &mut Vec<(BlockPos, BlockState)>,
+        sponge_drain: bool,
     ) {
         const MAX_DIRECT_EDITS: usize = 32;
         let original_len = changes.len();
@@ -2390,7 +2391,9 @@ impl Region {
                     }
                 }
             }
-            if block::sugar_cane_harvest::loses_lateral_wet_source(before, after) {
+            if block::sugar_cane_harvest::loses_lateral_wet_source(before, after)
+                || (sponge_drain && block::sugar_cane_harvest::loses_sponge_lateral_wet_source(before, after))
+            {
                 use block::sugar_cane_harvest::{exposed_column, soil_known_dry};
                 for side in [
                     Direction::North,
@@ -5248,7 +5251,8 @@ impl Region {
         };
         let outside = click.mode == 0 && click.slot == -999 && matches!(click.button, 0 | 1);
         let throw_result = (click.mode, click.slot, click.button) == (4, 0, 0);
-        let ground_action = outside || throw_result;
+        let throw_grid = click.mode == 4 && (1..=9).contains(&click.slot) && matches!(click.button, 0 | 1);
+        let ground_action = outside || throw_result || throw_grid;
         let prepared = if ground_action
             && wire_ok
             && view.legacy_rejection.is_none()
@@ -5256,6 +5260,8 @@ impl Region {
         {
             let plan = if throw_result {
                 view.throw_result_plan()
+            } else if throw_grid {
+                view.throw_grid_plan(click.slot, click.button == 1)
             } else {
                 view.drop_output_plan(click.button == 0)
             };
@@ -6280,7 +6286,7 @@ impl Region {
         }
         let mut changes = vec![(pos, dry)];
         if dry.block().name == "stone_slab" {
-            self.append_creative_crop_removals(ctx, player, &mut changes);
+            self.append_creative_crop_removals(ctx, player, &mut changes, false);
         }
         if self.change_blocks(ctx, &changes, None) {
             let inventory = &mut self.players[player].inventory;
@@ -8485,6 +8491,7 @@ impl Region {
         } else {
             None
         };
+        let mut sponge_drain = false;
         if dry_sponge
             && ((creative && ctx.config.experimental_sponge_source_pockets) || survival_sponge.is_some())
         {
@@ -8498,6 +8505,7 @@ impl Region {
             {
                 placement.parts[0].1 = wet;
                 placement.parts.extend(pocket);
+                sponge_drain = creative;
             }
         }
         if creative && ctx.config.experimental_lily_pad_surface {
@@ -8527,7 +8535,7 @@ impl Region {
             }
         }
         self.append_creative_wall_bell_support_gain(ctx, i, &mut placement.parts);
-        self.append_creative_crop_removals(ctx, i, &mut placement.parts);
+        self.append_creative_crop_removals(ctx, i, &mut placement.parts, sponge_drain);
         if !self.change_blocks(ctx, &placement.parts, None) {
             return false;
         }

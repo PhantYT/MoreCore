@@ -160,20 +160,28 @@ impl RegionFile {
     /// This lets callers compare the current slots against their expected revision
     /// on the same handle they will use for a later write.
     pub fn open_for_update(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
+        let path = path.as_ref();
+        require_ordinary_region_path(path)?;
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         require_unshared_file(&file)?;
         Self::load(file, pos, OpenMode::Update)
     }
 
     /// Open a writable region or initialize its empty header. The parent directory must exist.
-    /// On Unix the writable inode must not have hard links to other names.
+    /// Existing paths must be ordinary files; on Unix they must not have other hard links.
+    /// Callers must exclusively control the region directory and keep it stable.
     pub fn open_or_create(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
+        let path = path.as_ref();
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        let file = match require_ordinary_region_path(path) {
+            Ok(()) => options.open(path)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // A competing entry must not be opened as an existing file after this check.
+                options.create_new(true).open(path)?
+            }
+            Err(error) => return Err(error),
+        };
         require_unshared_file(&file)?;
         Self::load(file, pos, OpenMode::Create)
     }
@@ -399,6 +407,21 @@ fn allocate(slots: &[Location; SLOTS], count: u32) -> io::Result<u32> {
         ));
     }
     Ok(candidate)
+}
+
+fn require_ordinary_region_path(path: &Path) -> io::Result<()> {
+    let metadata = path.symlink_metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(invalid("writable Anvil path is a reparse point"));
+        }
+    }
+    if !metadata.is_file() {
+        return Err(invalid("writable Anvil path is not a regular file"));
+    }
+    Ok(())
 }
 
 fn invalid(message: &'static str) -> io::Error {

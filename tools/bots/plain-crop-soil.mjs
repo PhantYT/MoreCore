@@ -25,10 +25,11 @@ const caneHarvest = caneColumn || process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1
 const caneGrowth = process.env.MC_PLAIN_SUGAR_CANE_GROWTH === '1'
 const caneSupport = process.env.MC_PLAIN_CANE_SUPPORT_LOSS === '1'
 const canePlanting = process.env.MC_PLAIN_SURVIVAL_CANE_PLANTING === '1'
+const caneSpongeLoss = process.env.MC_PLAIN_CANE_LAST_SPONGE_DRAIN === '1'
 const caneSlabDrainLoss = process.env.MC_PLAIN_CANE_LAST_SLAB_DRAIN === '1'
 const caneFrostedLoss = process.env.MC_PLAIN_CANE_LAST_FROSTED_ICE === '1'
 const caneLateral = process.env.MC_PLAIN_CANE_LAST_SOURCE === '1'
-const cane = caneSlabDrainLoss || caneFrostedLoss || canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const cane = caneSpongeLoss || caneSlabDrainLoss || caneFrostedLoss || canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
 const floweringCactusLateralLoss = process.env.MC_PLAIN_FLOWERING_CACTUS_LATERAL_LOSS === '1'
 const floweringCactusFloorLoss = process.env.MC_PLAIN_FLOWERING_CACTUS_FLOOR_LOSS === '1'
 const cactusFlowerLoss = floweringCactusLateralLoss || floweringCactusFloorLoss || process.env.MC_PLAIN_CACTUS_FLOWER_SUPPORT_LOSS === '1'
@@ -78,6 +79,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (cane ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:${caneSlabDrainLoss ? 'stone_slab[waterlogged=true]' : caneFrostedLoss ? 'frosted_ice[age=2]' : 'water'}"\n` : '') +
     (caneSlabDrainLoss ? 'experimental-empty-bucket-slab = true\n' : '') +
+    (caneSpongeLoss ? 'experimental-sponge-source-pockets = true\n' : '') +
     (growth ? 'natural-crop-growth-chance-denominator = 1\n' : '') +
     (experimental ? (growth ? 'experimental-natural-crop-growth = true\n' : 'experimental-crop-soil = true\n') : '') +
     ((caneHarvest || canePlanting || cactusPlanting) ? 'experimental-ground-items = true\n' : '') +
@@ -551,6 +553,37 @@ async function check (server, actor, viewer, enabled) {
     return
   }
 
+  if (caneSpongeLoss) {
+    const soil = corner.offset(-1, -1, 0)
+    const west = soil.offset(-1, 0, 0)
+    const north = soil.offset(0, 0, -1)
+    const sponge = west.offset(0, 0, -1)
+    const root = up(soil)
+    const tip = up(root)
+    const walls = [
+      soil.offset(1, 0, 0), soil.offset(0, 0, 1),
+      west.offset(-1, 0, 0), west.offset(0, 0, 1),
+      north.offset(1, 0, 0), north.offset(0, 0, -1),
+      sponge.offset(-1, 0, 0), sponge.offset(0, 0, -1)
+    ]
+    await prepareSoil(soil, 'sand')
+    for (const wall of walls) await prepareSoil(wall, 'stone')
+    assert.ok([west, north, sponge].every(pos => has(pos, 'water')))
+    place('sugar_cane', 1, soil)
+    await wait(() => has(root, 'sugar_cane'), 'actual cane did not root beside the sealed sponge pocket')
+    place('sugar_cane', 1, root)
+    await wait(() => has(tip, 'sugar_cane'), 'actual cane tip did not stack')
+    place('sponge', 2, sponge.offset(0, -1, 0))
+    await wait(() => has(sponge, 'wet_sponge') && has(west, 'air') && has(north, 'air'),
+      'actual placed sponge did not absorb both free sources of the sealed pocket')
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual sponge removed both adjoining cane sources together (soil flag ${enabled}).`)
+    await wait(() => [root, tip].every(pos => has(pos, enabled ? 'air' : 'sugar_cane')),
+      'last adjacent soaked free sources did not retire the known dry column')
+    assert.ok(has(soil, 'sand') && walls.every(pos => has(pos, 'stone')))
+    console.log(`PASS ${actor.version}: admitted sponge removes both sources and exact cane according to soil flag (${enabled}).`)
+    return
+  }
   if (caneSlabDrainLoss) {
     const soil = corner.offset(-1, -1, 0)
     const west = soil.offset(-1, 0, 0)

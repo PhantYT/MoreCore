@@ -500,6 +500,7 @@ pub(super) struct WorkbenchEdit {
     pub backpack: Backpack,
     output_home: Option<(usize, i32)>,
     crafts_paid: i32,
+    grid_drop: Option<(usize, i32)>,
 }
 
 pub(super) struct Workbench {
@@ -1601,6 +1602,7 @@ impl Workbench {
                 backpack: next,
                 output_home: Some((home, result.count)),
                 crafts_paid: 1,
+                grid_drop: None,
             });
         }
 
@@ -1628,6 +1630,7 @@ impl Workbench {
             backpack: next,
             output_home: None,
             crafts_paid: crafted,
+            grid_drop: None,
         })
     }
 
@@ -1653,6 +1656,7 @@ impl Workbench {
             backpack: next,
             output_home: None,
             crafts_paid: 1,
+            grid_drop: None,
         })
     }
 
@@ -1694,6 +1698,7 @@ impl Workbench {
                         backpack: next,
                         output_home: Some((home, stack.count)),
                         crafts_paid: 0,
+                        grid_drop: None,
                     });
                 }
                 Some(_) => return None,
@@ -1706,7 +1711,35 @@ impl Workbench {
             backpack: next,
             output_home: (count < held).then_some((home, held - count)),
             crafts_paid: 0,
+            grid_drop: None,
         })
+    }
+
+    /// One/all units of an attested, escrow-backed ingredient. Other cells
+    /// retain their reservations even when they share this same backing slot.
+    pub(super) fn throw_grid_plan(&self, slot: i16, all: bool) -> Option<(ItemStack, WorkbenchEdit)> {
+        if self.cursor.is_some() || self.output_home.is_some() {
+            return None;
+        }
+        let index = usize::try_from(slot).ok()?.checked_sub(1)?;
+        let cell = self.grid.get(index).copied().flatten()?;
+        let source = self.backpack[cell.source]?;
+        let count = if all { cell.count } else { 1 };
+        if !(1..=source.count).contains(&count) {
+            return None;
+        }
+        let mut next = self.backpack;
+        next[cell.source] =
+            (source.count > count).then_some(ItemStack::new(source.item, source.count - count));
+        Some((
+            ItemStack::new(source.item, count),
+            WorkbenchEdit {
+                backpack: next,
+                output_home: None,
+                crafts_paid: 0,
+                grid_drop: Some((index, count)),
+            },
+        ))
     }
 
     /// One exact recipe paid directly into a ground result rather than the
@@ -1728,6 +1761,7 @@ impl Workbench {
                 backpack: next,
                 output_home: None,
                 crafts_paid: 1,
+                grid_drop: None,
             },
         ))
     }
@@ -1749,6 +1783,7 @@ impl Workbench {
                 backpack: next,
                 output_home: (count < held).then_some((home, held - count)),
                 crafts_paid: 0,
+                grid_drop: None,
             },
         ))
     }
@@ -1766,6 +1801,14 @@ impl Workbench {
                 })
             })
         });
+        if let Some((index, count)) = edit.grid_drop {
+            self.grid[index] = self.grid[index].and_then(|cell| {
+                (cell.count > count).then_some(IngredientCell {
+                    source: cell.source,
+                    count: cell.count - count,
+                })
+            });
+        }
         self.cursor = None;
     }
 }
@@ -2109,6 +2152,32 @@ mod tests {
         assert_eq!(bench.contents().1, None);
         assert_eq!(bench.backpack[35], Some(item("dirt", 2)));
         assert_eq!(bench.backpack[27], Some(item("cobblestone", 1)));
+    }
+
+    #[test]
+    fn exact_grid_throw_debits_only_the_selected_backed_cell() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("stick", 5));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in [1, 1, 2, 2] {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.throw_grid_plan(1, true).is_none());
+        assert!(bench.pickup(37, 0));
+        let (one, edit) = bench.throw_grid_plan(1, false).unwrap();
+        assert_eq!(one, item("stick", 1));
+        assert_eq!(bench.backpack, backpack);
+        bench.adopt(edit);
+        assert_eq!(bench.contents().0[1], Some(item("stick", 1)));
+        assert_eq!(bench.contents().0[2], Some(item("stick", 2)));
+        let (two, edit) = bench.throw_grid_plan(2, true).unwrap();
+        assert_eq!(two, item("stick", 2));
+        bench.adopt(edit);
+        assert_eq!(bench.contents().0[2], None);
+        assert_eq!(bench.contents().0[37], Some(item("stick", 1)));
+        assert_eq!(bench.backpack[27], Some(item("stick", 2)));
+        assert!(bench.throw_grid_plan(2, false).is_none());
     }
 
     #[test]

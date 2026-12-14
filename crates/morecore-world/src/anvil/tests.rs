@@ -138,6 +138,45 @@ fn refuses_overlapping_out_of_bounds_and_header_sector_references() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn writable_region_open_refuses_aliases_without_initializing_their_targets() {
+    use std::os::unix::fs::symlink;
+    let dir = Temp::new();
+    let target = dir.0.join("target.mca");
+    let region_path = dir.file(REGION);
+    std::fs::write(&target, b"").unwrap();
+    symlink(&target, &region_path).unwrap();
+    let openers: [fn(&Path, RegionPos) -> io::Result<RegionFile>; 2] = [
+        |path, pos| RegionFile::open_for_update(path, pos),
+        |path, pos| RegionFile::open_or_create(path, pos),
+    ];
+    for open in openers {
+        assert_eq!(
+            open(&region_path, REGION).err().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(std::fs::read(&target).unwrap().is_empty());
+    }
+    std::fs::remove_file(&region_path).unwrap();
+    let absent = dir.0.join("absent.mca");
+    symlink(&absent, &region_path).unwrap();
+    assert_eq!(
+        RegionFile::open_or_create(&region_path, REGION)
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::InvalidData,
+    );
+    assert!(!absent.exists());
+    std::fs::remove_file(&region_path).unwrap();
+    let mut created = RegionFile::open_or_create(&region_path, REGION).unwrap();
+    created
+        .write_chunk(A, Compression::Uncompressed, 42, b"ordinary file")
+        .unwrap();
+    assert_eq!(created.read_chunk(A).unwrap().unwrap().timestamp, 42);
+}
+
 #[test]
 fn replacing_a_record_refuses_malformed_headers_without_changing_archive() {
     let dir = Temp::new();
