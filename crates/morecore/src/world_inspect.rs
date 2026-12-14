@@ -695,12 +695,30 @@ struct RegionStats {
     deep: Option<DeepStats>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PayloadBudget {
+    RecordCount,
+    InputBytes,
+    DecodedBytes,
+}
+
+impl PayloadBudget {
+    fn label(self) -> &'static str {
+        match self {
+            Self::RecordCount => "record count",
+            Self::InputBytes => "input bytes",
+            Self::DecodedBytes => "decoded bytes",
+        }
+    }
+}
+
 #[derive(Default, Debug)]
 struct DeepStats {
     examined: usize,
     skipped: usize,
     bytes: usize,
     input_bytes: usize,
+    payload_budget: Option<PayloadBudget>,
     versions: BTreeMap<i32, usize>,
     full: usize,
     proto: usize,
@@ -746,6 +764,9 @@ impl fmt::Display for RegionStats {
                 self.records - deep.examined,
                 deep.versions
             )?;
+            if let Some(budget) = deep.payload_budget {
+                write!(out, "; payload sampling stopped by {} budget", budget.label())?;
+            }
             if deep.external != 0 {
                 write!(
                     out,
@@ -1016,10 +1037,18 @@ fn count_records(
         }
 
         for &(start, end, slot) in &allocations {
-            if deep.examined >= MAX_DEEP_RECORDS
-                || deep.bytes >= MAX_DEEP_BYTES
-                || deep.input_bytes >= MAX_DEEP_INPUT
-            {
+            if deep.payload_budget.is_none() {
+                deep.payload_budget = if deep.examined >= MAX_DEEP_RECORDS {
+                    Some(PayloadBudget::RecordCount)
+                } else if deep.bytes >= MAX_DEEP_BYTES {
+                    Some(PayloadBudget::DecodedBytes)
+                } else if deep.input_bytes >= MAX_DEEP_INPUT {
+                    Some(PayloadBudget::InputBytes)
+                } else {
+                    None
+                };
+            }
+            if deep.payload_budget.is_some() {
                 break;
             }
             let remaining = (MAX_DEEP_BYTES - deep.bytes, MAX_DEEP_INPUT - deep.input_bytes);
@@ -1077,8 +1106,8 @@ fn count_records(
                         }
                     }
                 }
-                Payload::Budget => {
-                    deep.bytes = MAX_DEEP_BYTES;
+                Payload::Budget(budget) => {
+                    deep.payload_budget = Some(budget);
                     break;
                 }
             }
@@ -1102,7 +1131,7 @@ enum Payload {
         sidecar: Option<SidecarState>,
         custom_compression: bool,
     },
-    Budget,
+    Budget(PayloadBudget),
 }
 
 #[derive(Clone, Copy)]
@@ -1196,8 +1225,11 @@ impl DeepReader {
             }
             (payload_len, None)
         };
-        if payload_len > input_remaining || (compression == 3 && payload_len > remaining) {
-            return Ok(Payload::Budget);
+        if payload_len > input_remaining {
+            return Ok(Payload::Budget(PayloadBudget::InputBytes));
+        }
+        if compression == 3 && payload_len > remaining {
+            return Ok(Payload::Budget(PayloadBudget::DecodedBytes));
         }
         self.compressed.resize(payload_len, 0);
         if let Some(mut sidecar) = sidecar {
@@ -1240,7 +1272,7 @@ impl DeepReader {
                             self.plain.resize((self.plain.len() * 2).min(cap), 0)
                         }
                         Err(DecompressionError::InsufficientSpace) if cap < MAX_CHUNK_NBT => {
-                            return Ok(Payload::Budget);
+                            return Ok(Payload::Budget(PayloadBudget::DecodedBytes));
                         }
                         Err(DecompressionError::InsufficientSpace) => {
                             return Err(invalid("decompressed Anvil payload exceeds 16 MiB"));
@@ -1255,7 +1287,7 @@ impl DeepReader {
                 lz4_plain = match decode_java_lz4(&self.compressed, cap) {
                     Ok(bytes) => bytes,
                     Err(WorldDiskError::InflatedLimit) if cap < MAX_CHUNK_NBT => {
-                        return Ok(Payload::Budget);
+                        return Ok(Payload::Budget(PayloadBudget::DecodedBytes));
                     }
                     Err(WorldDiskError::InflatedLimit) => {
                         return Err(invalid("decompressed Anvil payload exceeds 16 MiB"));
@@ -2319,6 +2351,70 @@ mod tests {
         );
         assert_eq!(fs::read(region).unwrap(), bytes);
         assert_eq!(fs::read(sidecar).unwrap(), [7, 8]);
+    }
+
+    #[test]
+    fn deep_inspection_distinguishes_payload_budget_limits_without_charging_unsampled_records() {
+        let root = Temp::new();
+        let path = root.0.join("r.0.0.mca");
+        let body = chunk_nbt(DATA_VERSION_1_21_11, 0, 0);
+        let mut bytes = vec![0; 3 * SECTOR as usize];
+        set_record(&mut bytes, 0, 2, 3, &body);
+        fs::write(&path, &bytes).unwrap();
+
+        for (examined, decoded, input, expected) in [
+            (MAX_DEEP_RECORDS, 0, 0, PayloadBudget::RecordCount),
+            (0, 0, MAX_DEEP_INPUT - body.len() + 1, PayloadBudget::InputBytes),
+            (0, MAX_DEEP_BYTES - body.len() + 1, 0, PayloadBudget::DecodedBytes),
+        ] {
+            let mut reader = DeepReader::new(-4);
+            let mut stats = DeepStats {
+                examined,
+                bytes: decoded,
+                input_bytes: input,
+                ..DeepStats::default()
+            };
+            for _ in 0..2 {
+                assert_eq!(
+                    count_records(&path, (0, 0), Some((&mut reader, &mut stats))).unwrap(),
+                    Some(1)
+                );
+                assert_eq!(stats.payload_budget, Some(expected));
+                assert_eq!(
+                    (stats.examined, stats.bytes, stats.input_bytes),
+                    (examined, decoded, input)
+                );
+            }
+            let stats = RegionStats {
+                files: 1,
+                records: examined + 1,
+                deep: Some(stats),
+                ..RegionStats::default()
+            };
+            let report = stats.to_string();
+            assert!(report.contains("1 not sampled"), "{report}");
+            assert!(
+                report.contains(&format!("sampling stopped by {} budget", expected.label())),
+                "{report}"
+            );
+        }
+
+        let mut exact = DeepStats {
+            bytes: MAX_DEEP_BYTES - body.len(),
+            input_bytes: MAX_DEEP_INPUT - body.len(),
+            ..DeepStats::default()
+        };
+        count_records(&path, (0, 0), Some((&mut DeepReader::new(-4), &mut exact))).unwrap();
+        assert_eq!(
+            (
+                exact.examined,
+                exact.bytes,
+                exact.input_bytes,
+                exact.payload_budget
+            ),
+            (1, MAX_DEEP_BYTES, MAX_DEEP_INPUT, None)
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
     #[test]

@@ -99,9 +99,9 @@ pub(in super::super) fn strip_pillar(state: BlockState) -> Option<BlockState> {
 }
 
 /// Wax or scrape known single-cell copper without resetting any properties,
-/// including live trapdoor position, contained water, bar connections and bulb memory.
+/// including live trapdoor position, lantern mount, contained water, bar connections and bulb memory.
 pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Option<BlockState> {
-    const FAMILIES: [[&str; 4]; 9] = [
+    const FAMILIES: [[&str; 4]; 10] = [
         [
             "copper_block",
             "exposed_copper",
@@ -155,6 +155,12 @@ pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Opti
             "exposed_copper_bars",
             "weathered_copper_bars",
             "oxidized_copper_bars",
+        ],
+        [
+            "copper_lantern",
+            "exposed_copper_lantern",
+            "weathered_copper_lantern",
+            "oxidized_copper_lantern",
         ],
     ];
     if !state.is_valid() {
@@ -1990,6 +1996,37 @@ mod tests {
         }
         for state in [parse("jack_o_lantern"), parse("iron_chain"), BlockState(u16::MAX)] {
             assert_eq!(bucket_waterlog_lantern(state), None);
+        }
+    }
+
+    #[test]
+    fn exact_copper_lantern_wax_and_scrape_preserve_mount_and_water() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for hanging in [false, true] {
+            for waterlogged in [false, true] {
+                let properties = format!("[hanging={hanging},waterlogged={waterlogged}]");
+                let ages = [
+                    "copper_lantern",
+                    "exposed_copper_lantern",
+                    "weathered_copper_lantern",
+                    "oxidized_copper_lantern",
+                ];
+                for (age, name) in ages.into_iter().enumerate() {
+                    let bare = parse(&format!("{name}{properties}"));
+                    let waxed = parse(&format!("waxed_{name}{properties}"));
+                    assert_eq!(use_copper(bare, CopperUse::Wax), Some(waxed));
+                    assert_eq!(use_copper(waxed, CopperUse::Wax), None);
+                    assert_eq!(use_copper(waxed, CopperUse::Scrape), Some(bare));
+                    let previous = age
+                        .checked_sub(1)
+                        .map(|p| parse(&format!("{}{properties}", ages[p])));
+                    assert_eq!(use_copper(bare, CopperUse::Scrape), previous);
+                }
+            }
+        }
+        for name in ["lantern", "soul_lantern", "jack_o_lantern"] {
+            assert_eq!(use_copper(parse(name), CopperUse::Wax), None);
+            assert_eq!(use_copper(parse(name), CopperUse::Scrape), None);
         }
     }
 

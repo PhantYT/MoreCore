@@ -316,6 +316,7 @@ enum Ingredient {
     SmoothStone,
     StoneSlab,
     CarvableSlab,
+    Brick,
     StoneBricks,
     NetherBricks,
     RedNetherBricks,
@@ -411,6 +412,7 @@ impl Ingredient {
             "smooth_stone_slab" => Some(Self::SmoothStoneSlab),
             "stone_slab" => Some(Self::StoneSlab),
             name if chiseled_masonry(name).is_some() => Some(Self::CarvableSlab),
+            "brick" => Some(Self::Brick),
             "stone_bricks" => Some(Self::StoneBricks),
             "nether_bricks" => Some(Self::NetherBricks),
             "red_nether_bricks" => Some(Self::RedNetherBricks),
@@ -1192,6 +1194,12 @@ impl Workbench {
                 } =>
             {
                 ("brewing_stand", 1)
+            }
+            BUCKET_UPPER | BUCKET_LOWER if uniform(Ingredient::Brick) => ("flower_pot", 1),
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::Brick) =>
+            {
+                ("bricks", 1)
             }
             BUCKET_UPPER | BUCKET_LOWER if uniform(Ingredient::Glass) => ("glass_bottle", 3),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
@@ -2636,6 +2644,40 @@ mod tests {
         assert_eq!(bench.backpack[29], Some(item("iron_ingot", 1)));
         assert_eq!(bench.backpack[35], Some(item("clock", 1)));
         assert!(bench.craft_plan(false).is_none());
+    }
+
+    #[test]
+    fn exact_brick_pot_or_block_uses_only_the_recipe_cells() {
+        for (cells, expected) in [
+            (&[1, 3, 5][..], Some("flower_pot")),
+            (&[4, 6, 8][..], Some("flower_pot")),
+            (&[1, 2, 4, 5][..], Some("bricks")),
+            (&[2, 3, 5, 6][..], Some("bricks")),
+            (&[4, 5, 7, 8][..], Some("bricks")),
+            (&[5, 6, 8, 9][..], Some("bricks")),
+            (&[2, 4, 6][..], None),
+            (&[1, 2, 3][..], None),
+        ] {
+            let count = cells.len() as i32;
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("brick", count + 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), expected.map(|name| item(name, 1)));
+            let plan = bench.craft_plan(false);
+            if let Some(name) = expected {
+                let plan = plan.unwrap();
+                assert_eq!(plan.backpack[27], Some(item("brick", 1)));
+                assert_eq!(plan.backpack[35], Some(item(name, 1)));
+            } else {
+                assert!(plan.is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
     }
 
     #[test]
