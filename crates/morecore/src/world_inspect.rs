@@ -530,7 +530,7 @@ fn write_world_border_metadata(report: &mut String, dimension: &str, root: &Path
         .and_then(|_| decode_vanilla_border(&bytes).map_err(str::to_owned));
     match result {
         Ok(border) => writeln!(report,
-            "{dimension} world border SavedData: center {}, {}; size {}; moving {}; metadata only (not transferred by terrain import).",
+            "{dimension} world border SavedData: center {}, {}; size {}; moving {}; retained by compatible terrain import; not applied by MoreCore.",
             border.center_x, border.center_z, border.size, border.moving),
         Err(e) => writeln!(report, "{dimension} world border SavedData not classified: {e}."),
     }.unwrap();

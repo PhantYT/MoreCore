@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const comparatorTrapdoorFixture = process.env.MC_PLAIN_COMPARATOR_WOOD_TRAPDOOR === '1'
 const comparatorPistonFixture = process.env.MC_PLAIN_COMPARATOR_PISTON === '1'
 const comparatorBellFixture = process.env.MC_PLAIN_COMPARATOR_BELL === '1'
 const comparatorBulbFixture = process.env.MC_PLAIN_COMPARATOR_COPPER_BULB === '1'
@@ -82,9 +83,10 @@ async function launch (label, experimental) {
     (bulbPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (bulbWeightedPlateFixture ? 'experimental-weighted-plates = true\n' : '') +
     (hopperFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
+    (comparatorTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
     (comparatorPistonFixture && experimental ? 'experimental-empty-pistons = true\n' : '') +
     (comparatorBellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
-    (experimental || composterSignalFixture || hopperFixture || comparatorPistonFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
+    (experimental || composterSignalFixture || hopperFixture || comparatorPistonFixture || comparatorTrapdoorFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
     ((endFrameSignalFixture || anchorFixture || cauldronFixture || composterSignalFixture || honeySignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (bulbRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
@@ -257,6 +259,33 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (comparatorTrapdoorFixture) {
+    await place('oak_trapdoor', 1, output)
+    await place('oak_trapdoor', 2, side)
+    const geometry = [propertyFor(output, 'facing'), propertyFor(output, 'half')]
+    function propertyFor (pos, key) { return block(actor, pos)?.getProperties()?.[key] }
+    const exact = (open, power) => prop(output, 'open', open) && prop(output, 'powered', power) &&
+      prop(output, 'waterlogged', false) && prop(output, 'facing', geometry[0]) &&
+      prop(output, 'half', geometry[1]) && prop(side, 'open', false) && prop(side, 'powered', false)
+    assert.ok(exact(false, false))
+    for (const count of [1, 2]) {
+      await place('cake', 3, input)
+      await wait(() => powered(true), 'actual rear cake did not commit comparator level')
+      console.log(`CONTROL ${actor.version}: actual cake-backed comparator points at a trapdoor (flag ${enabled}, edge ${count}).`)
+      await wait(() => exact(enabled, enabled), 'committed comparator output did not open only its opted-in trapdoor')
+      if (enabled && count === 1) {
+        select(4)
+        use(output, 1, [0.5, 1, 0.5])
+        await wait(() => exact(false, true), 'manual close did not survive the sampled high input')
+      }
+      select(4)
+      await dig(input)
+      await wait(() => powered(false) && exact(false, false), 'committed comparator zero did not release its trapdoor')
+      await sendFence()
+    }
+    console.log(`PASS ${actor.version}: sampled comparator changes only exact aimed trapdoor edges (flag ${enabled}).`)
+    return
+  }
   if (comparatorPistonFixture) {
     const head = output.offset(0, 0, 1)
     const sideHead = side.offset(0, 0, 1)

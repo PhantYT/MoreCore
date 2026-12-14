@@ -2797,6 +2797,27 @@ impl Region {
         }
     }
 
+    fn refresh_direct_hand_trapdoor_at(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
+        let neighbors = Direction::ALL.map(|side| {
+            let neighbor = pos.relative(side);
+            if neighbor.chunk() != pos.chunk() {
+                None
+            } else if !(ctx.world.min_y()..=ctx.world.max_y()).contains(&neighbor.y) {
+                Some(BlockState::AIR)
+            } else {
+                self.chunks.loaded_terrain_block(neighbor)
+            }
+        });
+        if let Some(replacement) = block::toggle_use::direct_hand_openable_trapdoor_power(
+            state,
+            neighbors,
+            ctx.config.experimental_repeaters,
+            self.direct_comparator_power(ctx, pos, neighbors),
+        ) {
+            self.change_blocks_raw(ctx, &[(pos, replacement)], None);
+        }
+    }
+
     fn direct_comparator_power(
         &self,
         ctx: &Shared<'_>,
@@ -2941,19 +2962,7 @@ impl Region {
             if ctx.config.experimental_direct_wooden_trapdoors
                 && block::toggle_use::hand_openable_trapdoor(state)
             {
-                let neighbors = Direction::ALL.map(|side| {
-                    let neighbor = pos.relative(side);
-                    (neighbor.chunk() == pos.chunk())
-                        .then(|| read(neighbor))
-                        .flatten()
-                });
-                if let Some(replacement) = block::toggle_use::direct_hand_openable_trapdoor_power(
-                    state,
-                    neighbors,
-                    ctx.config.experimental_repeaters,
-                ) {
-                    self.change_blocks_raw(ctx, &[(pos, replacement)], None);
-                }
+                self.refresh_direct_hand_trapdoor_at(ctx, pos, state);
                 continue;
             }
             if ctx.config.experimental_direct_powered_rails
@@ -4040,6 +4049,10 @@ impl Region {
                     && matches!(state.block().name, "piston" | "sticky_piston")
                 {
                     self.try_arm_empty_piston(ctx, pos);
+                } else if ctx.config.experimental_direct_wooden_trapdoors
+                    && block::toggle_use::hand_openable_trapdoor(state)
+                {
+                    self.refresh_direct_hand_trapdoor_at(ctx, pos, state);
                 } else if Self::direct_bell_enabled(ctx, state) {
                     self.refresh_direct_mounted_bell(ctx, pos, state);
                 } else if block::toggle_use::is_copper_bulb(state) {

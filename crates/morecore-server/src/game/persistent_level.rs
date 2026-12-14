@@ -1641,13 +1641,109 @@ fn verify_import_region_set<'a>(
     Ok(())
 }
 
+/// Optional exact SavedData snapshot. The source must be offline.
+#[derive(PartialEq, Eq)]
+struct ImportBorder {
+    bytes: Vec<u8>,
+    revision: ImportRegionRevision,
+}
+
+impl ImportBorder {
+    fn capture(terrain: &Path) -> io::Result<Option<Self>> {
+        use super::world_border_data::{MAX_BORDER_FILE, decode_vanilla_border};
+        let data = terrain.join("data");
+        let path = data.join("world_border.dat");
+        let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+        Self::require_ordinary_root(terrain)?;
+        let optional_meta = |path: &Path| match path.symlink_metadata() {
+            Ok(meta) => Ok(Some(meta)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        };
+        let Some(dir) = optional_meta(&data)? else {
+            return Ok(None);
+        };
+        if !dir.is_dir() || Self::reparse_point(&dir) {
+            return Err(invalid(
+                "world border data directory is not an ordinary directory",
+            ));
+        }
+        let Some(meta) = optional_meta(&path)? else {
+            return Ok(None);
+        };
+        if !meta.is_file() || Self::reparse_point(&meta) || meta.len() > MAX_BORDER_FILE as u64 {
+            return Err(invalid("world border SavedData is not a bounded ordinary file"));
+        }
+        let revision = ImportRegionRevision::of(meta)?;
+        let file = File::open(&path)?;
+        revision.verify(file.metadata()?)?;
+        let mut bytes = Vec::new();
+        (&file).take(MAX_BORDER_FILE as u64 + 1).read_to_end(&mut bytes)?;
+        revision.verify(file.metadata()?)?;
+        revision.verify(path.symlink_metadata()?)?;
+        decode_vanilla_border(&bytes).map_err(invalid)?;
+        Ok(Some(Self { bytes, revision }))
+    }
+
+    fn require_ordinary_root(root: &Path) -> io::Result<()> {
+        let meta = root.symlink_metadata()?;
+        if !meta.is_dir() || Self::reparse_point(&meta) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "world border dimension root is not an ordinary directory",
+            ));
+        }
+        Ok(())
+    }
+
+    fn reparse_point(_meta: &fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            _meta.file_attributes() & 0x400 != 0
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    fn verify(terrain: &Path, expected: Option<&Self>) -> io::Result<()> {
+        if Self::capture(terrain)?.as_ref() != expected {
+            return Err(io::Error::other(
+                "world border SavedData changed during import; stop the source server",
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_to(&self, terrain: &Path) -> io::Result<()> {
+        Self::require_ordinary_root(terrain)?;
+        let data = terrain.join("data");
+        // Fresh import destination: do not reuse an existing directory (including links).
+        fs::create_dir(&data)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(data.join("world_border.dat"))?;
+        file.write_all(&self.bytes)?;
+        file.sync_all()?;
+        sync_import_directory(&data)
+    }
+}
+
 struct ImportedSourceTerrain {
     dir: PathBuf,
     regions: Vec<(PathBuf, ImportRegionRevision)>,
+    border: Option<ImportBorder>,
 }
 
 fn verify_group_import_sources(terrains: &[ImportedSourceTerrain]) -> io::Result<()> {
     for terrain in terrains {
+        let root = terrain
+            .dir
+            .parent()
+            .expect("region directory has a dimension root");
+        ImportBorder::verify(root, terrain.border.as_ref())
+            .map_err(|error| io::Error::other(format!("{}: {error}", root.display())))?;
         verify_import_region_set(
             &terrain.dir,
             terrain
@@ -1850,6 +1946,8 @@ fn import_selected(
     let default_biome = import_default_biome(dimension, flat.biome);
     let source_terrain = dimension_terrain_root(&source, dimension);
     require_dir(&source_terrain).map_err(|e| fmt(&e))?;
+    let source_border = ImportBorder::capture(&source_terrain)
+        .map_err(|e| format!("{}: {e}", source_terrain.join("data/world_border.dat").display()))?;
     let source_region_dir = source_terrain.join("region");
     require_dir(&source_region_dir).map_err(|e| fmt(&e))?;
     let mut regions = Vec::new();
@@ -1996,6 +2094,15 @@ fn import_selected(
         };
         let region_dir = dimension_terrain_root(&root, dimension).join("region");
         fs::create_dir_all(&region_dir).map_err(|e| fmt(&e))?;
+        if let Some(border) = &source_border {
+            border
+                .write_to(
+                    region_dir
+                        .parent()
+                        .expect("region directory has a dimension root"),
+                )
+                .map_err(|e| fmt(&e))?;
+        }
         let mut chunks = 0usize;
         let mut protochunks = 0usize;
         let mut normalized = 0usize;
@@ -2143,6 +2250,7 @@ fn import_selected(
             // No runnable configuration is published until the group verifies every member.
             group.terrain.push(ImportedSourceTerrain {
                 dir: source_region_dir,
+                border: source_border,
                 regions: regions
                     .into_iter()
                     .map(|(_, path, revision)| (path, revision))
@@ -2168,6 +2276,7 @@ fn import_selected(
                 ),
         )
         .map_err(|e| fmt(&e))?;
+        ImportBorder::verify(&source_terrain, source_border.as_ref()).map_err(|e| fmt(&e))?;
         source_level.verify_standalone(&level_path)?;
         publish_import_config(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
         sync_dir(&destination);
@@ -2704,6 +2813,82 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an owned 1.21.11 world_border.dat fixture"]
+    fn import_border_preserves_owned_bytes_and_fences_group_sources() {
+        let path = std::env::var_os("MC_IMPORT_BORDER_FIXTURE").unwrap();
+        let bytes = fs::read(path).unwrap();
+        let source = Fixture::new();
+        let destination = Fixture::new();
+        let earlier = source.0.join("earlier");
+        let later = source.0.join("later");
+        let earlier_data = earlier.join("data");
+        let later_data = later.join("data");
+        for root in [&earlier, &later] {
+            fs::create_dir_all(root.join("region")).unwrap();
+        }
+        let border_path = earlier_data.join("world_border.dat");
+        fs::create_dir(&earlier_data).unwrap();
+        fs::write(&border_path, &bytes).unwrap();
+        fs::write(earlier_data.join("unrelated.dat"), b"do not copy").unwrap();
+
+        let captured = ImportBorder::capture(&earlier).unwrap().unwrap();
+        captured.write_to(&destination.0).unwrap();
+        let copied = destination.0.join("data/world_border.dat");
+        assert_eq!(fs::read(&copied).unwrap(), bytes);
+        assert_eq!(fs::read(&border_path).unwrap(), bytes);
+        assert!(!destination.0.join("data/unrelated.dat").exists());
+        assert!(captured.write_to(&destination.0).is_err());
+        assert_eq!(fs::read(&copied).unwrap(), bytes);
+        ImportBorder::verify(&earlier, Some(&captured)).unwrap();
+        ImportBorder::verify(&later, None).unwrap();
+
+        let group = [
+            ImportedSourceTerrain {
+                dir: earlier.join("region"),
+                regions: Vec::new(),
+                border: Some(captured),
+            },
+            ImportedSourceTerrain {
+                dir: later.join("region"),
+                regions: Vec::new(),
+                border: None,
+            },
+        ];
+        verify_group_import_sources(&group).unwrap();
+        fs::create_dir(&later_data).unwrap();
+        let later_border = later_data.join("world_border.dat");
+        fs::write(&later_border, &bytes).unwrap();
+        assert!(
+            verify_group_import_sources(&group)
+                .unwrap_err()
+                .to_string()
+                .contains("changed during import")
+        );
+        fs::remove_file(later_border).unwrap();
+        verify_group_import_sources(&group).unwrap();
+        fs::write(&border_path, b"invalid").unwrap();
+        assert!(verify_group_import_sources(&group).is_err());
+        assert!(ImportBorder::capture(&earlier).is_err());
+        assert_eq!(fs::read(copied).unwrap(), bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_border_refuses_source_links() {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new();
+        let target = fixture.0.join("ordinary");
+        let data = fixture.0.join("data");
+        fs::create_dir(&target).unwrap();
+        symlink(&target, &data).unwrap();
+        assert!(ImportBorder::capture(&fixture.0).is_err());
+        fs::remove_file(&data).unwrap();
+        fs::create_dir(&data).unwrap();
+        symlink(target.join("missing"), data.join("world_border.dat")).unwrap();
+        assert!(ImportBorder::capture(&fixture.0).is_err());
+    }
+
+    #[test]
     fn grouped_import_rechecks_earlier_dimension_after_later_members_are_copied() {
         let fixture = Fixture::new();
         let capture = |label: &str| {
@@ -2712,6 +2897,7 @@ mod tests {
             let path = dir.join("r.0.0.mca");
             fs::write(&path, label.as_bytes()).unwrap();
             ImportedSourceTerrain {
+                border: None,
                 dir,
                 regions: vec![(
                     path.clone(),
@@ -2761,6 +2947,7 @@ mod tests {
         let region = terrain.join("r.0.0.mca");
         fs::write(&region, b"saved before copy").unwrap();
         let captured = ImportedSourceTerrain {
+            border: None,
             dir: terrain,
             regions: vec![(
                 region.clone(),

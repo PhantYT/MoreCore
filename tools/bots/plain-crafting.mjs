@@ -157,8 +157,9 @@ const animalMeal = rawAnimal === null ? null : {
 }[rawAnimal]
 assert.ok(rawAnimal === null || Array.isArray(animalMeal), 'choose chicken, mutton or rabbit')
 const testFurnaceMeal = animalMeal !== null || testFurnacePork || testFurnaceCod || testFurnaceSalmon || testFurnaceKelp
-const testFurnaceRightSplit = process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
-const testFurnaceShiftWhole = process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
+const testFurnaceShiftTopUp = process.env.MC_PLAIN_FURNACE_SHIFT_TOP_UP === '1'
+const testFurnaceRightSplit = testFurnaceShiftTopUp || process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
+const testFurnaceShiftWhole = testFurnaceShiftTopUp || process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
 const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
 const furnacePlankWood = process.env.MC_PLAIN_FURNACE_PLANKS_WOOD ??
   (process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1' ? 'oak' : null)
@@ -1068,7 +1069,8 @@ async function check (server, state, index, enabled, stems) {
           assert.equal(itemName(live.items[0]), `${input}:1`)
         }
         if (testFurnaceShiftWhole) {
-          live = await action(live, 30, 1, 0)
+          const canTopUp = !testFurnaceShiftTopUp || server.label !== 'shift-stack-off'
+          live = await action(live, 30, 1, 0, canTopUp)
           if (server.label === 'shift-stack-off') {
             assert.equal(itemName(live.items[0]), `${input}:1`)
             assert.equal(itemName(live.items[30]), `${input}:2`)
