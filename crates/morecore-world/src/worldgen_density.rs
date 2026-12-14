@@ -604,6 +604,68 @@ pub enum NetherDrySurfaceBiome {
     SoulSandValley,
 }
 
+/// A diagnostic Nether chunk before the surface stage, using the seeded density
+/// and unique climate selection. Lava is represented only as a raw block.
+/// This has no surface, bedrock, light, structures or liquid ticks, and is not
+/// suitable for writing to a playable world.
+pub fn stage_base_nether_chunk(seed: i64, pos: morecore_types::ChunkPos) -> Option<crate::Chunk> {
+    use crate::worldgen_climate::{LegacyNetherClimate, nether_biome};
+    use morecore_data::biome_by_name;
+
+    let x = pos.x.checked_mul(4)?;
+    let z = pos.z.checked_mul(4)?;
+    x.checked_add(3)?;
+    z.checked_add(3)?;
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let mut biomes = [0; 512];
+    for (i, dst) in biomes.iter_mut().enumerate() {
+        let q = [x + (i & 3) as i32, (i >> 4) as i32, z + ((i >> 2) & 3) as i32];
+        *dst = biome_by_name(nether_biome(climate.sample(q)?)?)?;
+    }
+    let base = LegacyNetherDensity::from_seed(seed)?.base_slab(pos)?;
+    assemble_base_nether_chunk(pos, &base, &biomes)
+}
+
+fn assemble_base_nether_chunk(
+    pos: morecore_types::ChunkPos,
+    blocks: &[morecore_data::BlockState],
+    biomes: &[u16; 512],
+) -> Option<crate::Chunk> {
+    use morecore_data::{BlockState, biome_by_name};
+    use morecore_types::Dimension;
+
+    if blocks.len() != 32_768 {
+        return None;
+    }
+    let mut chunk = crate::Chunk::new_in_dimension(
+        pos,
+        0,
+        128,
+        biome_by_name("minecraft:nether_wastes")?,
+        Dimension::Nether,
+    );
+    for (i, &state) in blocks.iter().enumerate() {
+        if state != BlockState::AIR {
+            chunk.set_block_deferred_light(
+                (i & 15) as i32,
+                (i >> 8) as i32,
+                ((i >> 4) & 15) as i32,
+                state,
+            )?;
+        }
+    }
+    for (i, &biome) in biomes.iter().enumerate() {
+        chunk.set_biome(
+            ((i & 3) * 4) as i32,
+            ((i >> 4) * 4) as i32,
+            (((i >> 2) & 3) * 4) as i32,
+            biome,
+        );
+    }
+    chunk.compact();
+    Some(chunk)
+}
+
 /// Reusable offline interpolation inputs tied to one world seed.
 pub struct SeededDryNether {
     surface: LegacyNetherSurfaceSignals,
@@ -1168,33 +1230,7 @@ mod tests {
                 }
             }
         }
-        let mut chunk = crate::Chunk::new_in_dimension(
-            pos,
-            0,
-            128,
-            biome_by_name(NETHER_BIOME_KEYS[0])?,
-            morecore_types::Dimension::Nether,
-        );
-        for (i, state) in terrain.into_iter().enumerate() {
-            if state != BlockState::AIR {
-                chunk.set_block_deferred_light(
-                    (i & 15) as i32,
-                    (i >> 8) as i32,
-                    ((i >> 4) & 15) as i32,
-                    state,
-                )?;
-            }
-        }
-        for (i, biome) in biomes.into_iter().enumerate() {
-            chunk.set_biome(
-                ((i & 3) * 4) as i32,
-                ((i >> 4) * 4) as i32,
-                (((i >> 2) & 3) * 4) as i32,
-                biome,
-            );
-        }
-        chunk.compact();
-        Some((chunk, digest))
+        Some((assemble_base_nether_chunk(pos, &terrain, &biomes)?, digest))
     }
 
     #[test]
@@ -1250,6 +1286,12 @@ mod tests {
                     hash_word(h, codes.iter().position(|&p| p == s).unwrap() as u64)
                 })
             };
+            let api = stage_base_nether_chunk(seed, pos).unwrap();
+            assert_eq!(hash_biomes(&api), refs[2]);
+            for (i, &state) in base.iter().enumerate() {
+                let [x, y, z] = at(i);
+                assert_eq!(api.block(x, y, z), state);
+            }
             assert_eq!(hash_blocks(&base), refs[0]);
 
             let mask = LegacyNetherBedrock::from_seed(seed).mask(pos, &base).unwrap();
