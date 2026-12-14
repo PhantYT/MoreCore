@@ -1,0 +1,36 @@
+candidate 4 53 -2
+write 4 53 -2
+write 4 53 -3
+write 5 51 -2
+write 4 51 -2
+write 5 50 -2
+write 5 53 -2
+write 4 51 -1
+write 5 51 -3
+write 5 50 -1
+write 5 51 -4
+write 4 53 -4
+write 3 53 -2
+write 4 53 -1
+write 3 53 -4
+write 3 53 -5
+write 5 52 -4
+write 3 52 -5
+write 5 51 -5
+write 6 51 -5
+write 4 51 0
+write 2 52 -5
+write 4 51 -4
+write 6 52 -5
+write 4 51 1
+write 5 51 0
+write 4 53 0
+write 3 51 -4
+write 3 51 0
+write 2 53 -4
+result true
+candidate 13 57 -3
+result false
+candidate 12 120 -10
+result false
+end 034c32b3ca9be010

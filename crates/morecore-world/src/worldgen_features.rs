@@ -102,17 +102,7 @@ fn place_glowstone<R: Clone>(
     if origin[0].div_euclid(16) != center.x || origin[2].div_euclid(16) != center.z {
         return None;
     }
-    for (i, chunk) in chunks.iter().enumerate() {
-        if chunk.pos().x != center.x.checked_add((i % 3) as i32 - 1)?
-            || chunk.pos().z != center.z.checked_add((i / 3) as i32 - 1)?
-            || chunk.dimension() != morecore_types::Dimension::Nether
-            || chunk.min_y() != 0
-            || chunk.height() != 128
-            || chunk.block_light().iter().any(|layer| !layer.is_dark())
-        {
-            return None;
-        }
-    }
+    validate_glowstone_chunks(chunks)?;
     let slot = |x: i32, z: i32| {
         let dx = x.div_euclid(16) - center.x + 1;
         let dz = z.div_euclid(16) - center.z + 1;
@@ -131,6 +121,22 @@ fn place_glowstone<R: Clone>(
             .expect("validated glowstone height");
     }
     Some(changes)
+}
+
+fn validate_glowstone_chunks(chunks: &[crate::Chunk; 9]) -> Option<()> {
+    let center = chunks[4].pos();
+    for (i, chunk) in chunks.iter().enumerate() {
+        if chunk.pos().x != center.x.checked_add((i % 3) as i32 - 1)?
+            || chunk.pos().z != center.z.checked_add((i / 3) as i32 - 1)?
+            || chunk.dimension() != morecore_types::Dimension::Nether
+            || chunk.min_y() != 0
+            || chunk.height() != 128
+            || chunk.block_light().iter().any(|layer| !layer.is_dark())
+        {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// Java 1.21.11 default Nether placed glowstone feature variant.
@@ -270,6 +276,20 @@ pub fn place_seeded_offline_nether_glowstone(
     chunks: &mut [crate::Chunk; 9],
     seed: i64,
 ) -> Option<(Vec<GlowstoneInvocation>, DecorationRandom)> {
+    place_seeded_offline_nether_glowstone_variant(chunks, seed, NetherGlowstonePlacement::Glowstone)
+}
+
+/// Invoke one vanilla glowstone variant (but not both, or any other decoration).
+pub fn place_seeded_offline_nether_glowstone_variant(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+    kind: NetherGlowstonePlacement,
+) -> Option<(Vec<GlowstoneInvocation>, DecorationRandom)> {
+    validate_glowstone_chunks(chunks)?;
+    let index = match kind {
+        NetherGlowstonePlacement::Glowstone => 7,
+        NetherGlowstonePlacement::GlowstoneExtra => 6,
+    };
     use crate::{
         worldgen_climate::{LegacyNetherClimate, nether_biome},
         worldgen_density::{biome_zoom_seed, nearest_biome_quart},
@@ -282,35 +302,28 @@ pub fn place_seeded_offline_nether_glowstone(
     let zoom = biome_zoom_seed(seed);
     let mut candidate = chunks.clone();
     let mut trace = Some(Vec::new());
-    let (_, rng) = seeded_nether_glowstone_origins(
-        seed,
-        center,
-        NetherGlowstonePlacement::Glowstone,
-        7,
-        7,
-        |origin, rng| {
-            if let Some(mut steps) = trace.take() {
-                let mut next = || {
-                    let biome = nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?)?;
-                    let accepted_biome = default_nether_glowstone_biome(biome)?;
-                    let placements = if accepted_biome {
-                        place_glowstone(&mut candidate, origin, rng, DecorationRandom::next_bounded)?
-                    } else {
-                        Vec::new()
-                    };
-                    Some(GlowstoneInvocation {
-                        origin,
-                        accepted_biome,
-                        placements,
-                    })
+    let (_, rng) = seeded_nether_glowstone_origins(seed, center, kind, index, 7, |origin, rng| {
+        if let Some(mut steps) = trace.take() {
+            let mut next = || {
+                let biome = nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?)?;
+                let accepted_biome = default_nether_glowstone_biome(biome)?;
+                let placements = if accepted_biome {
+                    place_glowstone(&mut candidate, origin, rng, DecorationRandom::next_bounded)?
+                } else {
+                    Vec::new()
                 };
-                if let Some(invocation) = next() {
-                    steps.push(invocation);
-                    trace = Some(steps);
-                }
+                Some(GlowstoneInvocation {
+                    origin,
+                    accepted_biome,
+                    placements,
+                })
+            };
+            if let Some(invocation) = next() {
+                steps.push(invocation);
+                trace = Some(steps);
             }
-        },
-    )?;
+        }
+    })?;
     let trace = trace?;
     *chunks = candidate;
     Some((trace, rng))
@@ -588,6 +601,68 @@ mod tests {
         assert_eq!(
             report,
             include_str!("../../../tools/datagen/worldgen-nether-glowstone-compose-1.21.11.txt")
+        );
+    }
+    #[test]
+    fn offline_glowstone_extra_matches_native_lazy_feature_invocations() {
+        use morecore_types::{ChunkPos, Dimension};
+        let mut chunks = std::array::from_fn(|i| {
+            crate::Chunk::new_in_dimension(
+                ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 2),
+                0,
+                128,
+                0,
+                Dimension::Nether,
+            )
+        });
+        for (x, y, z, name) in [
+            (4, 54, -2, "netherrack"),
+            (4, 52, -2, "blackstone"),
+            (6, 51, -2, "glowstone"),
+        ] {
+            chunks[4]
+                .set_block_deferred_light(x, y, z, BlockState::default_of(name).unwrap())
+                .unwrap();
+        }
+        let base = chunks.clone();
+        let (trace, mut rng) = place_seeded_offline_nether_glowstone_variant(
+            &mut chunks,
+            i64::MIN,
+            NetherGlowstonePlacement::GlowstoneExtra,
+        )
+        .unwrap();
+        let mut report = String::new();
+        let mut touched = 0;
+        for invocation in trace {
+            assert!(invocation.accepted_biome);
+            let [x, y, z] = invocation.origin;
+            writeln!(report, "candidate {x} {y} {z}").unwrap();
+            let grew = !invocation.placements.is_empty();
+            for [x, y, z] in invocation.placements {
+                writeln!(report, "write {x} {y} {z}").unwrap();
+                let i = ((z.div_euclid(16) + 2) * 3 + x.div_euclid(16) + 1) as usize;
+                assert_eq!(chunks[i].block(x, y, z).block().name, "glowstone");
+                assert!(base[i].block(x, y, z).is_air());
+                touched += 1;
+            }
+            writeln!(report, "result {grew}").unwrap();
+        }
+        assert!(touched > 0);
+        let differences = chunks
+            .iter()
+            .zip(&base)
+            .map(|(a, b)| {
+                (0..128)
+                    .flat_map(|y| (0..16).flat_map(move |z| (0..16).map(move |x| (x, y, z))))
+                    .filter(|&(x, y, z)| a.block(x, y, z) != b.block(x, y, z))
+                    .count()
+            })
+            .sum::<usize>();
+        assert_eq!(differences, touched);
+        writeln!(report, "end {:016x}", rng.next_u64()).unwrap();
+        assert_eq!(
+            report,
+            include_str!("../../../tools/datagen/worldgen-nether-glowstone-extra-compose-1.21.11.txt")
         );
     }
 }
