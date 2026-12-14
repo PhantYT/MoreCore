@@ -173,6 +173,11 @@ public final class J0LifecycleWorker {
                 if (state == State.NEW || state == State.STOPPED) yield "ERR STATE";
                 yield hooks.chatTrace();
             }
+            // Test-only fixed placement decisions; the JVM cannot touch a chunk.
+            case "BLOCKPLACE allow", "BLOCKPLACE cancel" -> {
+                if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
+                yield command.equals("BLOCKPLACE cancel") ? "OK BLOCKPLACE cancelled" : "OK BLOCKPLACE proceed";
+            }
             case "EVENT quit" -> {
                 if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
                 fixturePresent = false;

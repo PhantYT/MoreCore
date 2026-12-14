@@ -2,6 +2,7 @@
 //! It issues no OS or Java calls and never changes game or thread state.
 use std::collections::BTreeSet;
 
+use crate::plugin_event_interest::{EventInterest, EventKind};
 use crate::plugin_gate::{Actor, Admission, PluginGate};
 use crate::plugin_parking::{PluginParking, RegionId, Ticket};
 
@@ -17,6 +18,18 @@ struct Resume {
     owner: Actor,
     ticket: Ticket,
     pending: BTreeSet<RegionId>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BlockPlaceDecision {
+    Proceed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BlockPlaceDispatchError<E> {
+    NotAdmitted,
+    Listener(E),
 }
 
 impl PluginCoordination {
@@ -58,6 +71,27 @@ impl PluginCoordination {
 
     pub fn may_read_region(&self, actor: Actor, ticket: Ticket, region: RegionId) -> bool {
         self.parking.allows_region(&self.gate, actor, ticket, region)
+    }
+
+    /// Ask about a proposed placement only inside the actor's ready region scope.
+    /// An empty listener hint skips the callback, not admission. The caller must
+    /// treat cancellation or any error as a refusal to commit the proposal.
+    /// This does not mutate a chunk or change the underlying server placement path.
+    pub fn before_block_place<E>(
+        &self,
+        actor: Actor,
+        ticket: Ticket,
+        region: RegionId,
+        interest: &EventInterest,
+        listener: impl FnOnce() -> Result<BlockPlaceDecision, E>,
+    ) -> Result<BlockPlaceDecision, BlockPlaceDispatchError<E>> {
+        if !self.may_read_region(actor, ticket, region) {
+            return Err(BlockPlaceDispatchError::NotAdmitted);
+        }
+        interest
+            .if_interested(EventKind::BlockPlace, listener)
+            .unwrap_or(Ok(BlockPlaceDecision::Proceed))
+            .map_err(BlockPlaceDispatchError::Listener)
     }
 
     /// Begin normal release or abort. The returned peers must confirm their
@@ -102,6 +136,43 @@ impl PluginCoordination {
 mod tests {
     use super::*;
     use crate::plugin_gate::Admission::{Acquired, Queued};
+
+    #[test]
+    fn admission_and_interest_control_block_place_callback() {
+        use BlockPlaceDecision::{Cancelled, Proceed};
+        use BlockPlaceDispatchError::{Listener, NotAdmitted};
+        let actor = Actor(1);
+        let region = RegionId(2);
+        let unlisted = RegionId(3);
+        let events = EventInterest::default();
+        let mut coord = PluginCoordination::default();
+        assert_eq!(coord.enter(actor), Some(Acquired));
+        let ticket = coord.park(actor, region, &[]).unwrap();
+        let must_not_call = || -> Result<BlockPlaceDecision, ()> { panic!("called outside event scope") };
+        assert_eq!(
+            coord.before_block_place(actor, ticket, unlisted, &events, must_not_call),
+            Err(NotAdmitted)
+        );
+        events.publish(&[EventKind::Join]);
+        assert_eq!(
+            coord.before_block_place(actor, ticket, region, &events, must_not_call),
+            Ok(Proceed)
+        );
+        events.publish(&[EventKind::BlockPlace]);
+        assert_eq!(
+            coord.before_block_place(actor, ticket, region, &events, || Ok::<_, ()>(Cancelled)),
+            Ok(Cancelled)
+        );
+        assert_eq!(
+            coord.before_block_place(actor, ticket, region, &events, || Err(())),
+            Err(Listener(()))
+        );
+        assert_eq!(coord.release(actor, ticket), Some(vec![]));
+        assert_eq!(
+            coord.before_block_place(actor, ticket, region, &events, must_not_call),
+            Err(NotAdmitted)
+        );
+    }
 
     #[test]
     fn ready_scope_cannot_be_reused_for_an_unrequested_region() {
