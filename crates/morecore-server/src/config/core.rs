@@ -37,6 +37,10 @@ mode = "regions"
 # 0 = choose a pool size based on available CPUs.
 tick-threads = 0
 
+[bridge]
+# Disabled until the live Java bridge is available. The offline checks do not need it.
+enabled = false
+
 [chunks]
 # Chunks sent per tick to a 1.16.5 client (1.21.x clients pace the server themselves).
 legacy-sends-per-tick = 16
@@ -125,6 +129,14 @@ pub struct CoreFile {
     pub proxy: ProxySection,
     pub chunks: ChunksSection,
     pub world: WorldSection,
+    pub bridge: BridgeSection,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub struct BridgeSection {
+    pub enabled: bool,
+    pub java_home: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

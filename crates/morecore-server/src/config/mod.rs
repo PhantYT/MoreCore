@@ -274,6 +274,7 @@ impl ServerConfig {
             file: "morecore.toml",
             message: e.to_string(),
         })?;
+        reject_unavailable_bridge(&core)?;
         // Never bootstrap files for an invalid world mode.
         parse_world(&core.world)?;
         if props.fill_defaults() {
@@ -289,6 +290,7 @@ impl ServerConfig {
     }
 
     pub fn from_parts(dir: &Path, props: &Properties, core: &CoreFile) -> Result<Self, ConfigError> {
+        reject_unavailable_bridge(core)?;
         let invalid = |message: String| ConfigError::Invalid {
             file: "server.properties",
             message,
@@ -903,6 +905,18 @@ impl ServerConfig {
     }
 }
 
+fn reject_unavailable_bridge(core: &CoreFile) -> Result<(), ConfigError> {
+    if core.bridge.enabled {
+        return Err(ConfigError::Invalid {
+            file: "morecore.toml",
+            message:
+                "bridge.enabled=true is not available in this build; no JVM or Java plugins were started"
+                    .into(),
+        });
+    }
+    Ok(())
+}
+
 fn check_eula(dir: &Path) -> Result<(), ConfigError> {
     let path = dir.join("eula.txt");
     match std::fs::read_to_string(&path) {
@@ -1023,6 +1037,25 @@ fn parse_flat(world: &core::WorldSection) -> Result<FlatSettings, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_configuration_is_disabled_by_default_and_refuses_activation() {
+        let baseline: CoreFile = toml::from_str(DEFAULT_FILE).unwrap();
+        assert!(!baseline.bridge.enabled);
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let disabled: CoreFile =
+            toml::from_str("[bridge]\nenabled = false\njava-home = '/missing/trusted-jdk'").unwrap();
+        assert!(ServerConfig::from_parts(Path::new("."), &props, &disabled).is_ok());
+        let enabled: CoreFile = toml::from_str("[bridge]\nenabled = true").unwrap();
+        let error = ServerConfig::from_parts(Path::new("."), &props, &enabled)
+            .err()
+            .unwrap();
+        assert!(
+            matches!(error, ConfigError::Invalid { file: "morecore.toml", message } if message.contains("no JVM"))
+        );
+        assert!(toml::from_str::<CoreFile>("[bridge]\nenabeld = true").is_err());
+    }
 
     #[test]
     fn defaults_validate() {
