@@ -1805,41 +1805,52 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), compressed);
     }
 
-    #[test]
-    #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
-    fn vanilla_player_dat_reopens_changed_hotbar_and_preserved_equipment() {
+    struct VanillaPlayerFixture(PathBuf);
+
+    impl Drop for VanillaPlayerFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn vanilla_player_fixture() -> (VanillaPlayerFixture, PathBuf) {
         let dir =
             std::env::temp_dir().join(format!("morecore-vanilla-player-{:016x}", rand::random::<u64>()));
         fs::create_dir(&dir).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(dir.clone());
+        let cleanup = VanillaPlayerFixture(dir.clone());
         let path = dir.join(format!("{}.dat", uuid_string(PLAYER)));
+        (cleanup, path)
+    }
+
+    fn run_vanilla_player_fixture(operation: &str, path: &Path) {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/PlayerDatInterop.java");
         let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
         let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
-        let run = |operation: &str| {
-            let output = std::process::Command::new(&java)
-                .arg("--class-path")
-                .arg(&cp)
-                .arg(&fixture)
-                .arg(operation)
-                .arg(&path)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "vanilla {operation} failed:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        run("write");
-        let mut player = PlayerData::load(&dir, PLAYER).unwrap().unwrap();
+        let output = std::process::Command::new(&java)
+            .current_dir(path.parent().unwrap())
+            .arg("-XX:ActiveProcessorCount=2")
+            .arg("--class-path")
+            .arg(&cp)
+            .arg(&fixture)
+            .arg(operation)
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "vanilla {operation} failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
+    fn vanilla_player_dat_reopens_changed_hotbar_and_preserved_equipment() {
+        let (fixture, path) = vanilla_player_fixture();
+        let dir = &fixture.0;
+        run_vanilla_player_fixture("write", &path);
+        let mut player = PlayerData::load(dir, PLAYER).unwrap().unwrap();
         assert_eq!(player.position, [1.5, 64.0, -31.25]);
         assert_eq!(player.inventory.get(36), Some(item("stone", 12)));
         assert_eq!(player.inventory.get(OFFHAND), Some(item("shield", 1)));
@@ -1851,14 +1862,64 @@ mod tests {
         player.inventory.set_known(37, Some(item("apple", 6)));
         player.inventory.set_known(5, Some(item("iron_helmet", 1)));
         player.inventory.select(1);
-        player.save_if_changed(&dir).unwrap();
-        let reopened = PlayerData::load(&dir, PLAYER).unwrap().unwrap();
+        player.save_if_changed(dir).unwrap();
+        let reopened = PlayerData::load(dir, PLAYER).unwrap().unwrap();
         assert_eq!(reopened.inventory.get(5), Some(item("iron_helmet", 1)));
         assert_eq!(
             nbt(&reopened).get_compound("equipment").unwrap().get("offhand"),
             Some(old_shield)
         );
-        run("verify");
+        run_vanilla_player_fixture("verify", &path);
+    }
+
+    #[test]
+    #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
+    fn vanilla_component_profile_survives_ordinary_position_checkpoint() {
+        let (fixture, path) = vanilla_player_fixture();
+        let dir = &fixture.0;
+        run_vanilla_player_fixture("write-opaque", &path);
+        let source = fs::read(&path).unwrap();
+        let mut profile = PlayerData::load(dir, PLAYER).unwrap().unwrap();
+        assert!(!profile.inventory_supported());
+        assert_eq!(
+            profile.offline_staging_blocker(),
+            Some("no strict component-free inventory proof")
+        );
+        let before = nbt(&profile);
+        let flags = profile.inspection_flags();
+        assert!(flags.ender_items && flags.experience);
+        let mut unsafe_edit = profile.clone();
+        unsafe_edit.inventory.set_known(37, Some(item("apple", 6)));
+        assert!(matches!(
+            unsafe_edit.save_if_changed(dir),
+            Err(Error::UnsupportedInventory)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), source);
+
+        profile.position[0] = -7.25;
+        profile.inventory.select(2);
+        profile.save_if_changed(dir).unwrap();
+        let committed = fs::read(&path).unwrap();
+        assert_ne!(committed, source);
+        let reopened = PlayerData::load(dir, PLAYER).unwrap().unwrap();
+        assert!(!reopened.inventory_supported());
+        assert_eq!(reopened.position, [-7.25, 64.0, -31.25]);
+        let after = nbt(&reopened);
+        assert_eq!(after.get("SelectedItemSlot"), Some(&Tag::Int(2)));
+        for key in [
+            "Inventory",
+            "equipment",
+            "EnderItems",
+            "XpLevel",
+            "XpP",
+            "FixtureRetained",
+        ] {
+            assert!(before.get(key).is_some(), "{key}");
+            assert_eq!(after.get(key), before.get(key), "{key}");
+        }
+        run_vanilla_player_fixture("verify-opaque", &path);
+        reopened.save_if_changed(dir).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), committed);
     }
 
     #[test]

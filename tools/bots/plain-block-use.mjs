@@ -17,7 +17,8 @@ import { versions } from './local-client.mjs'
 const concreteWetCandleFixture = process.env.MC_PLAIN_CONCRETE_WET_CANDLE === '1'
 const concreteWetAmethystFixture = process.env.MC_PLAIN_CONCRETE_WET_AMETHYST === '1'
 const concreteWetLanternFixture = concreteWetAmethystFixture || process.env.MC_PLAIN_CONCRETE_WET_LANTERN === '1'
-const concreteSlabUnderside = process.env.MC_PLAIN_CONCRETE_SLAB_UNDERSIDE === '1'
+const concreteOakSlabUnderside = process.env.MC_PLAIN_CONCRETE_OAK_SLAB_UNDERSIDE === '1'
+const concreteSlabUnderside = concreteOakSlabUnderside || process.env.MC_PLAIN_CONCRETE_SLAB_UNDERSIDE === '1'
 const concreteWetSlabFixture = concreteSlabUnderside || process.env.MC_PLAIN_CONCRETE_WET_SLAB === '1'
 const concreteFixture = process.env.MC_PLAIN_CONCRETE_WATER === '1'
 const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
@@ -4230,6 +4231,7 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (concreteSlabUnderside) {
+    const slabName = concreteOakSlabUnderside ? 'oak_slab' : 'stone_slab'
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
     const hold = (name, slot) => {
@@ -4244,9 +4246,9 @@ async function check (server, actor, viewer, enabled) {
       const adjacent = pillar.offset(0, 1, 0)
       await place('stone', 0, pillar)
       await place('stone', 0, adjacent)
-      hold('stone_slab', 1)
+      hold(slabName, 1)
       use(adjacent, 4, [0, half === 'top' ? 0.875 : 0.25, 0.5])
-      await wait(() => have(slab, 'stone_slab') && prop(slab, 'type', half) &&
+      await wait(() => have(slab, slabName) && prop(slab, 'type', half) &&
         prop(slab, 'waterlogged', false), 'actual dry overhang did not form')
       await place(`${color}_concrete_powder`, 2, powder)
     }
@@ -4262,17 +4264,17 @@ async function check (server, actor, viewer, enabled) {
       hold('water_bucket', 3)
       actor.bot._client.write('look', { yaw: 0, pitch: 90, ...flags })
       actor.bot._client.write('use_item', { hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 90 } })
-      await wait(() => have(slab, 'stone_slab') && prop(slab, 'type', half) &&
+      await wait(() => have(slab, slabName) && prop(slab, 'type', half) &&
         prop(slab, 'waterlogged', true), 'actual bucket did not wet exact overhang')
       await sendFence()
-      console.log(`CONTROL ${actor.version}: actual wet ${half} stone slab directly above ${color} powder.`)
+      console.log(`CONTROL ${actor.version}: actual wet ${half} ${slabName} directly above ${color} powder.`)
       await wait(() => have(powder, enabled && half === 'top' ? `${color}_concrete` : `${color}_concrete_powder`),
         'vertical powder hardening did not respect the exposed underside of the exact slab')
       assert.ok(prop(slab, 'waterlogged', true) && prop(slab, 'type', half), 'contact changed the slab or drained its water')
     }
     await verify(cells[1])
     await verify(cells[0])
-    console.log(`PASS ${actor.version}: vertical contained water is exposed under only the top stone slab (flag ${enabled}).`)
+    console.log(`PASS ${actor.version}: vertical contained water is exposed under only the top ${slabName} (flag ${enabled}).`)
     return
   }
   if (concreteWetLanternFixture) {

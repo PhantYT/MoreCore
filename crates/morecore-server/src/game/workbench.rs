@@ -341,6 +341,9 @@ enum Ingredient {
     Sandstone,
     RedSandstone,
     SugarCane,
+    Sugar,
+    SpiderEye,
+    MelonSlice,
     Wheat,
     HayBale,
     CarvedPumpkin,
@@ -451,6 +454,9 @@ impl Ingredient {
             "sandstone" => Some(Self::Sandstone),
             "red_sandstone" => Some(Self::RedSandstone),
             "sugar_cane" => Some(Self::SugarCane),
+            "sugar" => Some(Self::Sugar),
+            "spider_eye" => Some(Self::SpiderEye),
+            "melon_slice" => Some(Self::MelonSlice),
             "wheat" => Some(Self::Wheat),
             "hay_block" => Some(Self::HayBale),
             "carved_pumpkin" => Some(Self::CarvedPumpkin),
@@ -1372,13 +1378,26 @@ impl Workbench {
             {
                 ("rabbit_stew", 1)
             }
+            m if m.count_ones() == 3
+                && materials.contains(&Some(Ingredient::SpiderEye))
+                && materials.contains(&Some(Ingredient::Sugar))
+                && self.exact_material(&materials, |ingredient| {
+                    ingredient == Ingredient::OrdinaryMushroom
+                }) == Some("brown_mushroom") =>
+            {
+                ("fermented_spider_eye", 1)
+            }
             CELLS
-                if materials[4] == Some(Ingredient::Carrot)
+                if matches!(materials[4], Some(Ingredient::Carrot | Ingredient::MelonSlice))
                     && [0, 1, 2, 3, 5, 6, 7, 8]
                         .into_iter()
                         .all(|index| materials[index] == Some(Ingredient::GoldNugget)) =>
             {
-                ("golden_carrot", 1)
+                if materials[4] == Some(Ingredient::MelonSlice) {
+                    ("glistering_melon_slice", 1)
+                } else {
+                    ("golden_carrot", 1)
+                }
             }
             CELLS
                 if materials[4] == Some(Ingredient::Apple)
@@ -5565,6 +5584,73 @@ mod tests {
                 assert_eq!(plan.backpack[35], Some(item("golden_apple", 1)));
             } else {
                 assert!(plan.is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
+    }
+
+    #[test]
+    fn exact_glistering_melon_workbench_requires_centered_slice_and_nuggets() {
+        for (metal, center, valid) in [
+            ("gold_nugget", 5, true),
+            ("gold_nugget", 4, false),
+            ("gold_ingot", 5, false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(metal, 9));
+            backpack[28] = Some(item("melon_slice", 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in (1..=9).filter(|&cell| cell != center) {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(center, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.result(), valid.then(|| item("glistering_melon_slice", 1)));
+            if valid {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item("gold_nugget", 1)));
+                assert_eq!(plan.backpack[28], Some(item("melon_slice", 1)));
+                assert_eq!(plan.backpack[35], Some(item("glistering_melon_slice", 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
+    }
+
+    #[test]
+    fn exact_fermented_eye_workbench_is_shapeless_and_rejects_red_mushrooms() {
+        for (mushroom, cells, extra, valid) in [
+            ("brown_mushroom", [1, 5, 9], false, true),
+            ("brown_mushroom", [6, 7, 2], false, true),
+            ("brown_mushroom", [1, 5, 9], true, false),
+            ("red_mushroom", [1, 5, 9], false, false),
+        ] {
+            let names = ["spider_eye", "sugar", mushroom];
+            let mut backpack = [None; BACKPACK];
+            for (slot, name) in (27..30).zip(names) {
+                backpack[slot] = Some(item(name, 2));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (source, cell) in [37, 38, 39].into_iter().zip(cells) {
+                assert!(bench.pickup(source, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(source, 0));
+            }
+            if extra {
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(3, 1));
+            }
+            assert_eq!(bench.result(), valid.then(|| item("fermented_spider_eye", 1)));
+            if valid {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27..30], names.map(|name| Some(item(name, 1))));
+                assert_eq!(plan.backpack[35], Some(item("fermented_spider_eye", 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
             }
             assert_eq!(bench.backpack, backpack);
         }

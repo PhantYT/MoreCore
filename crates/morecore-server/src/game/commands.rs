@@ -1152,6 +1152,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "piston",
     "slime_ball",
     "spider_eye",
+    "sugar",
     "beetroot",
 ];
 const TEST_HOES: &[&str] = &[

@@ -15,11 +15,15 @@ pub fn free_source(state: BlockState) -> bool {
     state.block().name == "water" && state.get("level") == Some("0")
 }
 
-pub(super) fn exposed_wet_stone_slab(state: BlockState) -> bool {
+fn exposed_wet_slab(state: BlockState) -> bool {
     state.is_valid()
-        && state.block().name == "stone_slab"
+        && morecore_data::block_has_tag(state.block_id(), "slabs")
         && state.get("waterlogged") == Some("true")
         && matches!(state.get("type"), Some("bottom" | "top"))
+}
+
+pub(super) fn exposed_wet_stone_slab(state: BlockState) -> bool {
+    exposed_wet_slab(state) && state.block().name == "stone_slab"
 }
 
 pub fn contact_source(state: BlockState) -> bool {
@@ -58,7 +62,7 @@ fn wet_candle(state: BlockState) -> bool {
 /// from the other fluid classifiers (including the lava cooling subset).
 pub fn powder_water_source(state: BlockState) -> bool {
     powder_free_water(state)
-        || exposed_wet_stone_slab(state)
+        || exposed_wet_slab(state)
         || wet_lantern(state)
         || wet_amethyst_growth(state)
         || wet_candle(state)
@@ -69,7 +73,7 @@ pub fn powder_contact_face(state: BlockState, side: Direction) -> bool {
     powder_free_water(state)
         // A top slab's lower face exposes water to the powder beneath it;
         // the lower slab instead presents a full solid lower face.
-        || (exposed_wet_stone_slab(state)
+        || (exposed_wet_slab(state)
             && (side.is_horizontal() || (side == Direction::Up && state.get("type") == Some("top"))))
         || (side != Direction::Down && (wet_lantern(state) || wet_amethyst_growth(state) || wet_candle(state)))
 }
@@ -126,6 +130,52 @@ mod tests {
     }
 
     #[test]
+    fn registered_slab_water_hardens_powder_without_expanding_lava_cooling() {
+        let p = BlockPos::new(8, 4, 8);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let powder = parse("purple_concrete_powder");
+        let concrete = Some(parse("purple_concrete"));
+        let slabs = morecore_data::block_tag("slabs").unwrap();
+        assert!(slabs.len() > 1);
+        for &id in slabs {
+            let name = morecore_data::BLOCKS[id as usize].name;
+            if name == "stone_slab" {
+                continue;
+            }
+            for half in ["bottom", "top"] {
+                let wet = parse(&format!("{name}[type={half},waterlogged=true]"));
+                assert!(powder_water_source(wet));
+                assert!(!contact_source(wet));
+                for face in Direction::ALL {
+                    let neighbor = |state| move |q| (q == p.relative(face)).then_some(state);
+                    assert_eq!(
+                        harden(p, powder, None, neighbor(wet)),
+                        if face.is_horizontal() || (face == Direction::Up && half == "top") {
+                            concrete
+                        } else {
+                            None
+                        },
+                        "{name} {half} {face:?}"
+                    );
+                    assert_eq!(
+                        harden(
+                            p,
+                            powder,
+                            None,
+                            neighbor(wet.with("waterlogged", "false").unwrap())
+                        ),
+                        None
+                    );
+                }
+                assert_eq!(harden(p, powder, Some(wet), |_| None), None);
+            }
+            assert!(!powder_water_source(parse(&format!(
+                "{name}[type=double,waterlogged=true]"
+            ))));
+        }
+    }
+
+    #[test]
     fn exact_waterlogged_candle_supplies_powder_through_exposed_faces() {
         let p = BlockPos::new(8, 4, 8);
         let parse = |s: &str| BlockState::parse(s).unwrap();
@@ -153,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_wet_top_stone_slab_exposes_water_directly_to_powder_below() {
+    fn only_a_wet_top_slab_exposes_water_directly_to_powder_below() {
         let p = BlockPos::new(8, 4, 8);
         let parse = |s: &str| BlockState::parse(s).unwrap();
         let powder = parse("red_concrete_powder");
@@ -162,7 +212,9 @@ mod tests {
             ("stone_slab[type=top,waterlogged=false]", false),
             ("stone_slab[type=bottom,waterlogged=true]", false),
             ("stone_slab[type=double]", false),
-            ("oak_slab[type=top,waterlogged=true]", false),
+            ("oak_slab[type=top,waterlogged=true]", true),
+            ("oak_slab[type=bottom,waterlogged=true]", false),
+            ("waxed_oxidized_cut_copper_slab[type=top,waterlogged=true]", true),
         ] {
             let wet = parse(slab);
             for (at, face) in [
