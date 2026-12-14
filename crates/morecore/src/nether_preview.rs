@@ -171,6 +171,54 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     Ok(report)
 }
 
+pub(crate) const NBT_USAGE: &str = "Usage: morecore nether-preview-nbt <seed> <chunk-x> <chunk-z>";
+
+/// An uncompressed Java NBT diagnostic envelope, deliberately not an Anvil record.
+pub(crate) fn run_nbt(args: impl Iterator<Item = OsString>) -> Result<Vec<u8>, String> {
+    use morecore_nbt::{Compound, Tag, write_named};
+    use morecore_world::chunk_nbt::ChunkNbt;
+    let args: Vec<_> = args.take(4).collect();
+    let [seed, x, z] = args.as_slice() else {
+        return Err(NBT_USAGE.into());
+    };
+    let seed = seed
+        .to_str()
+        .and_then(|s| s.parse::<i64>().ok())
+        .ok_or(NBT_USAGE)?;
+    let coord = |s: &OsString| s.to_str().and_then(|s| s.parse::<i32>().ok()).ok_or(NBT_USAGE);
+    let pos = ChunkPos::new(coord(x)?, coord(z)?);
+    let chunk = morecore_server::offline_nether_batch::stage_lit_carved_nether_center(seed, pos, 2)
+        .map_err(|error| format!("Carved and lit NBT preview unavailable: {error:?}"))?;
+    let mut light = Vec::with_capacity(18 * 2048);
+    for layer in chunk.block_light() {
+        layer.write_bytes(&mut light);
+    }
+    let terrain = ChunkNbt::from_chunk(chunk)
+        .encode()
+        .map_err(|error| error.to_string())?;
+    let mut output = Vec::new();
+    let root = Compound::new()
+        .with("Format", "morecore:nether_preview_v1")
+        .with("Seed", seed)
+        .with("ChunkX", pos.x)
+        .with("ChunkZ", pos.z)
+        .with("LogicalHeight", 128_i32)
+        .with("FirstLightSection", -1_i32)
+        .with(
+            "BlockLightBytes",
+            Tag::ByteArray(light.into_iter().map(|byte| byte as i8).collect()),
+        )
+        .with(
+            "TerrainNbt",
+            Tag::ByteArray(terrain.into_iter().map(|byte| byte as i8).collect()),
+        );
+    write_named(&mut output, "", &root).map_err(|error| error.to_string())?;
+    if output.len() > 1024 * 1024 {
+        return Err("Offline NBT preview exceeds diagnostic size limit.".into());
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

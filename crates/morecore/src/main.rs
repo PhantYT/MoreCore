@@ -1,7 +1,7 @@
 //! MoreCore server binary: loads the configuration from the working directory, starts the network
 //! runtime and runs the game loop on the main thread.
 
-use std::io::BufRead;
+use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -91,6 +91,24 @@ fn main() {
             return;
         }
         Some("nether-preview") => Some(nether_preview::run(args)),
+        Some("nether-preview-nbt") => {
+            let mut args = args.peekable();
+            if args.len() == 1 && args.peek().is_some_and(|arg| arg == "--help") {
+                println!("{}", nether_preview::NBT_USAGE);
+                return;
+            }
+            let outcome = nether_preview::run_nbt(args).and_then(|bytes| {
+                std::io::stdout()
+                    .lock()
+                    .write_all(&bytes)
+                    .map_err(|error| error.to_string())
+            });
+            if let Err(error) = outcome {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("world-inspect") => {
             let first = args.next();
             let deep = first.as_deref() == Some(std::ffi::OsStr::new("--deep"));

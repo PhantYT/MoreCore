@@ -89,3 +89,39 @@ fn carved_lit_nether_diagnostic_binary_reports_native_light_without_world_io() {
     assert!(rejected_tsv.stdout.is_empty());
     assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
 }
+
+#[test]
+fn carved_nbt_binary_emits_one_bounded_diagnostic_envelope_without_files() {
+    use morecore_nbt::{ReadLimits, Tag, read_named};
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = EmptyWorkdir(
+        std::env::temp_dir().join(format!("morecore-carved-nbt-{}-{nonce}", std::process::id())),
+    );
+    fs::create_dir(&scratch.0).unwrap();
+    let launch = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&scratch.0)
+            .arg("nether-preview-nbt")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = launch(&["0", "-4", "-18"]);
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert!(out.stdout.len() <= 1024 * 1024);
+    let mut bytes = out.stdout.as_slice();
+    let (_, root) = read_named(&mut bytes, ReadLimits::default()).unwrap();
+    assert!(bytes.is_empty());
+    assert!(root.get("Status").is_none() && root.get("sections").is_none());
+    assert!(
+        matches!(root.get("Format"), Some(Tag::String(format)) if format == "morecore:nether_preview_v1")
+    );
+    assert!(matches!(root.get("BlockLightBytes"), Some(Tag::ByteArray(light)) if light.len() == 18 * 2048));
+    assert!(matches!(root.get("TerrainNbt"), Some(Tag::ByteArray(terrain)) if !terrain.is_empty()));
+    let rejected = launch(&["0", "1874998", "0"]);
+    assert!(!rejected.status.success() && rejected.stdout.is_empty());
+    assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
+}
