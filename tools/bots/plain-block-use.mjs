@@ -163,7 +163,8 @@ const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === 
 const trapdoorLeverFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_LEVER === '1'
 const trapdoorPowerFixture = trapdoorLeverFixture || process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const copperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_POWER === '1'
-const woodTrapdoorFixture = copperTrapdoorFixture || process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
+const woodTrapdoorButtonFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_BUTTON === '1'
+const woodTrapdoorFixture = woodTrapdoorButtonFixture || copperTrapdoorFixture || process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
 const gateRepeaterFixture = process.env.MC_PLAIN_GATE_REPEATER === '1'
 const diodeSlabFloorFixture = process.env.MC_PLAIN_DIODE_SLAB_FLOOR === '1'
 const diodeFloorFixture = diodeSlabFloorFixture || process.env.MC_PLAIN_DIODE_STONE_FLOOR === '1'
@@ -5086,6 +5087,30 @@ async function check (server, actor, viewer, enabled) {
     await place(dryBlock, 1, dry)
     await place(wetBlock, 1, wet)
     assert.ok(exact(dry, false, false, false) && exact(wet, false, false, true), 'real dry/wet trapdoors were not established')
+    if (woodTrapdoorButtonFixture) {
+      // The button is next to the wet target but not the dry control.
+      await place('stone_button', 2, wetInput)
+      const geometry = [property(actor, wet, 'facing'), property(actor, wet, 'half')]
+      assert.ok(prop(wetInput, 'face', 'floor') && prop(wetInput, 'powered', false))
+      for (const count of [1, 2]) {
+        select(4)
+        use(wetInput, 1, [0.5, 1, 0.5])
+        await wait(() => prop(wetInput, 'powered', true), 'actual attached stone button did not start its finite pulse')
+        console.log(`CONTROL ${actor.version}: actual adjacent stone button pressed next to wet trapdoor (flag ${enabled}, edge ${count}).`)
+        await wait(() => exact(wet, enabled, enabled, true) && exact(dry, false, false, false),
+          'adjacent pressed button did not open only its opted-in wet trapdoor')
+        if (enabled && count === 1) {
+          toggleWet()
+          await wait(() => exact(wet, false, true, true), 'manual close did not survive an unchanged live button input')
+        }
+        await wait(() => prop(wetInput, 'powered', false) && exact(wet, false, false, true),
+          'button expiry did not clear exact powered/open flags')
+      }
+      assert.ok(prop(wet, 'facing', geometry[0]) && prop(wet, 'half', geometry[1]) &&
+        exact(dry, false, false, false), 'button edge changed hinge geometry or dry control')
+      console.log(`PASS ${actor.version}: finite button edges affect only adjacent wet trapdoor (flag ${enabled}).`)
+      return
+    }
     toggle()
     await wait(() => exact(dry, true, false, false), 'manual open failed in unpowered trapdoor control')
     for (const pos of [first, redundant, remote]) await place('stone', 0, below(pos))

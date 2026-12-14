@@ -19,7 +19,8 @@ const binary = process.env.MC_PLAIN_INVENTORY_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
-const testCollect = process.env.MC_PLAIN_DOUBLE_CLICK === '1'
+const testSplitCollect = process.env.MC_PLAIN_DOUBLE_CLICK_SPLIT === '1'
+const testCollect = testSplitCollect || process.env.MC_PLAIN_DOUBLE_CLICK === '1'
 const testLeftDrag = process.env.MC_PLAIN_INVENTORY_LEFT_DRAG === '1'
 const testRightDrag = process.env.MC_PLAIN_INVENTORY_RIGHT_DRAG === '1'
 const testOffhand = process.env.MC_PLAIN_OFFHAND_SWAP === '1'
@@ -425,7 +426,8 @@ async function check (server, state, index, enabled) {
   }
 
   if (testCollect) {
-    await perform(36, {}, true, [0, 0, 5], 'pick up the trusted starter stack')
+    const starter = testSplitCollect ? [2, 0, 3] : [0, 0, 5]
+    await perform(36, { mouseButton: testSplitCollect ? 1 : 0 }, true, starter, 'pick up the trusted starter stack')
     await teleport(server, state, [x, 4, 5.5])
     state.bot.chat('/morecore test-item stone 64')
     await wait(() => new Set(state.drops.map(drop => drop.entityId)).size === 2, 'second stack did not spawn')
@@ -445,9 +447,11 @@ async function check (server, state, index, enabled) {
       assert.equal(state.slots.reduce((sum, item) => sum + count(item), count(state.cursor)), 69,
         'double click must conserve the item count')
     }
-    await collect(37, {}, false, [0, 64, 5])
-    if (!state.legacy) await collect(36, { stateId: (state.stateId + 1) & 32767 }, false, [0, 64, 5])
-    await collect(36, {}, true, [0, 5, 64])
+    const before = [starter[0], 64, starter[2]]
+    const target = testSplitCollect ? 9 : 36
+    await collect(37, {}, false, before)
+    if (!state.legacy) await collect(target, { stateId: (state.stateId + 1) & 32767 }, false, before)
+    await collect(target, {}, true, [0, 5, 64])
     state.bot._client.write('close_window', { windowId: 0 })
     await wait(() => count(state.slots[36]) === 64 && count(state.cursor) === 0,
       'close did not refund the collected stack')

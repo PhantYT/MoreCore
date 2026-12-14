@@ -1600,11 +1600,10 @@ impl Inventory {
         let Some(cursor) = self.plain_cursor else {
             return false;
         };
-        // Refuse special targets and cursors without a completely free ordinary
-        // return slot; close must be able to restore the full collected stack.
+        // The ordinary return slot may hold a trusted same-kind remainder
+        // (e.g. after right-pickup), but close must still be able to refund it.
         if self.get(slot).is_some()
             || !(MAIN_START..OFFHAND).contains(&cursor.source)
-            || self.get(cursor.source).is_some()
             || !matches!(button, 0 | 1)
         {
             return false;
@@ -1612,7 +1611,11 @@ impl Inventory {
         let Some(limit) = Self::window_stack_limit(cursor.stack) else {
             return false;
         };
+        let Some(mut refund_occupied) = self.same_window_count(cursor.source, cursor.stack.item) else {
+            return false;
+        };
         let mut held = cursor.stack.count;
+        let mut edits = Vec::new();
         for include_full in [false, true] {
             for offset in 0..(OFFHAND - MAIN_START) {
                 if held == limit {
@@ -1626,20 +1629,30 @@ impl Inventory {
                 let Some((source, _)) = self.known_window_stack(index) else {
                     continue;
                 };
-                if source.item != cursor.stack.item || (!include_full && source.count == limit) {
+                if source.item != cursor.stack.item || ((source.count == limit) != include_full) {
                     continue;
                 }
                 let moved = source.count.min(limit - held);
-                if moved == source.count {
-                    self.set(index, None);
-                } else {
-                    self.set_plain(index, ItemStack::new(source.item, source.count - moved));
+                let remaining = source.count - moved;
+                edits.push((index, remaining));
+                if index == cursor.source {
+                    refund_occupied = remaining;
                 }
                 held += moved;
             }
         }
-        if held == cursor.stack.count {
+        if held == cursor.stack.count || held > limit - refund_occupied {
             return false;
+        }
+        // A completely validated collect may debit its own reserved source.
+        // Release the guard only after proving the whole cursor can return.
+        self.plain_cursor = None;
+        for (index, remaining) in edits {
+            if remaining == 0 {
+                self.set(index, None);
+            } else {
+                self.set_plain(index, ItemStack::new(cursor.stack.item, remaining));
+            }
         }
         self.plain_cursor = Some(PlainCursor {
             stack: ItemStack::new(cursor.stack.item, held),
@@ -2682,6 +2695,32 @@ mod tests {
     }
 
     #[test]
+    fn exact_plain_collect_from_split_cursor_keeps_a_refundable_source() {
+        let mut inv = Inventory::default();
+        inv.set_plain(36, named("stone", 5));
+        inv.set_plain(37, named("stone", 64));
+        assert!(inv.click_plain_right(36));
+        assert_eq!(inv.cursor(), Some(named("stone", 3)));
+        assert!(inv.click_plain_collect(9, 0));
+        assert_eq!(inv.get(36), None);
+        assert_eq!(inv.get(37), Some(named("stone", 5)));
+        assert_eq!(inv.cursor(), Some(named("stone", 64)));
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.get(36), Some(named("stone", 64)));
+
+        let mut inv = Inventory::default();
+        inv.set_plain(36, named("stone", 5));
+        inv.set_plain(37, named("stone", 63));
+        assert!(inv.click_plain_right(36));
+        assert!(!inv.click_plain_collect(9, 1));
+        assert_eq!(inv.get(36), Some(named("stone", 2)));
+        assert_eq!(inv.get(37), Some(named("stone", 63)));
+        assert_eq!(inv.cursor(), Some(named("stone", 3)));
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.get(36), Some(named("stone", 5)));
+    }
+
+    #[test]
     fn double_click_collects_partial_first_in_click_direction_and_refunds() {
         for button in [0, 1] {
             let mut inv = Inventory::default();
@@ -2713,15 +2752,17 @@ mod tests {
     }
 
     #[test]
-    fn double_click_does_not_collect_if_split_origin_is_occupied() {
+    fn double_click_refunds_to_split_origin_even_when_it_started_occupied() {
         let mut inv = Inventory::default();
         inv.set_plain(MAIN_START, named("stone", 5));
         inv.set_plain(MAIN_START + 1, named("stone", 64));
         assert!(inv.click_plain_right(MAIN_START as i16));
-        assert!(!inv.click_plain_collect(HOTBAR_START as i16, 0));
+        assert!(inv.click_plain_collect(HOTBAR_START as i16, 0));
+        assert_eq!(inv.get(MAIN_START), None);
+        assert_eq!(inv.cursor(), Some(named("stone", 64)));
         assert!(inv.close_plain_cursor());
-        assert_eq!(inv.get(MAIN_START), Some(named("stone", 5)));
-        assert_eq!(inv.get(MAIN_START + 1), Some(named("stone", 64)));
+        assert_eq!(inv.get(MAIN_START), Some(named("stone", 64)));
+        assert_eq!(inv.get(MAIN_START + 1), Some(named("stone", 5)));
     }
 
     #[test]

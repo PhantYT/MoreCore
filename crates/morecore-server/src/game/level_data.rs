@@ -321,6 +321,27 @@ impl LevelData {
         data.insert("DayTime", day_time);
     }
 
+    /// Reuse validated source clocks, including an omitted DayTime (inherits Time in Java).
+    pub(super) fn copy_imported_clocks(&mut self, source: &Self) -> Result<(), LevelDataError> {
+        if source.time().is_none_or(|age| age < 0) || source.day_time().is_none() {
+            return Err(LevelDataError::Field("imported world clocks"));
+        }
+        let time = source
+            .data()
+            .get("Time")
+            .ok_or(LevelDataError::Field("Time"))?
+            .clone();
+        let day = source.data().get("DayTime").cloned();
+        let data = self.data_mut();
+        data.insert("Time", time);
+        if let Some(day) = day {
+            data.insert("DayTime", day);
+        } else {
+            data.remove("DayTime");
+        }
+        Ok(())
+    }
+
     /// Update either managed clock without rewriting an untouched tag. A missing
     /// day clock can keep inheriting age while the requested values agree.
     pub(super) fn set_checkpoint_clocks(&mut self, time: i64, day_time: i64) {
@@ -652,15 +673,18 @@ mod tests {
             String::new(),
             Compound::new().with(
                 "Data",
-                Compound::new().with("DataVersion", DATA_VERSION_1_21_11).with(
-                    "spawn",
-                    Compound::new()
-                        .with("dimension", "minecraft:overworld")
-                        .with("pos", Tag::List(List::Int(vec![0, 64, 0])))
-                        .with("yaw", 27.125f64)
-                        .with("pitch", -0.0f32)
-                        .with("SourceOnly", 91i32),
-                ),
+                Compound::new()
+                    .with("DataVersion", DATA_VERSION_1_21_11)
+                    .with("Time", 12_345i32)
+                    .with(
+                        "spawn",
+                        Compound::new()
+                            .with("dimension", "minecraft:overworld")
+                            .with("pos", Tag::List(List::Int(vec![0, 64, 0])))
+                            .with("yaw", 27.125f64)
+                            .with("pitch", -0.0f32)
+                            .with("SourceOnly", 91i32),
+                    ),
             ),
         )
         .unwrap();
@@ -668,11 +692,32 @@ mod tests {
         imported
             .copy_imported_overworld_spawn(&source, BlockPos::new(-8, 63, 24))
             .unwrap();
+        imported.copy_imported_clocks(&source).unwrap();
         imported.write_atomic(&path).unwrap();
         assert_eq!(source.spawn().unwrap().position, BlockPos::new(0, 64, 0));
         let reopened = LevelData::read(&path).unwrap();
         assert_eq!(reopened.spawn().unwrap().pitch.to_bits(), (-0.0f32).to_bits());
         run("verify-imported-overworld-spawn");
+    }
+
+    #[test]
+    fn import_keeps_clock_tag_types_and_inheritance_without_mutating_sources() {
+        let mut source = modern();
+        source.data_mut().insert("Time", 42i32);
+        source.data_mut().insert("DayTime", -7i16);
+        let mut output = modern();
+        output.copy_imported_clocks(&source).unwrap();
+        assert_eq!(output.data().get("Time"), Some(&Tag::Int(42)));
+        assert_eq!(output.data().get("DayTime"), Some(&Tag::Short(-7)));
+        source.data_mut().remove("DayTime");
+        output.copy_imported_clocks(&source).unwrap();
+        output.set_checkpoint_clocks(42, 42);
+        assert!(output.data().get("DayTime").is_none());
+        assert_eq!(output.day_time(), Some(42));
+        let before = output.clone();
+        source.data_mut().insert("DayTime", "invalid");
+        assert!(output.copy_imported_clocks(&source).is_err());
+        assert!(output.same_nbt(&before));
     }
 
     #[test]

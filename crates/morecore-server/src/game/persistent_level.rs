@@ -1149,7 +1149,7 @@ fn publish_pregen_identity(
     }
     data.insert(META_TAG, marker);
     let mut managed = LevelData::from_root(String::new(), Compound::new().with("Data", data))?;
-    managed.set_time(metadata.age, metadata.day_time);
+    managed.copy_imported_clocks(original)?;
     managed.copy_native_environment_from(original);
     if dimension == Dimension::Overworld {
         managed.copy_imported_overworld_spawn(original, metadata.spawn)?;
@@ -1980,6 +1980,10 @@ fn import_selected(
             managed
                 .level
                 .set_imported_generation_seed(source_seed)
+                .map_err(|e| fmt(&e))?;
+            managed
+                .level
+                .copy_imported_clocks(original)
                 .map_err(|e| fmt(&e))?;
             managed.level.copy_native_environment_from(original);
             managed

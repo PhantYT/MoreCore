@@ -597,7 +597,12 @@ pub(in crate::game) fn direct_hand_openable_trapdoor_power(
     {
         return None;
     }
-    let input = if adjacent_redstone_block(neighbors)? {
+    let pressed = neighbors
+        .iter()
+        .flatten()
+        .copied()
+        .any(|source| press_button(source) == Some(ButtonPress::AlreadyPowered));
+    let input = if pressed || adjacent_redstone_block(neighbors)? {
         "true"
     } else {
         "false"
@@ -2140,6 +2145,28 @@ mod tests {
         assert_eq!(direct_copper_bulb_power(on, neighbors, BULB_REPEATER), None);
         neighbors[at(Direction::North)] = Some(BlockState::AIR);
         assert_eq!(direct_copper_bulb_power(on, neighbors, BULB_REPEATER), None);
+    }
+
+    #[test]
+    fn exact_pressed_button_edges_keep_hand_openable_trapdoor_geometry_and_water() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for material in ["oak_trapdoor", "waxed_oxidized_copper_trapdoor"] {
+            let wet = parse(&format!(
+                "{material}[facing=north,half=top,open=false,powered=false,waterlogged=true]"
+            ));
+            let on = wet.with("open", "true").unwrap().with("powered", "true").unwrap();
+            let manual = on.with("open", "false").unwrap();
+            let mut cells = [Some(BlockState::AIR); 6];
+            let side = Direction::East.id() as usize;
+            cells[side] = Some(parse("stone_button[face=floor,powered=true]"));
+            assert_eq!(direct_hand_openable_trapdoor_power(wet, cells), Some(on));
+            assert_eq!(direct_hand_openable_trapdoor_power(manual, cells), None);
+            cells[side] = Some(parse("stone_button[face=floor,powered=false]"));
+            assert_eq!(direct_hand_openable_trapdoor_power(on, cells), Some(wet));
+            assert_eq!(direct_hand_openable_trapdoor_power(manual, cells), Some(wet));
+            cells[side] = None;
+            assert_eq!(direct_hand_openable_trapdoor_power(on, cells), None);
+        }
     }
 
     #[test]

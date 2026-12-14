@@ -95,7 +95,14 @@ class LevelDatInterop {
             }
             case "verify-imported-overworld-spawn" -> {
                 var root = NbtIo.readCompressed(path, NbtAccounter.create(1L << 20));
-                var encoded = root.getCompoundOrEmpty("Data").getCompoundOrEmpty("spawn");
+                var data = root.getCompoundOrEmpty("Data");
+                var encoded = data.getCompoundOrEmpty("spawn");
+                var world = readWorld(data);
+                if (!(data.get("Time") instanceof net.minecraft.nbt.IntTag)
+                    || data.contains("DayTime") || world.getGameTime() != 12_345L
+                    || world.getDayTime() != world.getGameTime()) {
+                    throw new AssertionError("Mojang imported clocks or their source types differ");
+                }
                 var spawn = RespawnData.CODEC.parse(NbtOps.INSTANCE, encoded).getOrThrow();
                 // This Mojang NBT reader normalizes signed zero while constructing FloatTag.
                 var expected = RespawnData.of(Level.OVERWORLD, new BlockPos(-8, 63, 24), 27.125f, 0.0f);
