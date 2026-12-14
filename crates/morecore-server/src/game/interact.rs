@@ -2183,8 +2183,7 @@ impl Region {
                         .map(|_| BlockState::AIR)
                 } else if !full_backing {
                     None
-                } else if pos.chunk() == support.chunk()
-                    && let Some(water) = block::wet_amethyst_after_full_face_loss(attachment, before, face)
+                } else if let Some(water) = block::wet_amethyst_after_full_face_loss(attachment, before, face)
                 {
                     Some(water)
                 } else if let Some(replacement) =

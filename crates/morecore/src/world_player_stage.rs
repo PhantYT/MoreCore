@@ -64,7 +64,8 @@ impl Plan {
                 Ok(bytes)
             })
             .map_err(|_| "Cannot read bounded, regular source level.dat.")?;
-        let level = LevelData::decode_gzip(&level_bytes).map_err(|_| "Invalid source level.dat.")?;
+        let level =
+            LevelData::decode_gzip_single_member(&level_bytes).map_err(|_| "Invalid source level.dat.")?;
         if level.data_version() != Some(DATA_VERSION_1_21_11) {
             return Err("Source level.dat must use canonical Java 1.21.11 DataVersion 4671.".into());
         }

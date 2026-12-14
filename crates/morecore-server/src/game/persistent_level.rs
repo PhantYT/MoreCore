@@ -1266,7 +1266,8 @@ fn read_pregen_spawn_source(source: &Path) -> Result<(PathBuf, WorldMetadata), S
     let source = checked_import_source(source)?;
     let path = source.join(LEVEL_FILE);
     require_file(&path).map_err(|e| e.to_string())?;
-    let level = LevelData::read(&path).map_err(|e| e.to_string())?;
+    let bytes = LevelData::read_gzip_bytes(&path).map_err(|e| e.to_string())?;
+    let level = LevelData::decode_gzip_single_member(&bytes).map_err(|e| e.to_string())?;
     let (_, metadata) = pregen_source_level(&level)?;
     Ok((source, metadata))
 }
@@ -1609,7 +1610,7 @@ impl ImportLevelSnapshot {
             let revision = ImportRegionRevision::of(path.symlink_metadata()?)?;
             let compressed = LevelData::read_gzip_bytes(path)?;
             revision.verify(path.symlink_metadata()?)?;
-            let decoded = LevelData::decode_gzip(&compressed)?;
+            let decoded = LevelData::decode_gzip_single_member(&compressed)?;
             Ok::<_, PersistentLevelError>((Self { compressed, revision }, decoded))
         };
         captured().map_err(|e| format!("source level.dat: {e}"))

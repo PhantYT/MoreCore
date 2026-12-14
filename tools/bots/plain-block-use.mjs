@@ -41,7 +41,8 @@ const wetWallHangingSignFixture = process.env.MC_PLAIN_WET_WALL_HANGING_SIGN_SUP
 const wetStandingSignFixture = wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
 const wetLadderFixture = process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const wetAmethystSlab = process.env.MC_PLAIN_WET_AMETHYST_SLAB_SUPPORT === '1'
-const wetAmethystFixture = wetAmethystSlab || process.env.MC_PLAIN_WET_AMETHYST_SUPPORT === '1'
+const wetAmethystBoundary = process.env.MC_PLAIN_WET_AMETHYST_BOUNDARY === '1'
+const wetAmethystFixture = wetAmethystBoundary || wetAmethystSlab || process.env.MC_PLAIN_WET_AMETHYST_SUPPORT === '1'
 const scaffoldSlabPillarFixture = process.env.MC_PLAIN_SCAFFOLDING_SLAB_PILLAR === '1'
 const scaffoldPillarFixture = scaffoldSlabPillarFixture || process.env.MC_PLAIN_SCAFFOLDING_STONE_PILLAR === '1'
 const scaffoldArmRiseFixture = process.env.MC_PLAIN_SCAFFOLDING_ARM_RISE === '1'
@@ -443,7 +444,7 @@ function positionPacket (state, at, onGround) {
 const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
 
 async function check (server, actor, viewer, enabled) {
-  const x = 5.5 + Number(actor.name.at(-1)) * 160
+  const x = (wetAmethystBoundary ? 1.5 : 5.5) + Number(actor.name.at(-1)) * 160
   const netherDrying = spongeDryingFixture && !spongeDryingOverworld
   const floorY = netherDrying ? 64 : (wetRailFloorFixture || seededContainedDrain) ? 5 : 4
   const anchor = [x, floorY, 5.5]
@@ -3434,10 +3435,11 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (wetAmethystFixture) {
-    const wall = at(0, 2).offset(0, -1, 0)
+    const wall = at(wetAmethystBoundary ? -1 : 0, 2).offset(0, -1, 0)
     const floor = at(0, -2).offset(0, -1, 0)
     const ceiling = at(-2, 0).offset(0, -1, 0)
     const west = wall.offset(-1, 0, 0)
+    if (wetAmethystBoundary) assert.notEqual(wall.x >> 4, west.x >> 4, 'test requires different chunks')
     const opposite = wall.offset(1, 0, 0)
     const below = floor.offset(0, -1, 0)
     const above = ceiling.offset(0, 1, 0)

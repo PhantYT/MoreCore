@@ -30,6 +30,8 @@ pub enum LevelDataError {
     MissingData,
     #[error("invalid level.dat gzip stream")]
     InvalidGzip,
+    #[error("unexpected bytes after the level.dat gzip member")]
+    TrailingGzip,
     #[error("could not compress level.dat")]
     Compression,
     #[error("compressed level.dat exceeds {MAX_COMPRESSED} bytes")]
@@ -59,6 +61,36 @@ pub struct LevelSpawn {
     pub position: BlockPos,
     pub yaw: f32,
     pub pitch: f32,
+}
+
+fn decompress_level_gzip(bytes: &[u8], exact: bool) -> Result<Vec<u8>, LevelDataError> {
+    if bytes.len() > MAX_COMPRESSED {
+        return Err(LevelDataError::CompressedLimit);
+    }
+    let mut inflater = Decompressor::new();
+    let mut decoded = vec![0; (bytes.len() * 2).clamp(4096, MAX_NBT)];
+    let size = loop {
+        // A complete first member still decompresses after removing a suffix byte.
+        // Probe before the full decode, which preserves the final output buffer.
+        if exact
+            && !bytes.is_empty()
+            && inflater
+                .gzip_decompress(&bytes[..bytes.len() - 1], &mut decoded)
+                .is_ok()
+        {
+            return Err(LevelDataError::TrailingGzip);
+        }
+        match inflater.gzip_decompress(bytes, &mut decoded) {
+            Ok(size) => break size,
+            Err(DecompressionError::BadData) => return Err(LevelDataError::InvalidGzip),
+            Err(DecompressionError::InsufficientSpace) if decoded.len() < MAX_NBT => {
+                decoded.resize((decoded.len() * 2).min(MAX_NBT), 0);
+            }
+            Err(DecompressionError::InsufficientSpace) => return Err(LevelDataError::DecompressedLimit),
+        }
+    };
+    decoded.truncate(size);
+    Ok(decoded)
 }
 
 /// A named level document may be absent, but an existing entry must be a regular file.
@@ -113,22 +145,17 @@ impl LevelData {
     }
 
     pub fn decode_gzip(bytes: &[u8]) -> Result<Self, LevelDataError> {
-        if bytes.len() > MAX_COMPRESSED {
-            return Err(LevelDataError::CompressedLimit);
-        }
-        let mut inflater = Decompressor::new();
-        let mut decoded = vec![0; (bytes.len() * 2).clamp(4096, MAX_NBT)];
-        let size = loop {
-            match inflater.gzip_decompress(bytes, &mut decoded) {
-                Ok(size) => break size,
-                Err(DecompressionError::BadData) => return Err(LevelDataError::InvalidGzip),
-                Err(DecompressionError::InsufficientSpace) if decoded.len() < MAX_NBT => {
-                    decoded.resize((decoded.len() * 2).min(MAX_NBT), 0);
-                }
-                Err(DecompressionError::InsufficientSpace) => return Err(LevelDataError::DecompressedLimit),
-            }
-        };
-        let mut nbt = &decoded[..size];
+        Self::decode_gzip_mode(bytes, false)
+    }
+
+    /// The offline source contract is an exact single gzip member.
+    pub fn decode_gzip_single_member(bytes: &[u8]) -> Result<Self, LevelDataError> {
+        Self::decode_gzip_mode(bytes, true)
+    }
+
+    fn decode_gzip_mode(bytes: &[u8], exact: bool) -> Result<Self, LevelDataError> {
+        let decoded = decompress_level_gzip(bytes, exact)?;
+        let mut nbt = decoded.as_slice();
         let (name, root, duplicates) = read_named_with_duplicates(
             &mut nbt,
             ReadLimits {
@@ -551,6 +578,48 @@ fn angle(data: &Compound, name: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_level_gzip_requires_exactly_one_member_without_changing_live_decode() {
+        let level = LevelData::from_root(
+            "Owned world".into(),
+            Compound::new().with("Data", Compound::new().with("Time", 37i64)),
+        )
+        .unwrap();
+        let gzip = level.encode_gzip().unwrap();
+        assert_eq!(
+            LevelData::decode_gzip_single_member(&gzip).unwrap().time(),
+            Some(37)
+        );
+        let with_suffix = [gzip.as_slice(), b"extra"].concat();
+        let two_members = [gzip.as_slice(), gzip.as_slice()].concat();
+        for additional in [with_suffix, two_members] {
+            assert!(matches!(
+                LevelData::decode_gzip_single_member(&additional),
+                Err(LevelDataError::TrailingGzip)
+            ));
+            assert_eq!(LevelData::decode_gzip(&additional).unwrap().time(), Some(37));
+        }
+        assert!(LevelData::decode_gzip_single_member(&gzip[..gzip.len() - 1]).is_err());
+
+        let large = LevelData::from_root(
+            "Owned world".into(),
+            Compound::new().with("Data", Compound::new().with("LevelName", "x".repeat(32_000))),
+        )
+        .unwrap();
+        let compressed = large.encode_gzip().unwrap();
+        assert!(compressed.len() < 4096);
+        assert!(
+            LevelData::decode_gzip_single_member(&compressed)
+                .unwrap()
+                .same_nbt(&large)
+        );
+        let with_extra = [compressed.as_slice(), b"x"].concat();
+        assert!(matches!(
+            LevelData::decode_gzip_single_member(&with_extra),
+            Err(LevelDataError::TrailingGzip)
+        ));
+    }
 
     fn modern() -> LevelData {
         let spawn = Compound::new()

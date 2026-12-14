@@ -163,6 +163,7 @@ pub(super) struct FurnaceDropEdit {
 enum DropProjection {
     Output,
     Unchanged,
+    Cursor(Option<(usize, i32)>),
     Ingredient { target: usize, count: i32 },
 }
 
@@ -551,6 +552,30 @@ impl Furnace {
         if !Self::is_drop_click(mode, slot, button) {
             return None;
         }
+        if mode == 0
+            && let Some((home, held)) = self.cursor
+        {
+            let source = self.backpack[home]?;
+            let staged = if self.sources[0] == Some(home) {
+                self.input_count
+            } else {
+                0
+            } + i32::from(self.sources[1] == Some(home));
+            if !(1..=source.count - staged).contains(&held) {
+                return None;
+            }
+            let count = if button == 0 { held } else { 1 };
+            let mut backpack = self.backpack;
+            backpack[home] =
+                (source.count > count).then_some(ItemStack::new(source.item, source.count - count));
+            return Some((
+                ItemStack::new(source.item, count),
+                FurnaceDropEdit {
+                    backpack,
+                    projection: DropProjection::Cursor((count < held).then_some((home, held - count))),
+                },
+            ));
+        }
         if mode == 0 || slot == 2 {
             let (stack, backpack) = self.drop_output_plan(mode == 0)?;
             return Some((
@@ -611,6 +636,10 @@ impl Furnace {
             DropProjection::Ingredient { target, count } => (target, count),
             DropProjection::Output => {
                 self.output = None;
+                return;
+            }
+            DropProjection::Cursor(remaining) => {
+                self.cursor = remaining;
                 return;
             }
             DropProjection::Unchanged => return,
@@ -1632,6 +1661,38 @@ mod tests {
         assert_eq!(f.contents().1, None);
         assert_eq!(f.contents().0[30], Some(item("beef", 4)));
         assert_eq!(f.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_furnace_ingredient_cursor_release_retains_staged_input_and_clock() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 3));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        assert!(f.tick(10).is_none());
+        let timing = f.timing;
+        assert!(f.click(30, 0, 0));
+        let (one, edit) = f.drop_click_plan(0, -999, 1).unwrap();
+        assert_eq!(one, item("beef", 1));
+        f.adopt_drop_click(edit);
+        assert_eq!(f.contents().1, Some(item("beef", 1)));
+        assert!(f.timing == timing);
+        let (last, edit) = f.drop_click_plan(0, -999, 0).unwrap();
+        assert_eq!(last, item("beef", 1));
+        f.adopt_drop_click(edit);
+        assert_eq!(f.contents().1, None);
+        assert_eq!(f.contents().0[0], Some(item("beef", 1)));
+        assert_eq!(f.contents().0[1], Some(item("coal", 1)));
+        assert!(f.drop_click_plan(0, -999, 0).is_none());
+        for tick in 11..210 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(210).unwrap();
+        f.adopt(done);
+        assert_eq!(f.backpack[27], None);
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
     }
 
     #[test]

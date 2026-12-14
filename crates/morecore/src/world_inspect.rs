@@ -317,7 +317,7 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
         }
         let mut bytes = Vec::new();
         file.take(MAX_LEVEL_BYTES + 1).read_to_end(&mut bytes)?;
-        LevelData::decode_gzip(&bytes).map_err(|error| invalid(error.to_string()))
+        LevelData::decode_gzip_single_member(&bytes).map_err(|error| invalid(error.to_string()))
     });
     let level = level.map_err(|error| format!("{level_path:?}: {error}"))?;
 

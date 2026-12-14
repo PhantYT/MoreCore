@@ -120,7 +120,8 @@ fn prepare_with_mode(source: &Path, dest: &Path, write: bool) -> Result<String, 
 
     let level_bytes =
         read_level(&source.join("level.dat")).map_err(|error| format!("source level.dat: {error}"))?;
-    let level = LevelData::decode_gzip(&level_bytes).map_err(|error| format!("source level.dat: {error}"))?;
+    let level = LevelData::decode_gzip_single_member(&level_bytes)
+        .map_err(|error| format!("source level.dat: {error}"))?;
     let edition = match level.data_version() {
         Some(DATA_VERSION_1_16_5) => "1.16.5",
         Some(DATA_VERSION_1_21_4) => "1.21.4",
