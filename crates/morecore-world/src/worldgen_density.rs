@@ -1,5 +1,45 @@
 //! Bounded Java 1.21.11 scalar density-router primitives, not wired to terrain.
 
+/// Locate the quart sampled for a block by the Java 1.21.11 biome zoom.
+///
+/// The caller supplies the already-obfuscated zoom seed and owns the quart data,
+/// including neighboring chunks. Ties keep the first candidate in scan order.
+/// This function neither generates a biome nor reads terrain.
+pub fn nearest_biome_quart(zoom_seed: i64, pos: [i32; 3]) -> [i32; 3] {
+    let shifted = pos.map(|v| v.wrapping_sub(2));
+    let q = shifted.map(|v| v >> 2);
+    let f = shifted.map(|v| f64::from(v & 3) / 4.0);
+    let step = |s: i64, salt| {
+        s.wrapping_mul(
+            s.wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407),
+        )
+        .wrapping_add(salt)
+    };
+    let jitter = |s: i64| (((s >> 24) & 1023) as f64 / 1024.0 - 0.5) * 0.9;
+    let mut best = f64::INFINITY;
+    let mut selected = q;
+    for i in 0..8 {
+        let [dx, dy, dz] = [(i >> 2) & 1, (i >> 1) & 1, i & 1];
+        let [a, b, c] = [q[0] + dx, q[1] + dy, q[2] + dz];
+        let [rx, ry, rz] = [f[0] - f64::from(dx), f[1] - f64::from(dy), f[2] - f64::from(dz)];
+        let mut s = [a, b, c, a, b, c]
+            .into_iter()
+            .fold(zoom_seed, |s, k| step(s, i64::from(k)));
+        let ax = rx + jitter(s);
+        s = step(s, zoom_seed);
+        let ay = ry + jitter(s);
+        s = step(s, zoom_seed);
+        let az = rz + jitter(s);
+        let distance = az * az + ay * ay + ax * ax;
+        if distance < best {
+            best = distance;
+            selected = [a, b, c];
+        }
+    }
+    selected
+}
+
 /// A height-based density ramp, clamped outside the configured Y interval.
 #[derive(Clone, Copy, Debug)]
 pub struct YClampedGradient {
@@ -1289,40 +1329,21 @@ mod tests {
         }
     }
 
-    // Independent fixture-side Java BiomeManager mapping; not a live biome source.
     fn mixed_dry_biome(zoom_seed: i64, pos: [i32; 3]) -> usize {
-        let shifted = pos.map(|v| v - 2);
-        let q = shifted.map(|v| v >> 2);
-        let f = shifted.map(|v| f64::from(v & 3) / 4.0);
-        let step = |s: i64, salt| {
-            s.wrapping_mul(
-                s.wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407),
-            )
-            .wrapping_add(salt)
-        };
-        let jitter = |s: i64| (((s >> 24) & 1023) as f64 / 1024.0 - 0.5) * 0.9;
-        let mut best = f64::INFINITY;
-        let mut selected = 0;
-        for i in 0..8 {
-            let [dx, dy, dz] = [(i >> 2) & 1, (i >> 1) & 1, i & 1];
-            let [a, b, c] = [q[0] + dx, q[1] + dy, q[2] + dz];
-            let [rx, ry, rz] = [f[0] - f64::from(dx), f[1] - f64::from(dy), f[2] - f64::from(dz)];
-            let mut s = [a, b, c, a, b, c]
-                .into_iter()
-                .fold(zoom_seed, |s, k| step(s, i64::from(k)));
-            let ax = rx + jitter(s);
-            s = step(s, zoom_seed);
-            let ay = ry + jitter(s);
-            s = step(s, zoom_seed);
-            let az = rz + jitter(s);
-            let distance = az * az + ay * ay + ax * ax;
-            if distance < best {
-                best = distance;
-                selected = (a + c + i32::from(b >= 5)).rem_euclid(3) as usize;
+        let [a, b, c] = nearest_biome_quart(zoom_seed, pos);
+        (a + c + i32::from(b >= 5)).rem_euclid(3) as usize
+    }
+
+    #[test]
+    fn biome_zoom_only_uses_the_eight_candidate_quarts_even_at_signed_boundaries() {
+        for seed in [i64::MIN, 0, i64::MAX] {
+            for pos in [[i32::MIN, 0, i32::MAX], [-16, -1, 15], [16, 127, -16]] {
+                let origin = pos.map(|v| v.wrapping_sub(2) >> 2);
+                for (q, base) in nearest_biome_quart(seed, pos).into_iter().zip(origin) {
+                    assert!(q == base || q == base + 1);
+                }
             }
         }
-        selected
     }
 
     #[test]
