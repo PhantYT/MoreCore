@@ -22,7 +22,8 @@ const testDeathGrid = process.env.MC_PLAIN_CRAFTING_DEATH_GRID === '1'
 const testInputThrow = process.env.MC_PLAIN_CRAFTING_INPUT_THROW === '1'
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
-const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
+const testWorkbenchPaidSwap = process.env.MC_PLAIN_WORKBENCH_PAID_SWAP === '1'
+const testWorkbenchOutput = testWorkbenchPaidSwap || process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
 const testWorkbenchCursorRemainder = process.env.MC_PLAIN_WORKBENCH_CURSOR_REMAINDER === '1'
 const testWorkbenchPickup = process.env.MC_PLAIN_WORKBENCH_OPEN_PICKUP === '1'
 const testTrappedChest = process.env.MC_PLAIN_WORKBENCH_TRAPPED_CHEST === '1'
@@ -4153,6 +4154,28 @@ async function check (server, state, index, enabled, stems) {
       return
     }
 
+    if (testWorkbenchPaidSwap) {
+      await receiveFurnaceMaterial('granite', 2, 37, true)
+      assert.equal(itemName(state.slots[37]), 'granite:2', 'trusted alternate stack missing')
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      for (const cell of [1, 2, 3, 4, 6, 7, 8, 9]) live = await action(live, cell, 0, 1)
+      live = await action(live, 37, 0, 0)
+      live = await action(live, 0, 0, 0)
+      await verifyCursor(live, 'furnace:1')
+      live = await action(live, 38, 0, 1, false)
+      await verifyCursor(live, 'furnace:1')
+      live = await action(live, 38, 0, 0)
+      assert.equal(itemName(live.items[38]), 'furnace:1')
+      await verifyCursor(live, 'granite:2')
+      assert.equal(itemName(live.items[45]), null)
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'furnace:1', 44: 'granite:2' })
+      assert.equal(state.drops.length, 2, 'swapping paid output spawned a drop')
+      console.log(`PASS ${state.version}: backed paid cursor swaps by left click only and preserves both stacks on close.`)
+      return
+    }
+
     if (testWorkbenchOutput) {
       const stage = async view => {
         view = await action(view, 37, 0, 0)
@@ -4166,7 +4189,7 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(live.items[0]), null)
       assert.equal(itemName(live.items[37]), 'cobblestone:9')
       assert.ok(live.items.every(item => itemName(item) !== 'furnace:1'), 'reserved furnace was visible twice')
-      live = await action(live, 37, 0, 0, false)
+      live = await action(live, 37, 0, 1, false)
       await verifyCursor(live, 'furnace:1')
       assert.equal(itemName(live.items[37]), 'cobblestone:9')
       live = await action(live, 38, 0, 0)

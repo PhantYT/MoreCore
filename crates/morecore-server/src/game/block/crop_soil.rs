@@ -218,6 +218,20 @@ pub(in crate::game) fn cactus_flower_loses_cactus(
         && after.is_air()
 }
 
+/// A short cactus with a flower rooted in confirmed sand, not a cactus tower.
+pub(in crate::game) fn flowering_cactus_loses_sand(
+    stem: BlockState,
+    flower: BlockState,
+    before: BlockState,
+    after: BlockState,
+) -> bool {
+    before.is_valid()
+        && morecore_data::block_has_tag(before.block_id(), "sand")
+        && after.is_valid()
+        && after.is_air()
+        && cactus_flower_loses_cactus(flower, stem, after)
+}
+
 /// The exact first stalk produced by the bounded fertilizer feature.
 pub(in crate::game) fn first_bamboo_stalk_loses_floor(
     base: Option<BlockState>,
@@ -498,6 +512,31 @@ mod tests {
             block("sand")
         ));
     }
+    #[test]
+    fn exact_flowering_cactus_pair_recognizes_only_break_of_sand_root() {
+        let flower = block("cactus_flower");
+        let cactus = block("cactus");
+        let air = BlockState::AIR;
+        for sand in ["sand", "red_sand"] {
+            assert!(flowering_cactus_loses_sand(cactus, flower, block(sand), air));
+        }
+        assert!(!flowering_cactus_loses_sand(cactus, flower, cactus, air));
+        assert!(!flowering_cactus_loses_sand(cactus, cactus, block("sand"), air));
+        assert!(!flowering_cactus_loses_sand(
+            cactus,
+            flower,
+            block("sand"),
+            block("red_sand")
+        ));
+        assert!(!flowering_cactus_loses_sand(cactus, flower, block("dirt"), air));
+        assert!(!flowering_cactus_loses_sand(
+            cactus,
+            BlockState(u16::MAX),
+            block("sand"),
+            air
+        ));
+    }
+
     #[test]
     fn exact_cactus_flower_retires_only_on_known_underlying_cactus_break() {
         let flower = block("cactus_flower");

@@ -28,7 +28,8 @@ const canePlanting = process.env.MC_PLAIN_SURVIVAL_CANE_PLANTING === '1'
 const caneFrostedLoss = process.env.MC_PLAIN_CANE_LAST_FROSTED_ICE === '1'
 const caneLateral = process.env.MC_PLAIN_CANE_LAST_SOURCE === '1'
 const cane = caneFrostedLoss || canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
-const cactusFlowerLoss = process.env.MC_PLAIN_CACTUS_FLOWER_SUPPORT_LOSS === '1'
+const floweringCactusFloorLoss = process.env.MC_PLAIN_FLOWERING_CACTUS_FLOOR_LOSS === '1'
+const cactusFlowerLoss = floweringCactusFloorLoss || process.env.MC_PLAIN_CACTUS_FLOWER_SUPPORT_LOSS === '1'
 const cactusPlanting = process.env.MC_PLAIN_SURVIVAL_CACTUS_PLANTING === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
 const growth = caneGrowth || cactusGrowth
@@ -367,6 +368,17 @@ async function check (server, actor, viewer, enabled) {
     await sendFence()
     assert.ok(has(bloom, 'cactus_flower') && has(control, 'cactus_flower'),
       'side terrain edit disturbed the native cactus flower')
+    if (floweringCactusFloorLoss) {
+      console.log(`CONTROL ${actor.version}: an actual flowering single cactus rooted in the known sand being mined (flag ${enabled}).`)
+      await dig(floor)
+      await sendFence()
+      await wait(() => enabled ? has(stem, 'air') && has(bloom, 'air') :
+        has(stem, 'cactus') && has(bloom, 'cactus_flower'),
+      'direct sand break did not remove the whole exact flowering cactus pair')
+      assert.ok(has(controlFloor, 'sand') && has(up(controlFloor), 'cactus') && has(control, 'cactus_flower'))
+      console.log(`PASS ${actor.version}: direct sand break only affects its exact rooted cactus pair (flag ${enabled}).`)
+      return
+    }
     console.log(`CONTROL ${actor.version}: actual cactus flower above known directly breakable cactus (flag ${enabled}).`)
     await dig(stem)
     await sendFence()

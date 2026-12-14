@@ -767,12 +767,19 @@ const PREGEN_GROUP_MARKER: &str = ".morecore-pregen-group-v1";
 
 fn pregen_group_manifest(group: &Path) -> Result<String, PersistentLevelError> {
     let mut manifest = String::from("MoreCore pregen group v1\n");
+    let mut identities = std::collections::BTreeSet::new();
     for dimension in Dimension::ALL {
         let root = group.join(managed_directory(dimension));
         require_dir(&root)?;
         let marker = root.join(OWNER_FILE);
         require_file(&marker)?;
-        manifest.push_str(&read_owner(&marker)?);
+        let owner = read_owner(&marker)?;
+        if !identities.insert(owner.to_ascii_lowercase()) {
+            return Err(PersistentLevelError::Unowned(
+                "pregen group member identities must be distinct",
+            ));
+        }
+        manifest.push_str(&owner);
         manifest.push('\n');
     }
     Ok(manifest)
@@ -3024,6 +3031,42 @@ mod tests {
         fs::create_dir(&data).unwrap();
         symlink(target.join("missing"), data.join("world_border.dat")).unwrap();
         assert!(ImportBorder::capture(&fixture.0).is_err());
+    }
+
+    #[test]
+    fn pregen_group_rejects_repeated_owner_even_with_a_matching_manifest() {
+        let f = Fixture::new();
+        let group = f.0.join(MULTIWORLD_DIRECTORY);
+        let owners = [
+            "abcdef1234567890abcdef1234567890",
+            "1234567890abcdef1234567890abcdef",
+            "fedcba0987654321fedcba0987654321",
+        ];
+        for (dim, owner) in Dimension::ALL.into_iter().zip(owners) {
+            let member = group.join(managed_directory(dim));
+            fs::create_dir_all(&member).unwrap();
+            fs::write(member.join(OWNER_FILE), owner).unwrap();
+        }
+        let manifest = group.join(PREGEN_GROUP_MARKER);
+        fs::write(&manifest, pregen_group_manifest(&group).unwrap()).unwrap();
+        assert_eq!(open_pregen_group(&f.0).unwrap(), group);
+
+        let repeated = owners[0].to_ascii_uppercase();
+        let end = group.join(managed_directory(Dimension::End)).join(OWNER_FILE);
+        fs::write(&end, &repeated).unwrap();
+        let false_manifest = format!(
+            "MoreCore pregen group v1\n{}\n{}\n{}\n",
+            owners[0], owners[1], repeated
+        );
+        fs::write(&manifest, &false_manifest).unwrap();
+        assert!(matches!(
+            open_pregen_group(&f.0),
+            Err(PersistentLevelError::Unowned(
+                "pregen group member identities must be distinct"
+            ))
+        ));
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), false_manifest);
+        assert_eq!(fs::read_to_string(&end).unwrap(), repeated);
     }
 
     #[test]

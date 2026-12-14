@@ -2329,7 +2329,21 @@ impl Region {
                 if let Some(plant) = self.chunks.loaded_terrain_block(above) {
                     let lost_soil = block::crop_soil::supports(plant, before) == Some(true)
                         && block::crop_soil::supports(plant, after) == Some(false);
-                    if (lost_soil
+                    let bloom = above.relative(Direction::Up);
+                    let flowering = plant.is_valid()
+                        && plant.block().name == "cactus"
+                        && self.chunks.loaded_terrain_block(bloom).is_some_and(|flower| {
+                            block::crop_soil::flowering_cactus_loses_sand(plant, flower, before, after)
+                        });
+                    if flowering {
+                        if [above, bloom].into_iter().all(|cell| {
+                            (min_y..=max_y).contains(&cell.y)
+                                && !changes.iter().any(|&(pos, _)| pos == cell)
+                                && self.may_build_at(ctx, player, cell)
+                        }) {
+                            changes.extend([(above, BlockState::AIR), (bloom, BlockState::AIR)]);
+                        }
+                    } else if (lost_soil
                         || block::cactus_loses_substrate(plant, before, after)
                         || block::crop_soil::cactus_flower_loses_cactus(plant, before, after))
                         && !changes.iter().any(|&(pos, _)| pos == above)

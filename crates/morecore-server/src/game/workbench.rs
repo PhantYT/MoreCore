@@ -1671,11 +1671,30 @@ impl Workbench {
         let mut count = wanted;
         if target != home {
             let limit = i32::from(ITEMS.get(usize::from(home_stack.item))?.max_stack);
-            let added = match next.get(target)? {
+            let added = match *next.get(target)? {
                 None => count,
                 Some(stack) if stack.item == home_stack.item && stack.count < limit => {
                     count = wanted.min(limit - stack.count);
                     stack.count + count
+                }
+                Some(stack)
+                    if !single
+                        && stack.item != home_stack.item
+                        && held == home_stack.count
+                        && !self
+                            .grid
+                            .iter()
+                            .flatten()
+                            .any(|cell| cell.source == target || cell.source == home) =>
+                {
+                    // A distinct occupied stack can become the cursor only
+                    // when the original escrow slot needs no shared backing.
+                    next.swap(home, target);
+                    return Some(WorkbenchEdit {
+                        backpack: next,
+                        output_home: Some((home, stack.count)),
+                        crafts_paid: 0,
+                    });
                 }
                 Some(_) => return None,
             };
@@ -2023,6 +2042,29 @@ mod tests {
         assert_eq!(bench.backpack[28], Some(item("furnace", 1)));
         assert_eq!(bench.contents().1, None);
         assert!(bench.place_output_plan(38, false).is_none());
+    }
+
+    #[test]
+    fn paid_cursor_swaps_only_when_escrow_and_target_are_independent() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 9));
+        backpack[28] = Some(item("dirt", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        ring(&mut bench);
+        assert!(bench.pickup(37, 0));
+        bench.adopt(bench.craft_plan(true).unwrap());
+        assert_eq!(bench.contents().1, Some(item("furnace", 1)));
+        assert!(bench.place_output_plan(38, true).is_none());
+        let next = bench.place_output_plan(38, false).unwrap();
+        assert_eq!(next.crafts_paid, 0);
+        bench.adopt(next);
+        assert_eq!(bench.contents().1, Some(item("dirt", 2)));
+        assert_eq!(bench.contents().0[38], Some(item("furnace", 1)));
+        assert_eq!(bench.contents().0[45], None);
+        bench.adopt(bench.place_output_plan(45, false).unwrap());
+        assert_eq!(bench.contents().1, None);
+        assert_eq!(bench.backpack[35], Some(item("dirt", 2)));
+        assert_eq!(bench.backpack[27], Some(item("cobblestone", 1)));
     }
 
     #[test]
