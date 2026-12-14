@@ -600,6 +600,7 @@ pub enum NetherForestSurface {
 pub enum NetherDrySurfaceBiome {
     Forest(NetherForestSurface),
     Wastes,
+    BasaltDeltas,
 }
 
 impl LegacyNetherSurfaceSignals {
@@ -753,7 +754,9 @@ impl LegacyNetherSurfaceSignals {
     /// One in-memory dry Y0–127 column at an already resolved horizontal position.
     ///
     /// The caller supplies the resolved biome at each solid block, after biome zoom.
-    /// Supports dry constant-biome runs of netherrack and blackstone separated by air.
+    /// Supports dry constant-biome netherrack runs separated by air. Forests and
+    /// wastes also accept blackstone; basalt-delta runs accept soul soil, only
+    /// between the supported lower and upper surface bands.
     /// Refuses a whole input if any solid run changes biome, has no known biome,
     /// contains fluid or another material, or enters a bedrock band. Not a chunk generator.
     pub fn classify_dry_column(
@@ -765,7 +768,8 @@ impl LegacyNetherSurfaceSignals {
     ) -> Option<[morecore_data::BlockState; 128]> {
         use morecore_data::BlockState;
         let rock = BlockState::default_of("netherrack")?;
-        let foreign = BlockState::default_of("blackstone")?;
+        let blackstone = BlockState::default_of("blackstone")?;
+        let soul_soil = BlockState::default_of("soul_soil")?;
         let mut output = *input;
         let mut start = 0;
         while start < input.len() {
@@ -777,6 +781,11 @@ impl LegacyNetherSurfaceSignals {
                 .find(|&at| input[at] == BlockState::AIR)
                 .unwrap_or(input.len());
             let biome = biomes[start]?;
+            let foreign = if biome == NetherDrySurfaceBiome::BasaltDeltas {
+                soul_soil
+            } else {
+                blackstone
+            };
             if start < 5
                 || end > 122
                 || input[start..end].iter().any(|&b| b != rock && b != foreign)
@@ -788,6 +797,15 @@ impl LegacyNetherSurfaceSignals {
                 NetherDrySurfaceBiome::Forest(forest) => {
                     let top = end - 1;
                     output[top] = self.forest_floor(forest, [x, top as i32, z], input[top])?;
+                }
+                NetherDrySurfaceBiome::BasaltDeltas => {
+                    output[start..end].copy_from_slice(&self.basalt_deltas_run(
+                        x,
+                        z,
+                        start as i32,
+                        (end - 1) as i32,
+                        &input[start..end],
+                    )?);
                 }
                 NetherDrySurfaceBiome::Wastes => {
                     output[start..end].copy_from_slice(&self.wastes_run(
@@ -827,13 +845,15 @@ impl LegacyNetherSurfaceSignals {
         let z0 = pos.z.checked_mul(16)?;
         x0.checked_add(15)?;
         z0.checked_add(15)?;
-        let (wastes, crimson, warped) = (
+        let (wastes, crimson, warped, basalt) = (
             biome_by_name("minecraft:nether_wastes")?,
             biome_by_name("minecraft:crimson_forest")?,
             biome_by_name("minecraft:warped_forest")?,
+            biome_by_name("minecraft:basalt_deltas")?,
         );
         let palette_ids = quart_biomes.map(|b| match b {
             NetherDrySurfaceBiome::Wastes => wastes,
+            NetherDrySurfaceBiome::BasaltDeltas => basalt,
             NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson) => crimson,
             NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped) => warped,
         });
@@ -1682,6 +1702,47 @@ mod tests {
         assert!(seen.contains(&missing));
         assert_eq!(chunk.height(), 128);
         assert_eq!(blocks[index], BlockState::default_of("netherrack").unwrap());
+    }
+
+    #[test]
+    fn offline_basalt_deltas_use_only_the_verified_dry_band() {
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::ChunkPos;
+
+        let signals = LegacyNetherSurfaceSignals::from_seed(1).unwrap();
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let soil = BlockState::default_of("soul_soil").unwrap();
+        let biome = NetherDrySurfaceBiome::BasaltDeltas;
+        let mut blocks = vec![BlockState::AIR; 32_768];
+        let mut labels = vec![None; blocks.len()];
+        let pos = ChunkPos::new(-1, 0);
+        let x = -16;
+        let mut run = [rock; 4];
+        run[1] = soil;
+        for (i, &block) in run.iter().enumerate() {
+            blocks[(40 + i) * 256] = block;
+            labels[(40 + i) * 256] = Some(biome);
+        }
+        let chunk = signals
+            .classify_dry_chunk(pos, &blocks, &labels, &[biome; 512])
+            .unwrap();
+        let expected = signals.basalt_deltas_run(x, 0, 40, 43, &run).unwrap();
+        assert_eq!(
+            (40..44).map(|y| chunk.block(0, y, 0)).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(chunk.block(0, 41, 0), soil);
+        assert_eq!(
+            chunk.biome(15, 127, 15),
+            biome_by_name("minecraft:basalt_deltas").unwrap()
+        );
+        blocks[35 * 256] = rock;
+        labels[35 * 256] = Some(biome);
+        assert!(
+            signals
+                .classify_dry_chunk(pos, &blocks, &labels, &[biome; 512])
+                .is_none()
+        );
     }
 
     #[test]
