@@ -1,5 +1,5 @@
 //! Offline start, origin, and tunnel ellipsoid primitives for the default Java 1.21.11 Nether carver.
-//! These do not compute an excavated block mask or write world data.
+//! These primitives do not replace terrain, run world generation, or write world data.
 
 use std::sync::OnceLock;
 
@@ -252,6 +252,99 @@ fn collect_tunnel_ellipsoids(
     }
 }
 
+const NETHER_LOGICAL_CELLS: usize = 16 * 128 * 16;
+
+/// The visitation mask of one fresh, non-upgrading Nether chunk, before material replacement.
+pub struct NetherCarveMask {
+    target: ChunkPos,
+    words: [u64; NETHER_LOGICAL_CELLS / 64],
+}
+
+impl NetherCarveMask {
+    pub fn new(target: ChunkPos) -> Self {
+        Self {
+            target,
+            words: [0; NETHER_LOGICAL_CELLS / 64],
+        }
+    }
+
+    /// Check the native ordinal: x in bits 0–3, z in 4–7 and y in 8–14.
+    pub fn contains(&self, ordinal: u16) -> bool {
+        let index = usize::from(ordinal);
+        self.words
+            .get(index / 64)
+            .is_some_and(|word| word & (1 << (index % 64)) != 0)
+    }
+
+    /// Set a native ordinal, returning whether it was newly visited; outside the mask returns None.
+    pub fn mark(&mut self, ordinal: u16) -> Option<bool> {
+        let index = usize::from(ordinal);
+        let word = self.words.get_mut(index / 64)?;
+        let bit = 1 << (index % 64);
+        let new = *word & bit == 0;
+        *word |= bit;
+        Some(new)
+    }
+}
+
+/// Visit previously unmasked local block ordinals in native X/Z/descending-Y order.
+/// Geometry is scoped to Java 1.21.11's default Nether carving context, floor and
+/// fresh-chunk bounds. An ordinal is marked before the caller decides whether to replace it.
+/// This routine only changes its separate visitation mask, never terrain.
+pub fn visit_nether_ellipsoid_cells(
+    mask: &mut NetherCarveMask,
+    ellipsoid: NetherTunnelEllipsoid,
+    mut visit: impl FnMut(u16),
+) -> Option<()> {
+    let [cx, cy, cz] = ellipsoid.center;
+    let (hr, vr) = (ellipsoid.horizontal_radius, ellipsoid.vertical_radius);
+    if !ellipsoid.center.iter().all(|value| value.is_finite())
+        || !(hr > 0.0 && hr <= 64.0 && vr > 0.0 && vr <= 64.0)
+    {
+        return None;
+    }
+    let x0 = mask.target.x.checked_mul(16)?;
+    let z0 = mask.target.z.checked_mul(16)?;
+    let mx = f64::from(x0.checked_add(8)?);
+    let mz = f64::from(z0.checked_add(8)?);
+    let limit = 16.0 + hr * 2.0;
+    if (cx - mx).abs() > limit || (cz - mz).abs() > limit {
+        return Some(());
+    }
+    let local_bounds = |center: f64, block: i32| {
+        let start = ((center - hr).floor() as i64 - i64::from(block) - 1).max(0);
+        let end = ((center + hr).floor() as i64 - i64::from(block)).min(15);
+        start..=end
+    };
+    // Native loops from inclusive max down to exclusive min. Vanilla's fresh-chunk
+    // ceiling keeps seven blocks clear beneath max generation Y=127.
+    let min_y = ((cy - vr).floor() as i32).saturating_sub(1).max(1);
+    let max_y = ((cy + vr).floor() as i32).saturating_add(1).min(120);
+    let zs = local_bounds(cz, z0);
+    for x in local_bounds(cx, x0) {
+        let nx = (f64::from(x0) + x as f64 + 0.5 - cx) / hr;
+        let xx = nx * nx;
+        for z in zs.clone() {
+            let nz = (f64::from(z0) + z as f64 + 0.5 - cz) / hr;
+            let zz = nz * nz;
+            if xx + zz >= 1.0 {
+                continue;
+            }
+            for y in (min_y.saturating_add(1)..=max_y).rev() {
+                let ny = (f64::from(y) - 0.5 - cy) / vr;
+                if ny <= f64::from(-0.7_f32) || xx + ny * ny + zz >= 1.0 {
+                    continue;
+                }
+                let ordinal = (x as u16) | ((z as u16) << 4) | ((y as u16) << 8);
+                if mask.mark(ordinal).expect("bounded native mask index") {
+                    visit(ordinal);
+                }
+            }
+        }
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,5 +515,116 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn nether_ellipsoid_visitation_and_mask_match_native_scratch_carving() {
+        use std::fmt::Write as _;
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-tunnel-mask-1.21.11.txt");
+        const SEED_MASK_ORDINAL: u16 = 8 | (8 << 4) | (31 << 8);
+
+        fn report_sweep(
+            output: &mut String,
+            label: &str,
+            mask: &mut NetherCarveMask,
+            ellipsoids: impl IntoIterator<Item = NetherTunnelEllipsoid>,
+        ) {
+            let (mut visited, mut lava, mut air, mut unchanged) = (0, 0, 0, 0);
+            let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+            let mut material_digest = digest;
+            for ellipsoid in ellipsoids {
+                visit_nether_ellipsoid_cells(mask, ellipsoid, |ordinal| {
+                    visited += 1;
+                    digest = (digest ^ u64::from(ordinal)).wrapping_mul(0x0100_0000_01b3);
+                    let (x, y, z) = (ordinal & 15, ordinal >> 8, (ordinal >> 4) & 15);
+                    assert!((2..=120).contains(&y));
+                    assert_ne!(ordinal, SEED_MASK_ORDINAL);
+                    // Material classification is only for the deliberately small fixture,
+                    // not a claim about runtime tags or replacement implementation.
+                    let result = if (x * 17 + y * 13 + z * 7) % 19 < 4 {
+                        unchanged += 1;
+                        0
+                    } else if y <= 31 {
+                        lava += 1;
+                        1
+                    } else {
+                        air += 1;
+                        2
+                    };
+                    material_digest = (material_digest ^ ((u64::from(ordinal) << 2) | result))
+                        .wrapping_mul(0x0100_0000_01b3);
+                })
+                .unwrap();
+            }
+            let changed = lava + air > 0;
+            writeln!(
+                output,
+                "sweep {label} {visited} {digest:016x} {material_digest:016x} {lava} {air} {unchanged} {changed}"
+            )
+            .unwrap();
+        }
+
+        fn report_mask(output: &mut String, mask: &NetherCarveMask) {
+            let mut runs = Vec::new();
+            let mut count = 0;
+            let mut i = 0;
+            while i < NETHER_LOGICAL_CELLS as u16 {
+                if !mask.contains(i) {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < NETHER_LOGICAL_CELLS as u16 && mask.contains(i) {
+                    i += 1;
+                }
+                runs.push(format!("{start}:{}", i - start));
+                count += i - start;
+            }
+            writeln!(output, "mask {count} {}", runs.join(",")).unwrap();
+        }
+
+        let mut output = String::new();
+        let mut mask = NetherCarveMask::new(ChunkPos::new(-1, 2));
+        assert_eq!(mask.mark(SEED_MASK_ORDINAL), Some(true));
+        assert_eq!(mask.mark(u16::MAX), None);
+        for (label, x, y, z, hr, vr) in [
+            ("floor", 2.5, 2.0, 1.5, 5.0, 12.0),
+            ("waterline", 8.5, 33.0, 8.5, 4.0, 6.0),
+            ("overlap", 10.0, 32.5, 9.0, 4.0, 6.0),
+            ("duplicate", 10.0, 32.5, 9.0, 4.0, 6.0),
+            ("roof", 14.5, 121.0, 14.5, 5.0, 12.0),
+            ("cull", 200.0, 60.0, 8.5, 3.0, 10.0),
+        ] {
+            report_sweep(
+                &mut output,
+                label,
+                &mut mask,
+                [NetherTunnelEllipsoid {
+                    center: [-16.0 + x, y, 32.0 + z],
+                    horizontal_radius: hr,
+                    vertical_radius: vr,
+                }],
+            );
+        }
+        report_mask(&mut output, &mask);
+
+        let target = ChunkPos::new(1_874_998, -1_874_998);
+        let mut mask = NetherCarveMask::new(target);
+        mask.mark(SEED_MASK_ORDINAL).unwrap();
+        let path = nether_tunnel_ellipsoids(
+            target,
+            NetherCavePrimitive::Tunnel {
+                origin: [29_999_975, 40, -29_999_965],
+                seed: 0x7fff_0000_0000_0032,
+                thickness: f32::from_bits(0x4093_3333),
+                yaw: f32::from_bits(0x3f19_999a),
+                pitch: f32::from_bits(0x3dcc_cccd),
+                steps: 90,
+            },
+        )
+        .unwrap();
+        report_sweep(&mut output, "path", &mut mask, path);
+        report_mask(&mut output, &mask);
+        assert_eq!(output, vectors);
     }
 }
