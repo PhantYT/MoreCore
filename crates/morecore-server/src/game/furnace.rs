@@ -22,6 +22,8 @@ const RECIPES: &[(&str, &str)] = &[
     ("sandstone", "smooth_sandstone"),
     ("red_sandstone", "smooth_red_sandstone"),
     ("basalt", "smooth_basalt"),
+    ("cobbled_deepslate", "deepslate"),
+    ("polished_blackstone_bricks", "cracked_polished_blackstone_bricks"),
     ("stone_bricks", "cracked_stone_bricks"),
     ("nether_bricks", "cracked_nether_bricks"),
     ("deepslate_bricks", "cracked_deepslate_bricks"),
@@ -1823,6 +1825,41 @@ mod tests {
             f.adopt(done);
             assert_eq!(f.backpack[27], Some(item(raw, 1)));
             assert_eq!(f.backpack[28], Some(item("coal", 1)));
+            assert_eq!(f.contents().0[2], Some(item(cooked, 1)));
+            assert_eq!(f.paid_heat, 1400);
+        }
+    }
+
+    #[test]
+    fn exact_blackstone_and_cobbled_deepslate_finish_after_one_paid_cycle() {
+        for (raw, cooked, rejected) in [
+            ("cobbled_deepslate", "deepslate", "polished_deepslate"),
+            (
+                "polished_blackstone_bricks",
+                "cracked_polished_blackstone_bricks",
+                "polished_blackstone",
+            ),
+        ] {
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item(raw, 2));
+            backpack[28] = Some(item("coal", 2));
+            backpack[29] = Some(item(cooked, 1));
+            backpack[30] = Some(item(rejected, 1));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(!f.click(32, 1, 0));
+            assert!(!f.click(33, 1, 0));
+            stage(&mut f);
+            for tick in 10..210 {
+                assert!(f.tick(tick).is_none());
+            }
+            assert_eq!(f.backpack, backpack);
+            let cooked_result = f.tick(210).unwrap();
+            f.adopt(cooked_result);
+            assert_eq!(f.backpack[27], Some(item(raw, 1)));
+            assert_eq!(f.backpack[28], Some(item("coal", 1)));
+            assert_eq!(f.backpack[29], Some(item(cooked, 2)));
+            assert_eq!(f.contents().0[32], Some(item(cooked, 1)));
+            assert_eq!(f.backpack[30], Some(item(rejected, 1)));
             assert_eq!(f.contents().0[2], Some(item(cooked, 1)));
             assert_eq!(f.paid_heat, 1400);
         }

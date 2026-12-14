@@ -23,7 +23,9 @@ const weightedFixture = process.env.MC_PLAIN_WEIGHTED_PLATES === '1'
 const supportFixture = process.env.MC_PLAIN_PLATE_SUPPORT_RESTORE === '1'
 const woodContactFixture = process.env.MC_PLAIN_WOOD_PRESSURE_PLATES === '1'
 const blackstoneContactFixture = process.env.MC_PLAIN_BLACKSTONE_PRESSURE_PLATE === '1'
-const slabContactFixture = process.env.MC_PLAIN_PLATE_STONE_SLAB === '1'
+const oakSlabContactFixture = process.env.MC_PLAIN_PLATE_OAK_SLAB === '1'
+const slabContactFixture = oakSlabContactFixture || process.env.MC_PLAIN_PLATE_STONE_SLAB === '1'
+const slabName = oakSlabContactFixture ? 'oak_slab' : 'stone_slab'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-plates-'))
 const binary = process.env.MC_PLAIN_PLATES_BINARY
   ? resolve(process.env.MC_PLAIN_PLATES_BINARY)
@@ -454,15 +456,15 @@ async function check (server, actor, viewer, enabled) {
     const floor = plate.offset(0, -1, 0)
     const side = floor.offset(1, 0, 0)
     await place('stone', 0, side)
-    const slab = new Item(actor.bot.registry.itemsByName.stone_slab.id, 1)
+    const slab = new Item(actor.bot.registry.itemsByName[slabName].id, 1)
     actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(slab) })
     select(2)
     actor.bot._client.write('block_place', {
       hand: 0, location: side, direction: 4, cursorX: 0, cursorY: 0.875, cursorZ: 0.5,
       insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
     })
-    await wait(() => both(state => block(state, floor)?.name === 'stone_slab') &&
-      prop(floor, 'type', 'top') && prop(floor, 'waterlogged', false), 'actual dry top stone slab did not appear')
+    await wait(() => both(state => block(state, floor)?.name === slabName) &&
+      prop(floor, 'type', 'top') && prop(floor, 'waterlogged', false), `actual dry top ${slabName} did not appear`)
   }
   const wood = actor.version === '1.16.5' ? 'crimson' : actor.version === '1.21.4' ? 'cherry' : 'pale_oak'
   const plateName = woodContactFixture ? `${wood}_pressure_plate` :
@@ -500,7 +502,7 @@ async function check (server, actor, viewer, enabled) {
   }
   if (slabContactFixture) {
     await sendFence()
-    console.log(`CONTROL ${actor.version}: actual grounded Survival step onto a real plate above the exact dry top slab; spectator was inert.`)
+    console.log(`CONTROL ${actor.version}: actual grounded Survival step onto a real plate above the exact dry top ${slabName}; spectator was inert.`)
   }
   await wait(() => plateOn(true) && lampOn(true), 'supported Survival feet did not press and power lamp', (slabContactFixture || blackstoneContactFixture || woodContactFixture) ? 2500 : 700)
   await sleep(1150)

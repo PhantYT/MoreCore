@@ -14,6 +14,7 @@ import net.minecraft.world.Difficulty;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.storage.PrimaryLevelData;
 import net.minecraft.world.level.storage.LevelData.RespawnData;
@@ -21,6 +22,8 @@ import net.minecraft.world.level.storage.LevelData.RespawnData;
 class LevelDatInterop {
     private static final String WORLD_NAME = "Мир 🌍";
     private static final long SEED = -8_123_456_789_012_345_678L;
+    private static final WorldBorder.Settings MOVING_BORDER =
+        new WorldBorder.Settings(-133.25, 87.5, 0.75, 4.25, 7, 45, 896.5, 3125L, 384.25);
 
     private static PrimaryLevelData readWorld(CompoundTag data) {
         var dynamic = new Dynamic<>(NbtOps.INSTANCE, data);
@@ -112,6 +115,19 @@ class LevelDatInterop {
                     || !(encoded.get("pitch") instanceof net.minecraft.nbt.FloatTag)
                     || encoded.contains("SourceOnly")) {
                     throw new AssertionError("Mojang rejected imported Overworld spawn or fields differed");
+                }
+            }
+            case "write-moving-world-border" -> {
+                var root = new CompoundTag();
+                root.putInt("DataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
+                root.put("data", WorldBorder.Settings.CODEC.encodeStart(NbtOps.INSTANCE, MOVING_BORDER).getOrThrow());
+                NbtIo.writeCompressed(root, path);
+            }
+            case "verify-moving-world-border" -> {
+                var root = NbtIo.readCompressed(path, NbtAccounter.create(4096));
+                var border = WorldBorder.Settings.CODEC.parse(NbtOps.INSTANCE, root.getCompoundOrEmpty("data")).getOrThrow();
+                if (root.getIntOr("DataVersion", 0) != 4671 || !border.equals(MOVING_BORDER)) {
+                    throw new AssertionError("Mojang rejected moving border or its fields differed: " + border);
                 }
             }
             case "verify-world-border-fixture" -> {

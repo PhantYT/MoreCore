@@ -173,6 +173,14 @@ assert.ok(mineralSmelting === null || Object.hasOwn(mineralSmelted, mineralSmelt
 assert.ok(mineralSmelting === null ||
   (plantSmelting === null && crackedMasonry === null && smoothMasonry === null && charcoalLogVariant === null),
   'choose one standalone smelting fixture')
+const masonryFinish = process.env.MC_PLAIN_FURNACE_MASONRY_FINISH ?? null
+const masonryFinished = {
+  cobbled_deepslate: 'deepslate',
+  polished_blackstone_bricks: 'cracked_polished_blackstone_bricks'
+}
+assert.ok(masonryFinish === null || (Object.hasOwn(masonryFinished, masonryFinish) &&
+  crackedMasonry === null && smoothMasonry === null && charcoalLogVariant === null &&
+  plantSmelting === null && mineralSmelting === null), 'choose one standalone masonry finish')
 const testFurnaceSmoothQuartz = process.env.MC_PLAIN_FURNACE_SMOOTH_QUARTZ === '1'
 const testFurnaceGlazed = process.env.MC_PLAIN_FURNACE_GLAZED === '1'
 const testFurnaceIron = process.env.MC_PLAIN_FURNACE_IRON === '1'
@@ -230,7 +238,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
-const testFurnace = mineralSmelting !== null || plantSmelting !== null || charcoalLogVariant !== null || crackedMasonry !== null || smoothMasonry !== null || testFurnaceStaleTerrain || testFurnaceRetainNeighbors || testFurnaceGold || testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
+const testFurnace = masonryFinish !== null || mineralSmelting !== null || plantSmelting !== null || charcoalLogVariant !== null || crackedMasonry !== null || smoothMasonry !== null || testFurnaceStaleTerrain || testFurnaceRetainNeighbors || testFurnaceGold || testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceLogFuel || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchIronConversion = process.env.MC_PLAIN_WORKBENCH_IRON_CONVERSION === '1'
 const testWorkbenchMetalConversion = testWorkbenchIronConversion ||
@@ -1640,13 +1648,14 @@ async function check (server, state, index, enabled, stems) {
       }
 
       if (crackedMasonry !== null || smoothMasonry !== null || charcoalLogVariant !== null ||
-          plantSmelting !== null || mineralSmelting !== null) {
-        const source = crackedMasonry ?? smoothMasonry ?? charcoalLogVariant ?? plantSmelting ?? mineralSmelting
-        const cooked = mineralSmelted[source] ?? plantSmelted[source] ??
+          plantSmelting !== null || mineralSmelting !== null || masonryFinish !== null) {
+        const source = masonryFinish ?? crackedMasonry ?? smoothMasonry ?? charcoalLogVariant ?? plantSmelting ?? mineralSmelting
+        const cooked = masonryFinished[source] ?? mineralSmelted[source] ?? plantSmelted[source] ??
           (charcoalLogVariant !== null ? 'charcoal' : crackedMasonry !== null ? `cracked_${source}` : `smooth_${source}`)
         if (!state.bot.registry.itemsByName[source] || !state.bot.registry.itemsByName[cooked]) {
           assert.equal(state.version, '1.16.5')
           if (mineralSmelting !== null) assert.ok(source.startsWith('deepslate_'))
+          if (masonryFinish !== null) assert.equal(source, 'cobbled_deepslate')
           return
         }
         await receiveFurnaceMaterial(source, 2, 38, true)

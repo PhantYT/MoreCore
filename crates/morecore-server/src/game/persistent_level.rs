@@ -3065,6 +3065,107 @@ mod tests {
         assert_eq!(fs::read(copied).unwrap(), bytes);
     }
 
+    #[test]
+    #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
+    fn java_moving_world_border_survives_import_and_level_checkpoint() {
+        use morecore_types::ChunkPos;
+        use morecore_world::Chunk;
+
+        use crate::game::{
+            world_border_data::{VanillaBorder, decode_vanilla_border},
+            world_disk::{StoredChunk, WorldDisk},
+        };
+
+        let scratch = Fixture::new();
+        let source = Fixture::new();
+        let target = scratch.0.join("imported");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/LevelDatInterop.java");
+        let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+        let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+        let run_java = |operation: &str, path: &Path| {
+            let out = std::process::Command::new(&java)
+                .current_dir(&scratch.0)
+                .arg("-XX:ActiveProcessorCount=2")
+                .arg("--class-path")
+                .arg(&cp)
+                .arg(&fixture)
+                .arg(operation)
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "Java {operation}: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        let flat = FlatSettings::default();
+        let mut data = new_level(
+            &flat,
+            flat_profile(&flat, Dimension::Overworld).unwrap(),
+            "Java border fixture",
+            GameMode::Creative,
+            "fixture-owner",
+            Dimension::Overworld,
+        )
+        .unwrap()
+        .data()
+        .clone();
+        data.remove(META_TAG);
+        let source_level = source.0.join(LEVEL_FILE);
+        LevelData::from_root(String::new(), Compound::new().with("Data", data))
+            .unwrap()
+            .write_atomic(&source_level)
+            .unwrap();
+        let initial_level = fs::read(&source_level).unwrap();
+        let pos = ChunkPos::new(0, 0);
+        let mut chunk = Chunk::new(pos, -64, 384, flat.biome);
+        chunk.set_block(1, 4, 2, BlockState::parse("stone").unwrap());
+        WorldDisk::open(&source.0)
+            .unwrap()
+            .save_chunk(&mut StoredChunk::new(chunk))
+            .unwrap();
+
+        let rel = "data/world_border.dat";
+        fs::create_dir(source.0.join("data")).unwrap();
+        let source_border = source.0.join(rel);
+        run_java("write-moving-world-border", &source_border);
+        let exact_border = fs::read(&source_border).unwrap();
+        assert_eq!(
+            decode_vanilla_border(&exact_border).unwrap(),
+            VanillaBorder {
+                center_x: -133.25,
+                center_z: 87.5,
+                size: 896.5,
+                moving: true,
+            }
+        );
+        let unrelated = "data/unrelated.dat";
+        fs::write(source.0.join(unrelated), b"not part of border storage").unwrap();
+        let summary = import_flat_overworld(&source.0, &target).unwrap();
+        assert!(summary.contains("Imported 1"), "{summary}");
+
+        // Managed level checkpoints must not interpret or tick the preserved border.
+        let copied = target.join(WORLD_DIRECTORY).join(rel);
+        assert_eq!(fs::read(&copied).unwrap(), exact_border);
+        {
+            let mut level = PersistentLevel::open(&target, &flat, "existing", GameMode::Survival).unwrap();
+            let mut changed = level.metadata();
+            changed.age = 321;
+            level.save(changed).unwrap();
+        }
+        let world = PersistentLevel::open(&target, &flat, "existing", GameMode::Survival).unwrap();
+        assert_eq!(world.metadata().age, 321);
+        assert_eq!(fs::read(&copied).unwrap(), exact_border);
+        run_java("verify-moving-world-border", &copied);
+        assert!(!world.world_root().join(unrelated).exists());
+        assert_eq!(fs::read(&source_border).unwrap(), exact_border);
+        assert_eq!(fs::read(&source_level).unwrap(), initial_level);
+        assert!(!target.join("eula.txt").exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn import_border_refuses_source_links() {
