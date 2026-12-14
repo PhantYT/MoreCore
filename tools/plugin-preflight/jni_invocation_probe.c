@@ -193,6 +193,46 @@ static int fixed_thread(JavaVM *vm, JNIEnv *env, jclass fixture, jmethodID advan
     return result == 21 && !(*env)->ExceptionCheck(env);
 }
 
+#ifdef MC_JNI_RUST_DECISION_FIXTURE
+/* Linked only into the Rust-driven offline fixture. No production bridge ABI. */
+extern int32_t morecore_fixture_classify_decision(int32_t status, int32_t value);
+
+static int fixed_rust_decision(JNIEnv *env, jclass fixture) {
+    jmethodID callback = (*env)->GetStaticMethodID(env, fixture, "placementDecision", "(I)I");
+    if (callback == NULL) {
+        return 0;
+    }
+    jclass expected_exception = (*env)->FindClass(env, "java/lang/IllegalStateException");
+    if (expected_exception == NULL) {
+        return 0;
+    }
+    const int32_t expected[] = {0, 1, 3, 2, 0};
+    size_t count = sizeof expected / sizeof *expected;
+    int valid = 1;
+    for (size_t i = 0; i < count; ++i) {
+        jvalue input[] = {{.i = (jint)i}};
+        jint raw = (*env)->CallStaticIntMethodA(env, fixture, callback, input);
+        int32_t status = 0;
+        if ((*env)->ExceptionCheck(env)) {
+            status = 1;
+            int was_expected = take_expected_exception(env, expected_exception);
+            valid = i == 3 && was_expected;
+            // An exceptional call has no usable raw value. Deliberately pass
+            // the allow code as a placeholder to prove status takes precedence.
+            raw = 0;
+        } else if (i == 3) {
+            valid = 0;
+        }
+        if (!valid || morecore_fixture_classify_decision(status, raw) != expected[i]) {
+            valid = 0;
+            break;
+        }
+    }
+    (*env)->DeleteLocalRef(env, expected_exception);
+    return valid && !(*env)->ExceptionCheck(env);
+}
+#endif
+
 static int fixed_callback(JavaVM *vm, JNIEnv *env) {
     /* Exactly the repository-owned fixture compiled by the runner; no runtime classpath. */
     jclass fixture = (*env)->DefineClass(env, "morecore/bridgefixture/FixedJniCallback",
@@ -229,6 +269,9 @@ static int fixed_callback(JavaVM *vm, JNIEnv *env) {
     }
     jint finished = (*env)->CallStaticIntMethod(env, fixture, advance, (jint)3, (jint)8);
     int ok = !(*env)->ExceptionCheck(env) && finished == 8 && fixed_upcall(env, fixture) && fixed_thread(vm, env, fixture, advance);
+#ifdef MC_JNI_RUST_DECISION_FIXTURE
+    ok = ok && fixed_rust_decision(env, fixture);
+#endif
     (*env)->DeleteLocalRef(env, fixture);
     return ok;
 }
@@ -322,6 +365,9 @@ int main(int argc, char **argv) {
         puts("JNI fixture: phase 0 -> 3 -> 8; invalid transition exception caught and cleared");
         puts("JNI owned upcall: 0,75,86,0; 4 calls; unregistered");
         puts("JNI worker attachment: detached -> attached -> detached; exception cleared before phase 8 -> 13 -> 21");
+#ifdef MC_JNI_RUST_DECISION_FIXTURE
+        puts("JNI Rust decision: allow, cancel, invalid, exception, allow after clear");
+#endif
     }
     return 0;
 }

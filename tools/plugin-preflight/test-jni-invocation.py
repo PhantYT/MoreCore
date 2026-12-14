@@ -1,4 +1,5 @@
 """Run a trusted local Linux JDK's real Invocation API in an isolated child."""
+import argparse
 import os
 from pathlib import Path
 import re
@@ -7,7 +8,14 @@ import subprocess
 import sys
 import tempfile
 
-binary, java_home = (Path(s).resolve() for s in sys.argv[1:3])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("binary", type=Path)
+parser.add_argument("java_home", type=Path)
+parser.add_argument("--rustc", type=Path, help="absolute path to a trusted native rustc (not a rustup shim)")
+args = parser.parse_args()
+binary, java_home = args.binary.resolve(), args.java_home.resolve()
+if args.rustc is not None and not args.rustc.is_absolute():
+    parser.error("--rustc must be absolute")
 source = Path(__file__).with_name("jni_invocation_probe.c").resolve()
 cc = shutil.which("cc")
 assert sys.platform == "linux" and cc is not None, "Install a local C compiler on Linux"
@@ -80,6 +88,26 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
     print(lines[2])
     assert lines[3] == "JNI worker attachment: detached -> attached -> detached; exception cleared before phase 8 -> 13 -> 21"
     print(lines[3])
+
+    if args.rustc is not None:
+        typed_object = root / "typed-probe.o"
+        built = run(cc, "-std=c17", "-Wall", "-Wextra", "-Werror", "-pedantic",
+                    "-DMC_JNI_CALLBACK_FIXTURE=1", "-DMC_JNI_RUST_DECISION_FIXTURE=1",
+                    "-Dmain=morecore_owned_probe_main", "-I", root,
+                    "-I", java_home / "include", "-I", java_home / "include/linux",
+                    "-pthread", "-c", source, "-o", typed_object)
+        assert built.returncode == 0, built.stderr
+        typed_rust = Path(__file__).with_name("jni_owned_decision_fixture.rs").resolve()
+        typed_binary = root / "typed-probe"
+        linked = run(args.rustc, "--edition=2024", "-Dwarnings", "-Cpanic=abort",
+                     "-Clink-arg=" + str(typed_object), "-Clink-arg=-ldl", "-Clink-arg=-pthread",
+                     typed_rust, "-o", typed_binary)
+        assert linked.returncode == 0, linked.stderr
+        decision = run(typed_binary, java_home / "lib/server/libjvm.so")
+        extra = "JNI Rust decision: allow, cancel, invalid, exception, allow after clear"
+        assert decision.returncode == 0 and not decision.stderr, decision.stderr
+        assert decision.stdout.splitlines() == [*lines, extra], decision.stdout
+        print(extra)
 
     isolated_source = Path(__file__).with_name("J0ClassIsolationFixture.java").resolve()
     isolation = root / "isolation"

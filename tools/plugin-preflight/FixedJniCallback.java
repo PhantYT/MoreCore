@@ -32,6 +32,17 @@ public final class FixedJniCallback {
         }
     }
 
+    // Closed, stateless cases for an owned native downcall, not a plugin callback.
+    public static int placementDecision(int fixtureCase) {
+        return switch (fixtureCase) {
+            case 0, 4 -> 0;
+            case 1 -> 1;
+            case 2 -> 7;
+            case 3 -> throw new IllegalStateException("owned placement fixture failure");
+            default -> throw new IllegalArgumentException("unknown owned placement case");
+        };
+    }
+
     public static int advance(int expected, int next) {
         if (phase != expected || next <= phase) {
             throw new IllegalStateException("unexpected fixture transition");
