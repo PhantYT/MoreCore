@@ -654,12 +654,13 @@ fn write_readiness(
         "unsupported custom Anvil compression; import refuses"
     } else if region.records == 0 && !region.truncated {
         "no chunk records"
-    } else if deep.examined != region.records || region.truncated || deep.skipped != 0 {
-        "partial sample; readiness unknown"
     } else if version != Some(DATA_VERSION_1_21_11)
         || deep.versions.keys().any(|&v| v != DATA_VERSION_1_21_11)
     {
+        // A known version mismatch is decisive even if other payloads were not sampled.
         "noncanonical DataVersion; conversion or review required"
+    } else if deep.examined != region.records || region.truncated || deep.skipped != 0 {
+        "partial sample; readiness unknown"
     } else if !pregen_level_ready {
         "source level metadata blocked"
     } else if deep.duplicate_nbt != 0 {
@@ -2071,6 +2072,50 @@ mod tests {
         assert_eq!(fs::read(root.0.join("c.-31.0.mcc")).unwrap(), [7]);
         assert_eq!(fs::read(root.0.join("c.-30.0.mcc")).unwrap(), [8]);
         assert_eq!(fs::read(root.0.join("c.0.0.mcc")).unwrap(), [9]);
+    }
+
+    #[test]
+    fn deep_readiness_reports_observed_version_mismatches_before_sampling_uncertainty() {
+        let cases = [
+            (
+                DATA_VERSION_1_21_4,
+                DATA_VERSION_1_21_11,
+                "noncanonical DataVersion",
+            ),
+            (
+                DATA_VERSION_1_21_11,
+                DATA_VERSION_1_16_5,
+                "noncanonical DataVersion",
+            ),
+            (
+                DATA_VERSION_1_21_11,
+                DATA_VERSION_1_21_11,
+                "partial sample; readiness unknown",
+            ),
+        ];
+        for (level_version, observed_version, expected) in cases {
+            let stats = RegionStats {
+                records: 2,
+                truncated: true,
+                deep: Some(DeepStats {
+                    examined: 1,
+                    versions: BTreeMap::from([(observed_version, 1)]),
+                    ..DeepStats::default()
+                }),
+                ..RegionStats::default()
+            };
+            let mut report = String::new();
+            write_readiness(
+                &mut report,
+                "minecraft:overworld",
+                Some(level_version),
+                true,
+                &stats,
+                -4,
+            );
+            assert!(report.contains(&format!("readiness: {expected};")), "{report}");
+            assert!(stats.to_string().contains("1 not sampled"));
+        }
     }
 
     #[test]

@@ -130,6 +130,14 @@ pub fn absorb(
                 let floor = loaded(neighbor.relative(Direction::Down))?;
                 super::coral_decay::floor_coral_after_support_loss(state, floor, Direction::Up)?;
                 state.with("waterlogged", "false")?
+            } else if state.block().name == "hanging_roots" && state.get("waterlogged") == Some("true") {
+                // Keep the roots in place; only a known stone ceiling proves
+                // the dry result is still attached in this bounded pocket.
+                let ceiling = loaded(neighbor.relative(Direction::Up)).filter(|s| s.is_valid())?;
+                if ceiling.block().name != "stone" {
+                    return None;
+                }
+                state.with("waterlogged", "false")?
             } else if state.block().name == "pointed_dripstone" && state.get("waterlogged") == Some("true") {
                 let dry = state.with("waterlogged", "false")?;
                 let floor = loaded(neighbor.relative(Direction::Down)).filter(|floor| floor.is_valid())?;
@@ -603,6 +611,41 @@ mod tests {
             assert_eq!(plan(wet, None), None);
             assert_eq!(plan(wet.with("facing", "up").unwrap(), Some(stone)), None);
         }
+    }
+
+    #[test]
+    fn wet_hanging_roots_drain_only_beneath_confirmed_stone() {
+        let start = BlockPos::new(8, 40, 8);
+        let roots = start.relative(Direction::East);
+        let ceiling = roots.relative(Direction::Up);
+        let next = roots.relative(Direction::East);
+        let parse = |s| BlockState::parse(s).unwrap();
+        let wet = parse("hanging_roots[waterlogged=true]");
+        let dry = parse("hanging_roots[waterlogged=false]");
+        let water = parse("water[level=0]");
+        let plan = |mounted, support| {
+            absorb(start, |p| {
+                if p == roots {
+                    Some(mounted)
+                } else if p == ceiling {
+                    support
+                } else if p == next {
+                    Some(water)
+                } else {
+                    Some(BlockState::AIR)
+                }
+            })
+        };
+        let stone = Some(parse("stone"));
+        assert_eq!(
+            plan(wet, stone),
+            Some(vec![(roots, dry), (next, BlockState::AIR)])
+        );
+        assert_eq!(plan(dry, stone), None);
+        for unsupported in ["air", "dirt", "stone_slab[type=top]"] {
+            assert_eq!(plan(wet, Some(parse(unsupported))), None);
+        }
+        assert_eq!(plan(wet, None), None);
     }
 
     #[test]

@@ -116,7 +116,9 @@ fn fuel_ticks(item: u16) -> Option<i16> {
         "coal_block" => Some(COAL_BLOCK_TICKS),
         "dried_kelp_block" => Some(DRIED_KELP_BLOCK_TICKS),
         "oak_planks" | "spruce_planks" | "birch_planks" | "jungle_planks" | "acacia_planks"
-        | "dark_oak_planks" => Some(WOODEN_PLANKS_TICKS),
+        | "dark_oak_planks" | "mangrove_planks" | "cherry_planks" | "pale_oak_planks" | "bamboo_planks" => {
+            Some(WOODEN_PLANKS_TICKS)
+        }
         _ => None,
     }
 }
@@ -2247,7 +2249,7 @@ mod tests {
     }
 
     #[test]
-    fn classic_wooden_planks_pay_300_ticks_but_nether_planks_do_not_burn() {
+    fn overworld_planks_pay_300_ticks_but_nether_planks_do_not_burn() {
         for name in [
             "oak_planks",
             "spruce_planks",
@@ -2255,6 +2257,10 @@ mod tests {
             "jungle_planks",
             "acacia_planks",
             "dark_oak_planks",
+            "mangrove_planks",
+            "cherry_planks",
+            "pale_oak_planks",
+            "bamboo_planks",
         ] {
             let plank = item(name, 1);
             let mut backpack = [None; 36];

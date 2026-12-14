@@ -210,8 +210,10 @@ const testFurnaceShiftWhole = testFurnaceInputSplitClock || testFurnaceShiftTopU
 const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
 const furnacePlankWood = process.env.MC_PLAIN_FURNACE_PLANKS_WOOD ??
   (process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1' ? 'oak' : null)
-assert.ok(furnacePlankWood === null || ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak'].includes(furnacePlankWood),
-  'Choose a supported classic plank species')
+const modernFurnacePlank = ['mangrove', 'cherry', 'pale_oak', 'bamboo'].includes(furnacePlankWood)
+assert.ok(furnacePlankWood === null || modernFurnacePlank ||
+  ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak'].includes(furnacePlankWood),
+'Choose a supported Overworld plank species')
 const testFurnaceWoodenPlanks = furnacePlankWood !== null
 const fixtureLog = `${furnacePlankWood}_log`
 const fixturePlanks = `${furnacePlankWood}_planks`
@@ -516,6 +518,10 @@ async function check (server, state, index, enabled, stems) {
   }
 
   if (testWorkbench || testFurnace) {
+    if (enabled && modernFurnacePlank && !state.bot.registry.itemsByName[fixturePlanks]) {
+      assert.equal(state.version, '1.16.5')
+      return
+    }
     const stacked = testWorkbenchCursorRemainder || testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack
     const initial = testWorkbenchMossy ? 17 : (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchBowl && enabled ? 1 : testWorkbenchCampfire && enabled ? 4 : (testWorkbenchBread || testWorkbenchPaper) ? 7 : testWorkbenchRepeater ? 4 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
     const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? fixtureCharcoalLog : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : (rawAnimal ?? 'beef')) : (testWorkbenchBowl || testWorkbenchCampfire) && enabled ? 'oak_log' : testWorkbenchBread && enabled ? 'wheat' : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : testWorkbenchClock && enabled ? 'gold_ingot' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
@@ -678,7 +684,9 @@ async function check (server, state, index, enabled, stems) {
         console.log(`PASS ${state.version}: ${fuel} crafted in game buys ${fuelDuration} heat ticks once; two real furnace portions conserve the spare ingredient.`)
         return
       }
-      if (testFurnaceWoodenPlanks) {
+      if (modernFurnacePlank) {
+        await receiveFurnaceMaterial(fixturePlanks, 4, 37, true)
+      } else if (testFurnaceWoodenPlanks) {
         await receiveFurnaceMaterial(fixtureLog, 1, 37, true)
         const beef = itemName(state.slots[36])
         await perform(37, {}, true, { 36: beef, cursor: `${fixtureLog}:1` }, 'lift trusted log')
@@ -1313,7 +1321,7 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(state.slots[38]), 'dirt:1')
         assert.equal(itemName(state.slots[44]), 'cooked_beef:1')
         assertFurnaceGround()
-        console.log(`PASS ${state.version}: planks pay 300 heat ticks, 100 decays without a second portion; wrong fuel refused and exact inventory conserved.`)
+        console.log(`PASS ${state.version}: ${fixturePlanks} pay 300 heat ticks, 100 decays without a second portion; wrong fuel refused and exact inventory conserved.`)
         return
       }
       if (testFurnaceCharcoal) {
