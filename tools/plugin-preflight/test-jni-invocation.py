@@ -56,10 +56,10 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
     absent = run(probe, java_home / "lib/server/libjvm.so", "--fixture")
     assert absent.returncode == 1 and not absent.stdout and "isolated JVM shut down" in absent.stderr
 
-    def compile_fixture(source_name, classes, relative):
+    def compile_fixture(source_name, classes, relative, release="17"):
         classes.mkdir()
         java_fixture = Path(__file__).with_name(source_name + ".java").resolve()
-        compiled = run(java_home / "bin/javac", "-proc:none", "--release", "17",
+        compiled = run(java_home / "bin/javac", "-proc:none", "--release", release,
                        "-d", classes, java_fixture)
         assert compiled.returncode == 0, compiled.stderr
         assert [str(p.relative_to(classes)) for p in classes.rglob("*.class")] == [relative]
@@ -115,6 +115,9 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         write_header(owned_jar.read_bytes(), "owned_archive", "fixed_jni_archive_bytes.h")
         # Neither original JAR nor the standalone loader's classpath is needed by JNI.
         owned_jar.unlink()
+        foreign = compile_fixture("FixedForeignCall", root / "foreign",
+                                  "morecore/bridgefixture/FixedForeignCall.class", release="25")
+        write_header(foreign, "owned_foreign", "fixed_jni_foreign_bytes.h")
         typed_object = root / "typed-probe.o"
         built = run(cc, "-std=c17", "-Wall", "-Wextra", "-Werror", "-pedantic",
                     "-DMC_JNI_CALLBACK_FIXTURE=1", "-DMC_JNI_RUST_DECISION_FIXTURE=1",
@@ -133,7 +136,9 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         assert decision.returncode == 0 and not decision.stderr, decision.stderr
         scope = "JNI Rust request: 12 exact immutable coordinate objects and scope decisions"
         lifecycle = "JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload"
-        assert decision.stdout.splitlines() == [*lines, extra, scope, lifecycle], decision.stdout
+        foreign_result = "Java FFM: exact i64+i32 Rust operation, two denied calls and recovery"
+        assert decision.stdout.splitlines() == [*lines, extra, scope, foreign_result, lifecycle], decision.stdout
+        print(foreign_result)
         assert not list(root.glob("owned-archive-*")), "temporary owned archive was not removed"
         print(lifecycle)
         print(extra)

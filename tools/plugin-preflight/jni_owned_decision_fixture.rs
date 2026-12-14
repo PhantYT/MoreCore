@@ -65,6 +65,15 @@ extern "C" fn morecore_fixture_placement_scope(
     }
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn morecore_fixture_foreign_operation(token: i64, value: i32) -> i32 {
+    if token == 0x1020_3040_5060_7080 && (0..=20).contains(&value) {
+        value * 3
+    } else {
+        -1
+    }
+}
+
 unsafe extern "C" {
     fn morecore_owned_probe_main(argc: i32, argv: *mut *mut c_char) -> i32;
 }

@@ -201,6 +201,29 @@ extern int32_t morecore_fixture_placement_scope(int32_t x, int32_t y, int32_t z,
 #include "fixed_jni_placement_bytes.h"
 #include "fixed_jni_archive_loader_bytes.h"
 #include "fixed_jni_archive_bytes.h"
+#include "fixed_jni_foreign_bytes.h"
+extern int32_t morecore_fixture_foreign_operation(int64_t token, int32_t value);
+
+static int fixed_foreign_call(JNIEnv *env) {
+    jclass fixture = (*env)->DefineClass(env, "morecore/bridgefixture/FixedForeignCall",
+                                         NULL, owned_foreign, (jsize)sizeof owned_foreign);
+    if (fixture == NULL) return 0;
+    jmethodID test = (*env)->GetStaticMethodID(env, fixture, "test", "(J)Z");
+    if (test == NULL) {
+        (*env)->DeleteLocalRef(env, fixture);
+        return 0;
+    }
+    // Same process, exact Rust symbol; no address from argv or any external input.
+    int32_t (*operation)(int64_t, int32_t) = morecore_fixture_foreign_operation;
+    jlong address;
+    _Static_assert(sizeof address == sizeof operation, "fixture needs 64-bit function pointers");
+    memcpy(&address, &operation, sizeof address);
+    jvalue arg[] = {{.j = address}};
+    jboolean result = (*env)->CallStaticBooleanMethodA(env, fixture, test, arg);
+    (*env)->DeleteLocalRef(env, fixture);
+    return !(*env)->ExceptionCheck(env) && result == JNI_TRUE;
+}
+
 
 static int fixed_owned_archive(JNIEnv *env) {
     jclass loader = (*env)->DefineClass(env, "J0OwnedArchiveLifecycle", NULL, owned_archive_loader,
@@ -360,7 +383,7 @@ static int fixed_callback(JavaVM *vm, JNIEnv *env) {
     jint finished = (*env)->CallStaticIntMethod(env, fixture, advance, (jint)3, (jint)8);
     int ok = !(*env)->ExceptionCheck(env) && finished == 8 && fixed_upcall(env, fixture) && fixed_thread(vm, env, fixture, advance);
 #ifdef MC_JNI_RUST_DECISION_FIXTURE
-    ok = ok && fixed_rust_decision(env, fixture) && fixed_rust_placement(env) && fixed_owned_archive(env);
+    ok = ok && fixed_rust_decision(env, fixture) && fixed_rust_placement(env) && fixed_owned_archive(env) && fixed_foreign_call(env);
 #endif
     (*env)->DeleteLocalRef(env, fixture);
     return ok;
@@ -409,7 +432,15 @@ int main(int argc, char **argv) {
     char perf[] = "-XX:-UsePerfData";
     char sharing[] = "-Xshare:off";
     char classpath[] = "-Djava.class.path=";
-    JavaVMOption options[] = {{.optionString = perf}, {.optionString = sharing}, {.optionString = classpath}};
+#ifdef MC_JNI_RUST_DECISION_FIXTURE
+    char native_access[] = "--enable-native-access=ALL-UNNAMED";
+#endif
+    JavaVMOption options[] = {
+        {.optionString = perf}, {.optionString = sharing}, {.optionString = classpath},
+#ifdef MC_JNI_RUST_DECISION_FIXTURE
+        {.optionString = native_access},
+#endif
+    };
     JavaVMInitArgs requested = {
         .version = JNI_VERSION_24,
         .nOptions = (jint)(sizeof options / sizeof options[0]),
@@ -458,6 +489,7 @@ int main(int argc, char **argv) {
 #ifdef MC_JNI_RUST_DECISION_FIXTURE
         puts("JNI Rust decision: allow, cancel, invalid, exception, allow after clear");
         puts("JNI Rust request: 12 exact immutable coordinate objects and scope decisions");
+        puts("Java FFM: exact i64+i32 Rust operation, two denied calls and recovery");
         puts("JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload");
 #endif
     }
