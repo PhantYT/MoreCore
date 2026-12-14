@@ -1974,6 +1974,97 @@ mod tests {
 
     #[test]
     #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
+    fn java_chest_items_survive_guarded_checkpoint_with_opaque_sibling() {
+        use morecore_nbt::{List, ReadLimits, Tag, read_named};
+
+        let f = Fixture::new();
+        let (_, path) = f.region(POS);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../morecore-world/tests/fixtures/RegionFileInterop.java");
+        let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+        let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+        let input = f.0.join("terrain.nbt");
+        let native = |operation: &str| {
+            let out = std::process::Command::new(&java)
+                .current_dir(&f.0)
+                .arg("-XX:ActiveProcessorCount=2")
+                .arg("--class-path")
+                .arg(&cp)
+                .arg(&fixture)
+                .arg(operation)
+                .arg(&path)
+                .arg(POS.x.to_string())
+                .arg(POS.z.to_string())
+                .arg(&input)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "Java {operation}: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let pos = |x| BlockPos::new(POS.x * 16 + x, 70, POS.z * 16 + 3);
+        let chest = BlockState::parse("chest[facing=west,type=single]").unwrap();
+        let mut terrain = Chunk::new(POS, MIN_Y, HEIGHT, biome());
+        for cell in [pos(2), pos(10)] {
+            terrain.set_block(cell.x, cell.y, cell.z, chest).unwrap();
+        }
+        fs::write(&input, ChunkNbt::from_chunk(terrain).encode().unwrap()).unwrap();
+        native("write-chests");
+
+        let selected = pos(2);
+        let sibling = pos(10);
+        let mut disk = f.open();
+        let original = disk
+            .read_retained_chest_image(selected, MIN_Y, HEIGHT, biome())
+            .unwrap();
+        let checksum = <[u8; 32]>::from(Sha256::digest(&original));
+        let mut loaded = load(&mut disk).unwrap().unwrap();
+        let expected = loaded.retained_plain_chest(selected).unwrap();
+        assert!(loaded.retained_plain_chest(sibling).is_none());
+        let stone_id = morecore_data::item_by_name("stone").unwrap();
+        assert_eq!(expected[11], Some(ItemStack::new(stone_id, 5)));
+        let mut updated = expected;
+        updated[11] = Some(ItemStack::new(stone_id, 3));
+        assert!(
+            loaded
+                .document
+                .replace_retained_plain_chest(selected, &expected, &updated)
+        );
+        let serialized = loaded.document.encode().unwrap();
+        disk.replace_retained_chest_image(selected, MIN_Y, HEIGHT, biome(), checksum, &serialized)
+            .unwrap();
+        let after = disk
+            .read_retained_chest_image(selected, MIN_Y, HEIGHT, biome())
+            .unwrap();
+        assert_eq!(after, serialized);
+        let without_selected_items = |image: &[u8]| {
+            let mut source = image;
+            let (_, mut root) = read_named(&mut source, ReadLimits::trusted()).unwrap();
+            let Some(Tag::List(List::Compound(chests))) = root.get_mut("block_entities") else {
+                panic!("expected native chest records");
+            };
+            chests[0].remove("Items").unwrap();
+            root
+        };
+        assert_eq!(without_selected_items(&original), without_selected_items(&after));
+        let checkpoint = fs::read(&path).unwrap();
+        assert!(matches!(
+            disk.replace_retained_chest_image(selected, MIN_Y, HEIGHT, biome(), checksum, &serialized),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), checkpoint);
+        let reopened = load(&mut disk).unwrap().unwrap();
+        assert_eq!(reopened.retained_plain_chest(selected), Some(updated));
+        assert!(reopened.retained_plain_chest(sibling).is_none());
+        drop(disk);
+        native("verify-chests");
+    }
+
+    #[test]
+    #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
     fn java_saved_ticks_survive_scoped_terrain_checkpoint() {
         use morecore_nbt::{ReadLimits, read_named};
 

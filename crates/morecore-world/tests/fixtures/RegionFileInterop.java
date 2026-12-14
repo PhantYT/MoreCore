@@ -7,6 +7,15 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Random;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.NonNullList;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.ContainerHelper;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.ListTag;
@@ -46,11 +55,39 @@ class RegionFileInterop {
         }
     }
 
+    private static CompoundTag chest(RegistryAccess registries, ChunkPos pos, int x, int slot, ItemStack item) {
+        var storage = NonNullList.withSize(27, ItemStack.EMPTY);
+        storage.set(slot, item);
+        var output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, registries);
+        ContainerHelper.saveAllItems(output, storage);
+        var tag = output.buildResult();
+        tag.putString("id", "minecraft:chest");
+        tag.putInt("x", pos.getMinBlockX() + x);
+        tag.putInt("y", 70);
+        tag.putInt("z", pos.getMinBlockZ() + 3);
+        return tag;
+    }
+
+    private static void verifyChest(RegistryAccess registries, CompoundTag tag, ChunkPos pos, int x, int slot, ItemStack expected) {
+        if (tag.getIntOr("x", 0) != pos.getMinBlockX() + x ||
+            tag.getIntOr("y", 0) != 70 || tag.getIntOr("z", 0) != pos.getMinBlockZ() + 3 ||
+            !tag.getStringOr("id", "").equals("minecraft:chest"))
+            throw new AssertionError("chest identity changed");
+        var storage = NonNullList.withSize(27, ItemStack.EMPTY);
+        ContainerHelper.loadAllItems(TagValueInput.create(ProblemReporter.DISCARDING, registries, tag), storage);
+        for (int i = 0; i < storage.size(); i++) {
+            var item = storage.get(i);
+            if (i == slot ? item.getItem() != expected.getItem() || item.getCount() != expected.getCount() : !item.isEmpty())
+                throw new AssertionError("unexpected slot " + i + ": " + item);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         boolean persistedFixture = args[0].equals("write-lz4") || args[0].equals("write-gzip")
             || args[0].equals("verify-nbt") || args[0].equals("unpack-nbt")
+            || args[0].equals("write-chests") || args[0].equals("verify-chests")
             || args[0].equals("write-scheduled-ticks") || args[0].equals("verify-scheduled-ticks");
         var target = persistedFixture
             ? new ChunkPos(Integer.parseInt(args[2]), Integer.parseInt(args[3])) : new ChunkPos(-1, -32);
@@ -136,6 +173,36 @@ class RegionFileInterop {
                     var bytes = readOwnedChunkFixture(args[4]);
                     try (var output = region.getChunkDataOutputStream(target)) {
                         output.write(bytes);
+                    }
+                }
+                case "write-chests", "verify-chests" -> {
+                    var registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+                    if (args[0].equals("write-chests")) {
+                        var root = NbtIo.read(new DataInputStream(
+                            new java.io.ByteArrayInputStream(readOwnedChunkFixture(args[4]))),
+                            NbtAccounter.create(1L << 20));
+                        var blockEntities = new ListTag();
+                        blockEntities.add(chest(registries, target, 2, 11, new ItemStack(Items.STONE, 5)));
+                        var sibling = chest(registries, target, 10, 26, new ItemStack(Items.OAK_PLANKS, 7));
+                        sibling.putLong("FixtureOpaque", Long.MIN_VALUE + 53);
+                        blockEntities.add(sibling);
+                        root.put("block_entities", blockEntities);
+                        try (var output = region.getChunkDataOutputStream(target)) {
+                            NbtIo.write(root, output);
+                        }
+                    } else {
+                        try (var input = region.getChunkDataInputStream(target)) {
+                            if (input == null) throw new AssertionError("missing edited chest chunk");
+                            var root = NbtIo.read(input, NbtAccounter.create(1L << 20));
+                            var records = root.getListOrEmpty("block_entities");
+                            if (records.size() != 2) throw new AssertionError("expected two chests");
+                            var selected = records.getCompoundOrEmpty(0);
+                            var sibling = records.getCompoundOrEmpty(1);
+                            verifyChest(registries, selected, target, 2, 11, new ItemStack(Items.STONE, 3));
+                            verifyChest(registries, sibling, target, 10, 26, new ItemStack(Items.OAK_PLANKS, 7));
+                            if (sibling.getLongOr("FixtureOpaque", 0) != Long.MIN_VALUE + 53)
+                                throw new AssertionError("opaque sibling data changed");
+                        }
                     }
                 }
                 case "write-scheduled-ticks", "verify-scheduled-ticks" -> {
