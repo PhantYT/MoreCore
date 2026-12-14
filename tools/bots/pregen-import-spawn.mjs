@@ -83,13 +83,14 @@ function worldBorder (centerX, size, moving) {
   })))
 }
 
-function syntheticRegion (bottom, floor, chunkX = 0, chunkZ = 0, slot = 0) {
+function syntheticRegion (bottom, floor, chunkX = 0, chunkZ = 0, slot = 0, extraFields = {}) {
   const payload = nbt.writeUncompressed(nbt.comp({
     DataVersion: nbt.int(dataVersion),
     xPos: nbt.int(chunkX),
     zPos: nbt.int(chunkZ),
     yPos: nbt.int(bottom),
     Status: nbt.string('minecraft:full'),
+    ...extraFields,
     sections: nbt.list(nbt.comp([{
       Y: nbt.byte(4),
       block_states: nbt.comp({ palette: nbt.list(nbt.comp([{ Name: nbt.string(floor) }])) })
@@ -163,6 +164,24 @@ try {
   const initial = run(['world-inspect', '--deep', source], 0).stdout
   assert.match(initial, /Pregen-only level metadata: prerequisite passed/)
   assert.match(initial, /chunk records: 1; deep: 1 valid payloads, 0 skipped/)
+  const pendingRetrogen = syntheticRegion(-4, 'minecraft:deepslate', 0, 0, 0, {
+    below_zero_retrogen: nbt.comp({
+      target_status: nbt.string('minecraft:heightmaps'),
+      missing_bedrock: nbt.longArray([[0, 1]])
+    })
+  })
+  const pendingTarget = join(root, 'pending-retrogen-copy')
+  const sourceAnvil = join(source, 'region', 'r.0.0.mca')
+  await writeFile(sourceAnvil, pendingRetrogen)
+  assert.match(run(['world-inspect', '--deep', source], 0).stdout, /below_zero_retrogen/)
+  assert.match(run(['world-check-spawn', 'overworld', '3', '80', '3', source], 1).stderr,
+    /finished terrain contains below_zero_retrogen/)
+  assert.match(run(at(3, 80, 3, pendingTarget), 1).stderr, /finished terrain contains below_zero_retrogen/)
+  await assert.rejects(readdir(pendingTarget), { code: 'ENOENT' })
+  assert.deepEqual(await readFile(sourceAnvil), pendingRetrogen)
+  await writeFile(sourceAnvil, region)
+  console.log('Contradictory FULL below-zero retrogen rejected before copying; source unchanged.')
+
   const spawnCheck = (dimension, y, code) => run(['world-check-spawn', dimension, '3', String(y), '3', source], code)
   assert.match(spawnCheck('overworld', 80, 0).stdout, /Spawn 3, 80, 3 in minecraft:overworld.*No files written/)
   assert.match(spawnCheck('overworld', 79, 1).stderr, /feet are blocked by minecraft:deepslate/)

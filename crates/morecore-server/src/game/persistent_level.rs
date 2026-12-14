@@ -2598,6 +2598,9 @@ fn canonical_import_record_in_dimension(
     let sections = (dimension.height() / 16) as i32;
     let valid_base = root.get("yPos") == Some(&Tag::Int(bottom));
     match root.get_str("Status") {
+        Some("minecraft:full" | "full") if root.get("below_zero_retrogen").is_some() => Err(
+            "finished terrain contains below_zero_retrogen; complete generation in Java before import".into(),
+        ),
         Some("minecraft:full" | "full") if valid_base => Ok(Some(Cow::Borrowed(raw))),
         Some("minecraft:full")
             if flat_import && dimension == Dimension::Overworld && root.get("yPos").is_none() =>

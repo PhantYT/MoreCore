@@ -310,6 +310,12 @@ fn known_terrain_edit_blocker(
         .or_else(|| active_or_malformed_post_processing(document).then_some("PostProcessing"))
         .or_else(|| active_or_malformed_upgrade_data(document).then_some("UpgradeData"))
         .or_else(|| {
+            document
+                .get("below_zero_retrogen")
+                .is_some()
+                .then_some("below_zero_retrogen")
+        })
+        .or_else(|| {
             sections
                 .iter()
                 .any(has_opaque_block_palette_metadata)
@@ -1785,6 +1791,37 @@ mod tests {
             assert!(matches!(
                 guarded.encode(),
                 Err(ChunkNbtError::UnsafeEdit("PostProcessing"))
+            ));
+        }
+    }
+
+    #[test]
+    fn full_retrogen_metadata_stays_readable_but_blocks_same_chunk_terrain_writes() {
+        let chunk = flat();
+        let pos = chunk.pos();
+        let root = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap());
+        let at = BlockPos::new(pos.x * 16 + 2, 72, pos.z * 16 + 3);
+        let stone = BlockState::default_of("stone").unwrap();
+        for retained in [
+            Tag::Compound(
+                Compound::new()
+                    .with("target_status", "minecraft:heightmaps")
+                    .with("missing_bedrock", Tag::LongArray(vec![1])),
+            ),
+            Tag::Compound(Compound::new()),
+            Tag::Int(0),
+        ] {
+            let root = root.clone().with("below_zero_retrogen", retained);
+            let bytes = serialized(&root);
+            let mut guarded = decode(&bytes).unwrap();
+            assert_eq!(terrain_edit_blocker(&root), Ok(Some("below_zero_retrogen")));
+            assert_eq!(guarded.chunk().block(at.x, at.y, at.z), BlockState::AIR);
+            assert_eq!(guarded.edit_block(at, stone, true), None);
+            assert_eq!(guarded.encode().unwrap(), bytes);
+            guarded.chunk_mut();
+            assert!(matches!(
+                guarded.encode(),
+                Err(ChunkNbtError::UnsafeEdit("below_zero_retrogen"))
             ));
         }
     }
