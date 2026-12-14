@@ -7116,7 +7116,8 @@ impl Region {
                 .or_else(|| block::toggle_use::bucket_waterlog_campfire(before))
                 .or_else(|| block::toggle_use::bucket_waterlog_candle(before))
                 .or_else(|| block::toggle_use::bucket_waterlog_sea_pickle(before))
-                .or_else(|| block::toggle_use::bucket_waterlog_lantern(before)),
+                .or_else(|| block::toggle_use::bucket_waterlog_lantern(before))
+                .or_else(|| block::toggle_use::bucket_waterlog_chain(before)),
             "lava_bucket" if p.version != ProtocolVersion::V1_16_5 => {
                 block::toggle_use::fill_lava_cauldron(before)
             }

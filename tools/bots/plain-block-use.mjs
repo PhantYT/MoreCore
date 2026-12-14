@@ -34,6 +34,7 @@ const seaPickleBucketFixture = process.env.MC_PLAIN_SEA_PICKLE_BUCKET === '1'
 const seaPickleSandFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SAND_SUPPORT === '1'
 const seaPickleWetFixture = seaPickleSandFixture || process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const bucketLanternFixture = process.env.MC_PLAIN_LANTERN_WATER_BUCKET === '1'
+const bucketChainFixture = process.env.MC_PLAIN_CHAIN_WATER_BUCKET === '1'
 const wetCopperLanternFixture = process.env.MC_PLAIN_WET_COPPER_LANTERN_SUPPORT === '1'
 const wetLanternFixture = wetCopperLanternFixture || process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
@@ -3760,6 +3761,42 @@ async function check (server, actor, viewer, enabled) {
       have(wet, 'oak_sign') && prop(wet, 'waterlogged', true) && prop(wet, 'rotation', rotation),
       'waterlogged standing sign did not restore its source after the exact floor broke')
     console.log(`PASS ${actor.version}: ${enabled ? 'wet sign restores its exact source after stone floor loss' : 'wet standing sign support remains disabled'}.`)
+    return
+  }
+  if (bucketChainFixture) {
+    const vertical = at(2, 0)
+    const horizontal = at(0, 2)
+    const backing = horizontal.offset(0, 0, 1)
+    const empty = [vertical.offset(0, 1, 0), horizontal.offset(0, 1, 0)]
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const registry = actor.bot.registry.itemsByName
+    const verticalName = registry.iron_chain ? 'iron_chain' : 'chain'
+    const horizontalName = registry.waxed_weathered_copper_chain ? 'waxed_weathered_copper_chain' : verticalName
+    if (actor.version === '1.21.11') assert.equal(horizontalName, 'waxed_weathered_copper_chain')
+    const exact = wet => have(vertical, verticalName) && prop(vertical, 'axis', 'y') &&
+      prop(vertical, 'waterlogged', wet) && have(horizontal, horizontalName) &&
+      prop(horizontal, 'axis', 'z') && prop(horizontal, 'waterlogged', wet)
+    await place(verticalName, 0, vertical)
+    await place('stone', 1, backing)
+    const chain = new Item(registry[horizontalName].id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(chain) })
+    select(2)
+    use(backing, 2, [0.5, 0.5, 0])
+    await wait(() => exact(false), 'actual chains did not replicate with exact dry axes')
+    const water = new Item(registry.water_bucket.id, 1)
+    actor.bot.inventory.updateSlot(42, water)
+    actor.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(water) })
+    select(6)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      for (const pos of [vertical, horizontal]) use(pos, 1, [0.5, 1, 0.5])
+      await sendFence()
+      await wait(() => exact(enabled), 'water bucket changed the chain finish or axis, or missed the flag')
+      assert.ok(have(backing, 'stone') && empty.every(pos => have(pos, 'air')) &&
+        actor.bot.inventory.slots[42]?.name === 'water_bucket',
+      'chain use changed the backing, emitted free water, or consumed Creative bucket')
+    }
+    console.log(`PASS ${actor.version}: actual bucket use on vertical ${verticalName} and horizontal ${horizontalName} (flag ${enabled}).`)
     return
   }
   if (bucketLanternFixture) {

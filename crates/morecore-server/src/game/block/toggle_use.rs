@@ -842,6 +842,16 @@ pub(in crate::game) fn bucket_waterlog_lantern(state: BlockState) -> Option<Bloc
     .flatten()
 }
 
+/// Fill a registered chain without changing its axis or finish.
+pub(in crate::game) fn bucket_waterlog_chain(state: BlockState) -> Option<BlockState> {
+    (state.is_valid()
+        && block_has_tag(state.block_id(), "chains")
+        && matches!(state.get("axis"), Some("x" | "y" | "z"))
+        && state.get("waterlogged") == Some("false"))
+    .then(|| state.with("waterlogged", "true"))
+    .flatten()
+}
+
 /// Fill the contained source in an exact ordinary sea-pickle stack.
 pub(in crate::game) fn bucket_waterlog_sea_pickle(state: BlockState) -> Option<BlockState> {
     (state.is_valid() && state.block().name == "sea_pickle" && state.get("waterlogged") == Some("false"))
@@ -1996,6 +2006,32 @@ mod tests {
         }
         for state in [parse("jack_o_lantern"), parse("iron_chain"), BlockState(u16::MAX)] {
             assert_eq!(bucket_waterlog_lantern(state), None);
+        }
+    }
+
+    #[test]
+    fn bucket_fills_registered_chains_without_changing_finish_or_axis() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for name in [
+            "iron_chain",
+            "copper_chain",
+            "exposed_copper_chain",
+            "weathered_copper_chain",
+            "oxidized_copper_chain",
+            "waxed_copper_chain",
+            "waxed_exposed_copper_chain",
+            "waxed_weathered_copper_chain",
+            "waxed_oxidized_copper_chain",
+        ] {
+            for axis in ["x", "y", "z"] {
+                let dry = parse(&format!("{name}[axis={axis},waterlogged=false]"));
+                let wet = parse(&format!("{name}[axis={axis},waterlogged=true]"));
+                assert_eq!(bucket_waterlog_chain(dry), Some(wet));
+                assert_eq!(bucket_waterlog_chain(wet), None);
+            }
+        }
+        for state in [parse("iron_bars"), parse("iron_block"), BlockState(u16::MAX)] {
+            assert_eq!(bucket_waterlog_chain(state), None);
         }
     }
 

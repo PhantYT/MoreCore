@@ -719,6 +719,7 @@ struct DeepStats {
     bytes: usize,
     input_bytes: usize,
     payload_budget: Option<PayloadBudget>,
+    decoded_codecs: [usize; 4],
     versions: BTreeMap<i32, usize>,
     full: usize,
     proto: usize,
@@ -764,6 +765,13 @@ impl fmt::Display for RegionStats {
                 self.records - deep.examined,
                 deep.versions
             )?;
+            let [gzip, zlib, raw, java_lz4] = deep.decoded_codecs;
+            if gzip + zlib + raw + java_lz4 != 0 {
+                write!(
+                    out,
+                    "; decoded codecs: gzip {gzip}, zlib {zlib}, raw {raw}, Java LZ4 {java_lz4}"
+                )?;
+            }
             if let Some(budget) = deep.payload_budget {
                 write!(out, "; payload sampling stopped by {} budget", budget.label())?;
             }
@@ -1057,6 +1065,7 @@ fn count_records(
                 .map_err(|error| invalid(format!("chunk slot {slot}: {error}")))?
             {
                 Payload::Valid {
+                    compression,
                     version,
                     bytes,
                     input_bytes,
@@ -1067,6 +1076,8 @@ fn count_records(
                     external,
                 } => {
                     deep.examined += 1;
+                    // Only the four supported marker IDs can produce decoded payloads.
+                    deep.decoded_codecs[usize::from(compression - 1)] += 1;
                     deep.bytes += bytes;
                     deep.input_bytes += input_bytes;
                     *deep.versions.entry(version).or_insert(0) += 1;
@@ -1118,6 +1129,7 @@ fn count_records(
 
 enum Payload {
     Valid {
+        compression: u8,
         version: i32,
         bytes: usize,
         input_bytes: usize,
@@ -1371,6 +1383,7 @@ impl DeepReader {
             }
         };
         Ok(Payload::Valid {
+            compression,
             version: *version,
             bytes: nbt.len(),
             input_bytes: payload_len,
@@ -1953,7 +1966,8 @@ mod tests {
 
         let report = inspect_deep(&root.0).unwrap();
         assert!(report.contains("region headers: 1; chunk records: 1"));
-        assert!(report.contains("DataVersions {4671: 1}; zero-byte placeholders: 1"));
+        assert!(report.contains("DataVersions {4671: 1}"));
+        assert!(report.contains("; zero-byte placeholders: 1"));
         assert!(inspect(&root.0).unwrap_err().contains("invalid Anvil file size"));
         assert_eq!(fs::read(&empty).unwrap(), Vec::<u8>::new());
         assert_eq!(fs::read(&nonempty).unwrap(), region);
@@ -2044,7 +2058,7 @@ mod tests {
     }
 
     #[test]
-    fn deep_counts_actual_versions_from_zlib_gzip_and_raw_payloads() {
+    fn deep_counts_actual_versions_and_codecs_without_charging_missing_sidecars() {
         let root = Temp::new();
         let original_level = level(&root.0, DATA_VERSION_1_21_11);
         fs::create_dir(root.0.join("region")).unwrap();
@@ -2067,6 +2081,10 @@ mod tests {
         assert!(report.contains("{2586: 1, 4189: 1, 4671: 1}"));
         assert!(report.contains("partial sample"));
         assert!(report.contains("1 skipped (external"));
+        assert!(
+            report.contains("decoded codecs: gzip 1, zlib 1, raw 1, Java LZ4 0"),
+            "{report}"
+        );
         assert_eq!(fs::read(path).unwrap(), region);
         assert_eq!(fs::read(root.0.join("level.dat")).unwrap(), original_level);
     }
@@ -2096,6 +2114,10 @@ mod tests {
         let report = inspect_deep(&root.0).unwrap();
         assert!(report.contains("1 valid payloads, 0 skipped"));
         assert!(report.contains("external sidecars: 1 present, 1 decoded, 0 missing"));
+        assert!(
+            report.contains("decoded codecs: gzip 0, zlib 0, raw 1, Java LZ4 0"),
+            "{report}"
+        );
         assert!(report.contains("0 inline FULL without detected blocker"));
         assert!(report.contains("1 external (read-only"));
         assert_eq!(fs::read(region_path).unwrap(), region);
