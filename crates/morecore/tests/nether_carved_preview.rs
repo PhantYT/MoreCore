@@ -125,3 +125,44 @@ fn carved_nbt_binary_emits_one_bounded_diagnostic_envelope_without_files() {
     assert!(!rejected.status.success() && rejected.stdout.is_empty());
     assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
 }
+
+#[test]
+fn offline_glowstone_preview_reports_repeatable_natural_pair_without_files() {
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = EmptyWorkdir(std::env::temp_dir().join(format!(
+        "morecore-glowstone-preview-{}-{nonce}",
+        std::process::id()
+    )));
+    fs::create_dir(&scratch.0).unwrap();
+    let launch = |x: &str| {
+        Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&scratch.0)
+            .args(["nether-preview", "--glowstone-tsv", "0", x, "-16"])
+            .output()
+            .unwrap()
+    };
+    let first = launch("4");
+    let second = launch("4");
+    assert!(first.status.success() && first.stderr.is_empty());
+    assert!(second.status.success() && second.stderr.is_empty());
+    assert_eq!(first.stdout, second.stdout);
+    let report = String::from_utf8(first.stdout).unwrap();
+    assert_eq!(
+        report,
+        concat!(
+            "schema\tmorecore.nether-glowstone-preview.v1\n",
+            "stage\tcarved_then_glowstone_pair_offline\n",
+            "seed\t0\nchunk_x\t4\nchunk_z\t-16\n",
+            "columns\tvariant\tattempts\tbiome_passes\tgrowth_origins\twrites\tcross_chunk_writes\tmin_xyz\tmax_xyz\n",
+            "variant\tglowstone_extra\t9\t9\t1\t31\t2\t73,37,-257\t78,41,-251\n",
+            "variant\tglowstone\t10\t10\t0\t0\t0\t-\t-\n",
+        )
+    );
+    let rejected = launch("1874998");
+    assert!(!rejected.status.success() && rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Glowstone preview unavailable"));
+    assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
+}

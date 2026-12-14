@@ -6,7 +6,7 @@ use morecore_world::worldgen_density::{
     stage_bedrock_nether_chunk,
 };
 
-pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv] <seed> <chunk-x> <chunk-z>";
+pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -20,8 +20,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let surface = first == "--surface";
     let lit = first == "--lit";
     let tsv = first == "--carved-lit-tsv";
+    let glowstone = first == "--glowstone-tsv";
     let carved_lit = first == "--carved-lit" || tsv;
-    let seed: i64 = (if bedrock || coverage || surface || lit || carved_lit {
+    let seed: i64 = (if bedrock || coverage || surface || lit || carved_lit || glowstone {
         args.next().ok_or(USAGE)?
     } else {
         first
@@ -42,6 +43,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let pos = ChunkPos::new(coord()?, coord()?);
     if args.next().is_some() {
         return Err(USAGE.into());
+    }
+    if glowstone {
+        return glowstone_report(seed, pos);
     }
     if coverage {
         let c = SeededDryNether::from_seed(seed)
@@ -167,6 +171,55 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     }
     for (name, count) in blocks {
         writeln!(report, "{name}: {count}").expect("String formatting never fails");
+    }
+    Ok(report)
+}
+
+fn glowstone_report(seed: i64, center: ChunkPos) -> Result<String, String> {
+    use morecore_world::worldgen_features::NetherGlowstonePlacement;
+    let variants = morecore_server::offline_nether_batch::stage_nether_glowstone_preview(seed, center, 2)
+        .map_err(|error| format!("Glowstone preview unavailable for this 3x3 neighborhood: {error:?}"))?;
+    let mut report = format!(
+        "schema\tmorecore.nether-glowstone-preview.v1\nstage\tcarved_then_glowstone_pair_offline\nseed\t{seed}\nchunk_x\t{}\nchunk_z\t{}\n",
+        center.x, center.z,
+    );
+    report.push_str("columns\tvariant\tattempts\tbiome_passes\tgrowth_origins\twrites\tcross_chunk_writes\tmin_xyz\tmax_xyz\n");
+    for variant in variants {
+        let name = match variant.kind {
+            NetherGlowstonePlacement::Glowstone => "glowstone",
+            NetherGlowstonePlacement::GlowstoneExtra => "glowstone_extra",
+        };
+        let calls = &variant.invocations;
+        let passes = calls.iter().filter(|call| call.accepted_biome).count();
+        let grew = calls.iter().filter(|call| !call.placements.is_empty()).count();
+        let mut writes = 0;
+        let mut cross_chunk = 0;
+        let mut min = [i32::MAX; 3];
+        let mut max = [i32::MIN; 3];
+        for point in calls.iter().flat_map(|call| &call.placements) {
+            writes += 1;
+            cross_chunk +=
+                usize::from(point[0].div_euclid(16) != center.x || point[2].div_euclid(16) != center.z);
+            for i in 0..3 {
+                min[i] = min[i].min(point[i]);
+                max[i] = max[i].max(point[i]);
+            }
+        }
+        let xyz = |p: [i32; 3]| {
+            if writes == 0 {
+                "-".into()
+            } else {
+                format!("{},{},{}", p[0], p[1], p[2])
+            }
+        };
+        writeln!(
+            report,
+            "variant\t{name}\t{}\t{passes}\t{grew}\t{writes}\t{cross_chunk}\t{}\t{}",
+            calls.len(),
+            xyz(min),
+            xyz(max)
+        )
+        .expect("String formatting never fails");
     }
     Ok(report)
 }

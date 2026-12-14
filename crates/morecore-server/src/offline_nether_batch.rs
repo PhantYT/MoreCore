@@ -20,6 +20,7 @@ pub enum BatchError {
     SeedUnsupported,
     SnapshotUnavailable(ChunkPos),
     EnvelopeUnavailable(ChunkPos),
+    GlowstoneUnavailable(ChunkPos),
 }
 
 /// Returns snapshots in caller order. The first failure is reported in caller
@@ -93,14 +94,7 @@ pub fn stage_lit_carved_nether_center(
 }
 
 fn stage_lit_center(seed: i64, center: ChunkPos, workers: usize, carved: bool) -> Result<Chunk, BatchError> {
-    let mut positions = Vec::with_capacity(9);
-    for dz in -1..=1 {
-        for dx in -1..=1 {
-            let x = center.x.checked_add(dx).ok_or(BatchError::OutOfBounds(center))?;
-            let z = center.z.checked_add(dz).ok_or(BatchError::OutOfBounds(center))?;
-            positions.push(ChunkPos::new(x, z));
-        }
-    }
+    let positions = neighborhood(center)?;
     let chunks = stage_nether_batch(seed, &positions, workers, carved)?;
     let chunks = chunks
         .into_iter()
@@ -112,6 +106,34 @@ fn stage_lit_center(seed: i64, center: ChunkPos, workers: usize, carved: bool) -
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(light_center(chunks))
+}
+
+fn neighborhood(center: ChunkPos) -> Result<Vec<ChunkPos>, BatchError> {
+    let mut positions = Vec::with_capacity(9);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let x = center.x.checked_add(dx).ok_or(BatchError::OutOfBounds(center))?;
+            let z = center.z.checked_add(dz).ok_or(BatchError::OutOfBounds(center))?;
+            positions.push(ChunkPos::new(x, z));
+        }
+    }
+    Ok(positions)
+}
+
+/// Run only the two supported glowstone variants on the owned carved 3×3 snapshot.
+/// The returned traces are diagnostics, not an eligible runtime chunk or a save.
+pub fn stage_nether_glowstone_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<[morecore_world::worldgen_features::GlowstoneVariantResult; 2], BatchError> {
+    let positions = neighborhood(center)?;
+    let snapshots = stage_nether_batch(seed, &positions, workers, true)?;
+    let mut chunks: [Chunk; 9] = snapshots
+        .try_into()
+        .map_err(|_| BatchError::GlowstoneUnavailable(center))?;
+    morecore_world::worldgen_features::place_seeded_offline_nether_glowstone_pair(&mut chunks, seed)
+        .ok_or(BatchError::GlowstoneUnavailable(center))
 }
 
 // Only called with the exact row-major 3×3 neighborhood above.
