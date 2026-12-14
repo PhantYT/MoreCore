@@ -44,13 +44,14 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
             .and_then(|preview| preview.coverage(pos))
             .ok_or("Coverage unavailable for the selected coordinates.")?;
         return Ok(format!(
-            "Offline Nether surface coverage ({}, {})\nAir columns: {}\nSupported dry: {}\nSupported lava platform: {}\nSupported fully solid: {}\nUnsupported: {}\n  Lava: {}\n  Boundary: {}\n  Biome: {}\n  Other dry shapes: {}\nNo world was read or written; not playable terrain.\n",
+            "Offline Nether surface coverage ({}, {})\nAir columns: {}\nSupported dry: {}\nSupported lava platform: {}\nSupported fully solid: {}\nSupported lava floor: {}\nUnsupported: {}\n  Lava: {}\n  Boundary: {}\n  Biome: {}\n  Other dry shapes: {}\nNo world was read or written; not playable terrain.\n",
             pos.x,
             pos.z,
             c.air,
             c.dry,
             c.lava_platform,
             c.fully_solid,
+            c.lava_floor,
             c.unsupported,
             c.unsupported_lava,
             c.unsupported_edge,
@@ -117,10 +118,10 @@ mod tests {
             .lines()
             .filter_map(|line| line.split_once(": ")?.1.parse().ok())
             .collect();
-        assert_eq!(counts.len(), 9);
-        assert_eq!(counts[..5].iter().sum::<u16>(), 256);
-        assert_eq!(counts[4], counts[5..].iter().sum::<u16>());
-        assert!(counts[4] > 0);
+        assert_eq!(counts.len(), 10);
+        assert_eq!(counts[..6].iter().sum::<u16>(), 256);
+        assert_eq!(counts[5], counts[6..].iter().sum::<u16>());
+        assert!(counts[5] > 0);
         assert!(run("--coverage --bedrock 0 0 -16").is_err());
     }
 }

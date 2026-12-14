@@ -729,6 +729,7 @@ pub struct NetherSurfaceCoverage {
     pub dry: u16,
     pub lava_platform: u16,
     pub fully_solid: u16,
+    pub lava_floor: u16,
     pub unsupported: u16,
     /// One conservative primary reason per unsupported column.
     pub unsupported_lava: u16,
@@ -837,6 +838,17 @@ impl SeededDryNether {
                     }
                 }
                 if col.contains(&lava) {
+                    if first == 0
+                        && labels[..32]
+                            .iter()
+                            .all(|&b| b == Some(NetherDrySurfaceBiome::Wastes))
+                        && self
+                            .classify_wastes_lava_floor(absolute_x, absolute_z, &col)
+                            .is_some()
+                    {
+                        counts.lava_floor += 1;
+                        continue;
+                    }
                     let end = col.iter().rposition(|&b| b != BlockState::AIR)?;
                     let first_lava = col.iter().position(|&b| b == lava)?;
                     if first == 18
@@ -2371,7 +2383,12 @@ mod tests {
             let pipeline = SeededDryNether::from_seed(seed).unwrap();
             let counts = pipeline.coverage(pos).unwrap();
             assert_eq!(
-                counts.air + counts.dry + counts.lava_platform + counts.fully_solid + counts.unsupported,
+                counts.air
+                    + counts.dry
+                    + counts.lava_platform
+                    + counts.fully_solid
+                    + counts.lava_floor
+                    + counts.unsupported,
                 256
             );
             assert!(counts.unsupported > 0);
