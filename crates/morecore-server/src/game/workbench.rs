@@ -1660,19 +1660,21 @@ impl Workbench {
         self.output_home.is_some()
     }
 
-    /// Place all held output, or just one via right click. The remaining
-    /// projected units still have their original authoritative home.
+    /// Place up to capacity with left click, or one with right click.
+    /// Any still-held output stays in its authoritative home.
     pub(super) fn place_output_plan(&self, slot: i16, single: bool) -> Option<WorkbenchEdit> {
         let (home, held) = self.output_home?;
         let target = usize::try_from(slot).ok()?.checked_sub(FIRST_BACKPACK)?;
         let mut next = self.backpack;
         let home_stack = next[home]?;
-        let count = if single { 1 } else { held };
+        let wanted = if single { 1 } else { held };
+        let mut count = wanted;
         if target != home {
             let limit = i32::from(ITEMS.get(usize::from(home_stack.item))?.max_stack);
             let added = match next.get(target)? {
                 None => count,
-                Some(stack) if stack.item == home_stack.item && stack.count <= limit - count => {
+                Some(stack) if stack.item == home_stack.item && stack.count < limit => {
+                    count = wanted.min(limit - stack.count);
                     stack.count + count
                 }
                 Some(_) => return None,
@@ -2046,7 +2048,11 @@ mod tests {
         bench.adopt(bench.craft_plan(true).unwrap());
         assert_eq!(bench.backpack[35], Some(item("ladder", 3)));
         assert_eq!(bench.contents().1, Some(item("ladder", 3)));
-        assert!(bench.place_output_plan(39, false).is_none());
+        let partial = bench.place_output_plan(39, false).unwrap();
+        assert_eq!(partial.backpack[29], Some(item("ladder", 64)));
+        assert_eq!(partial.backpack[35], Some(item("ladder", 1)));
+        assert_eq!(partial.output_home, Some((35, 1)));
+        assert_eq!(partial.crafts_paid, 0);
         bench.adopt(bench.place_output_plan(39, true).unwrap());
         assert_eq!(bench.contents().1, Some(item("ladder", 2)));
         assert_eq!(bench.backpack[29], Some(item("ladder", 63)));

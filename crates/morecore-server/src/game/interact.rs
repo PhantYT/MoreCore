@@ -2367,7 +2367,7 @@ impl Region {
                     }
                 }
             }
-            if block::concrete_contact::free_source(before) && after.block().name == "stone" {
+            if block::sugar_cane_harvest::loses_lateral_wet_source(before, after) {
                 use block::sugar_cane_harvest::{exposed_column, soil_known_dry};
                 for side in [
                     Direction::North,

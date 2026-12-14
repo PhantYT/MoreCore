@@ -50,6 +50,14 @@ pub(in crate::game) fn soil_known_dry(soil: Option<BlockState>, adjacent: [Optio
     })
 }
 
+/// Only directly witnessed edits covered by the bounded drying update.
+pub(in crate::game) fn loses_lateral_wet_source(before: BlockState, after: BlockState) -> bool {
+    before.is_valid()
+        && after.is_valid()
+        && ((super::concrete_contact::free_source(before) && after.block().name == "stone")
+            || (before.block().name == "frosted_ice" && after.is_air()))
+}
+
 /// Ordinary Java block loot is exactly one cane, irrespective of age.
 pub(in crate::game) fn drop(state: BlockState) -> Option<ItemStack> {
     is_cane(state).then_some(())?;
@@ -59,6 +67,25 @@ pub(in crate::game) fn drop(state: BlockState) -> Option<ItemStack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_frosted_ice_break_triggers_dry_check_but_melt_does_not() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let air = BlockState::AIR;
+        let water = block("water[level=0]");
+        let ice = block("frosted_ice[age=2]");
+        assert!(loses_lateral_wet_source(ice, air));
+        assert!(loses_lateral_wet_source(water, block("stone")));
+        assert!(!loses_lateral_wet_source(ice, water));
+        assert!(!loses_lateral_wet_source(block("ice"), air));
+        assert!(!loses_lateral_wet_source(water, air));
+        assert!(!loses_lateral_wet_source(ice, BlockState(u16::MAX)));
+        assert!(!soil_known_dry(
+            Some(block("sand")),
+            [Some(air), Some(ice), Some(air), Some(air)]
+        ));
+        assert!(soil_known_dry(Some(block("sand")), [Some(air); 4]));
+    }
 
     #[test]
     fn cane_dry_soil_requires_four_known_non_wet_sides() {

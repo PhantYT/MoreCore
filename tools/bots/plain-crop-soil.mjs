@@ -25,8 +25,9 @@ const caneHarvest = caneColumn || process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1
 const caneGrowth = process.env.MC_PLAIN_SUGAR_CANE_GROWTH === '1'
 const caneSupport = process.env.MC_PLAIN_CANE_SUPPORT_LOSS === '1'
 const canePlanting = process.env.MC_PLAIN_SURVIVAL_CANE_PLANTING === '1'
+const caneFrostedLoss = process.env.MC_PLAIN_CANE_LAST_FROSTED_ICE === '1'
 const caneLateral = process.env.MC_PLAIN_CANE_LAST_SOURCE === '1'
-const cane = canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const cane = caneFrostedLoss || canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
 const cactusFlowerLoss = process.env.MC_PLAIN_CACTUS_FLOWER_SUPPORT_LOSS === '1'
 const cactusPlanting = process.env.MC_PLAIN_SURVIVAL_CACTUS_PLANTING === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
@@ -72,7 +73,7 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
-    (cane ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water"\n' : '') +
+    (cane ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:${caneFrostedLoss ? 'frosted_ice[age=2]' : 'water'}"\n` : '') +
     (growth ? 'natural-crop-growth-chance-denominator = 1\n' : '') +
     (experimental ? (growth ? 'experimental-natural-crop-growth = true\n' : 'experimental-crop-soil = true\n') : '') +
     ((caneHarvest || canePlanting || cactusPlanting) ? 'experimental-ground-items = true\n' : '') +
@@ -175,7 +176,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (cane ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (caneFrostedLoss ? 'frosted_ice' : cane ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -522,6 +523,37 @@ async function check (server, actor, viewer, enabled) {
     return
   }
 
+  if (caneFrostedLoss) {
+    const soil = corner.offset(-1, -1, 0)
+    const neighbors = [soil.offset(-1, 0, 0), soil.offset(1, 0, 0), soil.offset(0, 0, -1), soil.offset(0, 0, 1)]
+    const [west, east, north, south] = neighbors
+    const root = up(soil)
+    const tip = up(root)
+    const dig = async location => {
+      actor.bot._client.write('held_item_slot', { slotId: 7 })
+      actor.bot._client.write('block_dig', { status: 0, location, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(location, 'air'), 'actual frosted ice was not broken to air')
+    }
+    for (const pos of [soil, north, south]) await dig(pos)
+    await prepareSoil(soil, 'sand')
+    assert.ok(has(west, 'frosted_ice') && has(east, 'frosted_ice'))
+    place('sugar_cane', 1, soil)
+    await wait(() => has(root, 'sugar_cane'), 'actual cane did not root beside frosted ice')
+    place('sugar_cane', 1, root)
+    await wait(() => has(tip, 'sugar_cane'), 'actual cane tip did not stack')
+    await dig(west)
+    await sendFence()
+    assert.ok(has(root, 'sugar_cane') && has(tip, 'sugar_cane') && has(east, 'frosted_ice'),
+      'the first ice break improperly changed the cane')
+    await dig(east)
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: direct Creative break of last actual adjacent frosted ice (flag ${enabled}).`)
+    await wait(() => [root, tip].every(pos => has(pos, enabled ? 'air' : 'sugar_cane')),
+      'last adjacent frosted ice did not retire the exact known dry column')
+    assert.ok(has(soil, 'sand') && neighbors.every(pos => has(pos, 'air')), 'known soil or shore was rewritten')
+    console.log(`PASS ${actor.version}: first ice loss is ignored and last loss clears the exact cane column (flag ${enabled}).`)
+    return
+  }
   if (caneLateral) {
     const soil = corner.offset(-1, -1, 0)
     const west = soil.offset(-1, 0, 0)

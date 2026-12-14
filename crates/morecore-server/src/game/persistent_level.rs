@@ -2590,10 +2590,36 @@ fn normalize_legacy_flat_record(root: &mut Compound, bottom: i32, section_count:
 /// abandoned sectors are free to the Anvil allocator, and valid records keep their original bytes.
 fn erase_proto_slots(path: &Path, slots: &[u64]) -> io::Result<()> {
     use std::io::{Seek, SeekFrom};
+    const TABLE_BYTES: u64 = 4096;
+    if slots.is_empty() {
+        return Ok(());
+    }
+    // Validate the entire selection before any write. A slot outside this range would
+    // target the timestamp table or the chunk records instead of the selected header.
+    if slots.windows(2).any(|pair| pair[0] >= pair[1])
+        || slots.last().is_some_and(|&last| last >= TABLE_BYTES / 4)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid protochunk slot selection",
+        ));
+    }
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_file() || import_path_is_reparse_point(&metadata) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "copied Anvil archive is not an ordinary file",
+        ));
+    }
     let mut file = OpenOptions::new().write(true).open(path)?;
+    if file.metadata()?.len() < TABLE_BYTES * 2 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "copied Anvil archive has a truncated header",
+        ));
+    }
     for &slot in slots {
-        debug_assert!(slot < 1024);
-        for table in [0, 4096] {
+        for table in [0, TABLE_BYTES] {
             file.seek(SeekFrom::Start(table + 4 * slot))?;
             file.write_all(&[0; 4])?;
         }
@@ -3999,6 +4025,34 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn proto_filter_checks_all_slots_before_any_write_and_only_changes_selected_headers() {
+        let f = Fixture::new();
+        let archive = f.0.join("copy.mca");
+        let bytes = (0..12_288)
+            .map(|offset| ((offset % 255) + 1) as u8)
+            .collect::<Vec<_>>();
+        fs::write(&archive, &bytes).unwrap();
+        for bad in [&[2, 1024][..], &[2, 1], &[2, 2]] {
+            let error = erase_proto_slots(&archive, bad).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(fs::read(&archive).unwrap(), bytes);
+        }
+        let truncated = f.0.join("truncated.mca");
+        fs::write(&truncated, &bytes[..8191]).unwrap();
+        assert_eq!(
+            erase_proto_slots(&truncated, &[0]).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(fs::read(&truncated).unwrap(), bytes[..8191]);
+        erase_proto_slots(&archive, &[0, 511, 1023]).unwrap();
+        let mut expected = bytes;
+        for start in [0, 2044, 4092, 4096, 6140, 8188] {
+            expected[start..start + 4].fill(0);
+        }
+        assert_eq!(fs::read(&archive).unwrap(), expected);
     }
 
     #[test]

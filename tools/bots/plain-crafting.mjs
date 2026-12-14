@@ -105,7 +105,8 @@ const testCauldronLava = testCauldronLavaRefill || process.env.MC_PLAIN_SURVIVAL
 const testCauldronWater = testCauldronLava || testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
 const testWorkbenchHotbarResult = process.env.MC_PLAIN_WORKBENCH_HOTBAR_RESULT === '1'
 const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
-const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
+const testWorkbenchCappedOutput = process.env.MC_PLAIN_WORKBENCH_CAPPED_OUTPUT === '1'
+const testWorkbenchLadder = testWorkbenchCappedOutput || process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
 const testWorkbenchShiftRemainder = process.env.MC_PLAIN_WORKBENCH_SHIFT_REMAINDER === '1'
@@ -315,7 +316,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testQuartzFinishes || testQuartzBlock || testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchMetalConversion) {
+  if (testWorkbenchCappedOutput || testWorkbenchOutput || testQuartzFinishes || testQuartzBlock || testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchMetalConversion) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -4010,6 +4011,27 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.slots[44]), 'furnace:1')
       assert.equal(state.drops.length, 1, 'staged surplus became a ground item')
       console.log(`PASS ${state.version}: grid whole placement, rounded-up split, same-source merge, abort restores 17; craft debits eight and returns nine.`)
+      return
+    }
+
+    if (testWorkbenchCappedOutput) {
+      await receiveFurnaceMaterial('ladder', 62, 37, true)
+      assert.equal(itemName(state.slots[37]), 'ladder:62', 'trusted partial ladder stack missing')
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      for (const cell of [1, 3, 4, 5, 6, 7, 9]) live = await action(live, cell, 0, 1)
+      live = await action(live, 37, 0, 0)
+      live = await action(live, 0, 0, 0)
+      await verifyCursor(live, 'ladder:3')
+      live = await action(live, 38, 0, 0)
+      assert.equal(itemName(live.items[38]), 'ladder:64')
+      await verifyCursor(live, 'ladder:1')
+      live = await action(live, 38, 0, 0, false)
+      await verifyCursor(live, 'ladder:1')
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'stick:8', 37: 'ladder:64', 44: 'ladder:1' })
+      assert.equal(state.drops.length, 2, 'partial output placement spawned a drop')
+      console.log(`PASS ${state.version}: paid left-click output fills only capacity and close retains one exact remainder.`)
       return
     }
 
