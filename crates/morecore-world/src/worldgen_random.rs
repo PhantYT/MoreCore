@@ -359,3 +359,51 @@ mod tests {
         assert_eq!(random.next_u64(), same.next_u64());
     }
 }
+
+/// Java decoration's WorldgenRandom wrapper around Xoroshiro. The wrapper uses
+/// Java legacy-width draws from the high bits, not XoroshiroRandom::next_bounded.
+#[derive(Clone, Debug)]
+pub struct DecorationRandom(XoroshiroRandom);
+
+impl DecorationRandom {
+    pub fn feature(world_seed: i64, x: i32, z: i32, index: i32, step: i32) -> (i64, Self) {
+        let mut root = Self(XoroshiroRandom::from_seed(world_seed));
+        let x_factor = root.next_u64() as i64 | 1;
+        let z_factor = root.next_u64() as i64 | 1;
+        let decoration = i64::from(x)
+            .wrapping_mul(x_factor)
+            .wrapping_add(i64::from(z).wrapping_mul(z_factor))
+            ^ world_seed;
+        let feature = decoration
+            .wrapping_add(i64::from(index))
+            .wrapping_add(i64::from(step.wrapping_mul(10_000)));
+        (decoration, Self(XoroshiroRandom::from_seed(feature)))
+    }
+
+    fn next_bits(&mut self, width: u32) -> u32 {
+        (self.0.next_u64() >> (64 - width)) as u32
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        let hi = i64::from(self.next_bits(32) as i32) << 32;
+        let lo = i64::from(self.next_bits(32) as i32);
+        hi.wrapping_add(lo) as u64
+    }
+
+    pub fn next_bounded(&mut self, bound: i32) -> Option<i32> {
+        if bound <= 0 {
+            return None;
+        }
+        let limit = bound - 1;
+        if bound & limit == 0 {
+            return Some(((i64::from(bound) * i64::from(self.next_bits(31))) >> 31) as i32);
+        }
+        loop {
+            let bits = self.next_bits(31) as i32;
+            let value = bits % bound;
+            if (bits - value).wrapping_add(limit) >= 0 {
+                return Some(value);
+            }
+        }
+    }
+}

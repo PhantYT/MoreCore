@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use morecore_data::BlockState;
 
-use crate::worldgen_random::LegacyRandom;
+use crate::worldgen_random::{DecorationRandom, LegacyRandom};
 
 /// Plan ordered glowstone placements for one supplied origin and Legacy RNG.
 /// The reader sees only the original snapshot; the planner overlays earlier placements.
@@ -126,6 +126,40 @@ pub fn for_each_nether_glowstone_origin(
     rng: &mut LegacyRandom,
     mut visit: impl FnMut([i32; 3], &mut LegacyRandom),
 ) -> Option<usize> {
+    visit_glowstone_origins(chunk, kind, rng, &mut visit, LegacyRandom::next_bounded)
+}
+
+/// Offline handoff for one caller-selected placed feature and actual Java feature index/step.
+/// Does not derive feature order, evaluate the biome filter, or implement other decoration stages.
+pub fn seeded_nether_glowstone_origins(
+    world_seed: i64,
+    chunk: morecore_types::ChunkPos,
+    kind: NetherGlowstonePlacement,
+    index: i32,
+    step: i32,
+    mut visit: impl FnMut([i32; 3], &mut DecorationRandom),
+) -> Option<(i64, DecorationRandom)> {
+    if index < 0 || step < 0 {
+        return None;
+    }
+    let (decoration, mut rng) = DecorationRandom::feature(
+        world_seed,
+        chunk.x.checked_mul(16)?,
+        chunk.z.checked_mul(16)?,
+        index,
+        step,
+    );
+    visit_glowstone_origins(chunk, kind, &mut rng, &mut visit, DecorationRandom::next_bounded)?;
+    Some((decoration, rng))
+}
+
+fn visit_glowstone_origins<R>(
+    chunk: morecore_types::ChunkPos,
+    kind: NetherGlowstonePlacement,
+    rng: &mut R,
+    mut visit: impl FnMut([i32; 3], &mut R),
+    draw: impl Fn(&mut R, i32) -> Option<i32>,
+) -> Option<usize> {
     let x = chunk.x.checked_mul(16)?;
     let z = chunk.z.checked_mul(16)?;
     x.checked_add(15)?;
@@ -133,14 +167,14 @@ pub fn for_each_nether_glowstone_origin(
     let (count, bottom, height) = match kind {
         NetherGlowstonePlacement::Glowstone => (10, 0, 128),
         NetherGlowstonePlacement::GlowstoneExtra => {
-            let bound = rng.next_bounded(10)? + 1;
-            (rng.next_bounded(bound)?, 4, 120)
+            let bound = draw(rng, 10)? + 1;
+            (draw(rng, bound)?, 4, 120)
         }
     };
     for _ in 0..count {
-        let px = x + rng.next_bounded(16)?;
-        let pz = z + rng.next_bounded(16)?;
-        let py = bottom + rng.next_bounded(height)?;
+        let px = x + draw(rng, 16)?;
+        let pz = z + draw(rng, 16)?;
+        let py = bottom + draw(rng, height)?;
         visit([px, py, pz], rng);
     }
     Some(count as usize)
@@ -285,5 +319,37 @@ mod tests {
             .is_none()
         );
         assert_eq!(rng.next_u64(), LegacyRandom::from_seed(0).next_u64());
+    }
+    #[test]
+    fn glowstone_decoration_feature_seed_handoff_matches_native_java() {
+        use morecore_types::ChunkPos;
+        let reference = include_str!("../../../tools/datagen/worldgen-nether-glowstone-seed-1.21.11.txt");
+        assert_eq!(reference.lines().count(), 8);
+        for row in reference.lines() {
+            let mut f = row.split_ascii_whitespace();
+            let kind = match f.next() {
+                Some("glowstone") => NetherGlowstonePlacement::Glowstone,
+                Some("glowstone_extra") => NetherGlowstonePlacement::GlowstoneExtra,
+                _ => panic!("unknown feature"),
+            };
+            let seed = f.next().unwrap().parse().unwrap();
+            let chunk = ChunkPos::new(
+                f.next().unwrap().parse().unwrap(),
+                f.next().unwrap().parse().unwrap(),
+            );
+            let index = f.next().unwrap().parse().unwrap();
+            let step = f.next().unwrap().parse().unwrap();
+            let decoration_bits = f.next().unwrap();
+            let final_bits = f.next().unwrap();
+            let (decoration, mut rng) =
+                seeded_nether_glowstone_origins(seed, chunk, kind, index, step, |[x, y, z], rng| {
+                    let draw = rng.next_bounded(7).unwrap();
+                    assert_eq!(f.next().unwrap(), format!("{x},{y},{z}:{draw}"));
+                })
+                .unwrap();
+            assert_eq!(format!("{decoration:016x}"), decoration_bits);
+            assert_eq!(format!("{:016x}", rng.next_u64()), final_bits);
+            assert!(f.next().is_none());
+        }
     }
 }
