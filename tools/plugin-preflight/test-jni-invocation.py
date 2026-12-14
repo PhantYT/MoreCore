@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
@@ -55,22 +56,29 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
     absent = run(probe, java_home / "lib/server/libjvm.so", "--fixture")
     assert absent.returncode == 1 and not absent.stdout and "isolated JVM shut down" in absent.stderr
 
-    def embed_fixture(source_name, classes, array_name, header_name):
+    def compile_fixture(source_name, classes, relative):
         classes.mkdir()
         java_fixture = Path(__file__).with_name(source_name + ".java").resolve()
         compiled = run(java_home / "bin/javac", "-proc:none", "--release", "17",
                        "-d", classes, java_fixture)
         assert compiled.returncode == 0, compiled.stderr
-        relative = "morecore/bridgefixture/" + source_name + ".class"
         assert [str(p.relative_to(classes)) for p in classes.rglob("*.class")] == [relative]
-        class_bytes = (classes / relative).read_bytes()
-        assert class_bytes.startswith(bytes.fromhex("cafebabe")) and 1 <= len(class_bytes) <= 8192
-        signed = [str(n if n < 128 else n - 256) for n in class_bytes]
+        data = (classes / relative).read_bytes()
+        assert data.startswith(bytes.fromhex("cafebabe")) and 1 <= len(data) <= 8192
+        return data
+
+    def write_header(data, array_name, header_name):
+        assert 1 <= len(data) <= 8192
+        signed = [str(n if n < 128 else n - 256) for n in data]
         (root / header_name).write_text(
             f"static const jbyte {array_name}[] = {{\n" +
             "".join("    " + ", ".join(signed[i:i+16]) + ",\n" for i in range(0, len(signed), 16)) +
             "};\n"
         )
+
+    def embed_fixture(source_name, classes, array_name, header_name):
+        data = compile_fixture(source_name, classes, "morecore/bridgefixture/" + source_name + ".class")
+        write_header(data, array_name, header_name)
 
     classes = root / "classes"
     embed_fixture("FixedJniCallback", classes, "owned_fixture", "fixed_jni_fixture_bytes.h")
@@ -93,6 +101,20 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
 
     if args.rustc is not None:
         embed_fixture("FixedPlacementRequest", root / "placement", "owned_placement", "fixed_jni_placement_bytes.h")
+        loader = compile_fixture("J0OwnedArchiveLifecycle", root / "archive-loader", "J0OwnedArchiveLifecycle.class")
+        write_header(loader, "owned_archive_loader", "fixed_jni_archive_loader_bytes.h")
+        entry = "owned/ArchiveFixturePlugin.class"
+        callback_class = compile_fixture("ArchiveFixturePlugin", root / "archive-class", entry)
+        owned_jar = root / "own-input.jar"
+        with zipfile.ZipFile(owned_jar, "w") as packed:
+            packed.writestr(zipfile.ZipInfo(entry), callback_class)
+        # Keep the existing standalone archive entry point as a regression.
+        standalone = run(java_home / "bin/java", "-cp", root / "archive-loader", "J0OwnedArchiveLifecycle", owned_jar)
+        assert standalone.returncode == 0 and not standalone.stderr, standalone.stderr
+        assert standalone.stdout == "Owned archive: reflection is inert; load, enable, stop run in order.\n"
+        write_header(owned_jar.read_bytes(), "owned_archive", "fixed_jni_archive_bytes.h")
+        # Neither original JAR nor the standalone loader's classpath is needed by JNI.
+        owned_jar.unlink()
         typed_object = root / "typed-probe.o"
         built = run(cc, "-std=c17", "-Wall", "-Wextra", "-Werror", "-pedantic",
                     "-DMC_JNI_CALLBACK_FIXTURE=1", "-DMC_JNI_RUST_DECISION_FIXTURE=1",
@@ -110,7 +132,10 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         extra = "JNI Rust decision: allow, cancel, invalid, exception, allow after clear"
         assert decision.returncode == 0 and not decision.stderr, decision.stderr
         scope = "JNI Rust request: 12 exact immutable coordinate objects and scope decisions"
-        assert decision.stdout.splitlines() == [*lines, extra, scope], decision.stdout
+        lifecycle = "JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload"
+        assert decision.stdout.splitlines() == [*lines, extra, scope, lifecycle], decision.stdout
+        assert not list(root.glob("owned-archive-*")), "temporary owned archive was not removed"
+        print(lifecycle)
         print(extra)
         print(scope)
 

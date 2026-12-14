@@ -14,4 +14,11 @@ public final class ArchiveFixturePlugin {
     public static String load() { return step("initialized", "load"); }
     public static String enable() { return step("initialized,load", "enable"); }
     public static String stop() { return step("initialized,load,enable", "stop"); }
+
+    public static void enableFail() {
+        step("initialized,load", "enable-failed");
+        throw new IllegalStateException("fixed enable failure");
+    }
+
+    public static String abortEnable() { return step("initialized,load,enable-failed", "abort"); }
 }

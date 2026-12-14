@@ -199,6 +199,35 @@ extern int32_t morecore_fixture_classify_decision(int32_t status, int32_t value)
 extern int32_t morecore_fixture_placement_scope(int32_t x, int32_t y, int32_t z,
                                                  int32_t dimension, int32_t chunk_x, int32_t chunk_z);
 #include "fixed_jni_placement_bytes.h"
+#include "fixed_jni_archive_loader_bytes.h"
+#include "fixed_jni_archive_bytes.h"
+
+static int fixed_owned_archive(JNIEnv *env) {
+    jclass loader = (*env)->DefineClass(env, "J0OwnedArchiveLifecycle", NULL, owned_archive_loader,
+                                        (jsize)sizeof owned_archive_loader);
+    if (loader == NULL) return 0;
+    jmethodID run = (*env)->GetStaticMethodID(env, loader, "runEmbedded", "([B)I");
+    if (run == NULL) {
+        (*env)->DeleteLocalRef(env, loader);
+        return 0;
+    }
+    jbyteArray bytes = (*env)->NewByteArray(env, (jsize)sizeof owned_archive);
+    if (bytes == NULL) {
+        (*env)->DeleteLocalRef(env, loader);
+        return 0;
+    }
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)sizeof owned_archive, owned_archive);
+    int valid = !(*env)->ExceptionCheck(env);
+    jvalue input[] = {{.l = bytes}};
+    for (size_t pass = 0; valid && pass < 2; ++pass) {
+        jint attempts = (*env)->CallStaticIntMethodA(env, loader, run, input);
+        valid = !(*env)->ExceptionCheck(env) && attempts == 3;
+    }
+    (*env)->DeleteLocalRef(env, bytes);
+    (*env)->DeleteLocalRef(env, loader);
+    return valid;
+}
+
 
 static int fixed_rust_placement(JNIEnv *env) {
     jclass type = (*env)->DefineClass(env, "morecore/bridgefixture/FixedPlacementRequest",
@@ -331,7 +360,7 @@ static int fixed_callback(JavaVM *vm, JNIEnv *env) {
     jint finished = (*env)->CallStaticIntMethod(env, fixture, advance, (jint)3, (jint)8);
     int ok = !(*env)->ExceptionCheck(env) && finished == 8 && fixed_upcall(env, fixture) && fixed_thread(vm, env, fixture, advance);
 #ifdef MC_JNI_RUST_DECISION_FIXTURE
-    ok = ok && fixed_rust_decision(env, fixture) && fixed_rust_placement(env);
+    ok = ok && fixed_rust_decision(env, fixture) && fixed_rust_placement(env) && fixed_owned_archive(env);
 #endif
     (*env)->DeleteLocalRef(env, fixture);
     return ok;
@@ -429,6 +458,7 @@ int main(int argc, char **argv) {
 #ifdef MC_JNI_RUST_DECISION_FIXTURE
         puts("JNI Rust decision: allow, cancel, invalid, exception, allow after clear");
         puts("JNI Rust request: 12 exact immutable coordinate objects and scope decisions");
+        puts("JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload");
 #endif
     }
     return 0;
