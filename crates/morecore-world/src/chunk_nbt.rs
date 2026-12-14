@@ -392,6 +392,12 @@ fn known_terrain_edit_blocker(
                 .then_some("below_zero_retrogen")
         })
         .or_else(|| {
+            document
+                .get("Heightmaps")
+                .is_some_and(|tag| !matches!(tag, Tag::Compound(_)))
+                .then_some("Heightmaps")
+        })
+        .or_else(|| {
             sections
                 .iter()
                 .any(has_opaque_block_palette_metadata)
@@ -1576,6 +1582,44 @@ mod tests {
         };
         assert_eq!(sections[0].get_i64("foreign_section"), Some(47));
         assert!(sections[0].get("SkyLight").is_none());
+    }
+
+    #[test]
+    fn retained_heightmaps_never_replace_an_opaque_container_on_edit() {
+        let source = parsed(&ChunkNbt::from_chunk(flat()).encode().unwrap());
+        let pos = BlockPos::new(-33 * 16 + 5, 80, 31 * 16 + 14);
+        let stone = BlockState::default_of("stone").unwrap();
+        let opaque = Tag::LongArray(vec![i64::MIN + 7, 42]);
+        let root = source.clone().with("Heightmaps", opaque.clone());
+        let original = serialized(&root);
+        let mut guarded = decode(&original).unwrap();
+        assert_eq!(terrain_edit_blocker(&root), Ok(Some("Heightmaps")));
+        assert!(!guarded.can_edit_block(pos));
+        assert_eq!(guarded.edit_block(pos, stone, true), None);
+        assert_eq!(guarded.encode().unwrap(), original);
+        guarded.chunk_mut().set_block(pos.x, pos.y, pos.z, stone).unwrap();
+        assert!(matches!(
+            guarded.encode(),
+            Err(ChunkNbtError::UnsafeEdit("Heightmaps"))
+        ));
+
+        let maps = source
+            .get_compound("Heightmaps")
+            .unwrap()
+            .clone()
+            .with("foreign_map", opaque.clone());
+        let root = source.with("Heightmaps", maps);
+        assert_eq!(terrain_edit_blocker(&root), Ok(None));
+        let mut allowed = decode(&serialized(&root)).unwrap();
+        assert!(allowed.edit_block(pos, stone, true).is_some());
+        let changed = allowed.encode().unwrap();
+        let rewritten = parsed(&changed);
+        let maps = rewritten.get_compound("Heightmaps").unwrap();
+        assert_eq!(maps.get("foreign_map"), Some(&opaque));
+        assert_eq!(
+            decode(&changed).unwrap().chunk().block(pos.x, pos.y, pos.z),
+            stone
+        );
     }
 
     fn block_tick_fixture() -> (Compound, Compound, BlockPos) {
