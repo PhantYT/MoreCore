@@ -452,6 +452,49 @@ try {
   assert.deepEqual(await readFile(join(source, 'level.dat')), level)
   console.log('Native grouped import: checked three spawns; blocked End stopped before staging; exact source and terrain bytes preserved.')
 
+  // Every dimension owns c.0.0.mcc locally. Distinct markers make any cross-copy visible.
+  const groupExternalCases = [
+    { member: 'morecore-world', folder: '', dimension: 'minecraft:overworld', marker: 1, terrain: region, report: 'gzip 1, zlib 0, raw 0, Java LZ4 0' },
+    { member: 'morecore-world-nether', folder: 'DIM-1', dimension: 'minecraft:the_nether', marker: 2, terrain: alternate, report: 'gzip 0, zlib 1, raw 0, Java LZ4 0' },
+    { member: 'morecore-world-end', folder: 'DIM1', dimension: 'minecraft:the_end', marker: 3, terrain: alternate, report: 'gzip 0, zlib 0, raw 1, Java LZ4 0' }
+  ]
+  function assertDimensionSidecar (inspection, { dimension, report }) {
+    const line = inspection.split('\n').find(line => line.startsWith(`${dimension} (`) && line.includes('region headers:'))
+    assert.ok(line?.includes(`decoded codecs: ${report}`), inspection)
+    assert.match(line, /external sidecars: 1 present, 1 decoded, 0 missing/)
+  }
+  for (const fixture of groupExternalCases) {
+    const { folder, marker, terrain } = fixture
+    const inline = marker === 3 ? terrain : encodeSingleRegionRecord(terrain, marker)
+    const offset = 2 * sector
+    fixture.payload = inline.subarray(offset + 5, offset + 4 + inline.readUInt32BE(offset))
+    fixture.region = Buffer.from(inline)
+    fixture.region.fill(0, offset)
+    fixture.region.writeUInt32BE(1, offset)
+    fixture.region[offset + 4] = 0x80 | marker
+    await writeFile(join(source, folder, 'region', 'r.0.0.mca'), fixture.region)
+    await writeFile(join(source, folder, 'region', 'c.0.0.mcc'), fixture.payload)
+  }
+  const groupedExternal = join(root, 'grouped-external')
+  const inspectedGroupSource = run(['world-inspect', '--deep', source], 0).stdout
+  for (const fixture of groupExternalCases) assertDimensionSidecar(inspectedGroupSource, fixture)
+  assert.match(run(groupAt([4, 80, 3], 80, groupedExternal), 0).stdout, /Imported grouped pregen terrain/)
+  const groupedExternalRoot = join(groupedExternal, 'morecore-multiworld')
+  await readFile(join(groupedExternalRoot, '.morecore-pregen-group-v1'))
+  for (const fixture of groupExternalCases) {
+    const { member, folder, terrain, region, payload } = fixture
+    const original = join(source, folder, 'region')
+    const copied = join(groupedExternalRoot, member, folder, 'region')
+    assert.deepEqual(await readFile(join(original, 'r.0.0.mca')), region)
+    assert.deepEqual(await readFile(join(original, 'c.0.0.mcc')), payload)
+    assert.deepEqual(await readFile(join(copied, 'r.0.0.mca')), region)
+    assert.deepEqual(await readFile(join(copied, 'c.0.0.mcc')), payload)
+    await rm(join(original, 'c.0.0.mcc'))
+    await writeFile(join(original, 'r.0.0.mca'), terrain)
+    assertDimensionSidecar(run(['world-inspect', '--deep', join(groupedExternalRoot, member)], 0).stdout, fixture)
+  }
+  console.log('Native grouped sidecars: independently resolved same-named gzip, zlib and raw c.0.0.mcc in Overworld, Nether and End.')
+
   for (const [label, changedLevel] of [
     ['large_biomes', levelWithSettings('minecraft:large_biomes')],
     ['amplified', levelWithSettings('minecraft:amplified')],

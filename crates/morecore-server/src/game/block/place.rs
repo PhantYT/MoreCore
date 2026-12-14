@@ -1395,21 +1395,28 @@ pub(in crate::game) fn sea_pickle_after_wet_support_loss(
     BlockState::default_of("water").filter(|water| water.get("level") == Some("0"))
 }
 
-/// Banners check material solidity, not a fully covered face. Restrict
-/// this one-hop update to plain stone rather than inferring solidity from collision.
+/// Banners check material solidity. The bounded update recognizes plain
+/// stone in either orientation and dry double stone slabs under floor banners.
 pub(in crate::game) fn banner_uses_stone_support(
     banner: BlockState,
     support: BlockState,
     face: Direction,
 ) -> bool {
-    if !banner.is_valid() || !support.is_valid() || support.block().name != "stone" {
+    if !banner.is_valid() || !support.is_valid() {
         return false;
     }
     let name = banner.block().name;
+    let stone = support.block().name == "stone";
     if name.ends_with("_wall_banner") {
-        face.is_horizontal() && banner.get("facing") == Some(face.name())
+        stone && face.is_horizontal() && banner.get("facing") == Some(face.name())
     } else {
-        face == Up && name.ends_with("_banner") && banner.get("rotation").is_some()
+        face == Up
+            && name.ends_with("_banner")
+            && banner.get("rotation").is_some()
+            && (stone
+                || (support.block().name == "stone_slab"
+                    && support.get("type") == Some("double")
+                    && support.get("waterlogged") == Some("false")))
     }
 }
 
@@ -4006,6 +4013,26 @@ mod soil_tests {
             East
         ));
         assert!(!banner_uses_stone_support(BlockState(u16::MAX), stone, Up));
+    }
+
+    #[test]
+    fn only_dry_double_stone_slab_directly_below_detaches_a_standing_banner() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let upright = block("white_banner[rotation=7]");
+        let wall = block("red_wall_banner[facing=east]");
+        let double = block("stone_slab[type=double,waterlogged=false]");
+        for face in Direction::ALL {
+            assert_eq!(banner_uses_stone_support(upright, double, face), face == Up);
+            assert!(!banner_uses_stone_support(wall, double, face));
+        }
+        for kind in [
+            "stone_slab[type=bottom]",
+            "stone_slab[type=top]",
+            "stone_slab[type=top,waterlogged=true]",
+            "oak_slab[type=double]",
+        ] {
+            assert!(!banner_uses_stone_support(upright, block(kind), Up));
+        }
     }
 
     #[test]

@@ -28,6 +28,7 @@ const dripstoneLoss = process.env.MC_PLAIN_DRIPSTONE_FLOOR_LOSS === '1'
 const dryStalactiteLoss = process.env.MC_PLAIN_STALACTITE_SUPPORT_LOSS === '1'
 const dripstoneSupport = dryStalactiteLoss || dripstoneLoss || process.env.MC_PLAIN_DRIPSTONE_SUPPORT === '1'
 const woodenButtonSupport = process.env.MC_PLAIN_WOODEN_BUTTON_SUPPORT === '1'
+const bannerDoubleSlabFloor = process.env.MC_PLAIN_BANNER_DOUBLE_SLAB_FLOOR === '1'
 const wetLichenSupport = process.env.MC_PLAIN_WET_LICHEN_SUPPORT === '1'
 const wallBellSlabGain = process.env.MC_PLAIN_WALL_BELL_SLAB_GAIN === '1'
 const snowTaggedFloor = process.env.MC_PLAIN_SNOW_TAGGED_COLUMN === '1'
@@ -41,7 +42,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests + Number(paleCarpetFixture) + Number(fullLanterns) + Number(dripstoneSupport) + Number(wetDripstoneFloor) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) > 1) throw new Error('select one special fixture at a time')
+if (selectedHarvests + Number(paleCarpetFixture) + Number(fullLanterns) + Number(dripstoneSupport) + Number(wetDripstoneFloor) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) + Number(bannerDoubleSlabFloor) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -248,6 +249,30 @@ async function check (server, actor, viewer, enabled) {
     })
   }
   const chainItem = actor.bot.registry.itemsByName.iron_chain ? 'iron_chain' : 'chain'
+  if (bannerDoubleSlabFloor) {
+    const floor = at(0, 2)
+    const banner = floor.offset(0, 1, 0)
+    const laterally = at(1, 2)
+    const have = (pos, name) => states.every(client => block(client, pos)?.name === name)
+    await place('stone_slab', 0, floor)
+    ladder(floor, 1, 'stone_slab')
+    await checkProps(floor, { type: 'double', waterlogged: false }, 'actual dry double stone slab did not form')
+    await place('white_banner', 1, banner)
+    const rotation = block(actor, banner).getProperties().rotation
+    await checkProps(banner, { rotation }, 'standing banner rotation did not replicate')
+    await place('stone', 0, laterally)
+    await dig(laterally)
+    await sendFence()
+    assert.ok(have(banner, 'white_banner'), 'unrelated lateral break detached the standing banner')
+    await dig(floor)
+    await sendFence()
+    await wait(() => have(banner, enabled ? 'air' : 'white_banner'),
+      'direct double slab loss did not honor the neighbor opt-in')
+    if (!enabled) await checkProps(banner, { rotation }, 'default-off changed the banner rotation')
+    console.log(`PASS ${actor.version}: actual double slab beneath a standing banner broke with neighbor flag ${enabled}.`)
+    return
+  }
+
   if (fullLanterns) {
     const pillar = at(0, 2)
     const clicked = pillar.offset(0, 1, 0)

@@ -132,6 +132,8 @@ const SQUARE_BOTTOM_LEFT: u16 = SQUARE_TOP_LEFT << 3;
 const SQUARE_BOTTOM_RIGHT: u16 = SQUARE_TOP_LEFT << 4;
 const STAIRS_LEFT: u16 = 0b111_011_001;
 const STAIRS_RIGHT: u16 = 0b111_110_100;
+const FISHING_ROD_RIGHT: u16 = 0b101_110_100;
+const FISHING_ROD_LEFT: u16 = 0b101_011_001;
 const MINECART_TOP: u16 = 0b000_111_101;
 const MINECART_BOTTOM: u16 = MINECART_TOP << 3;
 const CAULDRON_U: u16 = CELLS ^ ((1 << 1) | (1 << 4));
@@ -954,6 +956,21 @@ impl Workbench {
                 let name =
                     self.exact_material(&materials, |ingredient| ingredient == Ingredient::CutCopper)?;
                 (cut_copper_shapes(name)?.0, 6)
+            }
+            FISHING_ROD_RIGHT | FISHING_ROD_LEFT
+                if {
+                    let (sticks, strings) = if mask == FISHING_ROD_RIGHT {
+                        ([2, 4, 6], [5, 8])
+                    } else {
+                        ([0, 4, 8], [3, 6])
+                    };
+                    sticks.into_iter().all(|index| materials[index] == Some(Stick))
+                        && strings
+                            .into_iter()
+                            .all(|index| materials[index] == Some(Ingredient::String))
+                } =>
+            {
+                ("fishing_rod", 1)
             }
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::OrdinaryQuartzMasonry) => {
                 // Older clients expose the alternatives as independent recipes.
@@ -2668,6 +2685,42 @@ mod tests {
         assert_eq!(bench.backpack[29], Some(item("iron_ingot", 1)));
         assert_eq!(bench.backpack[35], Some(item("clock", 1)));
         assert!(bench.craft_plan(false).is_none());
+    }
+
+    #[test]
+    fn exact_fishing_rod_matches_both_mirror_images_and_debits_five_items() {
+        for (sticks, strings, valid) in [
+            ([3, 5, 7], [6, 9], true),
+            ([1, 5, 9], [4, 7], true),
+            ([3, 5, 7], [6, 8], false),
+            ([3, 6, 7], [5, 9], false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("stick", 4));
+            backpack[28] = Some(item("string", 3));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in sticks {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            for cell in strings {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.result(), valid.then(|| item("fishing_rod", 1)));
+            let plan = bench.craft_plan(false);
+            if valid {
+                let plan = plan.unwrap();
+                assert_eq!(plan.backpack[27], Some(item("stick", 1)));
+                assert_eq!(plan.backpack[28], Some(item("string", 1)));
+                assert_eq!(plan.backpack[35], Some(item("fishing_rod", 1)));
+            } else {
+                assert!(plan.is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
     }
 
     #[test]
