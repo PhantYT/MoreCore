@@ -147,4 +147,53 @@ mod tests {
         assert!(coordinator.resumed(next, RegionId(2)));
         assert!(coordinator.finish_release(a, next));
     }
+
+    #[test]
+    fn bounded_worker_channels_preserve_safe_point_and_resume_order() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let within = Duration::from_secs(8);
+        thread::scope(|threads| {
+            let [a, b] = [Actor(1), Actor(2)];
+            let [own, north, south] = [RegionId(1), RegionId(2), RegionId(3)];
+            let mut coordinator = PluginCoordination::default();
+            assert_eq!(coordinator.enter(a), Some(Acquired));
+            let ticket = coordinator
+                .park(a, own, &[(north, false), (south, false)])
+                .unwrap();
+            let (events, rx) = mpsc::sync_channel(2);
+            let worker = |region: RegionId| {
+                let (command, inbox) = mpsc::sync_channel::<bool>(1);
+                let witness = events.clone();
+                threads.spawn(move || {
+                    assert!(inbox.recv_timeout(within).unwrap(), "must park first");
+                    witness.send((true, ticket, region)).unwrap();
+                    assert!(!inbox.recv_timeout(within).unwrap(), "must resume second");
+                    witness.send((false, ticket, region)).unwrap();
+                });
+                command
+            };
+            let n = worker(north);
+            let s = worker(south);
+            n.send(true).unwrap();
+            assert_eq!(rx.recv_timeout(within).unwrap(), (true, ticket, north));
+            assert!(coordinator.parked(ticket, north));
+            assert!(!coordinator.may_call(a, ticket));
+            s.send(true).unwrap();
+            assert_eq!(rx.recv_timeout(within).unwrap(), (true, ticket, south));
+            assert!(coordinator.parked(ticket, south));
+            assert!(coordinator.may_call(a, ticket));
+            assert_eq!(coordinator.release(a, ticket), Some(vec![north, south]));
+            assert_eq!(coordinator.enter(b), Some(Queued));
+            s.send(false).unwrap();
+            assert_eq!(rx.recv_timeout(within).unwrap(), (false, ticket, south));
+            assert!(coordinator.resumed(ticket, south));
+            assert!(!coordinator.finish_release(a, ticket));
+            n.send(false).unwrap();
+            assert_eq!(rx.recv_timeout(within).unwrap(), (false, ticket, north));
+            assert!(coordinator.resumed(ticket, north));
+            assert!(coordinator.finish_release(a, ticket));
+            assert_eq!(coordinator.enter(b), Some(Acquired));
+        });
+    }
 }
