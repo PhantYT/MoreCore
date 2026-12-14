@@ -14,6 +14,7 @@ use morecore_server::game::{
     level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData},
     persistent_level::{check_flat_source_level, check_pregen_source_level},
     playerdata::{Error as PlayerError, PlayerData},
+    world_border_data::{MAX_BORDER_FILE, decode_vanilla_border},
     world_disk::{MAX_COMPRESSED as MAX_SIDECAR_BYTES, WorldDiskError, decode_java_lz4},
 };
 use morecore_server::profile::{parse_uuid, uuid_string};
@@ -418,7 +419,12 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
         let region_dir = dir.join("region");
         let expected_y_pos = if name == "minecraft:overworld" { -4 } else { 0 };
         let regions = match checked_directory(&dir) {
-            Ok(true) => scan_regions(&region_dir, deep, expected_y_pos),
+            Ok(true) => {
+                if deep {
+                    write_world_border_metadata(&mut report, name, &dir);
+                }
+                scan_regions(&region_dir, deep, expected_y_pos)
+            }
             Ok(false) => Ok(None),
             Err(error) => Err(error),
         }
@@ -495,6 +501,39 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
     }
     writeln!(&mut report, "Run against a stopped world or an offline copy. This command does not import, convert, repair or start the world.").unwrap();
     Ok(report)
+}
+
+fn write_world_border_metadata(report: &mut String, dimension: &str, root: &Path) {
+    let dir = root.join("data");
+    match checked_directory(&dir) {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(e) => {
+            writeln!(report, "{dimension} world border metadata not inspected: {e}.").unwrap();
+            return;
+        }
+    }
+    let path = dir.join("world_border.dat");
+    let file = match open_file(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+        Err(e) => {
+            writeln!(report, "{dimension} world border metadata not inspected: {e}.").unwrap();
+            return;
+        }
+    };
+    let mut bytes = Vec::new();
+    let result = file
+        .take(MAX_BORDER_FILE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())
+        .and_then(|_| decode_vanilla_border(&bytes).map_err(str::to_owned));
+    match result {
+        Ok(border) => writeln!(report,
+            "{dimension} world border SavedData: center {}, {}; size {}; moving {}; metadata only (not transferred by terrain import).",
+            border.center_x, border.center_z, border.size, border.moving),
+        Err(e) => writeln!(report, "{dimension} world border SavedData not classified: {e}."),
+    }.unwrap();
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {

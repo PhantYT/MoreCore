@@ -1537,10 +1537,9 @@ impl Inventory {
                 let Some(slot) = Self::window_click_slot(slot) else {
                     return false;
                 };
-                if slot == cursor.source
-                    || self
-                        .same_window_count(slot, cursor.stack.item)
-                        .is_none_or(|count| count >= limit)
+                if self
+                    .same_window_count(slot, cursor.stack.item)
+                    .is_none_or(|count| count >= limit)
                 {
                     return false;
                 }
@@ -1562,6 +1561,10 @@ impl Inventory {
                 } else {
                     cursor.stack.count / drag.slots.count_ones() as i32
                 };
+                let Some(mut refund_occupied) = self.same_window_count(cursor.source, cursor.stack.item)
+                else {
+                    return false;
+                };
                 let mut remaining = cursor.stack.count;
                 let mut edits = Vec::new();
                 for slot in MAIN_START..OFFHAND {
@@ -1576,8 +1579,17 @@ impl Inventory {
                     }
                     let moved = share.min(limit - count);
                     remaining -= moved;
+                    if slot == cursor.source {
+                        refund_occupied += moved;
+                    }
                     edits.push((slot, ItemStack::new(cursor.stack.item, count + moved)));
                 }
+                if remaining > limit - refund_occupied {
+                    return false;
+                }
+                // A validated drag can write its own escrow slot: placing into it
+                // debits the held stack by exactly the same amount.
+                self.plain_cursor = None;
                 for (slot, stack) in edits {
                     self.set_plain(slot, stack);
                 }
@@ -2668,6 +2680,27 @@ mod tests {
         assert_eq!(inv.get(12), None);
         assert_eq!(inv.get(36), Some(named("stone", 3)));
         assert!(!inv.click_plain_drag(-999, 6));
+    }
+
+    #[test]
+    fn exact_plain_drag_can_return_part_into_its_split_source() {
+        for (start, add, finish) in [(0, 1, 2), (4, 5, 6)] {
+            let mut inv = Inventory::default();
+            inv.set_plain(36, named("stone", 5));
+            assert!(inv.click_plain_right(36));
+            assert!(inv.click_plain_drag(-999, start));
+            for slot in [36, 36, 9] {
+                assert!(inv.click_plain_drag(slot, add));
+            }
+            assert_eq!(inv.get(36), Some(named("stone", 2)));
+            assert_eq!(inv.get(9), None);
+            assert!(inv.click_plain_drag(-999, finish));
+            assert_eq!(inv.get(36), Some(named("stone", 3)));
+            assert_eq!(inv.get(9), Some(named("stone", 1)));
+            assert_eq!(inv.cursor(), Some(named("stone", 1)));
+            assert!(inv.close_plain_cursor());
+            assert_eq!(inv.get(36), Some(named("stone", 4)));
+        }
     }
 
     #[test]

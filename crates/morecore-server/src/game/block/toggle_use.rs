@@ -590,6 +590,7 @@ pub(in crate::game) fn direct_fence_gate_power(
 pub(in crate::game) fn direct_hand_openable_trapdoor_power(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
+    repeaters: bool,
 ) -> Option<BlockState> {
     if !hand_openable_trapdoor(state)
         || !matches!(state.get("waterlogged"), Some("true" | "false"))
@@ -602,7 +603,11 @@ pub(in crate::game) fn direct_hand_openable_trapdoor_power(
         .flatten()
         .copied()
         .any(|source| press_button(source) == Some(ButtonPress::AlreadyPowered));
-    let input = if pressed || adjacent_redstone_block(neighbors)? {
+    let directed = repeaters
+        && Direction::ALL.into_iter().zip(neighbors).any(|(side, source)| {
+            source.is_some_and(|s| super::repeater_state::powers_toward(s, side.opposite()))
+        });
+    let input = if directed || pressed || adjacent_redstone_block(neighbors)? {
         "true"
     } else {
         "false"
@@ -2148,6 +2153,27 @@ mod tests {
     }
 
     #[test]
+    fn exact_delayed_repeater_opens_only_aimed_hand_openable_trapdoor() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let wet = parse(
+            "waxed_oxidized_copper_trapdoor[facing=south,half=top,open=false,powered=false,waterlogged=true]",
+        );
+        let on = wet.with("open", "true").unwrap().with("powered", "true").unwrap();
+        let manual = on.with("open", "false").unwrap();
+        let mut cells = [Some(BlockState::AIR); 6];
+        let west = Direction::West.id() as usize;
+        let aimed = parse("repeater[facing=west,powered=true]");
+        cells[west] = Some(aimed);
+        assert_eq!(direct_hand_openable_trapdoor_power(wet, cells, false), None);
+        assert_eq!(direct_hand_openable_trapdoor_power(wet, cells, true), Some(on));
+        assert_eq!(direct_hand_openable_trapdoor_power(manual, cells, true), None);
+        cells[west] = aimed.with("facing", "north");
+        assert_eq!(direct_hand_openable_trapdoor_power(wet, cells, true), None);
+        cells[west] = aimed.with("powered", "false");
+        assert_eq!(direct_hand_openable_trapdoor_power(on, cells, true), Some(wet));
+    }
+
+    #[test]
     fn exact_pressed_button_edges_keep_hand_openable_trapdoor_geometry_and_water() {
         let parse = |s: &str| BlockState::parse(s).unwrap();
         for material in ["oak_trapdoor", "waxed_oxidized_copper_trapdoor"] {
@@ -2159,13 +2185,16 @@ mod tests {
             let mut cells = [Some(BlockState::AIR); 6];
             let side = Direction::East.id() as usize;
             cells[side] = Some(parse("stone_button[face=floor,powered=true]"));
-            assert_eq!(direct_hand_openable_trapdoor_power(wet, cells), Some(on));
-            assert_eq!(direct_hand_openable_trapdoor_power(manual, cells), None);
+            assert_eq!(direct_hand_openable_trapdoor_power(wet, cells, false), Some(on));
+            assert_eq!(direct_hand_openable_trapdoor_power(manual, cells, false), None);
             cells[side] = Some(parse("stone_button[face=floor,powered=false]"));
-            assert_eq!(direct_hand_openable_trapdoor_power(on, cells), Some(wet));
-            assert_eq!(direct_hand_openable_trapdoor_power(manual, cells), Some(wet));
+            assert_eq!(direct_hand_openable_trapdoor_power(on, cells, false), Some(wet));
+            assert_eq!(
+                direct_hand_openable_trapdoor_power(manual, cells, false),
+                Some(wet)
+            );
             cells[side] = None;
-            assert_eq!(direct_hand_openable_trapdoor_power(on, cells), None);
+            assert_eq!(direct_hand_openable_trapdoor_power(on, cells, false), None);
         }
     }
 
@@ -2182,19 +2211,28 @@ mod tests {
             let closed = open.with("open", "false").unwrap();
             let raised = open.with("powered", "true").unwrap();
             let manual_closed = raised.with("open", "false").unwrap();
-            assert_eq!(direct_hand_openable_trapdoor_power(open, air), None);
-            assert_eq!(direct_hand_openable_trapdoor_power(closed, power), Some(raised));
-            assert_eq!(direct_hand_openable_trapdoor_power(manual_closed, power), None);
-            assert_eq!(direct_hand_openable_trapdoor_power(raised, air), Some(closed));
+            assert_eq!(direct_hand_openable_trapdoor_power(open, air, false), None);
             assert_eq!(
-                direct_hand_openable_trapdoor_power(manual_closed, air),
+                direct_hand_openable_trapdoor_power(closed, power, false),
+                Some(raised)
+            );
+            assert_eq!(
+                direct_hand_openable_trapdoor_power(manual_closed, power, false),
+                None
+            );
+            assert_eq!(
+                direct_hand_openable_trapdoor_power(raised, air, false),
+                Some(closed)
+            );
+            assert_eq!(
+                direct_hand_openable_trapdoor_power(manual_closed, air, false),
                 Some(closed)
             );
             let mut unknown = power;
             unknown[0] = None;
-            assert_eq!(direct_hand_openable_trapdoor_power(closed, unknown), None);
+            assert_eq!(direct_hand_openable_trapdoor_power(closed, unknown, false), None);
             unknown[3] = Some(BlockState::AIR);
-            assert_eq!(direct_hand_openable_trapdoor_power(raised, unknown), None);
+            assert_eq!(direct_hand_openable_trapdoor_power(raised, unknown, false), None);
         }
     }
 
@@ -2220,14 +2258,17 @@ mod tests {
                 ));
                 let on = off.with("open", "true").unwrap().with("powered", "true").unwrap();
                 let manual_closed = toggle_single(on).unwrap();
-                assert_eq!(direct_hand_openable_trapdoor_power(off, source), Some(on));
-                assert_eq!(direct_hand_openable_trapdoor_power(manual_closed, source), None);
-                assert_eq!(direct_hand_openable_trapdoor_power(on, air), Some(off));
-                assert_eq!(direct_hand_openable_trapdoor_power(on, [None; 6]), None);
+                assert_eq!(direct_hand_openable_trapdoor_power(off, source, false), Some(on));
+                assert_eq!(
+                    direct_hand_openable_trapdoor_power(manual_closed, source, false),
+                    None
+                );
+                assert_eq!(direct_hand_openable_trapdoor_power(on, air, false), Some(off));
+                assert_eq!(direct_hand_openable_trapdoor_power(on, [None; 6], false), None);
             }
         }
         assert_eq!(
-            direct_hand_openable_trapdoor_power(parse("iron_trapdoor"), source),
+            direct_hand_openable_trapdoor_power(parse("iron_trapdoor"), source, false),
             None
         );
     }

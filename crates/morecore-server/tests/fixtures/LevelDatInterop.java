@@ -114,6 +114,15 @@ class LevelDatInterop {
                     throw new AssertionError("Mojang rejected imported Overworld spawn or fields differed");
                 }
             }
+            case "verify-world-border-fixture" -> {
+                var root = NbtIo.readCompressed(path, NbtAccounter.create(4096));
+                var border = net.minecraft.world.level.border.WorldBorder.Settings.CODEC
+                    .parse(NbtOps.INSTANCE, root.getCompoundOrEmpty("data")).getOrThrow();
+                if (root.getIntOr("DataVersion", 0) != 4671 || border.centerX() != 0.0 || border.centerZ() != 0.0
+                    || border.size() != 59_999_968.0 || border.lerpTime() != 0L) {
+                    throw new AssertionError("Mojang rejected owned world-border fixture values");
+                }
+            }
             default -> throw new IllegalArgumentException("Expected write or verify");
         }
     }

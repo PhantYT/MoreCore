@@ -68,6 +68,7 @@ mod weather;
 mod wire_signal;
 mod workbench;
 pub mod world;
+pub mod world_border_data;
 pub mod world_disk;
 
 use std::collections::VecDeque;

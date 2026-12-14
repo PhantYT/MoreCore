@@ -21,6 +21,7 @@ const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
 const testSplitCollect = process.env.MC_PLAIN_DOUBLE_CLICK_SPLIT === '1'
 const testCollect = testSplitCollect || process.env.MC_PLAIN_DOUBLE_CLICK === '1'
+const testDragSource = process.env.MC_PLAIN_INVENTORY_DRAG_SOURCE === '1'
 const testLeftDrag = process.env.MC_PLAIN_INVENTORY_LEFT_DRAG === '1'
 const testRightDrag = process.env.MC_PLAIN_INVENTORY_RIGHT_DRAG === '1'
 const testOffhand = process.env.MC_PLAIN_OFFHAND_SWAP === '1'
@@ -458,6 +459,24 @@ async function check (server, state, index, enabled) {
     assert.equal(count(state.slots[37]), 5)
     assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 2, 'collection spawned a ghost ground stack')
     console.log(`PASS ${state.version}: double click caps at 64; leaves the excess, restores the reserved slot on close, and ignores forged slot/cursor data.`)
+    return
+  }
+
+  if (testDragSource) {
+    await perform(36, { mouseButton: 1 }, true, [2, 0, 3], 'split the trusted source')
+    const drag = (slot, mouseButton, expected, message) =>
+      perform(slot, { mode: 5, mouseButton, forged: true }, true, expected, message)
+    await drag(-999, 0, [2, 0, 3], 'start left drag')
+    for (const slot of [36, 36, 9]) {
+      await drag(slot, 1, [2, 0, 3], 'queue source and another slot without writes')
+    }
+    await drag(-999, 2, [3, 1, 1], 'finish deposits into the exact source once')
+    state.bot._client.write('close_window', { windowId: 0 })
+    await wait(() => count(state.slots[36]) === 4 && count(state.cursor) === 0,
+      'odd remainder must return to the same split source')
+    inventory(4, 1, 0, 'exact remainder refunded')
+    assert.equal(state.drops.length, 1, 'drag must not emit ground items')
+    console.log(`PASS ${state.version}: drag includes a split origin and closes with no loss or duplication.`)
     return
   }
 

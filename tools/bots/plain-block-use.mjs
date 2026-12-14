@@ -163,8 +163,9 @@ const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === 
 const trapdoorLeverFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_LEVER === '1'
 const trapdoorPowerFixture = trapdoorLeverFixture || process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const copperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_POWER === '1'
+const woodTrapdoorRepeaterFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_REPEATER === '1'
 const woodTrapdoorButtonFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_BUTTON === '1'
-const woodTrapdoorFixture = woodTrapdoorButtonFixture || copperTrapdoorFixture || process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
+const woodTrapdoorFixture = woodTrapdoorRepeaterFixture || woodTrapdoorButtonFixture || copperTrapdoorFixture || process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
 const gateRepeaterFixture = process.env.MC_PLAIN_GATE_REPEATER === '1'
 const diodeSlabFloorFixture = process.env.MC_PLAIN_DIODE_SLAB_FLOOR === '1'
 const diodeFloorFixture = diodeSlabFloorFixture || process.env.MC_PLAIN_DIODE_STONE_FLOOR === '1'
@@ -343,9 +344,9 @@ async function launch (label, experimental) {
       (poweredLeverSupportFixture && experimental ? 'experimental-powered-lever-support = true\n' : '') +
       (poweredButtonSupportFixture && experimental ? 'experimental-powered-button-support = true\n' : '') +
       (woodTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
-      (noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
+      (noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
-      ((noteRepeaterFixture && experimental) || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture ? 'experimental-repeaters = true\n' : '') +
+      ((noteRepeaterFixture && experimental) || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture ? 'experimental-repeaters = true\n' : '') +
       (diodeFloorFixture ? 'experimental-comparators = true\n' : '') +
       ((pistonPlateFixture || pistonWeightedPlateFixture) ? 'experimental-pressure-plates = true\n' : '') +
       (pistonWeightedPlateFixture ? 'experimental-weighted-plates = true\n' : '') +
@@ -5087,6 +5088,54 @@ async function check (server, actor, viewer, enabled) {
     await place(dryBlock, 1, dry)
     await place(wetBlock, 1, wet)
     assert.ok(exact(dry, false, false, false) && exact(wet, false, false, true), 'real dry/wet trapdoors were not established')
+    if (woodTrapdoorRepeaterFixture) {
+      const ground = actor.legacy ? { onGround: true } :
+        { flags: { onGround: true, hasHorizontalCollision: false } }
+      const look = yaw => actor.bot._client.write('look', { yaw, pitch: 0, ...ground })
+      const geometry = [property(actor, wet, 'facing'), property(actor, wet, 'half')]
+      const wrongInput = wetInput.offset(0, 0, -1)
+      look(0)
+      await place('repeater', 2, wetInput)
+      await place('redstone_block', 3, wrongInput)
+      await wait(() => prop(wetInput, 'facing', 'north') && prop(wetInput, 'powered', true),
+        'perpendicular repeater was not actually powered')
+      await sendFence()
+      assert.ok(exact(wet, false, false, true), 'wrong-facing repeater opened wet trapdoor')
+      await remove(wrongInput)
+      await wait(() => prop(wetInput, 'powered', false), 'perpendicular repeater did not release')
+      await remove(wetInput)
+      look(270)
+      await place('repeater', 2, wetInput)
+      assert.ok(prop(wetInput, 'facing', 'west') && prop(wetInput, 'powered', false))
+      for (const delay of [2, 3, 4]) {
+        select(4)
+        use(wetInput, 1, [0.5, 1, 0.5])
+        await wait(() => prop(wetInput, 'delay', delay), 'aimed repeater delay was not set')
+      }
+      const input = wetInput.offset(-1, 0, 0)
+      await place('lever', 3, input)
+      const switchLever = () => { select(4); use(input, 1, [0.5, 1, 0.5]) }
+      for (const count of [1, 2]) {
+        switchLever()
+        await wait(() => prop(input, 'powered', true), 'real lever did not activate')
+        assert.ok(prop(wetInput, 'powered', false) && exact(wet, false, false, true))
+        await wait(() => prop(wetInput, 'powered', true), 'aimed repeater did not commit delayed rise')
+        console.log(`CONTROL ${actor.version}: actual delayed aimed output near wet trapdoor (flag ${enabled}, edge ${count}).`)
+        await wait(() => exact(wet, enabled, enabled, true) && exact(dry, false, false, false),
+          'aimed repeater did not open only its opted-in wet trapdoor')
+        if (enabled && count === 1) {
+          toggleWet()
+          await wait(() => exact(wet, false, true, true), 'manual close did not survive steady input')
+        }
+        switchLever()
+        await wait(() => prop(wetInput, 'powered', false) && exact(wet, false, false, true),
+          'delayed falling edge did not clear exact open/powered states')
+      }
+      assert.ok(prop(wet, 'facing', geometry[0]) && prop(wet, 'half', geometry[1]) &&
+        exact(dry, false, false, false), 'repeater changed hinge geometry or dry control')
+      console.log(`PASS ${actor.version}: delayed repeater drives exact wet trapdoor edges (flag ${enabled}).`)
+      return
+    }
     if (woodTrapdoorButtonFixture) {
       // The button is next to the wet target but not the dry control.
       await place('stone_button', 2, wetInput)

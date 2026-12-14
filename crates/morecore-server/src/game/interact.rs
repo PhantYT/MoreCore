@@ -2947,9 +2947,11 @@ impl Region {
                         .then(|| read(neighbor))
                         .flatten()
                 });
-                if let Some(replacement) =
-                    block::toggle_use::direct_hand_openable_trapdoor_power(state, neighbors)
-                {
+                if let Some(replacement) = block::toggle_use::direct_hand_openable_trapdoor_power(
+                    state,
+                    neighbors,
+                    ctx.config.experimental_repeaters,
+                ) {
                     self.change_blocks_raw(ctx, &[(pos, replacement)], None);
                 }
                 continue;
