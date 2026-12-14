@@ -659,12 +659,12 @@ fn write_readiness(
     {
         // A known version mismatch is decisive even if other payloads were not sampled.
         "noncanonical DataVersion; conversion or review required"
-    } else if deep.examined != region.records || region.truncated || deep.skipped != 0 {
-        "partial sample; readiness unknown"
     } else if !pregen_level_ready {
         "source level metadata blocked"
     } else if deep.duplicate_nbt != 0 {
         "ambiguous duplicate NBT keys; import refuses"
+    } else if deep.examined != region.records || region.truncated || deep.skipped != 0 {
+        "partial sample; readiness unknown"
     } else if deep.noncanonical != 0 || deep.matching_geometry != deep.examined {
         "status/section-origin review required"
     } else if deep.full == 0 {
@@ -752,6 +752,9 @@ impl fmt::Display for RegionStats {
                     "; {} records with custom Anvil compression",
                     deep.custom_compression
                 )?;
+            }
+            if deep.duplicate_nbt != 0 {
+                write!(out, "; {} payloads with duplicate NBT keys", deep.duplicate_nbt)?;
             }
             if deep.noncanonical_sidecars != 0 {
                 write!(
@@ -2115,6 +2118,45 @@ mod tests {
             );
             assert!(report.contains(&format!("readiness: {expected};")), "{report}");
             assert!(stats.to_string().contains("1 not sampled"));
+        }
+    }
+
+    #[test]
+    fn deep_readiness_keeps_confirmed_level_and_nbt_blockers_in_partial_scans() {
+        for (pregen_level_ready, duplicate_nbt, expected) in [
+            (false, 0, "source level metadata blocked"),
+            (true, 1, "ambiguous duplicate NBT keys; import refuses"),
+            (false, 1, "source level metadata blocked"),
+            (true, 0, "partial sample; readiness unknown"),
+        ] {
+            let stats = RegionStats {
+                records: 2,
+                truncated: true,
+                deep: Some(DeepStats {
+                    examined: 1,
+                    matching_geometry: 1,
+                    duplicate_nbt,
+                    versions: BTreeMap::from([(DATA_VERSION_1_21_11, 1)]),
+                    ..DeepStats::default()
+                }),
+                ..RegionStats::default()
+            };
+            let mut report = String::new();
+            write_readiness(
+                &mut report,
+                "minecraft:overworld",
+                Some(DATA_VERSION_1_21_11),
+                pregen_level_ready,
+                &stats,
+                -4,
+            );
+            assert!(report.contains(&format!("readiness: {expected};")), "{report}");
+            let formatted = stats.to_string();
+            assert!(formatted.contains("1 not sampled"), "{formatted}");
+            assert_eq!(
+                formatted.contains("1 payloads with duplicate NBT keys"),
+                duplicate_nbt != 0
+            );
         }
     }
 

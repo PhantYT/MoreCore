@@ -12,7 +12,7 @@ const COOK_TICKS: i16 = 200;
 const COAL_TICKS: i16 = 1600;
 const COAL_BLOCK_TICKS: i16 = 16_000;
 const DRIED_KELP_BLOCK_TICKS: i16 = 4_000;
-const WOODEN_PLANKS_TICKS: i16 = 300;
+const WOOD_FUEL_TICKS: i16 = 300;
 const FIRST_BACKPACK: usize = 3;
 pub(super) const SLOTS: usize = FIRST_BACKPACK + 36;
 const RECIPES: &[(&str, &str)] = &[
@@ -84,11 +84,11 @@ const RECIPES: &[(&str, &str)] = &[
     ("netherrack", "nether_brick"),
 ];
 
-fn recipe_output(item: u16) -> Option<u16> {
-    let name = ITEMS.get(usize::from(item))?.name;
+fn is_burnable_overworld_log(name: &str) -> bool {
+    // Includes raw and stripped log/wood, but not bamboo blocks or Nether stems.
     let log = name.strip_prefix("stripped_").unwrap_or(name);
     let wood = log.strip_suffix("_log").or_else(|| log.strip_suffix("_wood"));
-    if matches!(
+    matches!(
         wood,
         Some(
             "oak"
@@ -101,9 +101,12 @@ fn recipe_output(item: u16) -> Option<u16> {
                 | "cherry"
                 | "pale_oak"
         )
-    ) {
-        // Vanilla logs_that_burn consists of these nine families, each with
-        // raw and stripped log/wood variants; nether stems and bamboo aren't logs.
+    )
+}
+
+fn recipe_output(item: u16) -> Option<u16> {
+    let name = ITEMS.get(usize::from(item))?.name;
+    if is_burnable_overworld_log(name) {
         return item_by_name("charcoal");
     }
     let (_, output) = RECIPES.iter().find(|&&(input, _)| input == name)?;
@@ -117,8 +120,9 @@ fn fuel_ticks(item: u16) -> Option<i16> {
         "dried_kelp_block" => Some(DRIED_KELP_BLOCK_TICKS),
         "oak_planks" | "spruce_planks" | "birch_planks" | "jungle_planks" | "acacia_planks"
         | "dark_oak_planks" | "mangrove_planks" | "cherry_planks" | "pale_oak_planks" | "bamboo_planks" => {
-            Some(WOODEN_PLANKS_TICKS)
+            Some(WOOD_FUEL_TICKS)
         }
+        name if is_burnable_overworld_log(name) => Some(WOOD_FUEL_TICKS),
         _ => None,
     }
 }
@@ -2124,7 +2128,13 @@ mod tests {
                 backpack[27] = Some(item(&form, 2));
                 backpack[28] = Some(item("coal", 2));
                 let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
-                stage(&mut f);
+                // Logs can now also be fuel; stage both origins explicitly.
+                assert!(f.click(30, 0, 0));
+                assert!(f.click(0, 0, 1));
+                assert!(f.click(30, 0, 0));
+                assert!(f.click(31, 0, 0));
+                assert!(f.click(1, 0, 1));
+                assert!(f.click(31, 0, 0));
                 for tick in 10..210 {
                     assert!(f.tick(tick).is_none());
                 }
@@ -2159,7 +2169,13 @@ mod tests {
             backpack[27] = Some(item(name, 2));
             backpack[28] = Some(item("coal", 2));
             let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
-            stage(&mut f);
+            // Logs can now also be fuel; stage both origins explicitly.
+            assert!(f.click(30, 0, 0));
+            assert!(f.click(0, 0, 1));
+            assert!(f.click(30, 0, 0));
+            assert!(f.click(31, 0, 0));
+            assert!(f.click(1, 0, 1));
+            assert!(f.click(31, 0, 0));
             for tick in 0..200 {
                 assert!(f.tick(tick).is_none());
             }
@@ -2246,6 +2262,37 @@ mod tests {
         assert_eq!(f.backpack[27], Some(item(raw, 1)));
         assert_eq!(f.backpack[28], Some(item("coal", 1)));
         assert_eq!(f.backpack[35], Some(item(cooked, 2)));
+    }
+
+    #[test]
+    fn overworld_log_and_wood_fuels_consume_one_and_leave_100_paid_ticks() {
+        for family in [
+            "oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak",
+        ] {
+            for prefix in ["", "stripped_"] {
+                for suffix in ["log", "wood"] {
+                    let name = format!("{prefix}{family}_{suffix}");
+                    let mut backpack = [None; 36];
+                    backpack[27] = Some(item("beef", 2));
+                    backpack[28] = Some(item(&name, 2));
+                    let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+                    stage(&mut f);
+                    for tick in 10..210 {
+                        assert!(f.tick(tick).is_none());
+                    }
+                    assert_eq!(f.backpack, backpack);
+                    let done = f.tick(210).unwrap();
+                    f.adopt(done);
+                    assert_eq!(f.properties(210), [100, 300, 0, 200]);
+                    assert_eq!(f.backpack[27], Some(item("beef", 1)));
+                    assert_eq!(f.backpack[28], Some(item(&name, 1)));
+                    assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
+                }
+            }
+        }
+        for name in ["crimson_stem", "stripped_warped_hyphae", "bamboo_block"] {
+            assert_eq!(fuel_ticks(item(name, 1).item), None);
+        }
     }
 
     #[test]

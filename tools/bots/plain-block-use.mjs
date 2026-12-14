@@ -218,7 +218,8 @@ const multipartCollision = process.env.MC_PLAIN_MULTIPART_COLLISION === '1'
 const cakeOffhandFixture = process.env.MC_PLAIN_CAKE_OFFHAND_FOOD === '1'
 const cakeHeldFixture = cakeOffhandFixture || process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
 const railBucketFixture = process.env.MC_PLAIN_RAIL_BUCKET === '1'
-const wetRailFloorFixture = process.env.MC_PLAIN_WET_RAIL_FLOOR === '1'
+const wetDetectorRailFloorFixture = process.env.MC_PLAIN_WET_DETECTOR_RAIL_FLOOR === '1'
+const wetRailFloorFixture = wetDetectorRailFloorFixture || process.env.MC_PLAIN_WET_RAIL_FLOOR === '1'
 const signDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_STANDING_SIGN === '1'
 const pickleDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SEA_PICKLE === '1'
 const lanternDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_LANTERN === '1'
@@ -6193,15 +6194,20 @@ async function check (server, actor, viewer, enabled) {
       console.log('PASS 1.16.5: exact seeded source and stone unchanged; rails cannot waterlog on this protocol.')
       return
     }
-    await place('rail', 1, target)
-    await wait(() => prop(target, 'waterlogged', true), 'actual rail was not waterlogged')
+    const rail = wetDetectorRailFloorFixture ? 'detector_rail' : 'rail'
+    await place(rail, 1, target)
+    const shape = property(actor, target, 'shape')
+    const mounted = () => have(target, rail) && prop(target, 'waterlogged', true) &&
+      prop(target, 'shape', shape) && (!wetDetectorRailFloorFixture || prop(target, 'powered', false))
+    await wait(mounted, 'actual rail was not waterlogged, flat and inactive')
+    assert.ok(['east_west', 'north_south'].includes(shape), 'fixture rail must be flat and straight')
     actor.bot._client.write('block_dig', { status: 0, location: floor, face: 1, sequence: ++actor.sequence })
     await wait(() => have(floor, 'air'), 'known stone support did not break')
-    console.log(`CONTROL ${actor.version}: actual waterlogged rail placed and stone floor broken (flag ${enabled}).`)
+    console.log(`CONTROL ${actor.version}: actual waterlogged ${rail} placed and stone floor broken (flag ${enabled}).`)
     await sendFence()
     await wait(() => enabled
       ? have(target, 'water') && prop(target, 'level', 0)
-      : have(target, 'rail') && prop(target, 'waterlogged', true),
+      : mounted(),
     'rail floor loss did not restore the expected cell state')
     console.log(`PASS ${actor.version}: removing the stone beneath isolated rail follows opt-in (${enabled}).`)
     return

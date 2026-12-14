@@ -1095,8 +1095,16 @@ pub(in crate::game) fn wet_rail_after_floor_loss(
     face: Direction,
     neighbor: impl FnMut(Direction, i32) -> Option<BlockState>,
 ) -> Option<BlockState> {
-    if !rail.is_valid() || rail.block().name != "rail" || rail.get("waterlogged") != Some("true") {
+    if !rail.is_valid() || rail.get("waterlogged") != Some("true") {
         return None;
+    }
+    match rail.block().name {
+        "rail" => {}
+        "detector_rail"
+            if support.is_valid()
+                && support.block().name == "stone"
+                && rail.get("powered") == Some("false") => {}
+        _ => return None,
     }
     let dry = rail.with("waterlogged", "false")?;
     isolated_rail_uses_floor(dry, support, face, false, neighbor)
@@ -3517,6 +3525,40 @@ mod soil_tests {
                     }));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn isolated_wet_inactive_detector_rail_recovers_source_only_from_stone() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let wet = block("detector_rail[shape=east_west,powered=false,waterlogged=true]");
+        let stone = block("stone");
+        let empty = |_, _| Some(BlockState::AIR);
+        assert_eq!(
+            wet_rail_after_floor_loss(wet, stone, Up, empty),
+            Some(block("water[level=0]"))
+        );
+        assert_eq!(wet_rail_after_floor_loss(wet, stone, East, empty), None);
+        let slab = block("stone_slab[type=double]");
+        assert_eq!(wet_rail_after_floor_loss(wet, slab, Up, empty), None);
+        for rail in [
+            wet.with("powered", "true").unwrap(),
+            wet.with("waterlogged", "false").unwrap(),
+            wet.with("shape", "ascending_east").unwrap(),
+        ] {
+            assert_eq!(wet_rail_after_floor_loss(rail, stone, Up, empty), None);
+        }
+        for other in [None, Some(block("rail"))] {
+            assert_eq!(
+                wet_rail_after_floor_loss(wet, stone, Up, |dir, dy| {
+                    if dir == East && dy == 1 {
+                        other
+                    } else {
+                        empty(dir, dy)
+                    }
+                }),
+                None
+            );
         }
     }
 
