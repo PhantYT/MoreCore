@@ -62,7 +62,11 @@ impl Pair {
     }
 
     /// The front face never supplies power. Unknown is not proof of no input.
-    pub(in crate::game) fn power(self, mut read: impl FnMut(BlockPos) -> Option<BlockState>) -> Option<bool> {
+    pub(in crate::game) fn power(
+        self,
+        ordinary_plates: bool,
+        mut read: impl FnMut(BlockPos) -> Option<BlockState>,
+    ) -> Option<bool> {
         let mut known = true;
         for side in Direction::ALL {
             if side == self.facing {
@@ -72,7 +76,8 @@ impl Pair {
                 Some(state)
                     if state.block().name == "redstone_block"
                         || (state.block().name == "lever" && state.get("powered") == Some("true"))
-                        || press_button(state) == Some(ButtonPress::AlreadyPowered) =>
+                        || press_button(state) == Some(ButtonPress::AlreadyPowered)
+                        || (ordinary_plates && super::plate_state::powered(state) == Some(true)) =>
                 {
                     return Some(true);
                 }
@@ -303,6 +308,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exact_pressed_side_plate_is_an_opt_in_piston_input() {
+        let p = BlockPos::new(8, 40, 8);
+        let parse = |s| BlockState::parse(s).unwrap();
+        let base = parse("piston[facing=north,extended=false]");
+        let pair = Pair::new(p, base, 0, 255, false).unwrap();
+        let pressed = parse("stone_pressure_plate[powered=true]");
+        let released = pressed.with("powered", "false").unwrap();
+        let read = |side: Direction, state| {
+            move |at| {
+                Some(if at == p.relative(side) {
+                    state
+                } else {
+                    BlockState::AIR
+                })
+            }
+        };
+        assert_eq!(pair.power(false, read(Direction::East, pressed)), Some(false));
+        assert_eq!(pair.power(true, read(Direction::East, pressed)), Some(true));
+        assert_eq!(pair.power(true, read(Direction::North, pressed)), Some(false));
+        assert_eq!(pair.power(true, read(Direction::East, released)), Some(false));
+        assert_eq!(
+            pair.power(
+                true,
+                read(Direction::East, parse("light_weighted_pressure_plate[power=3]"))
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            pair.power(true, |at| (at == p.relative(Direction::East)).then_some(released)),
+            None
+        );
+    }
+
+    #[test]
     fn exact_two_state_stroke_never_overwrites_a_block() {
         let p = BlockPos::new(8, 4, 8);
         let body = BlockState::parse("piston[facing=east,extended=false]").unwrap();
@@ -477,7 +516,7 @@ mod tests {
                 let lever = parse(&format!("lever[face={face},facing=north,powered={active}]"));
                 for side in Direction::ALL {
                     assert_eq!(
-                        pair.power(|at| Some(if at == p.relative(side) {
+                        pair.power(false, |at| Some(if at == p.relative(side) {
                             lever
                         } else {
                             BlockState::AIR
@@ -489,9 +528,12 @@ mod tests {
         }
         let source = p.relative(Direction::Up);
         let unpowered = parse("lever[powered=false]");
-        assert_eq!(pair.power(|at| (at == source).then_some(unpowered)), None);
+        assert_eq!(pair.power(false, |at| (at == source).then_some(unpowered)), None);
         let power = unpowered.with("powered", "true").unwrap();
-        assert_eq!(pair.power(|at| (at == source).then_some(power)), Some(true));
+        assert_eq!(
+            pair.power(false, |at| (at == source).then_some(power)),
+            Some(true)
+        );
     }
 
     #[test]
@@ -509,7 +551,7 @@ mod tests {
                 let button = parse(&format!("{name}[face=floor,powered={active}]"));
                 for side in Direction::ALL {
                     assert_eq!(
-                        pair.power(|at| Some(if at == p.relative(side) {
+                        pair.power(false, |at| Some(if at == p.relative(side) {
                             button
                         } else {
                             BlockState::AIR
@@ -521,12 +563,12 @@ mod tests {
         }
         let button = parse("stone_button[powered=true]");
         assert_eq!(
-            pair.power(|at| (at == p.relative(Direction::West)).then_some(button)),
+            pair.power(false, |at| (at == p.relative(Direction::West)).then_some(button)),
             Some(true)
         );
         let unrelated = parse("tripwire_hook[powered=true]");
         assert_eq!(
-            pair.power(|at| Some(if at == p.relative(Direction::West) {
+            pair.power(false, |at| Some(if at == p.relative(Direction::West) {
                 unrelated
             } else {
                 BlockState::AIR
@@ -542,7 +584,7 @@ mod tests {
         let pair = Pair::new(p, body, -64, 319, false).unwrap();
         let redstone = BlockState::default_of("redstone_block").unwrap();
         assert_eq!(
-            pair.power(|at| Some(if at == pair.head {
+            pair.power(false, |at| Some(if at == pair.head {
                 redstone
             } else {
                 BlockState::AIR
@@ -550,9 +592,9 @@ mod tests {
             Some(false)
         );
         assert_eq!(
-            pair.power(|at| (at == p.relative(Direction::Up)).then_some(redstone)),
+            pair.power(false, |at| (at == p.relative(Direction::Up)).then_some(redstone)),
             Some(true)
         );
-        assert_eq!(pair.power(|_| None), None);
+        assert_eq!(pair.power(false, |_| None), None);
     }
 }

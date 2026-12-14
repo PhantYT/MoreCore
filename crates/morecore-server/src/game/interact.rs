@@ -3597,7 +3597,7 @@ impl Region {
             else {
                 continue;
             };
-            if pair.power(read) != Some(true) {
+            if pair.power(ctx.config.experimental_pressure_plates, read) != Some(true) {
                 continue;
             }
             let _ = self
@@ -3662,7 +3662,7 @@ impl Region {
                         self.retire_piston(stroke);
                         continue;
                     };
-                    if pair.power(read) != Some(true) {
+                    if pair.power(ctx.config.experimental_pressure_plates, read) != Some(true) {
                         self.retire_piston(stroke);
                         continue;
                     }
@@ -3695,7 +3695,7 @@ impl Region {
                         self.retire_piston(stroke);
                         continue;
                     };
-                    if pair.power(read) != Some(false) {
+                    if pair.power(ctx.config.experimental_pressure_plates, read) != Some(false) {
                         stroke.phase = Phase::Extended { due: None };
                     } else {
                         let deadline = due.unwrap_or_else(|| ctx.tick.saturating_add(1));
@@ -5881,12 +5881,18 @@ impl Region {
             let Some(stack) = plan.get(index) else {
                 return false;
             };
-            let remaining = self.players[i].inventory.insert_plain(stack);
-            if remaining == Some(stack) {
+            let player = &mut self.players[i];
+            if morecore_data::remap::item_substituted(player.version, stack.item) {
                 return false;
             }
-            let removed = plan.replace_remainder(index, stack, remaining);
-            debug_assert!(removed);
+            let Some((accepted, remaining)) = player.inventory.plan_plain_chest_receipt(stack) else {
+                return false;
+            };
+            if !plan.replace_remainder(index, stack, remaining)
+                || !player.inventory.insert_plain_exact(accepted)
+            {
+                return false;
+            }
             self.commit_chest_storage(at, plan);
             return true;
         }

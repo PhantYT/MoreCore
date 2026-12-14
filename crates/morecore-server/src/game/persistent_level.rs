@@ -2366,6 +2366,11 @@ fn check_flat_source_kind(level: &LevelData) -> Result<(), String> {
     Ok(())
 }
 
+/// Check the exact standalone flat import metadata prerequisites without touching terrain.
+pub fn check_flat_source_level(level: &LevelData) -> Result<(), String> {
+    vanilla_flat_profile(level).map(|_| ())
+}
+
 fn vanilla_flat_profile(level: &LevelData) -> Result<(FlatSettings, WorldMetadata), String> {
     use morecore_world::FlatLayer;
 

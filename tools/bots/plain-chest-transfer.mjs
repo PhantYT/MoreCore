@@ -21,6 +21,7 @@ const binary = process.env.MC_PLAIN_CHEST_TRANSFER_BINARY
 const testChestHotbar = process.env.MC_PLAIN_CHEST_HOTBAR === '1'
 const testChestOffhand = process.env.MC_PLAIN_CHEST_OFFHAND === '1'
 const testChestPartialShift = process.env.MC_PLAIN_CHEST_PARTIAL_SHIFT === '1'
+const testChestPartialWithdraw = process.env.MC_PLAIN_CHEST_PARTIAL_WITHDRAW === '1'
 const testChestDirect = testChestHotbar || testChestOffhand
 const servers = []
 const clients = new Set()
@@ -106,7 +107,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, messages: [], packets: [], drops: [], removals: [], held: null, fence: 0, sequence: 0, action: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, messages: [], packets: [], drops: [], removals: [], held: null, inventorySlots: [], fence: 0, sequence: 0, action: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false
@@ -127,12 +128,16 @@ function enter (server, profile) {
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
   bot._client.on('set_slot', p => {
+    if (p.windowId === 0 || p.windowId === -2) state.inventorySlots[p.slot] = p.item
     if ((p.windowId === 0 || p.windowId === -2) && p.slot === 36) state.held = p.item
     if ((p.windowId === 0 || p.windowId === -2) && p.slot === 45) state.offhand = p.item
   })
   for (const name of ['open_window', 'window_items', 'close_window', 'transaction']) {
     const observe = p => {
-      if (name === 'window_items' && p.windowId === 0) state.offhand = p.items[45]
+      if (name === 'window_items' && p.windowId === 0) {
+        state.offhand = p.items[45]
+        state.inventorySlots = p.items.slice()
+      }
       state.packets.push({ name, ...p })
     }
     if (name === 'transaction') state.observeTransaction = observe
@@ -230,6 +235,16 @@ async function check (server, actor, viewer, enabled) {
       state.bot._client.write('block_dig', { status: 6, location: chest, face: 0, sequence: ++state.sequence })
       await wait(() => state.offhand?.itemId === expected && state.offhand.itemCount === count,
         'trusted stack was not staged in the real offhand')
+    }
+  }
+  if (testChestPartialWithdraw) {
+    viewer.bot.chat('/give @s minecraft:stone 62')
+    await wait(() => viewer.inventorySlots[36]?.itemId === stone && viewer.inventorySlots[36].itemCount === 62,
+      'claimant matching 62-stone stack not visible')
+    const dirtSlots = () => viewer.inventorySlots.slice(9, 45).filter(item => item?.itemId === dirt && item.itemCount === 64).length
+    for (let count = 1; count <= 35; count++) {
+      viewer.bot.chat('/give @s minecraft:dirt 64')
+      await wait(() => dirtSlots() === count, 'claimant inventory fill did not reach slot ' + count)
     }
   }
   const contents = (state, mark, id) => state.packets.slice(mark)
@@ -332,7 +347,7 @@ async function check (server, actor, viewer, enabled) {
 
   const [send, receive] = await Promise.all([open(actor), open(viewer)])
   snapshot(send, 0, testChestOffhand ? 0 : 5, 'initial depositor')
-  snapshot(receive, 0, 0, 'initial receiver')
+  snapshot(receive, 0, testChestPartialWithdraw ? 62 : 0, 'initial receiver')
   if (!testChestOffhand) assert.equal(send.items[54]?.itemCount, 5, 'fixture stone must occupy the chest-view hotbar slot')
   const sentMark = actor.packets.length
   const seenMark = viewer.packets.length
@@ -352,7 +367,7 @@ async function check (server, actor, viewer, enabled) {
   await wait(() => contents(viewer, seenMark, receive.windowId), 'recipient viewer did not see deposit')
   snapshot(contents(actor, sentMark, send.windowId), 5, 0, 'after deposit: actor')
   const observed = contents(viewer, seenMark, receive.windowId)
-  snapshot(observed, 5, 0, 'after deposit: viewer')
+  snapshot(observed, 5, testChestPartialWithdraw ? 62 : 0, 'after deposit: viewer')
   if (testChestDirect) {
     const badMark = viewer.packets.length
     const invalid = shift(viewer, viewer.legacy ? observed : receive, 0, 2, viewer.legacy ? 39 : directButton)
@@ -396,6 +411,28 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(viewerHeld?.itemId, stone)
     assert.equal(viewerHeld?.itemCount, 5)
     console.log(`PASS ${actor.version}: ${testChestOffhand ? 'Offhand' : 'Number key'} deposits, exchanges occupied stacks and withdraws with exact shared reconciliation.`)
+    return
+  }
+  if (testChestPartialWithdraw) {
+    const first = viewer.packets.length
+    const seen = actor.packets.length
+    const withdrawal = shift(viewer, observed, 0)
+    await legacyAck(viewer, first, receive.windowId, withdrawal, true)
+    await wait(() => contents(viewer, first, receive.windowId)?.items[54]?.itemCount === 64 &&
+      contents(actor, seen, send.windowId)?.items[0]?.itemCount === 3,
+      'partial withdrawal did not reconcile the exact player and chest remainders')
+    const after = contents(viewer, first, receive.windowId)
+    snapshot(after, 3, 64, 'two stones moved, three remain in storage')
+    assert.equal(after.items.slice(27).filter(item => item?.itemId === dirt && item.itemCount === 64).length, 35)
+    const blocked = viewer.packets.length
+    const unchanged = actor.packets.length
+    const retry = shift(viewer, after, 0)
+    await legacyAck(viewer, blocked, receive.windowId, retry, false)
+    await wait(() => contents(viewer, blocked, receive.windowId), 'full inventory denial did not resync')
+    await sendFence(viewer)
+    assert.equal(contents(actor, unchanged, send.windowId), undefined, 'fully rejected receipt changed the other viewer')
+    snapshot(contents(viewer, blocked, receive.windowId), 3, 64, 'no room means no debit')
+    console.log(`PASS ${actor.version}: fully occupied backpack accepts only two matching stones and the next retry leaves three in chest.`)
     return
   }
   if (testChestPartialShift) {

@@ -152,10 +152,11 @@ const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
 const stickyEmptyPistonFixture = process.env.MC_PLAIN_STICKY_EMPTY_PISTON === '1'
+const pistonPlateFixture = process.env.MC_PLAIN_PISTON_SIDE_PLATE === '1'
 const pistonLeverFixture = process.env.MC_PLAIN_PISTON_SIDE_LEVER === '1'
 const pistonWoodButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_WOOD_BUTTON === '1'
 const pistonButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_BUTTON === '1' || pistonWoodButtonFixture
-const emptyPistonFixture = verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
+const emptyPistonFixture = pistonPlateFixture || verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorLeverFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_LEVER === '1'
 const trapdoorPowerFixture = trapdoorLeverFixture || process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -343,6 +344,7 @@ async function launch (label, experimental) {
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
       ((noteRepeaterFixture && experimental) || gateRepeaterFixture || diodeFloorFixture ? 'experimental-repeaters = true\n' : '') +
       (diodeFloorFixture ? 'experimental-comparators = true\n' : '') +
+      (pistonPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
       ((emptyPistonFixture && experimental) || pistonPushFixture || verticalPistonFixture ? 'experimental-empty-pistons = true\n' : '') +
       (verticalPistonFixture && experimental ? 'experimental-vertical-empty-pistons = true\n' : '') +
       (pistonPushFixture && experimental ? 'experimental-piston-single-push = true\n' : '') +
@@ -4230,6 +4232,22 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
     await place(pistonName, 0, piston)
     assert.ok(resting() && prop(piston, 'facing', 'north'), 'wrong piston fixture facing')
+    if (pistonPlateFixture) {
+      await place('stone_pressure_plate', 1, side)
+      assert.ok(prop(side, 'powered', false) && resting() && have(head, 'air'))
+      for (const count of [1, 2]) {
+        positionPacket(viewer, [side.x + 0.5, side.y, side.z + 0.5], true)
+        await wait(() => prop(side, 'powered', true), 'actual player did not press adjacent stone plate')
+        console.log(`CONTROL ${actor.version}: actual adjacent stone plate pressed; free piston head (flag ${enabled}, edge ${count}).`)
+        await wait(() => enabled ? extended() : resting() && have(head, 'air'),
+          'adjacent pressure plate did not supply the exact opted-in stroke')
+        positionPacket(viewer, [x + 3, 4, 9.5], true)
+        await wait(() => prop(side, 'powered', false) && resting() && have(head, 'air'),
+          'scheduled plate release did not retract the whole piston pair')
+      }
+      console.log(`PASS ${actor.version}: real side plate drives only the scheduled protected empty stroke (flag ${enabled}).`)
+      return
+    }
     await place('redstone_block', 1, head)
     await sendFence()
     assert.ok(resting() && have(head, 'redstone_block'), 'front source incorrectly extended or moved')

@@ -626,7 +626,18 @@ impl Inventory {
         if item == AIR_ITEM || stack.damage != 0 || stack.count <= 0 || max <= 0 {
             return false;
         }
-        let capacity = search_order()
+        if stack.count > self.plain_backpack_capacity(item, max) {
+            return false;
+        }
+        // The same ordinary-slot and merge predicates are used by both passes,
+        // and the caller owns this inventory exclusively between them.
+        let remainder = self.insert_plain(stack);
+        debug_assert!(remainder.is_none());
+        remainder.is_none()
+    }
+
+    fn plain_backpack_capacity(&self, item: u16, max: i32) -> i32 {
+        search_order()
             .filter(|&slot| !self.slot_reserved(slot))
             .map(|slot| {
                 if self.get(slot).is_none() {
@@ -636,15 +647,28 @@ impl Inventory {
                         .map_or(0, |(_, room)| room)
                 }
             })
-            .sum::<i32>();
-        if stack.count > capacity {
-            return false;
+            .sum()
+    }
+
+    /// The caller validates and projects the source removal before applying the
+    /// accepted portion through the exact insert path in the same region tick.
+    pub(super) fn plan_plain_chest_receipt(
+        &self,
+        stack: ItemStack,
+    ) -> Option<(ItemStack, Option<ItemStack>)> {
+        if self.plain_cursor.is_some() {
+            return None;
         }
-        // The same ordinary-slot and merge predicates are used by both passes,
-        // and the caller owns this inventory exclusively between them.
-        let remainder = self.insert_plain(stack);
-        debug_assert!(remainder.is_none());
-        remainder.is_none()
+        let max = Self::window_stack_limit(stack)?;
+        let accepted = stack.count.min(self.plain_backpack_capacity(stack.item, max));
+        if accepted <= 0 {
+            return None;
+        }
+        let remaining = stack.count - accepted;
+        Some((
+            ItemStack::new(stack.item, accepted),
+            (remaining > 0).then(|| ItemStack::new(stack.item, remaining)),
+        ))
     }
 
     fn plain_merge_space(&self, slot: usize, item: u16, max: i32) -> Option<(i32, i32)> {
@@ -2690,6 +2714,30 @@ mod tests {
             assert!(!inv.debit_plain_chest_source(slot, dirt, None));
         }
         assert!(inv.take_changes().is_none());
+    }
+
+    #[test]
+    fn exact_partial_chest_receipt_projects_without_changing_provenance() {
+        let mut inv = Inventory::default();
+        for slot in MAIN_START..OFFHAND {
+            inv.set_plain(slot, named("dirt", 64));
+        }
+        inv.set_plain(HOTBAR_START, named("stone", 62));
+        let _ = inv.take_changes().unwrap();
+        let five = named("stone", 5);
+        let (accepted, rest) = inv.plan_plain_chest_receipt(five).unwrap();
+        assert_eq!(accepted, named("stone", 2));
+        assert_eq!(rest, Some(named("stone", 3)));
+        assert_eq!(inv.get(HOTBAR_START), Some(named("stone", 62)));
+        assert!(inv.take_changes().is_none());
+        assert!(inv.insert_plain_exact(accepted));
+        assert_eq!(inv.get(HOTBAR_START), Some(named("stone", 64)));
+        assert!(inv.plan_plain_chest_receipt(rest.unwrap()).is_none());
+        inv.set(OFFHAND, None);
+        assert!(
+            inv.plan_plain_chest_receipt(five).is_none(),
+            "offhand is not a chest receipt slot"
+        );
     }
 
     #[test]

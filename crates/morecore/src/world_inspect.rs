@@ -12,7 +12,7 @@ use libdeflater::{DecompressionError, Decompressor};
 use morecore_nbt::{ReadLimits, Tag, read_named_with_duplicates};
 use morecore_server::game::{
     level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData},
-    persistent_level::check_pregen_source_level,
+    persistent_level::{check_flat_source_level, check_pregen_source_level},
     playerdata::{Error as PlayerError, PlayerData},
     world_disk::{MAX_COMPRESSED as MAX_SIDECAR_BYTES, WorldDiskError, decode_java_lz4},
 };
@@ -378,7 +378,7 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
         }) {
             writeln!(
                 &mut report,
-                "Blocker: non-flat, custom or unrecognized generation is not reproduced by MoreCore."
+                "Generation notice: MoreCore does not reproduce non-flat, custom or unrecognized generators; standalone flat Overworld eligibility is separate."
             )
             .unwrap();
         }
@@ -390,6 +390,16 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
         .unwrap();
     }
 
+    if deep {
+        match check_flat_source_level(&level) {
+            Ok(()) => writeln!(
+                &mut report,
+                "Flat Overworld level metadata: prerequisite passed (terrain and destination not validated)."
+            ),
+            Err(error) => writeln!(&mut report, "Flat Overworld level metadata blocker: {error}."),
+        }
+        .unwrap();
+    }
     let pregen_level_ready = deep
         && match check_pregen_source_level(&level) {
             Ok(()) => {
