@@ -1,9 +1,12 @@
 use std::{collections::BTreeMap, ffi::OsString, fmt::Write};
 
 use morecore_types::ChunkPos;
-use morecore_world::worldgen_density::{stage_base_nether_chunk, stage_bedrock_nether_chunk};
+use morecore_world::worldgen_density::{
+    SeededDryNether, stage_base_nether_chunk, stage_bedrock_nether_chunk,
+};
 
-pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock] <seed> <chunk-x> <chunk-z>";
+pub(crate) const USAGE: &str =
+    "Usage: morecore nether-preview [--bedrock | --coverage] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -13,10 +16,15 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         ));
     }
     let bedrock = first == "--bedrock";
-    let seed: i64 = (if bedrock { args.next().ok_or(USAGE)? } else { first })
-        .to_str()
-        .and_then(|s| s.parse().ok())
-        .ok_or(USAGE)?;
+    let coverage = first == "--coverage";
+    let seed: i64 = (if bedrock || coverage {
+        args.next().ok_or(USAGE)?
+    } else {
+        first
+    })
+    .to_str()
+    .and_then(|s| s.parse().ok())
+    .ok_or(USAGE)?;
     let mut coord = || -> Result<i32, &str> {
         let v = args
             .next()
@@ -30,6 +38,15 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let pos = ChunkPos::new(coord()?, coord()?);
     if args.next().is_some() {
         return Err(USAGE.into());
+    }
+    if coverage {
+        let c = SeededDryNether::from_seed(seed)
+            .and_then(|preview| preview.coverage(pos))
+            .ok_or("Coverage unavailable for the selected coordinates.")?;
+        return Ok(format!(
+            "Offline Nether surface coverage ({}, {})\nAir columns: {}\nSupported dry: {}\nSupported lava platform: {}\nUnsupported: {}\nNo world was read or written; not playable terrain.\n",
+            pos.x, pos.z, c.air, c.dry, c.lava_platform, c.unsupported,
+        ));
     }
     let stage = if bedrock {
         stage_bedrock_nether_chunk
@@ -78,5 +95,21 @@ mod tests {
         assert!(mask.contains("\nBiome quart cells: 512\n"));
         assert!(run("0 1874999 0").is_err());
         assert!(run("0 0 -16 extra").is_err());
+    }
+
+    #[test]
+    fn coverage_mode_reports_failures_without_claiming_generated_terrain() {
+        let run = |s: &str| run(s.split_ascii_whitespace().map(OsString::from));
+        let report = run("--coverage 0 0 -16").unwrap();
+        assert!(report.contains("Offline Nether surface coverage (0, -16)"));
+        assert!(report.contains("No world was read or written; not playable terrain."));
+        let counts: Vec<u16> = report
+            .lines()
+            .filter_map(|line| line.split_once(": ")?.1.parse().ok())
+            .collect();
+        assert_eq!(counts.len(), 4);
+        assert_eq!(counts.iter().sum::<u16>(), 256);
+        assert!(counts[3] > 0);
+        assert!(run("--coverage --bedrock 0 0 -16").is_err());
     }
 }
