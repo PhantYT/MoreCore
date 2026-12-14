@@ -111,6 +111,11 @@ def run(binary, yaml, jdk):
             good = bridge("--paper-checked", jdk, checked_path)
             assert good.returncode == 0 and not good.stderr, (good.stdout, good.stderr)
             assert good.stdout.splitlines()[-4:] == ["Bootstrap:", "OwnedCheck", "Server:", "OwnedCheck"]
+            assert "OwnedCheck main fixture.Entry -> fixture/Entry.class (major 69, minor 0)" in good.stdout
+            assert "OwnedCheck bootstrapper fixture.Boot -> fixture/Boot.class (major 69, minor 0)" in good.stdout
+            assert "OwnedCheck loader fixture.Loader -> fixture/Loader.class (major 69, minor 0)" in good.stdout
+            assert "Checked Paper entrypoints" not in plain.stdout
+
             for args in [("--paper", jdk, checked_path), ("--paper-checked", jdk, a),
                          ("--paper-checked", jdk, checked_path, a)]:
                 refused = bridge(*args)
@@ -125,7 +130,10 @@ def run(binary, yaml, jdk):
             assert b"checked.main=fixture.Entry,major:69,minor:0,entry-version:25" in mr.stdout
             assert b"checked.loader=fixture.Loader,major:69,minor:0,entry-version:base" in mr.stdout
             checked_path.write_bytes(mr.stdout)
-            assert bridge("--paper-checked", jdk, checked_path).returncode == 0
+            viewed = bridge("--paper-checked", jdk, checked_path)
+            assert viewed.returncode == 0, viewed.stderr
+            assert "OwnedCheck main fixture.Entry -> META-INF/versions/25/fixture/Entry.class (major 69, minor 0)" in viewed.stdout
+            assert "OwnedCheck loader fixture.Loader -> fixture/Loader.class (major 69, minor 0)" in viewed.stdout
             checked_path.write_bytes(mr.stdout.replace(b"entry-version:25", b"entry-version:26"))
             assert bridge("--paper-checked", jdk, checked_path).returncode != 0
             checked_path.write_bytes(checked.stdout.replace(b",entry-version:base", b""))

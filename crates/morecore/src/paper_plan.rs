@@ -21,8 +21,17 @@ const HEADER: [&str; 8] = [
 ];
 pub const USAGE: &str = "Usage: morecore paper-plan [--dot | --explain] [--target-api <major.minor[.patch]>] <paper-report> [<paper-report> ...]";
 
+struct CheckedEntry<'a> {
+    role: &'static str,
+    class: &'a str,
+    major: u16,
+    minor: u16,
+    variant: Option<u16>,
+}
+
 struct PaperExport<'a> {
     identity: &'a str,
+    checked_entries: Vec<CheckedEntry<'a>>,
     api: &'a str,
     bootstrapper: bool,
     bootstrap: Vec<PaperDependency<'a>>,
@@ -127,6 +136,7 @@ fn parse_for(text: &str, checked: bool) -> Result<PaperExport<'_>, &'static str>
     {
         return Err("invalid Paper identity, class or version");
     }
+    let mut checked_entries = Vec::new();
     if checked {
         if lines.next() != Some("checked-target-java=25") {
             return Err("expected a Java 25 checked report");
@@ -148,26 +158,36 @@ fn parse_for(text: &str, checked: bool) -> Result<PaperExport<'_>, &'static str>
                 }
                 n.parse().ok()
             };
-            let major = number(fields.next(), "major:");
-            let minor = number(fields.next(), "minor:");
+            let major = number(fields.next(), "major:")
+                .filter(|n| (45..=69).contains(n))
+                .ok_or("invalid checked Java major")?;
+            let minor = number(fields.next(), "minor:")
+                .filter(|n| *n != u16::MAX)
+                .ok_or("invalid checked Java minor")?;
             // Initial checked exports are base-only and omitted this field.
-            let variant_ok = match fields.next() {
-                None | Some("entry-version:base") => true,
-                field => number(field, "entry-version:").is_some_and(|n| (9..=25).contains(&n)),
+            let variant = match fields.next() {
+                None | Some("entry-version:base") => None,
+                field => Some(
+                    number(field, "entry-version:")
+                        .filter(|n| (9..=25).contains(n))
+                        .ok_or("invalid checked entry version")?,
+                ),
             };
-            if key.strip_prefix("checked.") != Some(role)
-                || !class_ok
-                || !major.is_some_and(|n| (45..=69).contains(&n))
-                || !minor.is_some_and(|n| n != u16::MAX)
-                || !variant_ok
-                || fields.next().is_some()
-            {
-                return Err("invalid checked role, class or Java header");
+            if key.strip_prefix("checked.") != Some(role) || !class_ok || fields.next().is_some() {
+                return Err("invalid checked role or class");
             }
+            checked_entries.push(CheckedEntry {
+                role,
+                class,
+                major,
+                minor,
+                variant,
+            });
         }
     }
     let mut report = PaperExport {
         identity,
+        checked_entries,
         api,
         bootstrapper: !bootstrapper.is_empty(),
         bootstrap: Vec::new(),
@@ -281,7 +301,27 @@ fn run_for(args: impl Iterator<Item = OsString>, checked: bool) -> Result<String
     if dot {
         return Ok(graphviz(&plan));
     }
-    let mut out = String::from("Offline Paper order (metadata only; no plugins loaded):\nBootstrap:\n");
+    let mut out = String::new();
+    if checked {
+        out.push_str("Checked Paper entrypoints (reported headers; Java 25):\n");
+        let mut plugins: Vec<_> = reports.iter().collect();
+        plugins.sort_unstable_by_key(|p| p.identity);
+        for plugin in plugins {
+            for entry in &plugin.checked_entries {
+                let member = format!("{}.class", entry.class.replace('.', "/"));
+                let member = if let Some(v) = entry.variant {
+                    format!("META-INF/versions/{v}/{member}")
+                } else {
+                    member
+                };
+                out.push_str(&format!(
+                    "{} {} {} -> {} (major {}, minor {})\n",
+                    plugin.identity, entry.role, entry.class, member, entry.major, entry.minor
+                ));
+            }
+        }
+    }
+    out.push_str("Offline Paper order (metadata only; no plugins loaded):\nBootstrap:\n");
     for name in plan.bootstrap {
         out.push_str(&format!("{name}\n"));
     }
