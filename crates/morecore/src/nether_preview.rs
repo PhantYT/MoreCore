@@ -68,18 +68,25 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         stage_base_nether_chunk
     };
     let (chunk, description) = if surface {
-        let (kind, chunk) = SeededDryNether::from_seed(seed)
-            .and_then(|preview| preview.stage_supported_uniform_surface(pos))
-            .ok_or(
-                "Surface preview requires a naturally uniform supported Nether biome and its biome margin.",
-            )?;
-        let description = match kind {
-            NetherDrySurfaceBiome::Wastes => "uniform Nether Wastes surface",
-            NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson) => "uniform Crimson Forest surface",
-            NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped) => "uniform Warped Forest surface",
-            _ => return Err("unsupported surface biome".into()),
-        };
-        (chunk, description)
+        let preview = SeededDryNether::from_seed(seed).ok_or("Surface seed unavailable.")?;
+        if let Some((kind, chunk)) = preview.stage_supported_uniform_surface(pos) {
+            let description = match kind {
+                NetherDrySurfaceBiome::Wastes => "uniform Nether Wastes surface",
+                NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson) => {
+                    "uniform Crimson Forest surface"
+                }
+                NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped) => "uniform Warped Forest surface",
+                _ => return Err("unsupported surface biome".into()),
+            };
+            (chunk, description)
+        } else {
+            (
+                preview.stage_mixed_supported_surface(pos).ok_or(
+                    "Surface preview unavailable: ambiguous biome selection or unsupported terrain.",
+                )?,
+                "seeded Nether surface",
+            )
+        }
     } else {
         (
             stage(seed, pos).ok_or("Preview unavailable: ambiguous climate or unsupported coordinates.")?,
@@ -149,8 +156,8 @@ mod tests {
         assert!(output.contains("Stage: uniform Nether Wastes surface"));
         assert!(output.contains("\nbedrock: 1549\n"));
         assert!(output.contains("\nsoul_sand: 8\n"));
-        let refusal = run("--surface 0 0 -16").unwrap_err();
-        assert!(refusal.contains("requires a naturally uniform supported Nether biome"));
+        let refusal = run("--surface 0 -12 4").unwrap_err();
+        assert!(refusal.contains("ambiguous biome selection"));
         assert!(run("--surface --coverage 0 -32 -32").is_err());
     }
 
@@ -163,5 +170,14 @@ mod tests {
         let warped = run("--surface 0 31 7").unwrap();
         assert!(warped.contains("Stage: uniform Warped Forest surface"));
         assert!(warped.contains("\nwarped_nylium: 258\n"));
+    }
+
+    #[test]
+    fn surface_mode_reports_native_mixed_biomes_without_world_write() {
+        let report = run(["--surface", "0", "0", "-16"].into_iter().map(OsString::from)).unwrap();
+        assert!(report.contains("Stage: seeded Nether surface"));
+        assert!(report.contains("\nbasalt: 1808\n"));
+        assert!(report.contains("\nblackstone: 436\n"));
+        assert!(report.contains("No world was read or written; not playable terrain."));
     }
 }
