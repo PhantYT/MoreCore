@@ -5,6 +5,7 @@ pub mod auth;
 pub mod config;
 pub mod game;
 pub mod net;
+pub mod offline_nether_batch;
 pub mod paper_preflight;
 pub mod plugin_block_data;
 pub mod plugin_block_view;
