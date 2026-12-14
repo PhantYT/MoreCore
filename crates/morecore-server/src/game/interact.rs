@@ -2061,6 +2061,18 @@ impl Region {
                         || block::dry_sea_pickle_uses_support(attachment, before, face)
                         || block::spore_blossom_uses_ceiling(attachment, before, face)
                         || block::isolated_stalagmite_uses_floor(attachment, before, face, dripstone_cap)
+                        || block::isolated_stalactite_uses_ceiling(attachment, before, face, || {
+                            let below_y = pos.y.checked_sub(1)?;
+                            if below_y < min_y {
+                                return Some(BlockState::AIR);
+                            }
+                            let below = BlockPos::new(pos.x, below_y, pos.z);
+                            changes[..original_len]
+                                .iter()
+                                .find(|&&(changed, _)| changed == below)
+                                .map(|&(_, state)| state)
+                                .or_else(|| self.chunks.loaded_terrain_block(below))
+                        })
                         || block::isolated_snow_uses_floor(attachment, before, face, || {
                             let above_y = pos.y.checked_add(1)?;
                             if above_y > max_y {
@@ -5897,11 +5909,11 @@ impl Region {
                 plans.push((side, plan));
             }
         }
-        if remaining.is_some()
+        if plans.is_empty()
             || (new_records > 0 && self.chests.len().saturating_add(new_records) > MAX_REGION_CHESTS)
             || !self.players[i]
                 .inventory
-                .take_plain_chest_source(inventory_slot, stack)
+                .debit_plain_chest_source(inventory_slot, stack, remaining)
         {
             return false;
         }

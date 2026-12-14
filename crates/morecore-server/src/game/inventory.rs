@@ -1060,13 +1060,27 @@ impl Inventory {
         self.known_window_stack(slot).map(|(stack, _)| stack)
     }
 
-    /// Take the whole stack only if it is still the validated source. The expected
-    /// stack is a synchronous snapshot, not an authorization token for future ticks.
-    pub(super) fn take_plain_chest_source(&mut self, slot: usize, expected: ItemStack) -> bool {
-        if self.plain_chest_source(slot) != Some(expected) {
+    /// Pay only the deposited portion of the current, attested source. This
+    /// is synchronous and the caller commits only the already projected store.
+    pub(super) fn debit_plain_chest_source(
+        &mut self,
+        slot: usize,
+        expected: ItemStack,
+        remainder: Option<ItemStack>,
+    ) -> bool {
+        if self.plain_chest_source(slot) != Some(expected)
+            || remainder.is_some_and(|stack| {
+                stack.item != expected.item
+                    || stack.count >= expected.count
+                    || Self::window_stack_limit(stack).is_none()
+            })
+        {
             return false;
         }
-        self.set(slot, None);
+        match remainder {
+            Some(stack) => self.set_plain(slot, stack),
+            None => self.set(slot, None),
+        }
         true
     }
 
@@ -2673,9 +2687,33 @@ mod tests {
             usize::MAX,
         ] {
             assert_eq!(inv.plain_chest_source(slot), None);
-            assert!(!inv.take_plain_chest_source(slot, dirt));
+            assert!(!inv.debit_plain_chest_source(slot, dirt, None));
         }
         assert!(inv.take_changes().is_none());
+    }
+
+    #[test]
+    fn exact_partial_chest_debit_keeps_the_source_attested() {
+        let mut inv = Inventory::default();
+        let initial = named("stone", 64);
+        let remaining = named("stone", 5);
+        inv.insert_plain(initial);
+        inv.take_changes().unwrap();
+        let selected = inv.selected_slot();
+        let pending_drop = inv.plan_plain_drop(false).unwrap();
+        for wrong in [named("dirt", 5), named("stone", 64), named("stone", 0)] {
+            assert!(!inv.debit_plain_chest_source(selected, initial, Some(wrong)));
+        }
+        assert!(inv.take_changes().is_none());
+        assert_eq!(inv.plain_chest_source(selected), Some(initial));
+        assert!(inv.debit_plain_chest_source(selected, initial, Some(remaining)));
+        assert_eq!(inv.plain_chest_source(selected), Some(remaining));
+        assert!(!inv.commit_plain_drop(pending_drop));
+        assert!(!inv.debit_plain_chest_source(selected, initial, Some(remaining)));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            [(selected as i16, Some(remaining))]
+        );
     }
 
     #[test]
@@ -2686,12 +2724,12 @@ mod tests {
         inv.take_changes().unwrap();
         let selected = inv.selected_slot();
         let plan = inv.plan_plain_drop(false).unwrap();
-        assert!(!inv.take_plain_chest_source(selected, named("dirt", 2)));
-        assert!(!inv.take_plain_chest_source(selected, named("stone", 3)));
+        assert!(!inv.debit_plain_chest_source(selected, named("dirt", 2), None));
+        assert!(!inv.debit_plain_chest_source(selected, named("stone", 3), None));
         assert!(inv.take_changes().is_none());
         assert_eq!(inv.plain_chest_source(selected), Some(dirt));
-        assert!(inv.take_plain_chest_source(selected, dirt));
-        assert!(!inv.take_plain_chest_source(selected, dirt));
+        assert!(inv.debit_plain_chest_source(selected, dirt, None));
+        assert!(!inv.debit_plain_chest_source(selected, dirt, None));
         assert!(!inv.commit_plain_drop(plan));
         assert_eq!(inv.get(selected), None);
         assert_eq!(inv.take_changes().unwrap().slots, [(selected as i16, None)]);
@@ -2707,7 +2745,7 @@ mod tests {
         inv.take_changes().unwrap();
         assert_eq!(inv.cursor(), Some(dirt));
         assert_eq!(inv.plain_chest_source(10), None);
-        assert!(!inv.take_plain_chest_source(10, dirt));
+        assert!(!inv.debit_plain_chest_source(10, dirt, None));
         assert_eq!(inv.get(10), Some(dirt));
         assert_eq!(inv.cursor(), Some(dirt));
         assert!(inv.take_changes().is_none());

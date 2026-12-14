@@ -224,6 +224,10 @@ fn maximum_inline_record_is_bounded_and_larger_one_never_publishes() {
 }
 
 fn run_vanilla_region_file(operation: &str, file: &Path) {
+    run_vanilla_region_file_with_args(operation, file, &[]);
+}
+
+fn run_vanilla_region_file_with_args(operation: &str, file: &Path, args: &[&std::ffi::OsStr]) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/RegionFileInterop.java");
     let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
     let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
@@ -233,6 +237,7 @@ fn run_vanilla_region_file(operation: &str, file: &Path) {
         .arg(&fixture)
         .arg(operation)
         .arg(file)
+        .args(args)
         .output()
         .expect("launch fixture JDK");
     assert!(
@@ -241,6 +246,80 @@ fn run_vanilla_region_file(operation: &str, file: &Path) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// Cross-read an actual owned 1.21.11 save, editing only a copied container.
+#[test]
+#[ignore = "requires a local owned r.0.0.mca and the Mojang-mapped 1.21.11 classpath"]
+fn current_world_region_metadata_round_trips_vanilla() {
+    use morecore_nbt::{ReadLimits, Tag, read_named_with_duplicates, write_named};
+    use std::ffi::OsStr;
+
+    let source = PathBuf::from(std::env::var_os("MC_ANVIL_CURRENT_FIXTURE").expect("owned r.0.0.mca path"));
+    assert_eq!(source.file_name(), Some(OsStr::new("r.0.0.mca")));
+    let metadata = source.symlink_metadata().unwrap();
+    assert!(metadata.is_file() && metadata.len() <= 16 * 1024 * 1024);
+    let source_bytes = std::fs::read(&source).unwrap();
+    let dir = Temp::new();
+    let target = ChunkPos::new(0, 0);
+    let neighbor = ChunkPos::new(1, 0);
+    let region_pos = RegionPos::from_chunk(target);
+    let copy = dir.file(region_pos);
+    std::fs::write(&copy, &source_bytes).unwrap();
+    let original_nbt = dir.0.join("original.nbt");
+    let edited_nbt = dir.0.join("edited.nbt");
+    let java = |mode, data: &Path| {
+        run_vanilla_region_file_with_args(mode, &copy, &[OsStr::new("0"), OsStr::new("0"), data.as_os_str()])
+    };
+    java("unpack-nbt", &original_nbt);
+    let original = std::fs::read(&original_nbt).unwrap();
+    let mut remaining = original.as_slice();
+    let (name, mut value, duplicates) =
+        read_named_with_duplicates(&mut remaining, ReadLimits::trusted()).unwrap();
+    assert!(!duplicates && remaining.is_empty());
+    assert_eq!(value.get("DataVersion"), Some(&Tag::Int(4671)));
+    assert_eq!(value.get("xPos"), Some(&Tag::Int(0)));
+    assert_eq!(value.get("zPos"), Some(&Tag::Int(0)));
+    assert_eq!(value.get_str("Status"), Some("minecraft:full"));
+    let inhabited = value.get_i64("InhabitedTime").expect("vanilla chunk metadata");
+    value.insert("InhabitedTime", inhabited.checked_add(1).unwrap());
+    let mut expected = Vec::new();
+    write_named(&mut expected, &name, &value).unwrap();
+    std::fs::write(&edited_nbt, &expected).unwrap();
+
+    let mut writer = RegionFile::open_for_update(&copy, region_pos).unwrap();
+    let before = writer
+        .read_chunk(neighbor)
+        .unwrap()
+        .expect("saved adjacent chunk");
+    let timestamp = writer
+        .read_chunk(target)
+        .unwrap()
+        .expect("saved source chunk")
+        .timestamp;
+    writer
+        .write_chunk(target, Compression::Uncompressed, timestamp, &expected)
+        .unwrap();
+    drop(writer);
+    java("verify-nbt", &edited_nbt);
+
+    let mut reopened = RegionFile::open(&copy, region_pos).unwrap();
+    let changed = reopened.read_chunk(target).unwrap().unwrap();
+    let ChunkPayload::Inline(again) = changed.payload else {
+        panic!("expected inline record")
+    };
+    assert_eq!(changed.timestamp, timestamp);
+    assert_eq!(reopened.read_chunk(neighbor).unwrap(), Some(before));
+    let mut input = again.as_slice();
+    let (restored_name, mut restored, duplicates) =
+        read_named_with_duplicates(&mut input, ReadLimits::trusted()).unwrap();
+    assert!(!duplicates && input.is_empty());
+    assert_eq!(restored.get_i64("InhabitedTime"), Some(inhabited + 1));
+    restored.insert("InhabitedTime", inhabited);
+    let mut before = original.as_slice();
+    let original_named = read_named_with_duplicates(&mut before, ReadLimits::trusted()).unwrap();
+    assert_eq!((restored_name, restored, false), original_named);
+    assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
 }
 
 /// Optional cross-check against the official RegionFile API. Set MORECORE_VANILLA_CP to a

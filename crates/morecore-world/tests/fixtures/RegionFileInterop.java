@@ -39,7 +39,7 @@ class RegionFileInterop {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         boolean persistedFixture = args[0].equals("write-lz4") || args[0].equals("write-gzip")
-            || args[0].equals("verify-nbt");
+            || args[0].equals("verify-nbt") || args[0].equals("unpack-nbt");
         var target = persistedFixture
             ? new ChunkPos(Integer.parseInt(args[2]), Integer.parseInt(args[3])) : new ChunkPos(-1, -32);
         var unused = new ChunkPos(-32, -1);
@@ -124,6 +124,15 @@ class RegionFileInterop {
                     var bytes = readOwnedChunkFixture(args[4]);
                     try (var output = region.getChunkDataOutputStream(target)) {
                         output.write(bytes);
+                    }
+                }
+                case "unpack-nbt" -> {
+                    final int max = 16 * 1024 * 1024;
+                    try (var input = region.getChunkDataInputStream(target)) {
+                        if (input == null) throw new AssertionError("Missing world chunk");
+                        byte[] bytes = input.readNBytes(max + 1);
+                        if (bytes.length == 0 || bytes.length > max) throw new AssertionError("Invalid world chunk size");
+                        Files.write(Path.of(args[4]), bytes, java.nio.file.StandardOpenOption.CREATE_NEW);
                     }
                 }
                 case "verify-nbt" -> {

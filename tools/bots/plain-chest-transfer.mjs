@@ -20,6 +20,7 @@ const binary = process.env.MC_PLAIN_CHEST_TRANSFER_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testChestHotbar = process.env.MC_PLAIN_CHEST_HOTBAR === '1'
 const testChestOffhand = process.env.MC_PLAIN_CHEST_OFFHAND === '1'
+const testChestPartialShift = process.env.MC_PLAIN_CHEST_PARTIAL_SHIFT === '1'
 const testChestDirect = testChestHotbar || testChestOffhand
 const servers = []
 const clients = new Set()
@@ -395,6 +396,56 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(viewerHeld?.itemId, stone)
     assert.equal(viewerHeld?.itemCount, 5)
     console.log(`PASS ${actor.version}: ${testChestOffhand ? 'Offhand' : 'Number key'} deposits, exchanges occupied stacks and withdraws with exact shared reconciliation.`)
+    return
+  }
+  if (testChestPartialShift) {
+    const loadSource = async (previous, item, count) => {
+      const first = actor.packets.length
+      actor.bot._client.write('close_window', { windowId: previous.windowId })
+      await wait(() => contents(actor, first, 0), 'inventory was not reconciled after closing the fill window')
+      actor.bot.chat(`/give @s minecraft:${item} ${count}`)
+      const id = actor.bot.registry.itemsByName[item].id
+      await wait(() => actor.held?.itemId === id && actor.held.itemCount === count, 'trusted fill stack missing')
+      const reopened = await open(actor)
+      assert.equal(reopened.items[54]?.itemCount, count)
+      return reopened
+    }
+    const depositFullDirt = async (previous, slot) => {
+      const source = await loadSource(previous, 'dirt', 64)
+      const first = actor.packets.length
+      const actionId = shift(actor, source, 54)
+      await legacyAck(actor, first, source.windowId, actionId, true)
+      const read = () => contents(actor, first, source.windowId)
+      await wait(() => read() && !read().items[54]?.itemCount &&
+        read().items[slot]?.itemId === dirt && read().items[slot].itemCount === 64,
+        'could not completely fill the exact backing slot')
+      return read()
+    }
+    let previous = contents(actor, sentMark, send.windowId)
+    for (let slot = 1; slot < 27; slot++) previous = await depositFullDirt(previous, slot)
+    const source = await loadSource(previous, 'stone', 64)
+    const first = actor.packets.length
+    const seen = viewer.packets.length
+    const partial = shift(actor, source, 54)
+    await legacyAck(actor, first, source.windowId, partial, true)
+    await wait(() => contents(actor, first, source.windowId)?.items[54]?.itemCount === 5 &&
+      contents(viewer, seen, receive.windowId)?.items[0]?.itemCount === 64,
+      'partial deposit did not reconcile source remainder and both chest snapshots')
+    const after = contents(actor, first, source.windowId)
+    snapshot(after, 64, 5, 'partial transfer after 59 accepted')
+    for (const cell of after.items.slice(1, 27)) {
+      assert.equal(cell?.itemId, dirt)
+      assert.equal(cell?.itemCount, 64)
+    }
+    const blockedMark = actor.packets.length
+    const observerMark = viewer.packets.length
+    const blocked = shift(actor, after, 54)
+    await legacyAck(actor, blockedMark, source.windowId, blocked, false)
+    await wait(() => contents(actor, blockedMark, source.windowId), 'full chest did not resync denied second transfer')
+    await sendFence(actor)
+    assert.equal(contents(viewer, observerMark, receive.windowId), undefined, 'fully rejected transfer changed the viewer')
+    snapshot(contents(actor, blockedMark, source.windowId), 64, 5, 'full requires zero debit')
+    console.log(`PASS ${actor.version}: a full chest accepts only 59 matching stones, leaves five attested, and then rejects the no-space retry.`)
     return
   }
   const count = await itemCondition(items('if', 'container.0', 'minecraft:stone'),

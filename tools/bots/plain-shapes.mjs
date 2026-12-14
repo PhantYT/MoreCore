@@ -25,7 +25,8 @@ const paleCarpetFixture = paleCarpetMealFixture || paleCarpetWallFixture || proc
 const fullLanterns = process.env.MC_PLAIN_FULL_LANTERN_PLACEMENT === '1'
 const wetDripstoneFloor = process.env.MC_PLAIN_WET_DRIPSTONE_FLOOR === '1'
 const dripstoneLoss = process.env.MC_PLAIN_DRIPSTONE_FLOOR_LOSS === '1'
-const dripstoneSupport = dripstoneLoss || process.env.MC_PLAIN_DRIPSTONE_SUPPORT === '1'
+const dryStalactiteLoss = process.env.MC_PLAIN_STALACTITE_SUPPORT_LOSS === '1'
+const dripstoneSupport = dryStalactiteLoss || dripstoneLoss || process.env.MC_PLAIN_DRIPSTONE_SUPPORT === '1'
 const woodenButtonSupport = process.env.MC_PLAIN_WOODEN_BUTTON_SUPPORT === '1'
 const wetLichenSupport = process.env.MC_PLAIN_WET_LICHEN_SUPPORT === '1'
 const wallBellSlabGain = process.env.MC_PLAIN_WALL_BELL_SLAB_GAIN === '1'
@@ -428,6 +429,24 @@ async function check (server, actor, viewer, enabled) {
     ladder(lower, 0, 'pointed_dripstone')
     await checkProps(root, { vertical_direction: 'down', thickness: 'tip', waterlogged: false },
       'dripstone refused the full bottom-slab underside')
+    if (dryStalactiteLoss) {
+      const decoy = lower.offset(0, 0, 1)
+      const foot = root.offset(0, 0, 1)
+      await place('stone', 0, foot)
+      await place('stone', 0, decoy)
+      await dig(decoy)
+      await sendFence()
+      await checkProps(root, { vertical_direction: 'down', thickness: 'tip', waterlogged: false },
+        'adjacent ceiling edit removed hanging tip')
+      console.log(`CONTROL ${actor.version}: actual dry hanging tip below a known slab ceiling (flag ${enabled}).`)
+      await dig(lower)
+      await sendFence()
+      await wait(() => states.every(client => block(client, root)?.name ===
+        (enabled ? 'air' : 'pointed_dripstone')), 'direct ceiling break did not retire exactly its isolated dry tip')
+      assert.ok(states.every(client => block(client, foot)?.name === 'stone'))
+      console.log(`PASS ${actor.version}: direct ceiling break retires only the isolated dry hanging tip (flag ${enabled}).`)
+      return
+    }
     if (!dripstoneLoss) {
       ladder(lower, 1, 'pointed_dripstone')
       await sendFence()

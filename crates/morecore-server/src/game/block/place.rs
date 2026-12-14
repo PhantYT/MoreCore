@@ -1278,6 +1278,23 @@ pub(in crate::game) fn isolated_stalagmite_uses_floor(
         && above().is_some_and(|s| s.is_valid() && s.block().name != "pointed_dripstone")
 }
 
+/// Remove only a dry unsupported single hanging tip, never a dripstone column.
+pub(in crate::game) fn isolated_stalactite_uses_ceiling(
+    tip: BlockState,
+    support: BlockState,
+    face: Direction,
+    below: impl FnOnce() -> Option<BlockState>,
+) -> bool {
+    face == Down
+        && tip.is_valid()
+        && tip.block().name == "pointed_dripstone"
+        && tip.get("vertical_direction") == Some("down")
+        && tip.get("thickness") == Some("tip")
+        && tip.get("waterlogged") == Some("false")
+        && known_full_attachment_face(support, face)
+        && below().is_some_and(|s| s.is_valid() && s.block().name != "pointed_dripstone")
+}
+
 /// A single submerged upright tip preserves the exact source on direct floor loss.
 pub(in crate::game) fn wet_stalagmite_after_floor_loss(
     tip: BlockState,
@@ -3113,6 +3130,41 @@ mod soil_tests {
         )));
         for cap in [None, Some(tip), Some(BlockState(u16::MAX))] {
             assert!(!isolated_stalagmite_uses_floor(tip, stone, Up, || cap));
+        }
+    }
+
+    #[test]
+    fn only_isolated_dry_hanging_tip_uses_the_known_ceiling() {
+        let block = |s| BlockState::parse(s).unwrap();
+        let tip = block("pointed_dripstone[vertical_direction=down,thickness=tip,waterlogged=false]");
+        let bottom_slab = block("stone_slab[type=bottom]");
+        let air = || Some(BlockState::AIR);
+        assert!(isolated_stalactite_uses_ceiling(tip, bottom_slab, Down, air));
+        assert!(!isolated_stalactite_uses_ceiling(tip, bottom_slab, North, air));
+        assert!(!isolated_stalactite_uses_ceiling(
+            tip,
+            block("stone_slab[type=top]"),
+            Down,
+            air
+        ));
+        assert!(!isolated_stalactite_uses_ceiling(tip, bottom_slab, Down, || None));
+        assert!(!isolated_stalactite_uses_ceiling(
+            tip,
+            bottom_slab,
+            Down,
+            || Some(tip)
+        ));
+        for (key, value) in [
+            ("vertical_direction", "up"),
+            ("thickness", "tip_merge"),
+            ("waterlogged", "true"),
+        ] {
+            assert!(!isolated_stalactite_uses_ceiling(
+                tip.with(key, value).unwrap(),
+                bottom_slab,
+                Down,
+                air
+            ));
         }
     }
 
