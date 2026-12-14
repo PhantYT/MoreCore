@@ -1,6 +1,6 @@
 //! Isolated synchronous M2 storage microbenchmark, not a server or chunk-delivery benchmark.
 //!
-//! cargo run --release -p morecore-server --example terrain_read_bench -- [workers] [records] [passes] [mixed|flat]
+//! cargo run --release -p morecore-server --example terrain_read_bench -- [workers] [records] [passes] [mixed|flat] [compare]
 //!
 //! Use TMPDIR to choose the fixture filesystem. Results are warm: the fixture is just written,
 //! and every measured record is verified before timing. The in-memory phase is a separate
@@ -8,6 +8,7 @@
 //! Neither phase models cold media, disk contention, queues, network encoding, or live ticks.
 
 use std::{
+    collections::BTreeMap,
     env, fs,
     hint::black_box,
     io,
@@ -182,9 +183,34 @@ fn prepare(root: &Path, records: usize, mixed: bool, biome: u16) -> Result<Vec<R
     Ok(cached)
 }
 
+/// Compare identical bytes via different small index schedules, with no extra chunk encoding.
+fn interleave_regions(positions: impl IntoIterator<Item = ChunkPos>) -> (Vec<usize>, usize) {
+    let mut regions = BTreeMap::<(i32, i32), Vec<usize>>::new();
+    for (index, pos) in positions.into_iter().enumerate() {
+        let region = RegionPos::from_chunk(pos);
+        regions.entry((region.x, region.z)).or_default().push(index);
+    }
+    let width = regions.values().map(Vec::len).max().unwrap_or_default();
+    let order = (0..width)
+        .flat_map(|slot| {
+            regions
+                .values()
+                .filter_map(move |indices| indices.get(slot).copied())
+        })
+        .collect();
+    (order, regions.len())
+}
+
+#[derive(Clone, Copy)]
+struct Order<'a> {
+    indices: &'a [usize],
+    contiguous: bool,
+}
+
 fn run(
     root: &Path,
     data: &[Record],
+    order: Order<'_>,
     mode: Mode,
     workers: usize,
     passes: usize,
@@ -207,8 +233,14 @@ fn run(
                 ready.wait();
                 starts.wait();
                 let mut count = 0;
-                for i in (worker..data.len() * passes).step_by(workers) {
-                    let record = &data[i % data.len()];
+                let total = data.len() * passes;
+                let (range, step) = if order.contiguous {
+                    (worker * total / workers..(worker + 1) * total / workers, 1)
+                } else {
+                    (worker..total, workers)
+                };
+                for i in range.step_by(step) {
+                    let record = &data[order.indices[i % order.indices.len()]];
                     match mode {
                         Mode::WorldDisk => {
                             let loaded = disk
@@ -244,9 +276,11 @@ fn run(
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    if args.len() > 4 || args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("usage: terrain_read_bench [workers:1..32] [records:16..512] [passes:1..64] [mixed|flat]");
-        return if args.len() > 4 {
+    if args.len() > 5 || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "usage: terrain_read_bench [workers:1..32] [records:16..512] [passes:1..64] [mixed|flat] [compare]"
+        );
+        return if args.len() > 5 {
             Err("too many arguments".into())
         } else {
             Ok(())
@@ -260,6 +294,14 @@ fn main() -> Result<()> {
         "flat" => false,
         _ => return Err("workload must be mixed or flat".into()),
     };
+    let compare = match args.get(4).map(String::as_str) {
+        None => false,
+        Some("compare") => true,
+        Some(_) => return Err("optional layout argument must be compare".into()),
+    };
+    if compare && records < 64 {
+        return Err("compare requires at least 64 records across two regions".into());
+    }
     let available = thread::available_parallelism()?.get();
     let temp = Temp::new()?;
     println!(
@@ -296,17 +338,57 @@ fn main() -> Result<()> {
         total_bytes / records,
     );
     let counts = if workers == 1 { vec![1] } else { vec![1, workers] };
+    let local: Vec<_> = (0..data.len()).collect();
+    let (interleaved, regions) = interleave_regions(data.iter().map(|record| record.pos));
+    let mut orders = vec![("region-local", local.as_slice())];
+    if compare {
+        orders.push(("region-interleaved", interleaved.as_slice()));
+    }
     for count in counts {
-        for mode in [Mode::WorldDisk, Mode::CompressedMemory] {
-            let elapsed = run(&temp.0, &data, mode, count, passes, biome)?;
-            let seconds = elapsed.as_secs_f64();
-            let reads = records * passes;
-            println!(
-                "mode={} workers={count} reads={reads} wall_seconds={seconds:.4} chunks_per_second={:.0}",
-                mode.label(),
-                reads as f64 / seconds,
-            );
+        for (layout, order) in &orders {
+            for mode in [Mode::WorldDisk, Mode::CompressedMemory] {
+                let elapsed = run(
+                    &temp.0,
+                    &data,
+                    Order {
+                        indices: order,
+                        contiguous: compare,
+                    },
+                    mode,
+                    count,
+                    passes,
+                    biome,
+                )?;
+                let seconds = elapsed.as_secs_f64();
+                let reads = order.len() * passes;
+                println!(
+                    "mode={} workers={count} reads={reads} wall_seconds={seconds:.4} chunks_per_second={:.0} layout={layout} regions={regions} partition={}",
+                    mode.label(),
+                    reads as f64 / seconds,
+                    if compare { "contiguous" } else { "strided" },
+                );
+            }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interleave_keeps_every_record_once_with_unequal_regions_and_negative_coordinates() {
+        let positions = [
+            ChunkPos::new(-32, 0),
+            ChunkPos::new(-31, 1),
+            ChunkPos::new(0, 0),
+            ChunkPos::new(32, 0),
+            ChunkPos::new(33, 1),
+            ChunkPos::new(34, 1),
+        ];
+        let (order, regions) = interleave_regions(positions);
+        assert_eq!(regions, 3);
+        assert_eq!(order, [0, 2, 3, 1, 4, 5]);
+    }
 }
