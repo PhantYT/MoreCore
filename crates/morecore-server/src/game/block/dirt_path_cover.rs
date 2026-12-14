@@ -22,7 +22,10 @@ pub fn farmland_replacement(farm: BlockState, cover: Option<BlockState>) -> Opti
 
 // Do not treat generic collision (e.g. fences or slabs) as a full soil cover.
 fn solid_cover(cover: BlockState) -> bool {
-    matches!(cover.block().name, "stone" | "dirt") || morecore_data::block_has_tag(cover.block_id(), "planks")
+    let id = cover.block_id();
+    matches!(cover.block().name, "stone" | "dirt")
+        || morecore_data::block_has_tag(id, "planks")
+        || morecore_data::block_has_tag(id, "terracotta")
 }
 
 #[cfg(test)]
@@ -57,6 +60,28 @@ mod tests {
             assert!(cover.is_some());
             assert_eq!(replacement(path, cover), None);
             assert_eq!(farmland_replacement(farmland, cover), None);
+        }
+    }
+
+    #[test]
+    fn registered_plain_and_dyed_terracotta_cover_both_soils() {
+        let path = BlockState::default_of("dirt_path");
+        let dirt = BlockState::default_of("dirt");
+        let farm = BlockState::parse("farmland[moisture=7]").unwrap();
+        let terracotta = morecore_data::block_tag("terracotta").unwrap();
+        assert_eq!(terracotta.len(), 17);
+        for &id in terracotta {
+            let block = &morecore_data::BLOCKS[id as usize];
+            let cover = Some(BlockState(block.default_state));
+            assert_eq!(replacement(path, cover), dirt, "{}", block.name);
+            assert_eq!(farmland_replacement(farm, cover), dirt, "{}", block.name);
+        }
+        for cover in [
+            BlockState::default_of("brick_slab"),
+            BlockState::default_of("oak_fence_gate"),
+        ] {
+            assert_eq!(replacement(path, cover), None);
+            assert_eq!(farmland_replacement(farm, cover), None);
         }
     }
 

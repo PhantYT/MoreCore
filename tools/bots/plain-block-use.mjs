@@ -117,6 +117,7 @@ const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
 const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
 const powderSnowyGroundFixture = process.env.MC_PLAIN_POWDER_SNOWY_GROUND === '1'
 const snowyGroundFixture = powderSnowyGroundFixture || process.env.MC_PLAIN_SNOWY_GROUND === '1'
+const terracottaSoilCoverFixture = process.env.MC_PLAIN_SOIL_TERRACOTTA_COVER === '1'
 const dirtSoilCoverFixture = process.env.MC_PLAIN_SOIL_DIRT_COVER === '1'
 const allPlankSoilCoverFixture = process.env.MC_PLAIN_SOIL_ALL_PLANK_COVERS === '1'
 const plankSoilCoverFixture = allPlankSoilCoverFixture || process.env.MC_PLAIN_SOIL_PLANK_COVER === '1'
@@ -1888,8 +1889,8 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(covered, 'stone') && farmland(under(gated)) && farmland(under(beside)) &&
       have(gated, 'oak_fence_gate'),
     'lateral stone or gate incorrectly converted farmland')
-    if (dirtSoilCoverFixture || plankSoilCoverFixture) {
-      const cap = allPlankSoilCoverFixture
+    if (dirtSoilCoverFixture || plankSoilCoverFixture || terracottaSoilCoverFixture) {
+      const cap = terracottaSoilCoverFixture ? 'purple_terracotta' : allPlankSoilCoverFixture
         ? (actor.legacy ? 'crimson_planks' : 'bamboo_planks') : plankSoilCoverFixture ? 'oak_planks' : 'dirt'
       actor.bot._client.write('block_dig', { status: 0, location: gated, face: 1, sequence: ++actor.sequence })
       await wait(() => have(gated, 'air'), 'farmland gate did not clear')
@@ -1930,8 +1931,8 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('block_dig', { status: 0, location: above(target), face: 1, sequence: ++actor.sequence })
     await wait(() => have(above(target), 'air'), 'cover removal did not clear exact top stone')
     assert.ok(have(target, enabled ? 'dirt' : path), 'cover removal rewrote a completed or disabled path state')
-    if (dirtSoilCoverFixture || plankSoilCoverFixture) {
-      const cap = allPlankSoilCoverFixture
+    if (dirtSoilCoverFixture || plankSoilCoverFixture || terracottaSoilCoverFixture) {
+      const cap = terracottaSoilCoverFixture ? 'purple_terracotta' : allPlankSoilCoverFixture
         ? (actor.legacy ? 'crimson_planks' : 'bamboo_planks') : plankSoilCoverFixture ? 'oak_planks' : 'dirt'
       actor.bot._client.write('block_dig', { status: 0, location: above(gate), face: 1, sequence: ++actor.sequence })
       await wait(() => have(above(gate), 'air'), 'path gate did not clear')

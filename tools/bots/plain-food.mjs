@@ -34,6 +34,7 @@ const variants = new Map([
   ['cooked_cod', [5, 6]],
   ['cooked_salmon', [6, 9.6]],
   ['cookie', [2, 0.4]],
+  ['glow_berries', [2, 0.4]],
   ['melon_slice', [2, 1.2]],
   ['mushroom_stew', [6, 7.2000003, 'bowl']],
   ['rabbit_stew', [10, 12, 'bowl']],
@@ -299,6 +300,11 @@ async function check (server, state, index, enabled, chorus) {
     return
   }
 
+  if (foodKind === 'glow_berries' && state.version === '1.16.5') {
+    assert.equal(state.bot.registry.itemsByName[foodKind], undefined, 'legacy client unexpectedly has native glow berries')
+    console.log('PASS 1.16.5: glow berries have no native item; eating is tested on modern clients.')
+    return
+  }
   state.bot.chat('/morecore test-item ' + foodKind + ' ' + initialCount)
   await wait(() => state.drops.length === 1, 'source food not spawned')
   positionPacket(state, [x + 2, 4, z], true)

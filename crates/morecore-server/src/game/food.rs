@@ -55,7 +55,7 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         "cooked_mutton" => (6, 9.6),
         "cooked_cod" => (5, 6.0),
         "cooked_salmon" => (6, 9.6),
-        "cookie" | "sweet_berries" => (2, 0.4),
+        "cookie" | "sweet_berries" | "glow_berries" => (2, 0.4),
         "melon_slice" => (2, 1.2),
         "mushroom_stew" | "beetroot_soup" if item.max_stack == 1 => (6, 7.200_000_3),
         "rabbit_stew" if item.max_stack == 1 => (10, 12.0),
@@ -321,6 +321,34 @@ mod tests {
         assert_eq!(inventory.main_hand(), Some(stack("sweet_berries", 2)));
         assert!(!inventory.commit_plain_consumption(due, berry.remainder));
         assert!(eating.observe(Some(plan), 133).is_none());
+    }
+
+    #[test]
+    fn glow_berries_finish_after_32_ticks_and_consume_one_without_remainder() {
+        let input = stack("glow_berries", 3);
+        let mut inventory = Inventory::default();
+        assert_eq!(inventory.insert_plain(input), None);
+        let token = inventory.plan_plain_drop(false).unwrap();
+        let mut eat = EatState::default();
+        assert!(eat.start(token, 100));
+        assert!(eat.start(token, 112));
+        assert!(eat.observe(Some(token), 131).is_none());
+        assert_eq!(inventory.main_hand(), Some(input));
+        let (ready, berry) = eat.observe(Some(token), 132).unwrap();
+        assert_eq!(
+            berry,
+            Food {
+                nutrition: 2,
+                saturation: 0.4,
+                use_ticks: DEFAULT_EAT_TICKS,
+                always_edible: false,
+                remainder: None,
+            }
+        );
+        assert!(inventory.commit_plain_consumption(ready, berry.remainder));
+        assert_eq!(inventory.main_hand(), Some(stack("glow_berries", 2)));
+        assert!(!inventory.commit_plain_consumption(ready, berry.remainder));
+        assert!(eat.observe(Some(token), 133).is_none());
     }
 
     #[test]

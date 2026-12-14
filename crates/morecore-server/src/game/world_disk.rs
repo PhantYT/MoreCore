@@ -1254,6 +1254,98 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
+    fn java_end_gateways_survive_neighbor_checkpoint_without_adopting_nonexact_link() {
+        let f = Fixture::new();
+        let dim = Dimension::End;
+        let min = dim.min_y();
+        let height = dim.height();
+        let end_biome = biome_by_name("the_end").unwrap();
+        let region = RegionPos::from_chunk(POS);
+        let region_dir = f.0.join("DIM1/region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let path = region_dir.join(region.file_name());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../morecore-world/tests/fixtures/EndGatewayInterop.java");
+        let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+        let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+        let image = f.0.join("end-terrain.nbt");
+        let run_java = |operation: &str| {
+            let out = std::process::Command::new(&java)
+                .current_dir(&f.0)
+                .arg("-XX:ActiveProcessorCount=2")
+                .arg("--class-path")
+                .arg(&cp)
+                .arg(&fixture)
+                .arg(operation)
+                .arg(&path)
+                .arg(&image)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "Java {operation}: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        // These are the known cells in the disposable Java fixture at chunk (-33, 7).
+        let exact = BlockPos::new(POS.x * 16 + 3, 64, POS.z * 16 + 5);
+        let non_exact = BlockPos::new(POS.x * 16 + 11, 70, POS.z * 16 + 12);
+        let exact_exit = BlockPos::new(-1337, 70, 1024);
+        let gateway = BlockState::parse("end_gateway").unwrap();
+        let mut terrain = Chunk::new_in_dimension(POS, min, height, end_biome, dim);
+        for at in [exact, non_exact] {
+            terrain.set_block(at.x, at.y, at.z, gateway).unwrap();
+        }
+        fs::write(&image, ChunkNbt::from_chunk(terrain).encode().unwrap()).unwrap();
+        run_java("write");
+        let original = fs::read(&path).unwrap();
+        let record = RegionFile::open(&path, region)
+            .unwrap()
+            .read_chunk(POS)
+            .unwrap()
+            .unwrap();
+
+        let mut disk = WorldDisk::open_in_dimension(&f.0, dim).unwrap();
+        let mut saved = disk.load_chunk(POS, min, height, end_biome).unwrap().unwrap();
+        assert_eq!(saved.end_gateway_exit(exact), Some(exact_exit));
+        assert_eq!(saved.end_gateway_exit(non_exact), None);
+        assert_eq!(
+            saved.chunk().block(non_exact.x, non_exact.y, non_exact.z),
+            gateway
+        );
+        assert!(!saved.permits_terrain_edit());
+        assert_eq!(saved.edit_block(exact, BlockState::AIR), None);
+        assert_eq!(saved.edit_block(non_exact, BlockState::AIR), None);
+        disk.save_chunk(&mut saved).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let next = ChunkPos::new(POS.x, POS.z + 1);
+        assert_eq!(RegionPos::from_chunk(next), region);
+        let mut other = StoredChunk::new(Chunk::new_in_dimension(next, min, height, end_biome, dim));
+        assert_eq!(
+            other.edit_block(BlockPos::new(next.x * 16, 5, next.z * 16), stone()),
+            Some(BlockState::AIR)
+        );
+        disk.save_chunk(&mut other).unwrap();
+        drop(disk);
+
+        let mut container = RegionFile::open(&path, region).unwrap();
+        assert_eq!(container.read_chunk(POS).unwrap(), Some(record));
+        assert!(container.read_chunk(next).unwrap().is_some());
+        drop(container);
+        run_java("verify");
+        let mut disk = WorldDisk::open_in_dimension(&f.0, dim).unwrap();
+        let gateway_holder = disk.load_chunk(POS, min, height, end_biome).unwrap().unwrap();
+        assert_eq!(gateway_holder.end_gateway_exit(exact), Some(exact_exit));
+        assert_eq!(gateway_holder.end_gateway_exit(non_exact), None);
+        let other = disk.load_chunk(next, min, height, end_biome).unwrap().unwrap();
+        assert_eq!(other.chunk().block(0, 5, 0), stone());
+    }
+
+    #[test]
     fn exact_end_gateway_metadata_survives_anvil_disk_roundtrip() {
         use morecore_nbt::{List, ReadLimits, Tag, read_named, write_named};
 
