@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { gunzipSync, gzipSync } from 'node:zlib'
+import { deflateSync, gunzipSync, gzipSync } from 'node:zlib'
 import nbt from 'prismarine-nbt'
 
 const binary = process.env.MC_PREGEN_IMPORT_BINARY
@@ -104,6 +104,23 @@ function syntheticRegion (bottom, floor) {
 }
 const region = syntheticRegion(-4, 'minecraft:deepslate')
 
+// Preserve normal Anvil slot and allocation metadata; only the declared record bytes change.
+function encodeSingleRegionRecord (uncompressed, format, extra = Buffer.alloc(0)) {
+  const offset = 2 * sector
+  const stop = offset + 4 + uncompressed.readUInt32BE(offset)
+  const raw = uncompressed.subarray(offset + 5, stop)
+  const canonical = format === 1 ? gzipSync(raw) : deflateSync(raw)
+  const encoded = Buffer.concat([canonical, extra])
+  assert.ok(encoded.length + 5 <= sector)
+  const result = Buffer.from(uncompressed)
+  result.fill(0, offset)
+  result.writeUInt32BE(encoded.length + 1, offset)
+  result[offset + 4] = format
+  encoded.copy(result, offset + 5)
+  return result
+}
+
+
 function run (args, status) {
   const result = spawnSync(binary, args, { cwd: root, encoding: 'utf8', timeout: 15_000 })
   assert.ifError(result.error)
@@ -181,6 +198,30 @@ try {
   const missingRegion = join(root, 'missing-region')
   assert.match(run(at(-16, 80, 3, missingRegion), 1).stderr, /chunk -1, 0.*no record in r\.-1\.0\.mca/)
   await absent(missingRegion)
+
+  for (const [label, format] of [['gzip', 1], ['zlib', 2]]) {
+    const canonical = encodeSingleRegionRecord(region, format)
+    await writeFile(savedBadRegion, canonical)
+    assert.match(run(['world-inspect', '--deep', source], 0).stdout, /deep: 1 valid payloads/)
+    assert.match(spawnCheck('overworld', 80, 0).stdout, /Spawn 3, 80, 3/)
+    const conforming = join(root, `exact-${label}`)
+    assert.match(run(at(3, 80, 3, conforming), 0).stdout, /Imported 1/)
+    assert.deepEqual(await readFile(join(conforming, 'morecore-world', 'region', 'r.0.0.mca')), canonical)
+
+    const wrong = encodeSingleRegionRecord(region, format, Buffer.from('not part of the stream'))
+    await writeFile(savedBadRegion, wrong)
+    const malformed = join(root, `trailing-${label}`)
+    assert.match(run(['world-inspect', '--deep', source], 1).stderr,
+      /unexpected bytes after the Anvil compressed stream/)
+    assert.match(spawnCheck('overworld', 80, 1).stderr,
+      /unexpected bytes after the (Gzip|Zlib) Anvil chunk stream/)
+    assert.match(run(at(3, 80, 3, malformed), 1).stderr,
+      /unexpected bytes after the (Gzip|Zlib) Anvil chunk stream/)
+    await absent(malformed)
+    assert.deepEqual(await readFile(savedBadRegion), wrong)
+  }
+  await writeFile(savedBadRegion, region)
+  console.log('Native Anvil framing: exact gzip/zlib records copied byte-for-byte; trailing data refused before staging.')
 
   const safe = join(root, 'safe')
   assert.match(run(at(3, 80, 3, safe), 0).stdout, /Imported 1/)

@@ -1007,6 +1007,7 @@ pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite",
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "deepslate_bricks",
     "deepslate_tiles",
+    "basalt",
     "nether_gold_ore",
     "deepslate_gold_ore",
     "raw_gold",

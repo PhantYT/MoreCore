@@ -111,6 +111,19 @@ pub fn absorb(
                     super::place::wet_amethyst_after_full_face_loss(state, backing, out)?;
                 }
                 state.with("waterlogged", "false")?
+            } else if state.get("waterlogged") == Some("true")
+                && state.block().name.ends_with("_coral_wall_fan")
+            {
+                let out = Direction::ALL
+                    .into_iter()
+                    .find(|side| side.is_horizontal() && state.get("facing") == Some(side.name()))?;
+                let wall = neighbor.relative(out.opposite());
+                if wall.chunk() != center.chunk() {
+                    return None;
+                }
+                let backing = loaded(wall)?;
+                super::coral_decay::wall_coral_after_support_loss(state, backing, out)?;
+                state.with("waterlogged", "false")?
             } else if state.block().name == "pointed_dripstone" && state.get("waterlogged") == Some("true") {
                 let dry = state.with("waterlogged", "false")?;
                 let floor = loaded(neighbor.relative(Direction::Down)).filter(|floor| floor.is_valid())?;
@@ -435,6 +448,43 @@ mod tests {
         assert_eq!(plan(wet, None), None);
         assert_eq!(plan(wet, Some(BlockState::AIR)), None);
         assert_eq!(plan(wet.with("facing", "south").unwrap(), Some(stone)), None);
+    }
+
+    #[test]
+    fn exact_wet_wall_coral_drains_only_with_confirmed_backing() {
+        let start = BlockPos::new(8, 40, 8);
+        let fan = start.relative(Direction::East);
+        let backing = fan.relative(Direction::South);
+        let next = fan.relative(Direction::East);
+        let parse = |s| BlockState::parse(s).unwrap();
+        let water = parse("water[level=0]");
+        let wet = parse("brain_coral_wall_fan[facing=north,waterlogged=true]");
+        let dry = wet.with("waterlogged", "false").unwrap();
+        let plan = |mounted, support| {
+            absorb(start, |p| {
+                if p == fan {
+                    Some(mounted)
+                } else if p == backing {
+                    support
+                } else if p == next {
+                    Some(water)
+                } else {
+                    Some(BlockState::AIR)
+                }
+            })
+        };
+        for support in ["stone", "stone_slab[type=double]"] {
+            assert_eq!(
+                plan(wet, Some(parse(support))),
+                Some(vec![(fan, dry), (next, BlockState::AIR)])
+            );
+        }
+        assert_eq!(plan(wet, None), None);
+        assert_eq!(plan(wet, Some(parse("stone_slab[type=top]"))), None);
+        assert_eq!(
+            plan(wet.with("facing", "south").unwrap(), Some(parse("stone"))),
+            None
+        );
     }
 
     #[test]
