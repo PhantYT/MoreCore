@@ -56,6 +56,10 @@ impl PluginCoordination {
         self.parking.ready(&self.gate, actor, ticket)
     }
 
+    pub fn may_read_region(&self, actor: Actor, ticket: Ticket, region: RegionId) -> bool {
+        self.parking.allows_region(&self.gate, actor, ticket, region)
+    }
+
     /// Begin normal release or abort. The returned peers must confirm their
     /// resumes before another owner is allowed to acquire the gate.
     pub fn release(&mut self, actor: Actor, ticket: Ticket) -> Option<Vec<RegionId>> {
@@ -98,6 +102,22 @@ impl PluginCoordination {
 mod tests {
     use super::*;
     use crate::plugin_gate::Admission::{Acquired, Queued};
+
+    #[test]
+    fn ready_scope_cannot_be_reused_for_an_unrequested_region() {
+        let a = Actor(1);
+        let [own, target, stranger] = [RegionId(1), RegionId(2), RegionId(3)];
+        let mut coordinator = PluginCoordination::default();
+        assert_eq!(coordinator.enter(a), Some(Acquired));
+        let ticket = coordinator.park(a, own, &[(target, false)]).unwrap();
+        assert!(!coordinator.may_read_region(a, ticket, own));
+        assert!(coordinator.parked(ticket, target));
+        assert!(coordinator.may_read_region(a, ticket, own));
+        assert!(coordinator.may_read_region(a, ticket, target));
+        assert!(!coordinator.may_read_region(a, ticket, stranger));
+        assert_eq!(coordinator.release(a, ticket), Some(vec![target]));
+        assert!(!coordinator.may_read_region(a, ticket, target));
+    }
 
     #[test]
     fn caller_holds_gate_until_every_parked_region_has_resumed() {

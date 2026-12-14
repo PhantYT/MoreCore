@@ -20,6 +20,7 @@ enum Target {
 }
 
 struct Attempt {
+    own_region: RegionId,
     owner: Actor,
     generation: u64,
     ticket: Ticket,
@@ -66,6 +67,7 @@ impl PluginParking {
         let id = self.newest.checked_add(1)?;
         self.newest = id;
         self.active = Some(Attempt {
+            own_region,
             owner,
             generation,
             ticket: Ticket(id),
@@ -101,6 +103,16 @@ impl PluginParking {
                     && gate.generation_for(owner) == Some(a.generation)
                     && !a.targets.values().any(|s| *s == Target::Pending)
             })
+    }
+
+    /// The authorized scope is fixed at admission. A ready ticket does not
+    /// imply permission to look up other regions.
+    pub fn allows_region(&self, gate: &PluginGate, owner: Actor, ticket: Ticket, region: RegionId) -> bool {
+        self.ready(gate, owner, ticket)
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|attempt| region == attempt.own_region || attempt.targets.contains_key(&region))
     }
 
     /// Invalidate a ticket and return just the regions parked for this attempt.
