@@ -851,32 +851,28 @@ impl SeededDryNether {
         let (depth, _) = self.surface.sample(x, z)?;
         let (soul_layer, gravel_layer) = self.surface.wastes_noises(x, z)?;
         let mut output = *base;
-        let mut start = 0;
-        while start < base.len() {
-            if base[start] != rock {
-                start += 1;
+        let mut down = 0;
+        for y in (0..128).rev() {
+            if base[y] == BlockState::AIR {
+                down = 0;
                 continue;
             }
-            let end = (start + 1..base.len())
-                .find(|&at| base[at] != rock)
-                .unwrap_or(base.len());
-            let in_band = (30..35).contains(&end);
-            for (relative, dst) in output[start..end].iter_mut().enumerate() {
-                let y = start + relative;
-                let down = end - y;
-                *dst = if self.bedrock.selects([x, y as i32, z]) {
-                    bedrock
-                } else if down == 1 && y < 32 && depth <= 0 {
-                    lava
-                } else if (down as i32) <= depth + 1 && soul_layer >= -0.012 {
-                    if depth > 0 && in_band { souls } else { rock }
-                } else if down == 1 && y >= 31 && in_band && gravel_layer >= -0.012 {
-                    gravel
-                } else {
-                    rock
-                };
+            if base[y] == lava {
+                continue;
             }
-            start = end;
+            down += 1;
+            let in_band = (30..35).contains(&(y as i32 + down));
+            output[y] = if self.bedrock.selects([x, y as i32, z]) {
+                bedrock
+            } else if down == 1 && y < 32 && depth <= 0 {
+                lava
+            } else if down <= depth + 1 && soul_layer >= -0.012 {
+                if depth > 0 && in_band { souls } else { rock }
+            } else if down == 1 && y >= 31 && in_band && gravel_layer >= -0.012 {
+                gravel
+            } else {
+                rock
+            };
         }
         Some(output)
     }
@@ -904,14 +900,20 @@ impl SeededDryNether {
         let (depth, _) = self.surface.sample(x, z)?;
         let (netherrack, wart) = self.surface.forest_noises(x, z)?;
         let mut output = *base;
-        for (y, block) in output.iter_mut().enumerate() {
-            if base[y] != rock {
+        let mut down = 0;
+        for y in (0..128).rev() {
+            if base[y] == BlockState::AIR {
+                down = 0;
                 continue;
             }
+            if base[y] == lava {
+                continue;
+            }
+            down += 1;
             if self.bedrock.selects([x, y as i32, z]) {
-                *block = bedrock;
-            } else if base.get(y + 1) != Some(&rock) {
-                *block = forest_floor_choice(forest, y as i32, depth, netherrack, wart)?;
+                output[y] = bedrock;
+            } else if down == 1 {
+                output[y] = forest_floor_choice(forest, y as i32, depth, netherrack, wart)?;
             }
         }
         Some(output)
@@ -1028,22 +1030,25 @@ impl SeededDryNether {
                 let (depth, _) = self.surface.sample(absolute_x, absolute_z)?;
                 let (soul_layer, gravel_layer) = self.surface.wastes_noises(absolute_x, absolute_z)?;
                 let (netherrack, wart) = self.surface.forest_noises(absolute_x, absolute_z)?;
-                let mut end = 128;
+                let mut down = 0;
                 for y in (0..128).rev() {
                     let i = col(y);
-                    if base[i] != rock {
-                        if base[i] != lava && base[i] != BlockState::AIR {
-                            return None;
-                        }
-                        end = y;
+                    if base[i] == BlockState::AIR {
+                        down = 0;
                         continue;
                     }
+                    if base[i] == lava {
+                        continue;
+                    }
+                    if base[i] != rock {
+                        return None;
+                    }
+                    down += 1;
                     if self.bedrock.selects([absolute_x, y as i32, absolute_z]) {
                         blocks[i] = bedrock;
                         continue;
                     }
-                    let down = end - y;
-                    let in_band = (30..35).contains(&end);
+                    let in_band = (30..35).contains(&(y as i32 + down));
                     let [bx, _, bz] = nearest_biome_quart(self.zoom_seed, [absolute_x, y as i32, absolute_z]);
                     let uz = usize::try_from(bz.checked_sub(qz)?).ok()?;
                     let ux = usize::try_from(bx.checked_sub(qx)?).ok()?;
@@ -1051,7 +1056,7 @@ impl SeededDryNether {
                         NetherDrySurfaceBiome::Wastes => {
                             if down == 1 && y < 32 && depth <= 0 {
                                 lava
-                            } else if (down as i32) <= depth + 1 && soul_layer >= -0.012 {
+                            } else if down <= depth + 1 && soul_layer >= -0.012 {
                                 if depth > 0 && in_band { souls } else { rock }
                             } else if down == 1 && y >= 31 && in_band && gravel_layer >= -0.012 {
                                 gravel
@@ -3228,6 +3233,54 @@ mod tests {
                     .unwrap();
                 assert_eq!(encode(&result), f[8], "{row}");
             }
+        }
+    }
+
+    #[test]
+    fn native_wastes_and_forest_depth_resets_on_air_but_not_covered_lava() {
+        use morecore_data::BlockState;
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-wastes-forest-lava-1.21.11.txt");
+        let encode = |states: &[BlockState; 128]| {
+            states
+                .iter()
+                .map(|b| match b.block().name {
+                    "air" => 'a',
+                    "netherrack" => 'n',
+                    "lava" => 'l',
+                    "bedrock" => 'b',
+                    "soul_sand" => 's',
+                    "gravel" => 'g',
+                    "crimson_nylium" => 'c',
+                    "warped_nylium" => 'w',
+                    "nether_wart_block" => 'h',
+                    "warped_wart_block" => 'j',
+                    _ => panic!("unexpected local surface result"),
+                })
+                .collect::<String>()
+        };
+        assert_eq!(vectors.lines().count(), 504);
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let lava = BlockState::parse("lava[level=0]").unwrap();
+        for row in vectors.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let seed = f[1].parse().unwrap();
+            let x = f[2].parse().unwrap();
+            let z = f[3].parse().unwrap();
+            let surface = SeededDryNether::from_seed(seed).unwrap();
+            let base = std::array::from_fn(|i| match f[7].as_bytes()[i] {
+                b'a' => BlockState::AIR,
+                b'n' => rock,
+                b'l' => lava,
+                _ => unreachable!(),
+            });
+            let result = match f[0] {
+                "0" => surface.classify_wastes_natural_column(x, z, &base),
+                "1" => surface.classify_forest_natural_column(NetherForestSurface::Crimson, x, z, &base),
+                "2" => surface.classify_forest_natural_column(NetherForestSurface::Warped, x, z, &base),
+                _ => unreachable!(),
+            }
+            .unwrap();
+            assert_eq!(encode(&result), f[8], "{row}");
         }
     }
 
