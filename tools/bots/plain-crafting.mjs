@@ -107,7 +107,8 @@ const testCauldronWater = testCauldronLava || testCauldronRefill || process.env.
 const testWorkbenchHotbarResult = process.env.MC_PLAIN_WORKBENCH_HOTBAR_RESULT === '1'
 const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
 const testWorkbenchCappedOutput = process.env.MC_PLAIN_WORKBENCH_CAPPED_OUTPUT === '1'
-const testWorkbenchLadder = testWorkbenchCappedOutput || process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
+const testWorkbenchPaidDrop = process.env.MC_PLAIN_WORKBENCH_PAID_DROP === '1'
+const testWorkbenchLadder = testWorkbenchPaidDrop || testWorkbenchCappedOutput || process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
 const testWorkbenchShiftRemainder = process.env.MC_PLAIN_WORKBENCH_SHIFT_REMAINDER === '1'
@@ -248,7 +249,7 @@ async function launch (label, experimental, stems) {
     ((testWorkbenchRabbitStew || testWorkbenchGoldenCarrot) && experimental ? 'experimental-vitals = true\nexperimental-food = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     ((testFurnaceRetainHeat || testFurnaceRetainNeighbors || testFurnaceStaleTerrain) && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
-    (testOutputThrow || testInputThrow ? 'experimental-ground-drops = true\n' : '') +
+    (testOutputThrow || testInputThrow || testWorkbenchPaidDrop ? 'experimental-ground-drops = true\n' : '') +
     (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
     (stems ? 'experimental-survival-stem-planting = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -317,7 +318,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testWorkbenchCappedOutput || testWorkbenchOutput || testQuartzFinishes || testQuartzBlock || testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchMetalConversion) {
+  if (testWorkbenchLadder || testWorkbenchOutput || testQuartzFinishes || testQuartzBlock || testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchMetalConversion) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -4012,6 +4013,35 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.slots[44]), 'furnace:1')
       assert.equal(state.drops.length, 1, 'staged surplus became a ground item')
       console.log(`PASS ${state.version}: grid whole placement, rounded-up split, same-source merge, abort restores 17; craft debits eight and returns nine.`)
+      return
+    }
+
+    if (testWorkbenchPaidDrop) {
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      for (const cell of [1, 3, 4, 5, 6, 7, 9]) live = await action(live, cell, 0, 1)
+      live = await action(live, 37, 0, 0)
+      live = await action(live, 0, 0, 0)
+      await verifyCursor(live, 'ladder:3')
+      const look = yaw => {
+        const flags = state.legacy ? { onGround: true }
+          : { flags: { onGround: true, hasHorizontalCollision: false } }
+        state.bot._client.write('look', { yaw, pitch: 0, ...flags })
+      }
+      const before = state.drops.length
+      look(0)
+      live = await action(live, -999, 0, 1)
+      await verifyCursor(live, 'ladder:2')
+      look(180)
+      live = await action(live, -999, 0, 0)
+      await verifyCursor(live, null)
+      live = await action(live, -999, 0, 0, false)
+      const drops = () => state.drops.slice(before).map(drop => itemName(state.dropItems.get(drop.entityId))).filter(Boolean)
+      await wait(() => drops().length === 2, 'missing distinct paid cursor drop entities')
+      assert.deepEqual(drops().sort(), ['ladder:1', 'ladder:2'])
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'stick:8' })
+      console.log(`PASS ${state.version}: backed workbench cursor throws one then the remainder with no repeat recipe debit.`)
       return
     }
 

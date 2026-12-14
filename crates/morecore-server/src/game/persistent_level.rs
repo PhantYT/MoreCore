@@ -2652,6 +2652,27 @@ pub fn check_flat_source_level(level: &LevelData) -> Result<(), String> {
     vanilla_flat_profile(level).map(|_| ())
 }
 
+fn check_flat_worldgen_settings(worldgen: &Compound, settings: &Compound) -> Result<(), String> {
+    if !matches!(worldgen.get("seed"), Some(Tag::Long(_))) {
+        return Err("missing canonical vanilla world seed".into());
+    }
+    let generate_features = match worldgen.get("generate_features") {
+        None | Some(Tag::Byte(1)) => true,
+        Some(Tag::Byte(0)) => false,
+        _ => return Err("invalid vanilla WorldGenSettings.generate_features boolean".into()),
+    };
+    let disabled = |key| matches!(settings.get(key), None | Some(Tag::Byte(0)));
+    let no_structures = !generate_features
+        || matches!(settings.get("structure_overrides"), Some(Tag::List(names)) if names.is_empty());
+    if !disabled("features") || !disabled("lakes") || !no_structures {
+        return Err(
+            "flat import requires no features/lakes and disabled structures (globally or an explicit empty structure_overrides list)"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn vanilla_flat_profile(level: &LevelData) -> Result<(FlatSettings, WorldMetadata), String> {
     use morecore_world::FlatLayer;
 
@@ -2668,15 +2689,7 @@ fn vanilla_flat_profile(level: &LevelData) -> Result<(FlatSettings, WorldMetadat
         .filter(|s| s.get_str("type") == Some("minecraft:flat"))
         .and_then(|s| s.get_compound("settings"))
         .ok_or("only a vanilla flat Overworld is supported")?;
-    let disabled = |key| matches!(settings.get(key), None | Some(Tag::Byte(0)));
-    let no_structures = matches!(worldgen.get("generate_features"), Some(Tag::Byte(0)))
-        || matches!(settings.get("structure_overrides"), Some(Tag::List(names)) if names.is_empty());
-    if !disabled("features") || !disabled("lakes") || !no_structures {
-        return Err(
-            "flat import requires no features/lakes and disabled structures (globally or an explicit empty structure_overrides list)"
-                .into(),
-        );
-    }
+    check_flat_worldgen_settings(worldgen, settings)?;
     let biome_name = settings
         .get_str("biome")
         .ok_or("flat generator must name a vanilla biome")?;
@@ -3357,6 +3370,34 @@ mod tests {
             .set_block(3, -17, 3, BlockState::parse("water").unwrap())
             .unwrap();
         assert!(!safe_import_spawn(&chunk, spawn));
+    }
+
+    #[test]
+    fn flat_import_validates_seed_and_generation_flags_before_preflight_success() {
+        let overrides = Compound::new().with("structure_overrides", Tag::List(List::String(Vec::new())));
+        let mut worldgen = Compound::new();
+        assert_eq!(
+            check_flat_worldgen_settings(&worldgen, &overrides).unwrap_err(),
+            "missing canonical vanilla world seed"
+        );
+        worldgen.insert("seed", 7i32);
+        assert!(check_flat_worldgen_settings(&worldgen, &overrides).is_err());
+        worldgen.insert("seed", i64::MIN);
+        assert!(check_flat_worldgen_settings(&worldgen, &overrides).is_ok());
+        assert!(check_flat_worldgen_settings(&worldgen, &Compound::new()).is_err());
+        for malformed in [Tag::Byte(2), Tag::Int(0), Tag::String("false".into())] {
+            worldgen.insert("generate_features", malformed);
+            assert!(
+                check_flat_worldgen_settings(&worldgen, &overrides)
+                    .unwrap_err()
+                    .contains("generate_features boolean")
+            );
+        }
+        worldgen.insert("generate_features", false);
+        assert!(check_flat_worldgen_settings(&worldgen, &Compound::new()).is_ok());
+        assert!(check_flat_worldgen_settings(&worldgen, &Compound::new().with("lakes", true)).is_err());
+        worldgen.insert("generate_features", true);
+        assert!(check_flat_worldgen_settings(&worldgen, &overrides).is_ok());
     }
 
     #[test]

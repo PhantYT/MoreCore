@@ -1532,6 +1532,17 @@ impl Region {
             ),
             Some(PlayPacket::ContainerClick(click))
                 if config.experimental_ground_drops
+                    && click.slot == -999
+                    && click.mode == 0
+                    && matches!(click.button, 0 | 1)
+                    && p.open_workbench.as_ref().is_some_and(|view| {
+                        click.window == i32::from(view.window_id) && view.has_output_cursor()
+                    }) =>
+            {
+                1
+            }
+            Some(PlayPacket::ContainerClick(click))
+                if config.experimental_ground_drops
                     && config.experimental_plain_inventory
                     && p.open_chest.is_none()
                     && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
@@ -1790,7 +1801,7 @@ impl Region {
                 if self.players[i].open_furnace.is_some() {
                     self.handle_furnace_click(i, click);
                 } else if self.players[i].open_workbench.is_some() {
-                    self.handle_workbench_click(i, click);
+                    self.handle_workbench_click(ctx, i, click);
                 } else if self.players[i].open_chest.is_some() {
                     if ctx.config.experimental_retained_chest_transfer {
                         if let Some(prepared) = self.prepare_retained_shift_request(ctx, i, &click) {

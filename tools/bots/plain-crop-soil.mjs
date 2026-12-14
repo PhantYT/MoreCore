@@ -28,8 +28,9 @@ const canePlanting = process.env.MC_PLAIN_SURVIVAL_CANE_PLANTING === '1'
 const caneFrostedLoss = process.env.MC_PLAIN_CANE_LAST_FROSTED_ICE === '1'
 const caneLateral = process.env.MC_PLAIN_CANE_LAST_SOURCE === '1'
 const cane = caneFrostedLoss || canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const floweringCactusLateralLoss = process.env.MC_PLAIN_FLOWERING_CACTUS_LATERAL_LOSS === '1'
 const floweringCactusFloorLoss = process.env.MC_PLAIN_FLOWERING_CACTUS_FLOOR_LOSS === '1'
-const cactusFlowerLoss = floweringCactusFloorLoss || process.env.MC_PLAIN_CACTUS_FLOWER_SUPPORT_LOSS === '1'
+const cactusFlowerLoss = floweringCactusLateralLoss || floweringCactusFloorLoss || process.env.MC_PLAIN_CACTUS_FLOWER_SUPPORT_LOSS === '1'
 const cactusPlanting = process.env.MC_PLAIN_SURVIVAL_CACTUS_PLANTING === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
 const growth = caneGrowth || cactusGrowth
@@ -368,6 +369,19 @@ async function check (server, actor, viewer, enabled) {
     await sendFence()
     assert.ok(has(bloom, 'cactus_flower') && has(control, 'cactus_flower'),
       'side terrain edit disturbed the native cactus flower')
+    if (floweringCactusLateralLoss) {
+      await prepareSoil(neighbor, 'stone')
+      const blocker = up(neighbor)
+      place('stone', 3, neighbor)
+      await wait(() => has(blocker, 'stone'), 'actual lateral stone did not arrive beside flowering cactus')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual stone beside the stem of a short flowering cactus (flag ${enabled}).`)
+      await wait(() => enabled ? has(stem, 'air') && has(bloom, 'air') :
+        has(stem, 'cactus') && has(bloom, 'cactus_flower'), 'stone did not remove the whole same-level flowering cactus pair')
+      assert.ok(has(floor, 'sand') && has(blocker, 'stone') && has(control, 'cactus_flower'))
+      console.log(`PASS ${actor.version}: direct lateral obstruction affects only its exact flowering cactus pair (flag ${enabled}).`)
+      return
+    }
     if (floweringCactusFloorLoss) {
       console.log(`CONTROL ${actor.version}: an actual flowering single cactus rooted in the known sand being mined (flag ${enabled}).`)
       await dig(floor)

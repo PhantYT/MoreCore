@@ -1746,6 +1746,27 @@ pub(in crate::game) fn isolated_cactus_loses_stone_clearance(
     beside: BlockState,
     face: Direction,
 ) -> bool {
+    above.is_some_and(BlockState::is_air) && cactus_loses_stone_clearance(cactus, floor, beside, face)
+}
+
+/// A flower is a known cap, unlike a taller unsupported cactus structure.
+pub(in crate::game) fn flowering_cactus_loses_stone_clearance(
+    cactus: BlockState,
+    floor: Option<BlockState>,
+    above: Option<BlockState>,
+    beside: BlockState,
+    face: Direction,
+) -> bool {
+    above.is_some_and(|flower| flower.is_valid() && flower.block().name == "cactus_flower")
+        && cactus_loses_stone_clearance(cactus, floor, beside, face)
+}
+
+fn cactus_loses_stone_clearance(
+    cactus: BlockState,
+    floor: Option<BlockState>,
+    beside: BlockState,
+    face: Direction,
+) -> bool {
     face.is_horizontal()
         && cactus.is_valid()
         && cactus.block().name == "cactus"
@@ -1755,7 +1776,6 @@ pub(in crate::game) fn isolated_cactus_loses_stone_clearance(
                 && matches!(beside.get("type"), Some("bottom" | "top" | "double"))
                 && beside.get("waterlogged") == Some("false")))
         && floor.is_some_and(|floor| floor.is_valid() && matches!(floor.block().name, "sand" | "red_sand"))
-        && above.is_some_and(BlockState::is_air)
 }
 
 /// A known cactus directly above a removed block loses its required substrate.
@@ -2186,6 +2206,42 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn exact_flowering_cactus_loses_clearance_only_to_known_stone_sides() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let cactus = block("cactus");
+        let flower = Some(block("cactus_flower"));
+        let sand = Some(block("red_sand"));
+        let stone = block("stone");
+        let wet_slab = block("stone_slab[type=bottom,waterlogged=true]");
+        let dry_slab = block("stone_slab[type=bottom,waterlogged=false]");
+        assert!(flowering_cactus_loses_stone_clearance(
+            cactus, sand, flower, stone, East
+        ));
+        assert!(flowering_cactus_loses_stone_clearance(
+            cactus, sand, flower, dry_slab, East
+        ));
+        assert!(!flowering_cactus_loses_stone_clearance(
+            cactus, sand, flower, wet_slab, East
+        ));
+        assert!(!flowering_cactus_loses_stone_clearance(
+            cactus, sand, flower, stone, Up
+        ));
+        assert!(!flowering_cactus_loses_stone_clearance(
+            cactus, None, flower, stone, East
+        ));
+        assert!(!flowering_cactus_loses_stone_clearance(
+            cactus,
+            sand,
+            Some(cactus),
+            stone,
+            East
+        ));
+        assert!(!flowering_cactus_loses_stone_clearance(
+            cactus, sand, None, stone, East
+        ));
+    }
 
     #[test]
     fn wet_amethyst_on_known_full_dry_slab_and_stair_faces_restores_one_source() {

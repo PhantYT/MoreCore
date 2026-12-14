@@ -2364,20 +2364,29 @@ impl Region {
                     Direction::West,
                 ] {
                     let neighbor = support.relative(outward);
-                    if neighbor.chunk() == support.chunk()
-                        && !changes.iter().any(|&(located, _)| located == neighbor)
-                        && self.may_build_at(ctx, player, neighbor)
-                        && let Some(cactus) = self.chunks.loaded_terrain_block(neighbor)
-                        && block::isolated_cactus_loses_stone_clearance(
-                            cactus,
-                            self.chunks
-                                .loaded_terrain_block(neighbor.relative(Direction::Down)),
-                            self.chunks.loaded_terrain_block(neighbor.relative(Direction::Up)),
-                            after,
-                            outward.opposite(),
-                        )
+                    if neighbor.chunk() != support.chunk()
+                        || changes.iter().any(|&(located, _)| located == neighbor)
+                        || !self.may_build_at(ctx, player, neighbor)
                     {
+                        continue;
+                    }
+                    let Some(cactus) = self.chunks.loaded_terrain_block(neighbor) else {
+                        continue;
+                    };
+                    let bloom = neighbor.relative(Direction::Up);
+                    let below = self
+                        .chunks
+                        .loaded_terrain_block(neighbor.relative(Direction::Down));
+                    let above = self.chunks.loaded_terrain_block(bloom);
+                    let face = outward.opposite();
+                    if block::isolated_cactus_loses_stone_clearance(cactus, below, above, after, face) {
                         changes.push((neighbor, BlockState::AIR));
+                    } else if block::flowering_cactus_loses_stone_clearance(cactus, below, above, after, face)
+                        && (min_y..=max_y).contains(&bloom.y)
+                        && !changes.iter().any(|&(located, _)| located == bloom)
+                        && self.may_build_at(ctx, player, bloom)
+                    {
+                        changes.extend([(neighbor, BlockState::AIR), (bloom, BlockState::AIR)]);
                     }
                 }
             }
@@ -5212,6 +5221,7 @@ impl Region {
 
     pub(super) fn handle_workbench_click(
         &mut self,
+        ctx: &Shared<'_>,
         i: usize,
         click: morecore_protocol::packets::play::ContainerClick,
     ) {
@@ -5231,18 +5241,43 @@ impl Region {
             Self::send_plain_inventory_snapshot(p);
             return;
         }
-        let p = &mut self.players[i];
-        let Some(view) = p.open_workbench.as_mut() else {
-            return;
-        };
         let wire_ok = if p.version == ProtocolVersion::V1_16_5 {
             click.action.is_some() && click.state_id.is_none()
         } else {
             click.action.is_none() && click.state_id == Some(view.state_id)
         };
+        let outside = click.mode == 0 && click.slot == -999 && matches!(click.button, 0 | 1);
+        let prepared = if outside
+            && wire_ok
+            && view.legacy_rejection.is_none()
+            && ctx.config.experimental_ground_drops
+        {
+            view.drop_output_plan(click.button == 0)
+                .and_then(|(stack, edit)| self.plain_drop_entity(ctx, i, stack).map(|entity| (entity, edit)))
+        } else {
+            None
+        };
+        let mut spawned = None;
+        let p = &mut self.players[i];
+        let Some(view) = p.open_workbench.as_mut() else {
+            return;
+        };
         let accepted = wire_ok
             && view.legacy_rejection.is_none()
-            && if click.mode == 0 && click.slot != 0 && !view.has_output_cursor() {
+            && if outside {
+                prepared.is_some_and(|(entity, edit)| {
+                    if !p
+                        .inventory
+                        .apply_workbench_backpack(&view.backpack, &edit.backpack)
+                    {
+                        return false;
+                    }
+                    view.adopt(edit);
+                    let _ = p.inventory.take_changes();
+                    spawned = Some(entity);
+                    true
+                })
+            } else if click.mode == 0 && click.slot != 0 && !view.has_output_cursor() {
                 matches!(click.button, 0 | 1) && view.pickup(click.slot, click.button)
             } else if click.mode == 1 && click.slot != 0 {
                 matches!(click.button, 0 | 1)
@@ -5283,6 +5318,9 @@ impl Region {
             });
         }
         Self::send_workbench_snapshot(p);
+        if let Some(entity) = spawned {
+            self.add_ground_item(entity);
+        }
     }
 
     fn try_open_furnace(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {

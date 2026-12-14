@@ -1709,6 +1709,27 @@ impl Workbench {
         })
     }
 
+    /// Turn only already-backed cursor units into an exact debit plan.
+    /// No ingredient gets charged again and a shared home keeps its visible units.
+    pub(super) fn drop_output_plan(&self, all: bool) -> Option<(ItemStack, WorkbenchEdit)> {
+        let (home, held) = self.output_home?;
+        let source = self.backpack[home]?;
+        if !(1..=source.count).contains(&held) {
+            return None;
+        }
+        let count = if all { held } else { 1 };
+        let mut next = self.backpack;
+        next[home] = (source.count > count).then_some(ItemStack::new(source.item, source.count - count));
+        Some((
+            ItemStack::new(source.item, count),
+            WorkbenchEdit {
+                backpack: next,
+                output_home: (count < held).then_some((home, held - count)),
+                crafts_paid: 0,
+            },
+        ))
+    }
+
     /// Reconcile staged counts against the exact number of committed recipes.
     /// Moving an already-paid cursor result consumes zero and leaves claims alone.
     pub(super) fn adopt(&mut self, edit: WorkbenchEdit) {
@@ -2065,6 +2086,30 @@ mod tests {
         assert_eq!(bench.contents().1, None);
         assert_eq!(bench.backpack[35], Some(item("dirt", 2)));
         assert_eq!(bench.backpack[27], Some(item("cobblestone", 1)));
+    }
+
+    #[test]
+    fn paid_cursor_drop_debits_only_held_units_from_a_shared_home() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("stick", 7));
+        backpack[35] = Some(item("ladder", 61));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in [1, 3, 4, 5, 6, 7, 9] {
+            assert!(bench.pickup(cell, 1));
+        }
+        bench.adopt(bench.craft_plan(true).unwrap());
+        let (one, edit) = bench.drop_output_plan(false).unwrap();
+        assert_eq!(one, item("ladder", 1));
+        assert_eq!(edit.crafts_paid, 0);
+        bench.adopt(edit);
+        assert_eq!(bench.contents().1, Some(item("ladder", 2)));
+        let (rest, edit) = bench.drop_output_plan(true).unwrap();
+        assert_eq!(rest, item("ladder", 2));
+        bench.adopt(edit);
+        assert_eq!(bench.backpack[35], Some(item("ladder", 61)));
+        assert_eq!(bench.backpack[27], None);
+        assert!(bench.drop_output_plan(true).is_none());
     }
 
     #[test]
