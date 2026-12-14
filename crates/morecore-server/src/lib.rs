@@ -6,5 +6,6 @@ pub mod config;
 pub mod game;
 pub mod net;
 pub mod paper_preflight;
+pub mod plugin_gate;
 pub mod plugin_preflight;
 pub mod profile;
