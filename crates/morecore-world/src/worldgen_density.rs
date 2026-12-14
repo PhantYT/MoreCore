@@ -3226,7 +3226,9 @@ mod tests {
         ]
         .map(|name| biome_by_name(name).unwrap());
         assert_eq!(vectors.lines().count(), 4);
-        for row in vectors.lines() {
+        let additional = include_str!("../../../tools/datagen/worldgen-nether-surface-grid-1.21.11.txt");
+        assert_eq!(additional.lines().count(), 16);
+        for row in vectors.lines().chain(additional.lines()) {
             let f: Vec<_> = row.split_ascii_whitespace().collect();
             let seed = f[0].parse().unwrap();
             let pos = ChunkPos::new(f[1].parse().unwrap(), f[2].parse().unwrap());
