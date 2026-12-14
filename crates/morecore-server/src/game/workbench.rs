@@ -350,6 +350,7 @@ enum Ingredient {
     TripwireHook,
     Bowl,
     Carrot,
+    Apple,
     BakedPotato,
     CookedRabbit,
     OrdinaryMushroom,
@@ -465,6 +466,7 @@ impl Ingredient {
             "tripwire_hook" => Some(Self::TripwireHook),
             "bowl" => Some(Self::Bowl),
             "carrot" => Some(Self::Carrot),
+            "apple" => Some(Self::Apple),
             "baked_potato" => Some(Self::BakedPotato),
             "cooked_rabbit" => Some(Self::CookedRabbit),
             "brown_mushroom" | "red_mushroom" => Some(Self::OrdinaryMushroom),
@@ -1302,6 +1304,14 @@ impl Workbench {
                         .all(|index| materials[index] == Some(Ingredient::GoldNugget)) =>
             {
                 ("golden_carrot", 1)
+            }
+            CELLS
+                if materials[4] == Some(Ingredient::Apple)
+                    && [0, 1, 2, 3, 5, 6, 7, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::Gold)) =>
+            {
+                ("golden_apple", 1)
             }
             CELLS if uniform(Ingredient::GoldNugget) => ("gold_ingot", 1),
             CELLS
@@ -5123,6 +5133,41 @@ mod tests {
         assert_eq!(plan.backpack[28], Some(item("redstone", 1)));
         assert_eq!(plan.backpack[35], Some(item("dropper", 1)));
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_golden_apple_only_accepts_center_apple_and_an_ingot_ring() {
+        for (metal, center, expected) in [
+            ("gold_ingot", 5, true),
+            ("gold_ingot", 4, false),
+            ("gold_nugget", 5, false),
+            ("gold_block", 5, false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(metal, 9));
+            backpack[28] = Some(item("apple", 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in (1..=9).filter(|&cell| cell != center) {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(center, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.result(), expected.then(|| item("golden_apple", 1)));
+            let plan = bench.craft_plan(false);
+            if expected {
+                let plan = plan.unwrap();
+                assert_eq!(plan.backpack[27], Some(item("gold_ingot", 1)));
+                assert_eq!(plan.backpack[28], Some(item("apple", 1)));
+                assert_eq!(plan.backpack[35], Some(item("golden_apple", 1)));
+            } else {
+                assert!(plan.is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
     }
 
     #[test]

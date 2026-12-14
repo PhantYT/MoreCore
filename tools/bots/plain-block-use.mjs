@@ -77,7 +77,8 @@ const heldCompostExtractFixture = process.env.MC_PLAIN_COMPOSTER_HELD_EXTRACT ==
 const composterFixture = heldCompostExtractFixture || firstCompostFixture || process.env.MC_PLAIN_COMPOSTERS === '1'
 const survivalSpongeFixture = process.env.MC_PLAIN_SURVIVAL_SPONGE_POCKET === '1'
 const spongePaneName = process.env.MC_PLAIN_SPONGE_PANE
-const spongePaneFixture = ['glass_pane', 'iron_bars'].includes(spongePaneName)
+const spongeCopperBars = /^(waxed_)?((exposed|weathered|oxidized)_)?copper_bars$/.test(spongePaneName)
+const spongePaneFixture = spongeCopperBars || ['glass_pane', 'iron_bars'].includes(spongePaneName)
 const spongeChainFixture = process.env.MC_PLAIN_SPONGE_CHAIN === '1'
 const spongeStairsFixture = process.env.MC_PLAIN_SPONGE_STAIRS === '1'
 const spongeLichenFixture = process.env.MC_PLAIN_SPONGE_LICHEN === '1'
@@ -2435,16 +2436,21 @@ async function check (server, actor, viewer, enabled) {
     const mountedLamp = wet => have(source, lampName) && both(state =>
       property(state, source, 'hanging') === String(spongeHangingLanternFixture) && property(state, source, 'waterlogged') === String(wet))
     const paneFaces = ['north', 'east', 'south', 'west']
+    const hasPane = spongePaneFixture && Boolean(actor.bot.registry.itemsByName[spongePaneName])
     let paneConnections
     const mountedPane = wet => have(source, spongePaneName) && both(state =>
       paneFaces.every((side, i) => property(state, source, side) === paneConnections[i]) &&
       property(state, source, 'waterlogged') === String(wet))
-    if (spongePaneFixture) {
+    if (hasPane) {
       await place(spongePaneName, 0, source)
       paneConnections = paneFaces.map(side => property(actor, source, side))
       assert.ok(paneConnections.every(v => ['true', 'false'].includes(v)) && mountedPane(true),
         'actual held pane/barrier did not contain the exact source')
       console.log(`CONTROL ${actor.version}: actual wet ${spongePaneName} holds the enclosed water (flag ${enabled}).`)
+    }
+    if (spongeCopperBars && !hasPane) {
+      assert.notEqual(actor.version, '1.21.11', 'expected actual copper bars in the latest fixture version')
+      console.log(`CONTROL ${actor.version}: copper bars unavailable; testing the free source instead.`)
     }
     const chainName = actor.bot.registry.itemsByName.iron_chain ? 'iron_chain' : 'chain'
     const mountedChain = wet => have(source, chainName) && both(state =>
@@ -2653,11 +2659,11 @@ async function check (server, actor, viewer, enabled) {
     select(1)
     use(center.offset(0, -1, 0), 1, [0.5, 1, 0.5])
     if (enabled) {
-      await wait(() => have(center, 'wet_sponge') && (spongeSlabFixture ? slab(false) : spongePickleFixture ? pickles(false) : spongeLanternFixture ? mountedLamp(false) : hasWetRails ? track(false) : hasWetAmethyst ? mountedAmethyst(false) : hasWetRoots ? mountedRoots(false) : hasWetDripstone ? mountedDripstone(false) : hasWetLichen ? mountedLichen(false) : spongeStairsFixture ? mountedStairs(false) : spongeChainFixture ? mountedChain(false) : spongePaneFixture ? mountedPane(false) : spongeLadderFixture ? mountedLadder(false) : spongeCoralWallFixture ? mountedWallCoral(false) : spongeCoralFloorFixture ? mountedFloorCoral(false) : hasCandles ? candleStack(false) : have(source, 'air')),
+      await wait(() => have(center, 'wet_sponge') && (spongeSlabFixture ? slab(false) : spongePickleFixture ? pickles(false) : spongeLanternFixture ? mountedLamp(false) : hasWetRails ? track(false) : hasWetAmethyst ? mountedAmethyst(false) : hasWetRoots ? mountedRoots(false) : hasWetDripstone ? mountedDripstone(false) : hasWetLichen ? mountedLichen(false) : spongeStairsFixture ? mountedStairs(false) : spongeChainFixture ? mountedChain(false) : hasPane ? mountedPane(false) : spongeLadderFixture ? mountedLadder(false) : spongeCoralWallFixture ? mountedWallCoral(false) : spongeCoralFloorFixture ? mountedFloorCoral(false) : hasCandles ? candleStack(false) : have(source, 'air')),
         'bounded pocket did not absorb its exact water cells atomically')
     } else {
       await wait(() => have(center, 'sponge'), 'default off did not leave the sponge dry')
-      assert.ok(spongeSlabFixture ? slab(true) : spongePickleFixture ? pickles(true) : spongeLanternFixture ? mountedLamp(true) : hasWetRails ? track(true) : hasWetAmethyst ? mountedAmethyst(true) : hasWetRoots ? mountedRoots(true) : hasWetDripstone ? mountedDripstone(true) : hasWetLichen ? mountedLichen(true) : spongeStairsFixture ? mountedStairs(true) : spongeChainFixture ? mountedChain(true) : spongePaneFixture ? mountedPane(true) : spongeLadderFixture ? mountedLadder(true) : spongeCoralWallFixture ? mountedWallCoral(true) : spongeCoralFloorFixture ? mountedFloorCoral(true) : hasCandles ? candleStack(true) : spongePlantFixture ? have(source, 'seagrass') : isSource(source), 'default off drained neighboring source')
+      assert.ok(spongeSlabFixture ? slab(true) : spongePickleFixture ? pickles(true) : spongeLanternFixture ? mountedLamp(true) : hasWetRails ? track(true) : hasWetAmethyst ? mountedAmethyst(true) : hasWetRoots ? mountedRoots(true) : hasWetDripstone ? mountedDripstone(true) : hasWetLichen ? mountedLichen(true) : spongeStairsFixture ? mountedStairs(true) : spongeChainFixture ? mountedChain(true) : hasPane ? mountedPane(true) : spongeLadderFixture ? mountedLadder(true) : spongeCoralWallFixture ? mountedWallCoral(true) : spongeCoralFloorFixture ? mountedFloorCoral(true) : hasCandles ? candleStack(true) : spongePlantFixture ? have(source, 'seagrass') : isSource(source), 'default off drained neighboring source')
     }
     await place('sponge', 1, open)
     await sendFence()

@@ -432,7 +432,8 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
         match regions {
             Some(stats) => {
                 if let Some(deep) = &stats.deep {
-                    incomplete |= deep.examined != stats.records || deep.skipped != 0 || stats.truncated;
+                    incomplete |=
+                        deep.examined != stats.records || deep.skipped != 0 || stats.scan_limit.is_some();
                     for (&version, &count) in &deep.versions {
                         *total_versions.entry(version).or_insert(0) += count;
                     }
@@ -622,7 +623,7 @@ fn write_edit_estimate(report: &mut String, name: &str, region: &RegionStats, de
         deep.external,
         deep.proto,
         unsampled,
-        if region.truncated { " (scan truncated)" } else { "" },
+        if region.scan_limit.is_some() { " (scan truncated)" } else { "" },
     ).unwrap();
     writeln!(
         report,
@@ -652,7 +653,7 @@ fn write_readiness(
         "unusable referenced external sidecars; import refuses"
     } else if deep.custom_compression != 0 {
         "unsupported custom Anvil compression; import refuses"
-    } else if region.records == 0 && !region.truncated {
+    } else if region.records == 0 && region.scan_limit.is_none() {
         "no chunk records"
     } else if version != Some(DATA_VERSION_1_21_11)
         || deep.versions.keys().any(|&v| v != DATA_VERSION_1_21_11)
@@ -663,7 +664,7 @@ fn write_readiness(
         "source level metadata blocked"
     } else if deep.duplicate_nbt != 0 {
         "ambiguous duplicate NBT keys; import refuses"
-    } else if deep.examined != region.records || region.truncated || deep.skipped != 0 {
+    } else if deep.examined != region.records || region.scan_limit.is_some() || deep.skipped != 0 {
         "partial sample; readiness unknown"
     } else if deep.noncanonical != 0 || deep.matching_geometry != deep.examined {
         "status/section-origin review required"
@@ -679,12 +680,18 @@ fn write_readiness(
     ).unwrap();
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegionScanLimit {
+    DirectoryEntries(usize),
+    RegionFiles(usize),
+}
+
 #[derive(Default, Debug)]
 struct RegionStats {
     files: usize,
     empty_placeholders: usize,
     records: usize,
-    truncated: bool,
+    scan_limit: Option<RegionScanLimit>,
     deep: Option<DeepStats>,
 }
 
@@ -721,11 +728,14 @@ impl fmt::Display for RegionStats {
             "region headers: {}; chunk records: {}",
             self.files, self.records
         )?;
-        if self.truncated {
-            write!(
-                out,
-                " (partial: limit of {MAX_REGIONS_PER_DIMENSION} regions or {MAX_ENTRIES_PER_DIMENSION} entries)"
-            )?;
+        match self.scan_limit {
+            Some(RegionScanLimit::DirectoryEntries(limit)) => {
+                write!(out, " (partial: directory-entry limit {limit})")?;
+            }
+            Some(RegionScanLimit::RegionFiles(limit)) => {
+                write!(out, " (partial: region-file limit {limit})")?;
+            }
+            None => {}
         }
         if let Some(deep) = &self.deep {
             write!(
@@ -793,6 +803,22 @@ fn region_coords(path: &Path) -> Option<(i32, i32)> {
 }
 
 fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Option<RegionStats>> {
+    scan_regions_with_limits(
+        path,
+        deep,
+        expected_y_pos,
+        MAX_ENTRIES_PER_DIMENSION,
+        MAX_REGIONS_PER_DIMENSION,
+    )
+}
+
+fn scan_regions_with_limits(
+    path: &Path,
+    deep: bool,
+    expected_y_pos: i32,
+    entry_limit: usize,
+    region_limit: usize,
+) -> io::Result<Option<RegionStats>> {
     if !checked_directory(path)? {
         return Ok(None);
     }
@@ -803,8 +829,8 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
     let mut reader = deep.then(|| DeepReader::new(expected_y_pos));
     let mut sidecar_slots: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
     for (i, entry) in fs::read_dir(path)?.enumerate() {
-        if i >= MAX_ENTRIES_PER_DIMENSION {
-            stats.truncated = true;
+        if i >= entry_limit {
+            stats.scan_limit = Some(RegionScanLimit::DirectoryEntries(entry_limit));
             break;
         }
         let path = entry?.path();
@@ -842,8 +868,8 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
             }
             continue;
         };
-        if stats.files + stats.empty_placeholders >= MAX_REGIONS_PER_DIMENSION {
-            stats.truncated = true;
+        if stats.files + stats.empty_placeholders >= region_limit {
+            stats.scan_limit = Some(RegionScanLimit::RegionFiles(region_limit));
             break;
         }
         let deep_scan = reader.as_mut().zip(stats.deep.as_mut());
@@ -857,7 +883,7 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
             None => stats.empty_placeholders += 1,
         }
     }
-    if !stats.truncated {
+    if stats.scan_limit.is_none() {
         if let Some(deep) = &mut stats.deep {
             for ((x, z), slots) in sidecar_slots {
                 let region = path.join(format!("r.{x}.{z}.mca"));
@@ -1776,6 +1802,37 @@ mod tests {
     }
 
     #[test]
+    fn region_scan_reports_which_limit_stopped_directory_traversal() {
+        let root = Temp::new();
+        let data = vec![0; 2 * SECTOR as usize];
+        for name in ["r.0.0.mca", "r.1.0.mca"] {
+            fs::write(root.0.join(name), &data).unwrap();
+        }
+
+        for (entry_limit, region_limit, expected, label) in [
+            (
+                1,
+                2,
+                Some(RegionScanLimit::DirectoryEntries(1)),
+                "directory-entry limit 1",
+            ),
+            (2, 1, Some(RegionScanLimit::RegionFiles(1)), "region-file limit 1"),
+            (2, 2, None, ""),
+        ] {
+            let stats = scan_regions_with_limits(&root.0, true, -4, entry_limit, region_limit)
+                .unwrap()
+                .unwrap();
+            assert_eq!(stats.scan_limit, expected);
+            let report = stats.to_string();
+            assert_eq!(report.contains("partial:"), expected.is_some(), "{report}");
+            assert!(report.contains(label), "{report}");
+            assert_eq!(stats.files, if expected.is_some() { 1 } else { 2 });
+        }
+        assert_eq!(fs::read(root.0.join("r.0.0.mca")).unwrap(), data);
+        assert_eq!(fs::read(root.0.join("r.1.0.mca")).unwrap(), data);
+    }
+
+    #[test]
     fn deep_inspection_reports_extra_terrain_entries_separately_from_sidecars() {
         let root = Temp::new();
         let hidden = root.0.join(".DS_Store");
@@ -2099,7 +2156,7 @@ mod tests {
         for (level_version, observed_version, expected) in cases {
             let stats = RegionStats {
                 records: 2,
-                truncated: true,
+                scan_limit: Some(RegionScanLimit::RegionFiles(MAX_REGIONS_PER_DIMENSION)),
                 deep: Some(DeepStats {
                     examined: 1,
                     versions: BTreeMap::from([(observed_version, 1)]),
@@ -2131,7 +2188,7 @@ mod tests {
         ] {
             let stats = RegionStats {
                 records: 2,
-                truncated: true,
+                scan_limit: Some(RegionScanLimit::RegionFiles(MAX_REGIONS_PER_DIMENSION)),
                 deep: Some(DeepStats {
                     examined: 1,
                     matching_geometry: 1,

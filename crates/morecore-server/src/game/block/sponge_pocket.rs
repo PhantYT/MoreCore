@@ -75,10 +75,13 @@ pub fn absorb(
             {
                 // A free-standing iron chain retains its exact axis.
                 state.with("waterlogged", "false")?
-            } else if matches!(state.block().name, "glass_pane" | "iron_bars")
+            } else if (state.block().name == "glass_pane"
+                || (state.block().name.ends_with("_bars")
+                    && morecore_data::block_has_tag(state.block_id(), "bars")))
                 && state.get("waterlogged") == Some("true")
             {
-                // Both stand without an attachment. Draining alone leaves every connection intact.
+                // Panes and bars stand without an attachment. Draining alone
+                // leaves every connection and the exact corrosion/wax state intact.
                 state.with("waterlogged", "false")?
             } else if state.block().name == "rail" && state.get("waterlogged") == Some("true") {
                 if !matches!(state.get("shape"), Some("north_south" | "east_west")) {
@@ -802,7 +805,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_wet_clear_pane_or_iron_bars_keep_all_connections() {
+    fn exact_wet_clear_pane_and_all_bars_keep_all_connections() {
         let start = BlockPos::new(8, 40, 8);
         let pane = start.relative(Direction::East);
         let next = pane.relative(Direction::East);
@@ -819,7 +822,18 @@ mod tests {
                 })
             })
         };
-        for name in ["glass_pane", "iron_bars"] {
+        for name in [
+            "glass_pane",
+            "iron_bars",
+            "copper_bars",
+            "exposed_copper_bars",
+            "weathered_copper_bars",
+            "oxidized_copper_bars",
+            "waxed_copper_bars",
+            "waxed_exposed_copper_bars",
+            "waxed_weathered_copper_bars",
+            "waxed_oxidized_copper_bars",
+        ] {
             for mask in 0..16 {
                 let mut wet = parse(&format!("{name}[waterlogged=true]"));
                 for (i, face) in ["north", "east", "south", "west"].into_iter().enumerate() {
