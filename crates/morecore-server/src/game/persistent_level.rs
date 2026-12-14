@@ -3489,6 +3489,145 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
+    fn java_lz4_import_edit_and_regionfile_reopen() {
+        use morecore_nbt::{ReadLimits, read_named, write_named};
+        use morecore_types::ChunkPos;
+        use morecore_world::{
+            Chunk,
+            anvil::{Compression, RegionFile, RegionPos},
+            chunk_nbt::ChunkNbt,
+        };
+
+        use crate::game::world_disk::WorldDisk;
+
+        let scratch = Fixture::new();
+        let source = Fixture::new();
+        let target = scratch.0.join("imported");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../morecore-world/tests/fixtures/RegionFileInterop.java");
+        let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+        let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+        let run_java = |operation: &str, region: &Path, pos: ChunkPos, image: &Path| {
+            let out = std::process::Command::new(&java)
+                .current_dir(&scratch.0)
+                .arg("-XX:ActiveProcessorCount=2")
+                .arg("--class-path")
+                .arg(&cp)
+                .arg(&fixture)
+                .arg(operation)
+                .arg(region)
+                .arg(pos.x.to_string())
+                .arg(pos.z.to_string())
+                .arg(image)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "Java {operation}: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        let flat = FlatSettings::default();
+        let mut data = new_level(
+            &flat,
+            flat_profile(&flat, Dimension::Overworld).unwrap(),
+            "Java LZ4 import fixture",
+            GameMode::Creative,
+            "fixture-owner",
+            Dimension::Overworld,
+        )
+        .unwrap()
+        .data()
+        .clone();
+        data.remove(META_TAG);
+        let source_level = source.0.join(LEVEL_FILE);
+        LevelData::from_root(String::new(), Compound::new().with("Data", data))
+            .unwrap()
+            .write_atomic(&source_level)
+            .unwrap();
+        let original_level = fs::read(&source_level).unwrap();
+
+        let pos = ChunkPos::new(0, 0);
+        let neighbor = ChunkPos::new(1, 0);
+        let region_pos = RegionPos::from_chunk(pos);
+        let rel = PathBuf::from("region").join(region_pos.file_name());
+        let source_region = source.0.join(&rel);
+        let imported_world = target.join(WORLD_DIRECTORY);
+        let imported_region = imported_world.join(&rel);
+        fs::create_dir(source_region.parent().unwrap()).unwrap();
+        let neighbor_image = scratch.0.join("neighbor.nbt");
+        let image = scratch.0.join("original.nbt");
+        let stone = BlockState::parse("stone").unwrap();
+        for (p, file, time) in [(pos, &image, 47_i64), (neighbor, &neighbor_image, 53)] {
+            let mut chunk = Chunk::new(p, -64, 384, flat.biome);
+            chunk.set_block(5, 3, 5, stone);
+            let bytes = ChunkNbt::from_chunk(chunk).encode().unwrap();
+            let (name, mut root) = read_named(&mut bytes.as_slice(), ReadLimits::trusted()).unwrap();
+            root.insert("InhabitedTime", time);
+            let mut nbt = Vec::new();
+            write_named(&mut nbt, &name, &root).unwrap();
+            fs::write(file, nbt).unwrap();
+            run_java("write-lz4", &source_region, p, file);
+        }
+        let original = fs::read(&source_region).unwrap();
+        let mut reader = RegionFile::open(&source_region, region_pos).unwrap();
+        let saved_neighbor = reader.read_chunk(neighbor).unwrap().unwrap();
+        assert_eq!(saved_neighbor.compression, Compression::Lz4);
+        assert_eq!(
+            reader.read_chunk(pos).unwrap().unwrap().compression,
+            Compression::Lz4
+        );
+        drop(reader);
+
+        let summary = import_flat_overworld(&source.0, &target).unwrap();
+        assert!(summary.contains("Imported 2"), "{summary}");
+        assert_eq!(fs::read(&imported_region).unwrap(), original);
+        let mut disk = WorldDisk::open(&imported_world).unwrap();
+        let mut chunk = disk.load_chunk(pos, -64, 384, flat.biome).unwrap().unwrap();
+        disk.save_chunk(&mut chunk).unwrap();
+        assert_eq!(fs::read(&imported_region).unwrap(), original);
+
+        let granite = BlockState::parse("granite").unwrap();
+        assert_eq!(
+            chunk.edit_block(BlockPos::new(5, 4, 5), granite),
+            Some(BlockState::AIR)
+        );
+        disk.save_chunk(&mut chunk).unwrap();
+        drop(disk);
+        let edited = fs::read(&imported_region).unwrap();
+        let mut container = RegionFile::open(&imported_region, region_pos).unwrap();
+        assert_eq!(
+            container.read_chunk(pos).unwrap().unwrap().compression,
+            Compression::Zlib
+        );
+        assert_eq!(container.read_chunk(neighbor).unwrap(), Some(saved_neighbor));
+        drop(container);
+
+        let output = scratch.0.join("java-reopened.nbt");
+        run_java("unpack-nbt", &imported_region, pos, &output);
+        run_java("verify-nbt", &imported_region, neighbor, &neighbor_image);
+        let raw = fs::read(output).unwrap();
+        let (_, document) = read_named(&mut raw.as_slice(), ReadLimits::trusted()).unwrap();
+        assert_eq!(document.get_i64("InhabitedTime"), Some(47));
+        let decoded = ChunkNbt::decode(&raw, pos, -64, 384, flat.biome).unwrap();
+        assert_eq!(decoded.chunk().block(5, 4, 5), granite);
+        assert_eq!(decoded.chunk().block(6, 4, 5), BlockState::AIR);
+        assert_eq!(decoded.chunk().block(5, 3, 5), stone);
+
+        let mut reopened = WorldDisk::open(&imported_world).unwrap();
+        let mut saved = reopened.load_chunk(pos, -64, 384, flat.biome).unwrap().unwrap();
+        assert_eq!(saved.chunk().block(5, 4, 5), granite);
+        reopened.save_chunk(&mut saved).unwrap();
+        assert_eq!(fs::read(&imported_region).unwrap(), edited);
+        assert_eq!(fs::read(&source_region).unwrap(), original);
+        assert_eq!(fs::read(&source_level).unwrap(), original_level);
+        assert!(!target.join("eula.txt").exists());
+    }
+
+    #[test]
     fn imports_valid_flat_copy_without_modifying_source_or_accepting_eula() {
         use crate::game::world_disk::{StoredChunk, WorldDisk};
         use morecore_types::ChunkPos;

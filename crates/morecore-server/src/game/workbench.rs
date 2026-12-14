@@ -310,6 +310,7 @@ enum Ingredient {
     BrewingStone,
     BlazeRod,
     BlazePowder,
+    Gunpowder,
     EnderPearl,
     EnderEye,
     RedstoneTorch,
@@ -413,6 +414,7 @@ impl Ingredient {
             "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
             "blaze_rod" => Some(Self::BlazeRod),
             "blaze_powder" => Some(Self::BlazePowder),
+            "gunpowder" => Some(Self::Gunpowder),
             "ender_pearl" => Some(Self::EnderPearl),
             "ender_eye" => Some(Self::EnderEye),
             "stone_pressure_plate" => Some(Self::StonePressurePlate),
@@ -777,6 +779,15 @@ impl Workbench {
                         .all(|index| materials[index] == Some(Ingredient::Obsidian)) =>
             {
                 ("ender_chest", 1)
+            }
+            m if m.count_ones() == 3
+                && materials.contains(&Some(Ingredient::Gunpowder))
+                && materials.contains(&Some(Ingredient::BlazePowder))
+                && materials
+                    .iter()
+                    .any(|item| matches!(item, Some(Ingredient::Coal | Ingredient::Charcoal))) =>
+            {
+                ("fire_charge", 3)
             }
             m if m.count_ones() == 1 && uniform(Ingredient::BlazeRod) => ("blaze_powder", 2),
             m if m.count_ones() == 2
@@ -2828,6 +2839,47 @@ mod tests {
                 assert_eq!(plan.backpack[35], Some(item("magma_block", 1)));
             } else {
                 assert!(plan.is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
+    }
+
+    #[test]
+    fn exact_fire_charge_workbench_is_shapeless_and_rejects_extra_or_substitute_items() {
+        for (fuel, cells, extra, valid) in [
+            ("coal", [1, 5, 9], false, true),
+            ("charcoal", [8, 3, 4], false, true),
+            ("coal_block", [1, 5, 9], false, false),
+            ("coal", [1, 5, 9], true, false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("gunpowder", 2));
+            backpack[28] = Some(item("blaze_powder", 2));
+            backpack[29] = Some(item(fuel, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (source, cell) in [37, 38, 39].into_iter().zip(cells) {
+                assert!(bench.pickup(source, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(source, 0));
+            }
+            if extra {
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(2, 1));
+            }
+            assert_eq!(bench.result(), valid.then(|| item("fire_charge", 3)));
+            if valid {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(
+                    plan.backpack[27..30],
+                    [
+                        Some(item("gunpowder", 1)),
+                        Some(item("blaze_powder", 1)),
+                        Some(item(fuel, 1)),
+                    ]
+                );
+                assert_eq!(plan.backpack[35], Some(item("fire_charge", 3)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
             }
             assert_eq!(bench.backpack, backpack);
         }

@@ -69,11 +69,11 @@ pub fn absorb(
                 }
                 // Straight stone stairs have no support or block-entity state.
                 state.with("waterlogged", "false")?
-            } else if matches!(state.block().name, "chain" | "iron_chain")
+            } else if morecore_data::block_has_tag(state.block_id(), "chains")
                 && state.get("waterlogged") == Some("true")
                 && matches!(state.get("axis"), Some("x" | "y" | "z"))
             {
-                // A free-standing iron chain retains its exact axis.
+                // A free-standing chain retains its axis and copper finish.
                 state.with("waterlogged", "false")?
             } else if (matches!(
                 state.block().name,
@@ -789,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_wet_iron_chain_retains_axis_and_admits_connected_water() {
+    fn exact_wet_chains_keep_axis_finish_and_admit_connected_water() {
         let start = BlockPos::new(8, 40, 8);
         let chain = start.relative(Direction::East);
         let next = chain.relative(Direction::East);
@@ -806,12 +806,29 @@ mod tests {
                 })
             })
         };
-        for axis in ["x", "y", "z"] {
-            let wet = parse(&format!("iron_chain[axis={axis},waterlogged=true]"));
-            let dry = wet.with("waterlogged", "false").unwrap();
-            assert_eq!(plan(wet), Some(vec![(chain, dry), (next, BlockState::AIR)]));
-            assert_eq!(plan(dry), None);
+        for kind in [
+            "iron_chain",
+            "copper_chain",
+            "exposed_copper_chain",
+            "weathered_copper_chain",
+            "oxidized_copper_chain",
+            "waxed_copper_chain",
+            "waxed_exposed_copper_chain",
+            "waxed_weathered_copper_chain",
+            "waxed_oxidized_copper_chain",
+        ] {
+            for axis in ["x", "y", "z"] {
+                let wet = parse(&format!("{kind}[axis={axis},waterlogged=true]"));
+                let dry = wet.with("waterlogged", "false").unwrap();
+                assert_eq!(
+                    plan(wet),
+                    Some(vec![(chain, dry), (next, BlockState::AIR)]),
+                    "{kind} axis {axis}"
+                );
+                assert_eq!(plan(dry), None);
+            }
         }
+        assert_eq!(plan(parse("copper_trapdoor[waterlogged=true]")), None);
     }
 
     #[test]

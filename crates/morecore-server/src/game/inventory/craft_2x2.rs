@@ -133,6 +133,13 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("fermented_spider_eye", 1)
         }
+        m if m.count_ones() == 3
+            && materials.contains(&Some("gunpowder"))
+            && materials.contains(&Some("blaze_powder"))
+            && (materials.contains(&Some("coal")) || materials.contains(&Some("charcoal"))) =>
+        {
+            ("fire_charge", 3)
+        }
         0b1111 if planks => ("crafting_table", 1),
         0b1111
             if materials[..2] == [Some("string"); 2]
@@ -657,6 +664,32 @@ mod tests {
         assert_eq!(crafted.remaining, [None, cream, None, None]);
         assert_eq!(plan([cream, cream, cream, None]), None);
         assert_eq!(plan([cream, cream, cream, Some(item("slime_ball", 1))]), None);
+    }
+
+    #[test]
+    fn exact_fire_charge_personal_grid_accepts_all_positions_with_either_fuel() {
+        let powder = Some(item("gunpowder", 2));
+        let blaze = Some(item("blaze_powder", 1));
+        for fuel in [Some(item("coal", 1)), Some(item("charcoal", 1))] {
+            for a in 0..4 {
+                for b in (0..4).filter(|&b| b != a) {
+                    for c in (0..4).filter(|&c| c != a && c != b) {
+                        let mut grid = [None; 4];
+                        grid[a] = powder;
+                        grid[b] = blaze;
+                        grid[c] = fuel;
+                        let crafted = plan(grid).unwrap();
+                        let mut remaining = [None; 4];
+                        remaining[a] = Some(item("gunpowder", 1));
+                        assert_eq!(crafted.output, item("fire_charge", 3));
+                        assert_eq!(crafted.remaining, remaining);
+                    }
+                }
+            }
+        }
+        assert_eq!(plan([powder, blaze, None, None]), None);
+        assert_eq!(plan([powder, blaze, Some(item("coal_block", 1)), None]), None);
+        assert_eq!(plan([powder, blaze, Some(item("coal", 1)), powder]), None);
     }
 
     #[test]

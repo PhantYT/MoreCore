@@ -80,7 +80,8 @@ const survivalSpongeFixture = process.env.MC_PLAIN_SURVIVAL_SPONGE_POCKET === '1
 const spongePaneName = process.env.MC_PLAIN_SPONGE_PANE
 const spongeCopperBars = /^(waxed_)?((exposed|weathered|oxidized)_)?copper_bars$/.test(spongePaneName)
 const spongePaneFixture = spongeCopperBars || ['glass_pane', 'iron_bars'].includes(spongePaneName)
-const spongeChainFixture = process.env.MC_PLAIN_SPONGE_CHAIN === '1'
+const spongeCopperChain = process.env.MC_PLAIN_SPONGE_COPPER_CHAIN === '1'
+const spongeChainFixture = spongeCopperChain || process.env.MC_PLAIN_SPONGE_CHAIN === '1'
 const spongeStairsFixture = process.env.MC_PLAIN_SPONGE_STAIRS === '1'
 const spongeGrateFixture = process.env.MC_PLAIN_SPONGE_COPPER_GRATE === '1'
 const spongeLichenFixture = process.env.MC_PLAIN_SPONGE_LICHEN === '1'
@@ -2459,13 +2460,17 @@ async function check (server, actor, viewer, enabled) {
       assert.notEqual(actor.version, '1.21.11', 'expected actual copper bars in the latest fixture version')
       console.log(`CONTROL ${actor.version}: copper bars unavailable; testing the free source instead.`)
     }
-    const chainName = actor.bot.registry.itemsByName.iron_chain ? 'iron_chain' : 'chain'
+    const chainRegistry = actor.bot.registry.itemsByName
+    const copperChainName = 'waxed_weathered_copper_chain'
+    if (spongeCopperChain && actor.version === '1.21.11') assert.ok(chainRegistry[copperChainName])
+    const chainName = spongeCopperChain && chainRegistry[copperChainName] ? copperChainName :
+      chainRegistry.iron_chain ? 'iron_chain' : 'chain'
     const mountedChain = wet => have(source, chainName) && both(state =>
       property(state, source, 'axis') === 'y' && property(state, source, 'waterlogged') === String(wet))
     if (spongeChainFixture) {
       await place(chainName, 0, source)
-      assert.ok(mountedChain(true), 'actual held iron chain did not contain the exact source')
-      console.log(`CONTROL ${actor.version}: actual vertical wet iron chain holds the enclosed water (flag ${enabled}).`)
+      assert.ok(mountedChain(true), 'actual held chain did not contain the exact source')
+      console.log(`CONTROL ${actor.version}: actual vertical wet ${chainName} holds the enclosed water (flag ${enabled}).`)
     }
     const grateName = 'waxed_weathered_copper_grate'
     const hasWetGrate = spongeGrateFixture && !actor.legacy
