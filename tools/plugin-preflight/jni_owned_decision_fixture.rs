@@ -65,13 +65,40 @@ extern "C" fn morecore_fixture_placement_scope(
     }
 }
 
+#[path = "../../crates/morecore-server/src/plugin_host_scope.rs"]
+mod plugin_host_scope;
+use plugin_host_scope::HostScope;
+static FOREIGN_SCOPE: std::sync::Mutex<HostScope> = std::sync::Mutex::new(HostScope::new());
+
 #[unsafe(no_mangle)]
-extern "C" fn morecore_fixture_foreign_operation(token: i64, value: i32) -> i32 {
-    if token == 0x1020_3040_5060_7080 && (0..=20).contains(&value) {
+extern "C" fn morecore_fixture_foreign_begin(owner: i32) -> i64 {
+    FOREIGN_SCOPE
+        .lock()
+        .ok()
+        .and_then(|mut scope| scope.begin(owner))
+        .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn morecore_fixture_foreign_operation(owner: i32, token: i64, value: i32) -> i32 {
+    if (0..=20).contains(&value)
+        && FOREIGN_SCOPE
+            .lock()
+            .is_ok_and(|mut scope| scope.consume(owner, token))
+    {
         value * 3
     } else {
         -1
     }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn morecore_fixture_foreign_end(owner: i32, token: i64) -> i32 {
+    i32::from(
+        FOREIGN_SCOPE
+            .lock()
+            .is_ok_and(|mut scope| scope.end(owner, token)),
+    )
 }
 
 unsafe extern "C" {

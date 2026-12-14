@@ -13,6 +13,7 @@ pub mod plugin_block_view;
 pub mod plugin_coordination;
 pub mod plugin_event_interest;
 pub mod plugin_gate;
+pub mod plugin_host_scope;
 pub mod plugin_parking;
 pub mod plugin_preflight;
 pub mod profile;

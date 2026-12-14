@@ -136,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         assert decision.returncode == 0 and not decision.stderr, decision.stderr
         scope = "JNI Rust request: 12 exact immutable coordinate objects and scope decisions"
         lifecycle = "JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload"
-        foreign_result = "Java FFM: exact i64+i32 Rust operation, two denied calls and recovery"
+        foreign_result = "Java FFM: Rust lease scopes, request budget, revocation and fresh generation"
         assert decision.stdout.splitlines() == [*lines, extra, scope, foreign_result, lifecycle], decision.stdout
         print(foreign_result)
         assert not list(root.glob("owned-archive-*")), "temporary owned archive was not removed"

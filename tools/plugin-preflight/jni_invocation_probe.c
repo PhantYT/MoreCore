@@ -202,23 +202,30 @@ extern int32_t morecore_fixture_placement_scope(int32_t x, int32_t y, int32_t z,
 #include "fixed_jni_archive_loader_bytes.h"
 #include "fixed_jni_archive_bytes.h"
 #include "fixed_jni_foreign_bytes.h"
-extern int32_t morecore_fixture_foreign_operation(int64_t token, int32_t value);
+extern int64_t morecore_fixture_foreign_begin(int32_t owner);
+extern int32_t morecore_fixture_foreign_operation(int32_t owner, int64_t token, int32_t value);
+extern int32_t morecore_fixture_foreign_end(int32_t owner, int64_t token);
 
 static int fixed_foreign_call(JNIEnv *env) {
     jclass fixture = (*env)->DefineClass(env, "morecore/bridgefixture/FixedForeignCall",
                                          NULL, owned_foreign, (jsize)sizeof owned_foreign);
     if (fixture == NULL) return 0;
-    jmethodID test = (*env)->GetStaticMethodID(env, fixture, "test", "(J)Z");
+    jmethodID test = (*env)->GetStaticMethodID(env, fixture, "test", "(JJJ)Z");
     if (test == NULL) {
         (*env)->DeleteLocalRef(env, fixture);
         return 0;
     }
     // Same process, exact Rust symbol; no address from argv or any external input.
-    int32_t (*operation)(int64_t, int32_t) = morecore_fixture_foreign_operation;
-    jlong address;
-    _Static_assert(sizeof address == sizeof operation, "fixture needs 64-bit function pointers");
-    memcpy(&address, &operation, sizeof address);
-    jvalue arg[] = {{.j = address}};
+    int64_t (*begin)(int32_t) = morecore_fixture_foreign_begin;
+    int32_t (*operation)(int32_t, int64_t, int32_t) = morecore_fixture_foreign_operation;
+    int32_t (*end)(int32_t, int64_t) = morecore_fixture_foreign_end;
+    jlong entry[3];
+    _Static_assert(sizeof *entry == sizeof begin && sizeof *entry == sizeof operation &&
+                   sizeof *entry == sizeof end, "fixture needs 64-bit function pointers");
+    memcpy(&entry[0], &begin, sizeof begin);
+    memcpy(&entry[1], &operation, sizeof operation);
+    memcpy(&entry[2], &end, sizeof end);
+    jvalue arg[] = {{.j = entry[0]}, {.j = entry[1]}, {.j = entry[2]}};
     jboolean result = (*env)->CallStaticBooleanMethodA(env, fixture, test, arg);
     (*env)->DeleteLocalRef(env, fixture);
     return !(*env)->ExceptionCheck(env) && result == JNI_TRUE;
@@ -489,7 +496,7 @@ int main(int argc, char **argv) {
 #ifdef MC_JNI_RUST_DECISION_FIXTURE
         puts("JNI Rust decision: allow, cancel, invalid, exception, allow after clear");
         puts("JNI Rust request: 12 exact immutable coordinate objects and scope decisions");
-        puts("Java FFM: exact i64+i32 Rust operation, two denied calls and recovery");
+        puts("Java FFM: Rust lease scopes, request budget, revocation and fresh generation");
         puts("JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload");
 #endif
     }
