@@ -676,6 +676,8 @@ fn write_readiness(
         "ambiguous duplicate NBT keys; import refuses"
     } else if deep.full_retrogen != 0 {
         "FULL records retain below_zero_retrogen; import refuses"
+    } else if deep.external_proto != 0 {
+        "unfinished external chunks; import refuses"
     } else if deep.examined != region.records || region.scan_limit.is_some() || deep.skipped != 0 {
         "partial sample; readiness unknown"
     } else if deep.noncanonical != 0 || deep.matching_geometry != deep.examined {
@@ -735,6 +737,7 @@ struct DeepStats {
     versions: BTreeMap<i32, usize>,
     full: usize,
     proto: usize,
+    external_proto: usize,
     noncanonical: usize,
     duplicate_nbt: usize,
     full_retrogen: usize,
@@ -807,6 +810,9 @@ impl fmt::Display for RegionStats {
             }
             if deep.duplicate_nbt != 0 {
                 write!(out, "; {} payloads with duplicate NBT keys", deep.duplicate_nbt)?;
+            }
+            if deep.external_proto != 0 {
+                write!(out, "; known unfinished external chunks: {}", deep.external_proto)?;
             }
             if deep.full_retrogen != 0 {
                 write!(
@@ -1203,7 +1209,11 @@ fn count_records_with_placeholders(
                     *deep.versions.entry(version).or_insert(0) += 1;
                     match status {
                         ChunkStatus::Full => deep.full += 1,
-                        ChunkStatus::Proto => deep.proto += 1,
+                        ChunkStatus::Proto => {
+                            deep.proto += 1;
+                            deep.external_proto += usize::from(external);
+                        }
+
                         ChunkStatus::Noncanonical => deep.noncanonical += 1,
                     }
                     deep.matching_geometry += usize::from(matching_geometry);
@@ -2466,6 +2476,43 @@ mod tests {
                 full_retrogen != 0
             );
         }
+    }
+
+    #[test]
+    fn deep_readiness_keeps_known_external_proto_blocker_in_partial_scan() {
+        let mut stats = RegionStats {
+            records: 3,
+            scan_limit: Some(RegionScanLimit::RegionFiles(MAX_REGIONS_PER_DIMENSION)),
+            deep: Some(DeepStats {
+                examined: 2,
+                full: 1,
+                proto: 1,
+                matching_geometry: 2,
+                external: 1,
+                sidecars_present: 1,
+                sidecars_decoded: 1,
+                versions: BTreeMap::from([(DATA_VERSION_1_21_11, 2)]),
+                ..DeepStats::default()
+            }),
+            ..RegionStats::default()
+        };
+        let report = |stats: &RegionStats| {
+            let mut report = String::new();
+            write_readiness(
+                &mut report,
+                "minecraft:overworld",
+                Some(DATA_VERSION_1_21_11),
+                true,
+                stats,
+                -4,
+            );
+            report
+        };
+        assert!(report(&stats).contains("readiness: partial sample; readiness unknown"));
+        stats.deep.as_mut().unwrap().external_proto = 1;
+        assert!(report(&stats).contains("readiness: unfinished external chunks; import refuses"));
+        assert!(stats.to_string().contains("known unfinished external chunks: 1"));
+        assert!(stats.to_string().contains("1 not sampled"));
     }
 
     #[test]

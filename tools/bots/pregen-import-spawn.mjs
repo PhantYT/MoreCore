@@ -447,6 +447,28 @@ try {
   assert.match(filteredReport, /external sidecars: 1 present, 1 decoded, 0 missing/)
   assert.deepEqual(await readFile(sourceMca), mixed)
   assert.deepEqual(await readFile(sourceMcc), payload)
+  // The same proto is no longer omittable when stored externally, even
+  // though the FULL external spawn still passes the point-only check.
+  const externalProto = Buffer.from(mixed)
+  externalProto.fill(0, 3 * sector)
+  externalProto.writeUInt32BE(1, 3 * sector)
+  externalProto[3 * sector + 4] = 0x83
+  const protoSidecar = join(source, 'region', 'c.1.0.mcc')
+  await writeFile(sourceMca, externalProto)
+  await writeFile(protoSidecar, proto)
+  const protoReport = run(['world-inspect', '--deep', source], 0).stdout
+  assert.match(protoReport, /readiness: unfinished external chunks; import refuses/)
+  assert.match(protoReport, /known unfinished external chunks: 1/)
+  assert.match(spawnCheck('overworld', 80, 0).stdout, /Spawn 3, 80, 3/)
+  const externalProtoTarget = join(root, 'external-proto-refused')
+  assert.match(run(at(3, 80, 3, externalProtoTarget), 1).stderr,
+    /external terrain chunk 1, 0 is not fully generated/)
+  await absent(join(externalProtoTarget, 'morecore.toml'))
+  assert.deepEqual(await readFile(sourceMca), externalProto)
+  assert.deepEqual(await readFile(sourceMcc), payload)
+  assert.deepEqual(await readFile(protoSidecar), proto)
+  await rm(protoSidecar)
+  console.log('Deep inspection and import agree: external proto refused, source bytes unchanged.')
   await rm(sourceMcc)
   await writeFile(sourceMca, region)
   console.log('Native proto filtering: clears only the unfinished neighbor location and timestamp; FULL external source and copy stay readable.')
