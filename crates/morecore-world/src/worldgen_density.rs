@@ -576,6 +576,39 @@ impl LegacyNetherBedrock {
     }
 }
 
+impl LegacyNetherBedrock {
+    /// Apply the complete verified surface for a fully packed netherrack column
+    /// in a supported, uniform biome. Basalt Deltas and Soul Sand Valley may
+    /// alter material near the ceiling or floor and are deliberately rejected.
+    pub fn classify_solid_column(
+        &self,
+        x: i32,
+        z: i32,
+        base: &[morecore_data::BlockState; 128],
+        biome: NetherDrySurfaceBiome,
+    ) -> Option<[morecore_data::BlockState; 128]> {
+        use morecore_data::BlockState;
+        if !matches!(
+            biome,
+            NetherDrySurfaceBiome::Wastes | NetherDrySurfaceBiome::Forest(_)
+        ) {
+            return None;
+        }
+        let rock = BlockState::default_of("netherrack")?;
+        let bedrock = BlockState::default_of("bedrock")?;
+        if base.iter().any(|&b| b != rock) {
+            return None;
+        }
+        Some(std::array::from_fn(|y| {
+            if self.selects([x, y as i32, z]) {
+                bedrock
+            } else {
+                rock
+            }
+        }))
+    }
+}
+
 /// Verified legacy-named Nether surface signals; no full surface or biome pipeline.
 pub struct LegacyNetherSurfaceSignals {
     factory: crate::worldgen_random::LegacyPositional,
@@ -2301,6 +2334,54 @@ mod tests {
             assert_eq!(pipeline.coverage(pos), Some(counts));
             assert!(pipeline.coverage(ChunkPos::new(i32::MAX, 0)).is_none());
         }
+    }
+
+    #[test]
+    fn full_solid_nether_columns_match_java_for_three_uniform_biomes() {
+        use morecore_data::BlockState;
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let data = include_str!("../../../tools/datagen/worldgen-nether-solid-column-1.21.11.txt");
+        let (mut verified, mut refused) = (0, 0);
+        for row in data.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let seed = f[0].parse().unwrap();
+            let x = f[1].parse().unwrap();
+            let z = f[2].parse().unwrap();
+            let (biome, supported) = match f[3] {
+                "minecraft:nether_wastes" => (NetherDrySurfaceBiome::Wastes, true),
+                "minecraft:crimson_forest" => {
+                    (NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson), true)
+                }
+                "minecraft:warped_forest" => {
+                    (NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped), true)
+                }
+                "minecraft:soul_sand_valley" => (NetherDrySurfaceBiome::SoulSandValley, false),
+                "minecraft:basalt_deltas" => (NetherDrySurfaceBiome::BasaltDeltas, false),
+                _ => panic!("unknown Java fixture biome"),
+            };
+            let bedrock = LegacyNetherBedrock::from_seed(seed);
+            let result = bedrock.classify_solid_column(x, z, &[rock; 128], biome);
+            if supported {
+                let actual: String = result
+                    .unwrap()
+                    .iter()
+                    .map(|b| match b.block().name {
+                        "netherrack" => 'n',
+                        "bedrock" => 'b',
+                        _ => panic!("unexpected material"),
+                    })
+                    .collect();
+                assert_eq!(actual, f[4], "{row}");
+                let mut gap = [rock; 128];
+                gap[64] = BlockState::AIR;
+                assert!(bedrock.classify_solid_column(x, z, &gap, biome).is_none());
+                verified += 1;
+            } else {
+                assert!(result.is_none());
+                refused += 1;
+            }
+        }
+        assert_eq!((verified, refused), (15, 10));
     }
 
     #[test]
