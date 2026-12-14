@@ -55,6 +55,39 @@ fn negative_coordinates_and_occupied_slots_follow_vanilla() {
 }
 
 #[test]
+fn stale_anvil_writer_refuses_to_overwrite_another_slots_sectors() {
+    let temp = Temp::new();
+    let path = temp.file(REGION);
+    let mut first = RegionFile::open_or_create(&path, REGION).unwrap();
+    let mut stale = RegionFile::open_for_update(&path, REGION).unwrap();
+    first
+        .write_chunk(A, Compression::Uncompressed, 5, b"first slot")
+        .unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let error = stale
+        .write_chunk(B, Compression::Uncompressed, 6, b"second slot")
+        .unwrap_err();
+    assert!(error.to_string().contains("header changed after opening"));
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    let mut reopened = RegionFile::open_for_update(&path, REGION).unwrap();
+    assert!(reopened.read_chunk(B).unwrap().is_none());
+    reopened
+        .write_chunk(B, Compression::Uncompressed, 6, b"second slot")
+        .unwrap();
+    // The successful writer refreshed its cached header and is still usable.
+    reopened
+        .write_chunk(B, Compression::Uncompressed, 7, b"updated second slot")
+        .unwrap();
+    let mut read = RegionFile::open(&path, REGION).unwrap();
+    let a = read.read_chunk(A).unwrap().unwrap();
+    let b = read.read_chunk(B).unwrap().unwrap();
+    assert_eq!(a.payload, ChunkPayload::Inline(b"first slot".to_vec()));
+    assert_eq!(a.timestamp, 5);
+    assert_eq!(b.payload, ChunkPayload::Inline(b"updated second slot".to_vec()));
+    assert_eq!(b.timestamp, 7);
+}
+
+#[test]
 fn save_reopen_and_reuse_previous_extents_without_touching_neighbors() {
     let dir = Temp::new();
     let file = dir.file(REGION);

@@ -124,7 +124,7 @@ pub struct RegionFile {
     file: File,
     pos: RegionPos,
     slots: Box<[Location; SLOTS]>,
-    writable: bool,
+    write_header: Option<Box<[u8; HEADER]>>,
     publication_failed: bool,
 }
 
@@ -232,7 +232,7 @@ impl RegionFile {
             file,
             pos,
             slots,
-            writable: !matches!(mode, OpenMode::Read),
+            write_header: (!matches!(mode, OpenMode::Read)).then(|| Box::new(header)),
             publication_failed: false,
         })
     }
@@ -315,7 +315,7 @@ impl RegionFile {
         encoded: &[u8],
     ) -> io::Result<()> {
         self.check_handle()?;
-        if !self.writable {
+        if self.write_header.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Anvil region is read-only",
@@ -332,6 +332,9 @@ impl RegionFile {
             ));
         }
 
+        // Do not allocate from a table that an earlier, already-completed write
+        // changed after this handle opened. This is not a concurrent writer lock.
+        self.require_current_write_header()?;
         let current = self.slots[slot];
         if current.count != 0 {
             // Match the read path's structural checks without allocating the old payload.
@@ -368,7 +371,26 @@ impl RegionFile {
         self.file.write_all(&location.packed().to_be_bytes())?;
         self.file.sync_data()?;
         self.slots[slot] = location;
+        let header = self.write_header.as_mut().expect("checked writable handle");
+        let at = slot * 4;
+        header[at..at + 4].copy_from_slice(&location.packed().to_be_bytes());
+        header[SECTOR + at..SECTOR + at + 4].copy_from_slice(&timestamp.to_be_bytes());
         self.publication_failed = false;
+        Ok(())
+    }
+
+    fn require_current_write_header(&mut self) -> io::Result<()> {
+        let expected = self.write_header.as_ref().expect("checked writable handle");
+        let mut observed = [0; HEADER];
+        if self.file.metadata()?.len() != 0 {
+            self.file.seek(SeekFrom::Start(0))?;
+            self.file.read_exact(&mut observed)?;
+        }
+        if **expected != observed {
+            return Err(invalid(
+                "Anvil header changed after opening; reopen before writing",
+            ));
+        }
         Ok(())
     }
 
