@@ -46,9 +46,46 @@ fn carved_lit_nether_diagnostic_binary_reports_native_light_without_world_io() {
     ] {
         assert!(report.lines().any(|actual| actual == line), "missing {line:?}");
     }
+    let tsv = launch(&["--carved-lit-tsv", "0", "-4", "-18"]);
+    assert!(tsv.status.success());
+    assert!(tsv.stderr.is_empty());
+    let tsv = String::from_utf8(tsv.stdout).unwrap();
+    let mut lines = tsv.lines();
+    for expected in [
+        "schema\tmorecore.nether-preview.v1",
+        "stage\tcarved_lit",
+        "seed\t0",
+        "chunk_x\t-4",
+        "chunk_z\t-18",
+        "logical_height\t128",
+        "section_height\t256",
+        "biome_quart_cells\t1024",
+        "light_layer_count\t18",
+    ] {
+        assert_eq!(lines.next(), Some(expected));
+    }
+    let histogram = [
+        67_097, 158, 143, 123, 103, 73, 66, 87, 92, 94, 93, 93, 94, 92, 94, 5_226,
+    ];
+    for (level, count) in histogram.into_iter().enumerate() {
+        assert_eq!(lines.next().unwrap(), format!("light\t{level}\t{count}"));
+    }
+    let blocks: Vec<_> = lines.collect();
+    assert!(blocks.contains(&"block\tlava\t5226"));
+    assert_eq!(
+        blocks
+            .iter()
+            .map(|line| line.rsplit_once('\t').unwrap().1.parse::<u32>().unwrap())
+            .sum::<u32>(),
+        32_768
+    );
+
     let rejected = launch(&["--carved-lit", "0", "1874998", "0"]);
     assert!(!rejected.status.success());
     assert!(rejected.stdout.is_empty());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("Carved and lit preview unavailable"));
+    let rejected_tsv = launch(&["--carved-lit-tsv", "0", "1874998", "0"]);
+    assert!(!rejected_tsv.status.success());
+    assert!(rejected_tsv.stdout.is_empty());
     assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
 }

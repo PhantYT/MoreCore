@@ -6,7 +6,7 @@ use morecore_world::worldgen_density::{
     stage_bedrock_nether_chunk,
 };
 
-pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit] <seed> <chunk-x> <chunk-z>";
+pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -19,7 +19,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let coverage = first == "--coverage";
     let surface = first == "--surface";
     let lit = first == "--lit";
-    let carved_lit = first == "--carved-lit";
+    let tsv = first == "--carved-lit-tsv";
+    let carved_lit = first == "--carved-lit" || tsv;
     let seed: i64 = (if bedrock || coverage || surface || lit || carved_lit {
         args.next().ok_or(USAGE)?
     } else {
@@ -120,6 +121,28 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         }
     }
     let palettes = chunk.sections().len() * 64;
+    if tsv {
+        let mut levels = [0usize; 16];
+        for layer in chunk.block_light() {
+            for index in 0..4096 {
+                levels[usize::from(layer.get(index))] += 1;
+            }
+        }
+        let mut report = format!(
+            "schema\tmorecore.nether-preview.v1\nstage\tcarved_lit\nseed\t{seed}\nchunk_x\t{}\nchunk_z\t{}\nlogical_height\t128\nsection_height\t{}\nbiome_quart_cells\t{palettes}\nlight_layer_count\t{}\n",
+            pos.x,
+            pos.z,
+            chunk.height(),
+            chunk.block_light().len(),
+        );
+        for (level, count) in levels.into_iter().enumerate() {
+            writeln!(report, "light\t{level}\t{count}").expect("String formatting never fails");
+        }
+        for (name, count) in blocks {
+            writeln!(report, "block\t{name}\t{count}").expect("String formatting never fails");
+        }
+        return Ok(report);
+    }
     let mut report = format!(
         "Offline Nether chunk ({}, {})\nStage: {}\nNo world was read or written; not playable terrain.\nBiome quart cells: {palettes}\n",
         pos.x, pos.z, description,
