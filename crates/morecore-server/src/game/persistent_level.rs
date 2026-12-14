@@ -4416,15 +4416,89 @@ mod tests {
             fs::read(managed.world_root().join("region/r.0.0.mca")).unwrap(),
             source_bytes
         );
-        let mut copied = WorldDisk::open(managed.world_root()).unwrap();
-        let terrain = copied
-            .load_chunk(ChunkPos::new(0, 0), -64, 384, desert)
-            .unwrap()
-            .unwrap();
+        let metadata = managed.metadata();
+        let fixed_marker = managed.level.data().get(META_TAG).unwrap().clone();
+        let fixed_root = managed.world_root().to_owned();
+        drop(managed);
+        let fixed_region = fixed_root.join("region/r.0.0.mca");
+        let pos = ChunkPos::new(0, 0);
+        let mut copied = WorldDisk::open(&fixed_root).unwrap();
+        let terrain = copied.load_chunk(pos, -64, 384, desert).unwrap().unwrap();
         // The explicit source palette survives even though the fallback is now desert.
         assert_eq!(terrain.chunk().biome(3, 69, 3), flat.biome);
-        assert_eq!(fs::read(&level_path).unwrap(), source_level_bytes);
+        drop(copied);
+
+        // Prepare an older-style missing palette only in the disposable managed
+        // copy. Its adjacent section retains the explicit source palette.
+        {
+            use crate::game::world_disk::{deflate, inflate};
+            use morecore_nbt::{ReadLimits, read_named, write_named};
+            use morecore_world::anvil::{ChunkPayload, Compression, RegionFile, RegionPos};
+            let mut region = RegionFile::open_for_update(&fixed_region, RegionPos::from_chunk(pos)).unwrap();
+            let record = region.read_chunk(pos).unwrap().unwrap();
+            let ChunkPayload::Inline(encoded) = record.payload else {
+                panic!("fixture requires inline terrain")
+            };
+            let raw = inflate(record.compression, encoded).unwrap();
+            let (name, mut root) = read_named(&mut raw.as_slice(), ReadLimits::trusted()).unwrap();
+            let Some(Tag::List(List::Compound(sections))) = root.get_mut("sections") else {
+                panic!("fixture requires sections");
+            };
+            let section = sections
+                .iter_mut()
+                .find(|tag| tag.get("Y") == Some(&Tag::Byte(4)))
+                .unwrap();
+            assert!(section.remove("biomes").is_some());
+            let mut legacy = Vec::new();
+            write_named(&mut legacy, &name, &root).unwrap();
+            region
+                .write_chunk(
+                    pos,
+                    Compression::Zlib,
+                    record.timestamp,
+                    &deflate(pos, &legacy).unwrap(),
+                )
+                .unwrap();
+        }
+        let sparse = fs::read(&fixed_region).unwrap();
+        let mut managed = PersistentLevel::open_pregen(&variant_dest, name, GameMode::Survival).unwrap();
+        let fallback = managed.fixed_pregen_biome().unwrap();
+        assert_eq!(fallback, desert);
+        let mut copied = WorldDisk::open(managed.world_root()).unwrap();
+        let mut terrain = copied.load_chunk(pos, -64, 384, fallback).unwrap().unwrap();
+        assert_eq!(terrain.chunk().biome(3, 69, 3), desert);
+        assert_eq!(terrain.chunk().biome(3, 60, 3), flat.biome);
+        copied.save_chunk(&mut terrain).unwrap();
+        assert_eq!(fs::read(&fixed_region).unwrap(), sparse);
+        let edit = BlockPos::new(2, 70, 2);
+        assert_eq!(terrain.edit_block(edit, stone), Some(BlockState::AIR));
+        copied.save_chunk(&mut terrain).unwrap();
+        managed
+            .save(WorldMetadata {
+                day_time: metadata.day_time + 1,
+                ..metadata
+            })
+            .unwrap();
+        drop(copied);
         drop(managed);
+
+        let reopened = PersistentLevel::open_pregen(&variant_dest, name, GameMode::Survival).unwrap();
+        assert_eq!(reopened.metadata().day_time, metadata.day_time + 1);
+        assert_eq!(reopened.fixed_pregen_biome(), Some(desert));
+        assert_eq!(
+            reopened.level.data().get_compound("WorldGenSettings"),
+            Some(&fixed)
+        );
+        assert_eq!(reopened.level.data().get(META_TAG), Some(&fixed_marker));
+        let mut copied = WorldDisk::open(reopened.world_root()).unwrap();
+        let terrain = copied.load_chunk(pos, -64, 384, desert).unwrap().unwrap();
+        assert_eq!(terrain.chunk().biome(3, 69, 3), desert);
+        assert_eq!(terrain.chunk().biome(3, 60, 3), flat.biome);
+        assert_eq!(terrain.chunk().block(edit.x, edit.y, edit.z), stone);
+        assert_eq!(fs::read(&level_path).unwrap(), source_level_bytes);
+        assert_eq!(fs::read(&source_region).unwrap(), source_bytes);
+        drop(copied);
+        drop(reopened);
         fs::write(&level_path, &original_bytes).unwrap();
 
         let grouped = server.0.join("grouped");
