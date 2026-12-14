@@ -66,6 +66,16 @@ pub struct PreparedReleaseError<E> {
     pub release: FailureRelease,
 }
 
+#[must_use]
+pub enum TerminalPlacement {
+    Approved(ApprovedBlockPlace),
+    /// Release started. The host must acknowledge these peers and finish
+    /// release, even when the list is empty.
+    Cancelled(Vec<RegionId>),
+    /// The listener cancelled, but the coordinator could not start release.
+    CancelReleaseUnavailable,
+}
+
 fn local_coords(chunk: &Chunk, stamp: ViewStamp, pos: BlockPos) -> Option<(i32, i32, i32)> {
     let offset = pos
         .y
@@ -173,6 +183,27 @@ impl PreparedBlockPlace {
                 };
                 PreparedReleaseError { cause, release }
             })
+    }
+
+    /// Dispatch the final placement callback for this attempt. Cancellation
+    /// starts release because there is no further write to commit. Approval
+    /// intentionally leaves the attempt parked for compare-and-commit.
+    pub fn dispatch_terminal_scoped<E>(
+        self,
+        coordinator: &mut PluginCoordination,
+        chunk: &Chunk,
+        stamp: ViewStamp,
+        interest: &EventInterest,
+        listener: impl FnOnce(&mut ScopedBlockReader<'_, '_>) -> Result<BlockPlaceDecision, E>,
+    ) -> Result<TerminalPlacement, PreparedReleaseError<E>> {
+        let owner = self.owner;
+        match self.dispatch_scoped_or_release(coordinator, chunk, stamp, interest, listener)? {
+            Some(permit) => Ok(TerminalPlacement::Approved(permit)),
+            None => Ok(coordinator.release(owner.actor, owner.ticket).map_or(
+                TerminalPlacement::CancelReleaseUnavailable,
+                TerminalPlacement::Cancelled,
+            )),
+        }
     }
 
     /// Cancellation produces no permit, and callback errors propagate.
@@ -403,5 +434,66 @@ mod tests {
         );
         assert_eq!(chunk.block(15, -64, 0), BlockState::AIR);
         assert_eq!(current.revision, 7);
+    }
+
+    #[test]
+    fn terminal_cancel_starts_even_empty_release_and_approval_retains_gate() {
+        let mut coordinator = PluginCoordination::default();
+        let [actor, next] = [Actor(10), Actor(11)];
+        let region = RegionId(3);
+        assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+        let ticket = coordinator.park(actor, region, &[]).unwrap();
+        assert_eq!(coordinator.enter(next), Some(Admission::Queued));
+        let owner = PlacementOwner {
+            actor,
+            ticket,
+            region,
+        };
+        let pos = BlockPos::new(0, 0, 0);
+        let mut stamp = ViewStamp {
+            dimension: Dimension::Overworld,
+            chunk: pos.chunk(),
+            revision: 1,
+        };
+        let mut chunk = Chunk::new(stamp.chunk, -64, 384, 0);
+        let stone = BlockState::default_of("stone").unwrap();
+        let interest = EventInterest::default();
+        interest.publish(&[EventKind::BlockPlace]);
+        let prepared = PreparedBlockPlace::prepare(&coordinator, owner, &chunk, stamp, pos, stone).unwrap();
+        let cancelled = prepared
+            .dispatch_terminal_scoped(&mut coordinator, &chunk, stamp, &interest, |_| {
+                Ok::<_, ()>(BlockPlaceDecision::Cancelled)
+            })
+            .unwrap();
+        assert!(matches!(cancelled, TerminalPlacement::Cancelled(ref peers) if peers.is_empty()));
+        assert!(!coordinator.may_read_region(actor, ticket, region));
+        assert_eq!(coordinator.enter(next), Some(Admission::Queued));
+        assert!(coordinator.finish_release(actor, ticket));
+        assert_eq!(chunk.block(0, 0, 0), BlockState::AIR);
+        assert_eq!(stamp.revision, 1);
+
+        assert_eq!(coordinator.enter(next), Some(Admission::Acquired));
+        let fresh = coordinator.park(next, region, &[]).unwrap();
+        let successor = PlacementOwner {
+            actor: next,
+            ticket: fresh,
+            region,
+        };
+        let prepared =
+            PreparedBlockPlace::prepare(&coordinator, successor, &chunk, stamp, pos, stone).unwrap();
+        let TerminalPlacement::Approved(permit) = prepared
+            .dispatch_terminal_scoped(&mut coordinator, &chunk, stamp, &interest, |_| {
+                Ok::<_, ()>(BlockPlaceDecision::Proceed)
+            })
+            .unwrap()
+        else {
+            panic!("approval was not carried to the host");
+        };
+        assert!(coordinator.may_read_region(next, fresh, region));
+        permit
+            .compare_and_commit(&coordinator, successor, &mut stamp, &mut chunk)
+            .unwrap();
+        assert_eq!(chunk.block(0, 0, 0), stone);
+        assert_eq!(stamp.revision, 2);
     }
 }
