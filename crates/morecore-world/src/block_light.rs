@@ -325,4 +325,71 @@ mod tests {
             "matching slab halves leave a direct path"
         );
     }
+
+    #[test]
+    fn padded_nether_block_light_matches_native_java_neighborhood() {
+        use morecore_data::biome_by_name;
+        use morecore_types::Dimension;
+        use std::fmt::Write as _;
+
+        let biome = biome_by_name("minecraft:nether_wastes").unwrap();
+        let mut chunks = std::array::from_fn::<_, 9, _>(|index| {
+            let x = (index % 3) as i32 - 1;
+            let z = (index / 3) as i32 - 1;
+            Chunk::new_in_dimension(ChunkPos::new(x, z), 0, 128, biome, Dimension::Nether)
+        });
+        let lava = state("lava[level=0]");
+        chunks[3].set_block_deferred_light(15, 127, 7, lava).unwrap();
+        chunks[0]
+            .set_block_deferred_light(15, 80, 15, state("glowstone"))
+            .unwrap();
+        chunks[5].set_block_deferred_light(0, 1, 12, lava).unwrap();
+        chunks[4]
+            .set_block_deferred_light(0, 127, 7, state("basalt"))
+            .unwrap();
+        chunks[4]
+            .set_block_deferred_light(1, 127, 8, state("blackstone"))
+            .unwrap();
+        let neighbors = chunks.map(|chunk| Some(Arc::new(chunk.into_unlit_nether_envelope().unwrap())));
+        let layers = calculate(neighbors[4].as_deref().unwrap(), &neighbors);
+        assert_eq!(layers.len(), 18);
+
+        let mut actual = String::new();
+        for (i, layer) in layers.iter().enumerate() {
+            let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+            let mut count = 0;
+            let mut total = 0;
+            for index in 0..SECTION_BLOCKS {
+                let value = layer.get(index);
+                digest = (digest ^ u64::from(value)).wrapping_mul(0x0100_0000_01b3);
+                count += usize::from(value != 0);
+                total += usize::from(value);
+            }
+            writeln!(actual, "section {} {digest:016x} {count} {total}", i as i32 - 1).unwrap();
+        }
+
+        // Opaque basalt, light around it, air above the roof, extinction,
+        // diagonal chunk, and bottom padding, in the same order as the native probe.
+        for (x, y, z) in [
+            (0, 127, 7),
+            (1, 127, 7),
+            (0, 128, 7),
+            (0, 140, 7),
+            (0, 141, 7),
+            (0, 80, 0),
+            (15, 0, 12),
+            (15, -1, 12),
+            (15, -12, 12),
+            (15, -13, 12),
+        ] {
+            let layer = ((y >> 4) + 1) as usize;
+            let index = crate::section::block_index(x, y as u32, z);
+            let value = layers[layer].get(index);
+            writeln!(actual, "block {x} {y} {z} {value}").unwrap();
+        }
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-block-light-1.21.11.txt")
+        );
+    }
 }
