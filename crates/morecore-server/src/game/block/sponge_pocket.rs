@@ -75,13 +75,23 @@ pub fn absorb(
             {
                 // A free-standing iron chain retains its exact axis.
                 state.with("waterlogged", "false")?
-            } else if (state.block().name == "glass_pane"
-                || (state.block().name.ends_with("_bars")
-                    && morecore_data::block_has_tag(state.block_id(), "bars")))
+            } else if (matches!(
+                state.block().name,
+                "glass_pane"
+                    | "copper_grate"
+                    | "exposed_copper_grate"
+                    | "weathered_copper_grate"
+                    | "oxidized_copper_grate"
+                    | "waxed_copper_grate"
+                    | "waxed_exposed_copper_grate"
+                    | "waxed_weathered_copper_grate"
+                    | "waxed_oxidized_copper_grate"
+            ) || (state.block().name.ends_with("_bars")
+                && morecore_data::block_has_tag(state.block_id(), "bars")))
                 && state.get("waterlogged") == Some("true")
             {
-                // Panes and bars stand without an attachment. Draining alone
-                // leaves every connection and the exact corrosion/wax state intact.
+                // Panes, bars and grates stand without an attachment.
+                // Draining alone keeps all connections and the exact corrosion/wax state.
                 state.with("waterlogged", "false")?
             } else if state.block().name == "rail" && state.get("waterlogged") == Some("true") {
                 if !matches!(state.get("shape"), Some("north_south" | "east_west")) {
@@ -802,6 +812,42 @@ mod tests {
             assert_eq!(plan(wet), Some(vec![(chain, dry), (next, BlockState::AIR)]));
             assert_eq!(plan(dry), None);
         }
+    }
+
+    #[test]
+    fn exact_wet_copper_grates_drain_without_changing_finish() {
+        let start = BlockPos::new(8, 40, 8);
+        let grate = start.relative(Direction::East);
+        let next = grate.relative(Direction::East);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let water = parse("water[level=0]");
+        let plan = |fixture| {
+            absorb(start, |p| {
+                Some(if p == grate {
+                    fixture
+                } else if p == next {
+                    water
+                } else {
+                    BlockState::AIR
+                })
+            })
+        };
+        for name in [
+            "copper_grate",
+            "exposed_copper_grate",
+            "weathered_copper_grate",
+            "oxidized_copper_grate",
+            "waxed_copper_grate",
+            "waxed_exposed_copper_grate",
+            "waxed_weathered_copper_grate",
+            "waxed_oxidized_copper_grate",
+        ] {
+            let wet = parse(&format!("{name}[waterlogged=true]"));
+            let dry = parse(&format!("{name}[waterlogged=false]"));
+            assert_eq!(plan(wet), Some(vec![(grate, dry), (next, BlockState::AIR)]));
+            assert_eq!(plan(dry), None);
+        }
+        assert_eq!(plan(parse("copper_trapdoor[waterlogged=true]")), None);
     }
 
     #[test]

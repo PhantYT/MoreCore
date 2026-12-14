@@ -83,11 +83,11 @@ function worldBorder (centerX, size, moving) {
   })))
 }
 
-function syntheticRegion (bottom, floor) {
+function syntheticRegion (bottom, floor, chunkX = 0, chunkZ = 0, slot = 0) {
   const payload = nbt.writeUncompressed(nbt.comp({
     DataVersion: nbt.int(dataVersion),
-    xPos: nbt.int(0),
-    zPos: nbt.int(0),
+    xPos: nbt.int(chunkX),
+    zPos: nbt.int(chunkZ),
     yPos: nbt.int(bottom),
     Status: nbt.string('minecraft:full'),
     sections: nbt.list(nbt.comp([{
@@ -97,7 +97,7 @@ function syntheticRegion (bottom, floor) {
   }))
   assert.ok(payload.length + 5 <= sector)
   const region = Buffer.alloc(3 * sector)
-  region.writeUInt32BE((2 << 8) | 1, 0)
+  region.writeUInt32BE((2 << 8) | 1, slot * 4)
   region.writeUInt32BE(payload.length + 1, 2 * sector)
   region[2 * sector + 4] = 3
   payload.copy(region, 2 * sector + 5)
@@ -340,6 +340,39 @@ try {
   await rm(sourceMcc)
   await writeFile(sourceMca, region)
   console.log('Native spawn import: safe override on deepslate persisted; blocked, absent, and existing destinations refused; source bytes unchanged.')
+
+  // Chunk (-33, -1) lies at local slot (31, 31) of region (-2, -1).
+  // Keep the origin record present so accidental truncation or a wrong-region lookup cannot pass.
+  const westInline = encodeSingleRegionRecord(syntheticRegion(-4, 'minecraft:deepslate', -33, -1, 1023), 1)
+  const westOffset = 2 * sector
+  const westPayload = westInline.subarray(westOffset + 5, westOffset + 4 + westInline.readUInt32BE(westOffset))
+  const westExternal = Buffer.from(westInline)
+  westExternal.fill(0, westOffset)
+  westExternal.writeUInt32BE(1, westOffset)
+  westExternal[westOffset + 4] = 0x81
+  const westRegion = 'r.-2.-1.mca'
+  const westSidecar = 'c.-33.-1.mcc'
+  const westSource = name => join(source, 'region', name)
+  await writeFile(westSource(westRegion), westExternal)
+  await writeFile(westSource(westSidecar), westPayload)
+  const westInspection = run(['world-inspect', '--deep', source], 0).stdout
+  assert.match(westInspection, /region headers: 2; chunk records: 2; deep: 2 valid payloads/)
+  assert.match(westInspection, /decoded codecs: gzip 1, zlib 0, raw 1, Java LZ4 0/)
+  assert.match(westInspection, /external sidecars: 1 present, 1 decoded, 0 missing/)
+  assert.match(run(['world-check-spawn', 'overworld', '-525', '80', '-13', source], 0).stdout, /Spawn -525, 80, -13/)
+  const westTarget = join(root, 'negative-last-slot')
+  assert.match(run(at(-525, 80, -13, westTarget), 0).stdout, /Imported 2/)
+  const westWorld = join(westTarget, 'morecore-world')
+  const westSaved = nbt.simplify(nbt.parseUncompressed(gunzipSync(await readFile(join(westWorld, 'level.dat'))))).Data.spawn
+  assert.deepEqual(westSaved.pos, [-525, 80, -13])
+  for (const [name, expected] of [['r.0.0.mca', region], [westRegion, westExternal], [westSidecar, westPayload]]) {
+    assert.deepEqual(await readFile(join(westWorld, 'region', name)), expected)
+    assert.deepEqual(await readFile(westSource(name)), expected)
+  }
+  await rm(westSource(westRegion))
+  await rm(westSource(westSidecar))
+  assert.match(run(['world-inspect', '--deep', westWorld], 0).stdout, /external sidecars: 1 present, 1 decoded, 0 missing/)
+  console.log('Native negative Anvil coordinates: external chunk -33,-1 resolved to slot 1023 in region -2,-1; origin region also preserved.')
 
   const alternate = syntheticRegion(0, 'minecraft:stone')
   for (const dir of ['DIM-1', 'DIM1']) {

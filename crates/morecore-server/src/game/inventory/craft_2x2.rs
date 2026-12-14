@@ -251,6 +251,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("gold_ingot")) => ("gold_nugget", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("iron_ingot")) => ("iron_nugget", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("redstone_block")) => ("redstone", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("slime_block")) => ("slime_ball", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("dried_kelp_block")) => ("dried_kelp", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("diamond_block")) => ("diamond", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("emerald_block")) => ("emerald", 9),
@@ -628,6 +629,22 @@ mod tests {
             plan([bowl, brown, Some(item("red_mushroom_block", 1)), None]),
             None
         );
+    }
+
+    #[test]
+    fn exact_slime_block_unpacks_from_one_personal_slot_only() {
+        let block = Some(item("slime_block", 2));
+        for slot in 0..4 {
+            let mut grid = [None; 4];
+            grid[slot] = block;
+            let crafted = plan(grid).unwrap();
+            grid[slot] = Some(item("slime_block", 1));
+            assert_eq!(crafted.output, item("slime_ball", 9));
+            assert_eq!(crafted.remaining, grid);
+        }
+        assert_eq!(plan([block, block, None, None]), None);
+        assert_eq!(plan([block, None, Some(item("slime_ball", 1)), None]), None);
+        assert_eq!(plan([Some(item("slime_ball", 1)); 4]), None);
     }
 
     #[test]

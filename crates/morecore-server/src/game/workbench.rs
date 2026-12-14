@@ -344,6 +344,8 @@ enum Ingredient {
     CoalBlock,
     DriedKelp,
     DriedKelpBlock,
+    SlimeBall,
+    SlimeBlock,
     RedstoneBlock,
     BoneMeal,
     BoneBlock,
@@ -448,6 +450,8 @@ impl Ingredient {
             "coal_block" => Some(Self::CoalBlock),
             "dried_kelp" => Some(Self::DriedKelp),
             "dried_kelp_block" => Some(Self::DriedKelpBlock),
+            "slime_ball" => Some(Self::SlimeBall),
+            "slime_block" => Some(Self::SlimeBlock),
             "redstone_block" => Some(Self::RedstoneBlock),
             "bone_meal" => Some(Self::BoneMeal),
             "bone_block" => Some(Self::BoneBlock),
@@ -1370,10 +1374,12 @@ impl Workbench {
             CELLS if uniform(Ingredient::BoneMeal) => ("bone_block", 1),
             CELLS if uniform(Redstone) => ("redstone_block", 1),
             CELLS if uniform(Ingredient::DriedKelp) => ("dried_kelp_block", 1),
+            CELLS if uniform(Ingredient::SlimeBall) => ("slime_block", 1),
             m if m.count_ones() == 1 && uniform(Ingredient::Gold) => ("gold_nugget", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::Iron) => ("iron_nugget", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::BoneBlock) => ("bone_meal", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::RedstoneBlock) => ("redstone", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::SlimeBlock) => ("slime_ball", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::DriedKelpBlock) => ("dried_kelp", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::DiamondBlock) => ("diamond", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::EmeraldBlock) => ("emerald", 9),
@@ -2662,6 +2668,32 @@ mod tests {
         assert_eq!(bench.backpack[29], Some(item("iron_ingot", 1)));
         assert_eq!(bench.backpack[35], Some(item("clock", 1)));
         assert!(bench.craft_plan(false).is_none());
+    }
+
+    #[test]
+    fn exact_slime_storage_round_trips_nine_items_in_workbench() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("slime_ball", 10));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in 1..=8 {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.result().is_none());
+        assert!(bench.pickup(9, 1));
+        assert!(bench.pickup(37, 0));
+        assert_eq!(bench.result(), Some(item("slime_block", 1)));
+        let packed = bench.craft_plan(false).unwrap();
+        assert_eq!(packed.backpack[27], Some(item("slime_ball", 1)));
+        assert_eq!(packed.backpack[35], Some(item("slime_block", 1)));
+        for cell in 1..=9 {
+            let mut restored = Workbench::new(1, BlockPos::new(0, 0, 0), packed.backpack);
+            assert!(restored.pickup(45, 0));
+            assert!(restored.pickup(cell, 0));
+            assert_eq!(restored.result(), Some(item("slime_ball", 9)));
+            let unpacked = restored.craft_plan(false).unwrap();
+            assert_eq!(unpacked.backpack, backpack);
+        }
     }
 
     #[test]
