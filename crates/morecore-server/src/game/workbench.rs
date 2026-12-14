@@ -1494,18 +1494,18 @@ impl Workbench {
         if Ingredient::from_item(stack.item).is_none() {
             return false;
         }
-        if let Some(cell) = self
-            .grid
-            .iter_mut()
-            .flatten()
-            .find(|cell| self.backpack[cell.source].is_some_and(|backing| backing.item == stack.item))
-        {
-            if cell.source != source {
-                return false;
-            }
+        if let Some(cell) = self.grid.iter_mut().flatten().find(|cell| cell.source == source) {
             // Both the staged units and the visible units already belong to
             // this one canonical stack, so their sum cannot overfill a cell.
             cell.count += stack.count;
+        } else if self
+            .grid
+            .iter()
+            .flatten()
+            .any(|cell| self.backpack[cell.source].is_some_and(|backing| backing.item == stack.item))
+        {
+            // An equal item from a different backing slot is not a match.
+            return false;
         } else if let Some(cell) = self.grid.iter_mut().find(|cell| cell.is_none()) {
             *cell = Some(IngredientCell {
                 source,
@@ -4690,6 +4690,26 @@ mod tests {
         assert_eq!(bench.contents().0[38], Some(item("cobblestone", 2)));
         assert_eq!(bench.contents().0[40], Some(item("dirt", 1)));
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn shift_stage_prefers_exact_origin_over_earlier_same_item() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 64));
+        backpack[28] = Some(item("cobblestone", 9));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.shift_stage_grid(37));
+        assert!(!bench.shift_stage_grid(38));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(2, 1));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.shift_stage_grid(38));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 64)));
+        assert_eq!(bench.contents().0[2], Some(item("cobblestone", 9)));
+        assert_eq!(bench.contents().0[38], None);
+        assert_eq!(bench.backpack, backpack);
+        assert!(bench.shift_return_grid(2));
+        assert_eq!(bench.contents().0[38], Some(item("cobblestone", 9)));
     }
 
     #[test]

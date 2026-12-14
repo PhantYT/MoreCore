@@ -2945,28 +2945,8 @@ impl Region {
                 self.refresh_direct_mounted_bell(ctx, pos, state);
                 continue;
             }
-            if ctx.config.experimental_direct_iron_doors && state.block().name == "iron_door" {
-                if let Some(edits) = block::door_use::iron_door_direct_power(
-                    pos,
-                    state,
-                    ctx.config.experimental_repeaters,
-                    read,
-                ) {
-                    self.commit_direct_door_pair(ctx, edits);
-                }
-                continue;
-            }
-            if ctx.config.experimental_direct_wooden_doors
-                && morecore_data::block_has_tag(state.block_id(), "wooden_doors")
-            {
-                if let Some(edits) = block::door_use::wooden_door_direct_power(
-                    pos,
-                    state,
-                    ctx.config.experimental_repeaters,
-                    read,
-                ) {
-                    self.commit_direct_door_pair(ctx, edits);
-                }
+            if Self::direct_door_enabled(ctx, state) {
+                self.refresh_direct_door_at(ctx, pos, state);
                 continue;
             }
             if ctx.config.experimental_direct_wooden_trapdoors
@@ -3046,6 +3026,49 @@ impl Region {
             self.refresh_direct_note_at(ctx, pos, state, neighbors);
         }
         bulbs
+    }
+
+    fn direct_door_enabled(ctx: &Shared<'_>, state: BlockState) -> bool {
+        (ctx.config.experimental_direct_iron_doors && state.block().name == "iron_door")
+            || (ctx.config.experimental_direct_wooden_doors
+                && morecore_data::block_has_tag(state.block_id(), "wooden_doors"))
+    }
+
+    fn refresh_direct_door_at(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
+        let read = |at: BlockPos| {
+            if !(ctx.world.min_y()..=ctx.world.max_y()).contains(&at.y) {
+                Some(BlockState::AIR)
+            } else {
+                self.chunks.loaded_terrain_block(at)
+            }
+        };
+        let sample = |at, comparator, toward| {
+            if ctx.config.experimental_comparators {
+                self.comparator_strength_at(at, comparator, toward)
+            } else {
+                Some(0)
+            }
+        };
+        let edit = if state.block().name == "iron_door" {
+            block::door_use::iron_door_direct_power(
+                pos,
+                state,
+                ctx.config.experimental_repeaters,
+                sample,
+                read,
+            )
+        } else {
+            block::door_use::wooden_door_direct_power(
+                pos,
+                state,
+                ctx.config.experimental_repeaters,
+                sample,
+                read,
+            )
+        };
+        if let Some(edits) = edit {
+            self.commit_direct_door_pair(ctx, edits);
+        }
     }
 
     fn commit_direct_door_pair(&mut self, ctx: &Shared<'_>, edits: [(BlockPos, BlockState); 2]) {
@@ -4063,6 +4086,8 @@ impl Region {
                     && block::toggle_use::hand_openable_trapdoor(state)
                 {
                     self.refresh_direct_hand_trapdoor_at(ctx, pos, state);
+                } else if Self::direct_door_enabled(ctx, state) {
+                    self.refresh_direct_door_at(ctx, pos, state);
                 } else if Self::direct_bell_enabled(ctx, state) {
                     self.refresh_direct_mounted_bell(ctx, pos, state);
                 } else if block::toggle_use::is_copper_bulb(state) {

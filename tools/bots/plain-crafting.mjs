@@ -188,7 +188,8 @@ const testWorkbenchNoteBlock = process.env.MC_PLAIN_WORKBENCH_NOTE_BLOCK === '1'
 const testWorkbenchHotbarGrid = process.env.MC_PLAIN_WORKBENCH_HOTBAR_GRID === '1'
 const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT === '1'
 const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN === '1'
-const testWorkbenchShiftStage = process.env.MC_PLAIN_WORKBENCH_SHIFT_STAGE === '1'
+const testWorkbenchShiftOrigin = process.env.MC_PLAIN_WORKBENCH_SHIFT_ORIGIN === '1'
+const testWorkbenchShiftStage = testWorkbenchShiftOrigin || process.env.MC_PLAIN_WORKBENCH_SHIFT_STAGE === '1'
 const testWorkbench = testWorkbenchHay || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchCoalBlock || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchPickup || testWorkbenchCursorRemainder || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenCarrot || testWorkbenchMetalConversion || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
@@ -477,7 +478,7 @@ async function check (server, state, index, enabled, stems) {
     // duplicate item. Require each known ingredient's metadata AND real pickup.
     const firstArenaDrop = state.drops.length
     const furnaceFixtureIds = new Set()
-    const receiveFurnaceMaterial = async (item, quantity, slot, returnToOrigin = false) => {
+    const receiveFurnaceMaterial = async (item, quantity, slot, returnToOrigin = false, delivered = quantity) => {
       if (returnToOrigin) await teleport(server, state, [x, 4, 5.5])
       const before = state.drops.length
       const expected = `${item}:${quantity}`
@@ -489,7 +490,7 @@ async function check (server, state, index, enabled, stems) {
       const id = source().entityId
       assert.ok(!furnaceFixtureIds.has(id), 'new ingredient reused an earlier fixture ID')
       positionPacket(state, [x + 2, 4, 5.5])
-      await wait(() => itemName(state.slots[slot]) === expected && state.removals.includes(id),
+      await wait(() => itemName(state.slots[slot]) === `${item}:${delivered}` && state.removals.includes(id),
         'local fixture did not reconcile into its expected authoritative slot: ' + expected)
       furnaceFixtureIds.add(id)
     }
@@ -3458,6 +3459,29 @@ async function check (server, state, index, enabled, stems) {
       }
       assertFurnaceGround()
       console.log(`PASS ${state.version}: lower V crafts two real stackable buckets; a flat row and repeated result are refused with exact iron accounting.`)
+      return
+    }
+
+    if (testWorkbenchShiftOrigin) {
+      // The first stack starts at nine; picking up 64 fills it and leaves
+      // nine independently attested units in the second backpack slot.
+      await receiveFurnaceMaterial('cobblestone', 64, 37, true, 9)
+      assert.equal(itemName(state.slots[36]), 'cobblestone:64')
+      let live = await open()
+      live = await action(live, 37, 1, 0)
+      live = await action(live, 38, 1, 0, false)
+      live = await action(live, 38, 0, 0)
+      live = await action(live, 2, 0, 1)
+      live = await action(live, 38, 0, 0)
+      assert.equal(itemName(live.items[2]), 'cobblestone:1')
+      live = await action(live, 38, 1, 0)
+      assert.equal(itemName(live.items[1]), 'cobblestone:64')
+      assert.equal(itemName(live.items[2]), 'cobblestone:9')
+      assert.equal(itemName(live.items[38]), null)
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:64', 37: 'cobblestone:9' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: Shift top-up uses the exact owned grid cell, not an earlier equal item.`)
       return
     }
 

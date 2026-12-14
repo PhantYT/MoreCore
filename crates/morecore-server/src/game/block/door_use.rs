@@ -93,24 +93,26 @@ pub(in crate::game) fn iron_door_direct_power(
     pos: BlockPos,
     state: BlockState,
     repeaters: bool,
+    comparator: impl FnMut(BlockPos, BlockState, Direction) -> Option<u8>,
     loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<[(BlockPos, BlockState); 2]> {
     if !state.is_valid() || state.block().name != "iron_door" {
         return None;
     }
-    door_pair_direct_power(pos, state, false, repeaters, loaded)
+    door_pair_direct_power(pos, state, false, repeaters, comparator, loaded)
 }
 
 pub(in crate::game) fn wooden_door_direct_power(
     pos: BlockPos,
     state: BlockState,
     repeaters: bool,
+    comparator: impl FnMut(BlockPos, BlockState, Direction) -> Option<u8>,
     loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<[(BlockPos, BlockState); 2]> {
     if !state.is_valid() || !block_has_tag(state.block_id(), "wooden_doors") {
         return None;
     }
-    door_pair_direct_power(pos, state, true, repeaters, loaded)
+    door_pair_direct_power(pos, state, true, repeaters, comparator, loaded)
 }
 
 fn door_pair_direct_power(
@@ -118,6 +120,7 @@ fn door_pair_direct_power(
     state: BlockState,
     edge_only: bool,
     repeaters: bool,
+    mut comparator: impl FnMut(BlockPos, BlockState, Direction) -> Option<u8>,
     mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<[(BlockPos, BlockState); 2]> {
     use super::toggle_use::{ButtonPress, press_button};
@@ -134,6 +137,7 @@ fn door_pair_direct_power(
     }
     let mut powered = false;
     let mut complete = true;
+    let mut known_comparators = true;
     for half in [lower, upper] {
         for side in Direction::ALL {
             let other = half.relative(side);
@@ -153,12 +157,20 @@ fn door_pair_direct_power(
                 {
                     powered = true;
                 }
+                Some(source)
+                    if super::comparator_state::output_direction(source) == Some(side.opposite()) =>
+                {
+                    match comparator(other, source, side.opposite()) {
+                        Some(level) => powered |= level > 0,
+                        None => known_comparators = false,
+                    }
+                }
                 Some(_) => (),
                 None => complete = false,
             }
         }
     }
-    if !complete {
+    if !complete || (!powered && !known_comparators) {
         return None;
     }
     let power = if powered { "true" } else { "false" };
@@ -188,7 +200,7 @@ mod tests {
         state: BlockState,
         read: impl FnMut(BlockPos) -> Option<BlockState>,
     ) -> Option<[(BlockPos, BlockState); 2]> {
-        iron_door_direct_power(pos, state, false, read)
+        iron_door_direct_power(pos, state, false, |_, _, _| Some(0), read)
     }
 
     fn binary_wood_power(
@@ -196,7 +208,70 @@ mod tests {
         state: BlockState,
         read: impl FnMut(BlockPos) -> Option<BlockState>,
     ) -> Option<[(BlockPos, BlockState); 2]> {
-        wooden_door_direct_power(pos, state, false, read)
+        wooden_door_direct_power(pos, state, false, |_, _, _| Some(0), read)
+    }
+
+    #[test]
+    fn exact_sampled_comparator_door_power_keeps_unknown_and_positive_handoff_distinct() {
+        let lower = BlockPos::new(8, 64, 8);
+        let upper = lower.relative(Direction::Up);
+        let parse = |s| BlockState::parse(s).unwrap();
+        let aimed = parse("comparator[facing=east,powered=true]");
+        for name in ["oak_door", "iron_door"] {
+            let on = door(name);
+            let off = on
+                .with("powered", "false")
+                .unwrap()
+                .with("open", "false")
+                .unwrap();
+            let manual = on.with("open", "false").unwrap();
+            for half in [lower, upper] {
+                let input = half.relative(Direction::East);
+                let supplemental = lower.relative(Direction::West);
+                let power = |current: BlockState, source, level, handoff| {
+                    let top = current.with("half", "upper")?;
+                    let read = |p| {
+                        if p == lower {
+                            Some(current)
+                        } else if p == upper {
+                            Some(top)
+                        } else if p == input {
+                            Some(source)
+                        } else if p == supplemental && handoff {
+                            Some(parse("redstone_block"))
+                        } else {
+                            Some(BlockState::AIR)
+                        }
+                    };
+                    let sample = |pos, sampled, toward| {
+                        assert_eq!((pos, sampled, toward), (input, aimed, Direction::West));
+                        level
+                    };
+                    if name == "iron_door" {
+                        iron_door_direct_power(upper, top, false, sample, read)
+                    } else {
+                        wooden_door_direct_power(lower, current, false, sample, read)
+                    }
+                };
+                assert_eq!(
+                    power(off, aimed, Some(1), false),
+                    Some([(lower, on), (upper, on.with("half", "upper").unwrap())])
+                );
+                assert_eq!(power(on, aimed, None, false), None);
+                assert_eq!(power(on, aimed, None, true), None);
+                assert_eq!(
+                    power(off, aimed.with("facing", "north").unwrap(), Some(1), false),
+                    None
+                );
+                if name == "oak_door" {
+                    assert_eq!(power(manual, aimed, Some(7), false), None);
+                }
+                assert_eq!(
+                    power(on, aimed, Some(0), false),
+                    Some([(lower, off), (upper, off.with("half", "upper").unwrap())])
+                );
+            }
+        }
     }
 
     #[test]
@@ -229,9 +304,9 @@ mod tests {
                         }
                     };
                     if name == "iron_door" {
-                        iron_door_direct_power(upper, top, enabled, read)
+                        iron_door_direct_power(upper, top, enabled, |_, _, _| Some(0), read)
                     } else {
-                        wooden_door_direct_power(lower, current, enabled, read)
+                        wooden_door_direct_power(lower, current, enabled, |_, _, _| Some(0), read)
                     }
                 };
                 assert_eq!(
@@ -517,21 +592,40 @@ mod tests {
                     }
                 };
                 assert_eq!(
-                    door_pair_direct_power(lower, shut, !iron, false, read(shut, lever)),
+                    door_pair_direct_power(lower, shut, !iron, false, |_, _, _| Some(0), read(shut, lever)),
                     Some([(lower, raised), (upper, raised_top)])
                 );
                 assert_eq!(
-                    door_pair_direct_power(upper, raised_top, !iron, false, read(raised, lever_off)),
+                    door_pair_direct_power(
+                        upper,
+                        raised_top,
+                        !iron,
+                        false,
+                        |_, _, _| Some(0),
+                        read(raised, lever_off)
+                    ),
                     Some([(lower, shut), (upper, shut_top)])
                 );
                 assert_eq!(
-                    door_pair_direct_power(lower, manual_closed, !iron, false, read(manual_closed, lever)),
+                    door_pair_direct_power(
+                        lower,
+                        manual_closed,
+                        !iron,
+                        false,
+                        |_, _, _| Some(0),
+                        read(manual_closed, lever)
+                    ),
                     iron.then_some([(lower, raised), (upper, raised_top)])
                 );
                 assert_eq!(
-                    door_pair_direct_power(lower, raised, !iron, false, |p| (p != side)
-                        .then(|| read(raised, lever_off)(p))
-                        .flatten()),
+                    door_pair_direct_power(
+                        lower,
+                        raised,
+                        !iron,
+                        false,
+                        |_, _, _| Some(0),
+                        |p| (p != side).then(|| read(raised, lever_off)(p)).flatten()
+                    ),
                     None
                 );
             }

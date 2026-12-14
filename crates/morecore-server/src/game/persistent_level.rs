@@ -877,9 +877,21 @@ fn create_owned_file(path: &Path, contents: &[u8]) -> io::Result<()> {
 /// A configuration is the last import step. Do not expose a writable prefix
 /// under its final name, or overwrite a file left by another operation.
 fn publish_import_config(path: &Path, contents: &[u8]) -> io::Result<()> {
-    publish_import_config_with(path, contents, fence_import_destination, |stage, destination| {
+    publish_import_file_with(path, contents, fence_import_destination, |stage, destination| {
         fs::hard_link(stage, destination)
     })
+}
+
+/// The group marker is a readiness signal too. Publish the exact manifest atomically,
+/// just like the final configuration; an interrupted write must not expose a prefix.
+fn publish_pregen_group_marker(group: &Path, contents: &[u8]) -> io::Result<()> {
+    publish_import_file_with(
+        &group.join(PREGEN_GROUP_MARKER),
+        contents,
+        sync_import_directory,
+        |stage, destination| fs::hard_link(stage, destination),
+    )?;
+    sync_import_directory(group)
 }
 
 fn sync_import_directory(path: &Path) -> io::Result<()> {
@@ -927,7 +939,7 @@ fn finish_imported_terrain(
     sync(root)
 }
 
-fn publish_import_config_with(
+fn publish_import_file_with(
     path: &Path,
     contents: &[u8],
     fence: impl FnOnce(&Path) -> io::Result<()>,
@@ -935,16 +947,16 @@ fn publish_import_config_with(
 ) -> io::Result<()> {
     let dir = path
         .parent()
-        .ok_or_else(|| io::Error::other("configuration has no parent directory"))?;
+        .ok_or_else(|| io::Error::other("import file has no parent directory"))?;
     let stage = dir.join(format!(
-        ".morecore-import-config-{:032x}.tmp",
+        ".morecore-import-file-{:032x}.tmp",
         rand::random::<u128>()
     ));
     create_owned_file(&stage, contents)?;
     let result = fence(dir).and_then(|()| install(&stage, path));
     if let Err(error) = fs::remove_file(&stage) {
-        // If link creation succeeded, the complete configuration is already visible.
-        tracing::warn!(%error, stage = %stage.display(), "could not clean up temporary import configuration");
+        // If link creation succeeded, the complete import file is already visible.
+        tracing::warn!(%error, stage = %stage.display(), "could not clean up temporary import file");
     }
     result
 }
@@ -1535,8 +1547,7 @@ fn publish_verified_pregen_group(
     verify_group_import_sources(source_terrain).map_err(|e| fmt(&e))?;
     before.verify(source_level)?;
     let manifest = pregen_group_manifest(group).map_err(|e| fmt(&e))?;
-    create_owned_file(&group.join(PREGEN_GROUP_MARKER), manifest.as_bytes()).map_err(|e| fmt(&e))?;
-    sync_import_directory(group).map_err(|e| fmt(&e))?;
+    publish_pregen_group_marker(group, manifest.as_bytes()).map_err(|e| fmt(&e))?;
     publish_import_config(&destination.join("morecore.toml"),
         b"[world]\ndimension = \"overworld\"\nmultiworld = true\npersistent = true\ngenerator = \"pregen-only\"\n",
     ).map_err(|e| fmt(&e))?;
@@ -2662,7 +2673,7 @@ mod tests {
         let f = Fixture::new();
         let final_path = f.0.join("morecore.toml");
         let body = b"[world]\ndimension = \"overworld\"\npersistent = true\ngenerator = \"pregen-only\"\n";
-        let result = publish_import_config_with(
+        let result = publish_import_file_with(
             &final_path,
             body,
             fence_import_destination,
@@ -2685,7 +2696,7 @@ mod tests {
         assert_eq!(fs::read_dir(&f.0).unwrap().count(), 0);
 
         let foreign = b"existing configuration belongs to another operation";
-        let result = publish_import_config_with(
+        let result = publish_import_file_with(
             &final_path,
             body,
             fence_import_destination,
@@ -2749,7 +2760,7 @@ mod tests {
         let f = Fixture::new();
         let final_path = f.0.join("morecore.toml");
         let body = b"[world]\npersistent = true\n";
-        let result = publish_import_config_with(
+        let result = publish_import_file_with(
             &final_path,
             body,
             |dir| {
@@ -2909,6 +2920,31 @@ mod tests {
         fs::create_dir(&data).unwrap();
         symlink(target.join("missing"), data.join("world_border.dat")).unwrap();
         assert!(ImportBorder::capture(&fixture.0).is_err());
+    }
+
+    #[test]
+    fn pregen_group_marker_is_atomically_published_and_never_replaced() {
+        let fixture = Fixture::new();
+        let marker = fixture.0.join(PREGEN_GROUP_MARKER);
+        let body = b"first member\nsecond member\nthird member\n";
+        // Observe the exact publication point before intentionally failing.
+        let error = publish_import_file_with(&marker, body, sync_import_directory, |stage, target| {
+            assert_eq!(target, marker);
+            assert_eq!(fs::read(stage)?, body);
+            assert!(matches!(target.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound));
+            Err(io::Error::other("fake interrupted marker publication"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "fake interrupted marker publication");
+        assert!(!marker.exists());
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
+
+        publish_pregen_group_marker(&fixture.0, body).unwrap();
+        assert_eq!(fs::read(&marker).unwrap(), body);
+        let error = publish_pregen_group_marker(&fixture.0, b"other group").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&marker).unwrap(), body);
+        assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
     }
 
     #[test]
