@@ -422,6 +422,7 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
             Ok(true) => {
                 if deep {
                     write_world_border_metadata(&mut report, name, &dir);
+                    write_omitted_side_data(&mut report, name, &dir);
                 }
                 scan_regions(&region_dir, deep, expected_y_pos)
             }
@@ -496,7 +497,7 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
             )
             .unwrap();
         }
-        writeln!(&mut report, "Limits: at most {MAX_DEEP_RECORDS} records, 64 MiB input and 256 MiB decoded per dimension, 16 MiB decoded per payload. Validates inline and bounded external gzip/zlib/raw/Java LZ4 NBT and chunk coordinates, not terrain palettes, entities, POI, player data or datapacks.").unwrap();
+        writeln!(&mut report, "Limits: at most {MAX_DEEP_RECORDS} records, 64 MiB input and 256 MiB decoded per dimension, 16 MiB decoded per payload. Validates inline and bounded external terrain gzip/zlib/raw/Java LZ4 NBT and chunk coordinates, not terrain palettes, entity/POI payloads, player data or datapacks.").unwrap();
     } else {
         writeln!(&mut report, "Limits: counts are header records only; no chunk payloads, external chunk files, entities, POI, player data or datapacks were validated.").unwrap();
     }
@@ -824,6 +825,95 @@ impl fmt::Display for RegionStats {
     }
 }
 
+#[derive(Default)]
+struct AuxiliaryRegionStats {
+    headers: usize,
+    occupied: usize,
+    placeholders: usize,
+    unreadable_headers: usize,
+    invalid_names: usize,
+    other: usize,
+    limit: Option<RegionScanLimit>,
+}
+
+fn write_omitted_side_data(report: &mut String, dimension: &str, dimension_path: &Path) {
+    for folder in ["entities", "poi"] {
+        let path = dimension_path.join(folder);
+        match scan_auxiliary_regions(&path, MAX_ENTRIES_PER_DIMENSION, MAX_REGIONS_PER_DIMENSION) {
+            Ok(None) => {}
+            Ok(Some(stats)) => {
+                let note = match stats.limit {
+                    Some(RegionScanLimit::DirectoryEntries(n)) => format!("; directory-entry limit {n}"),
+                    Some(RegionScanLimit::RegionFiles(n)) => format!("; region-file limit {n}"),
+                    None => String::new(),
+                };
+                writeln!(
+                    report,
+                    "{dimension} {folder} (omitted by terrain-only import): {} region headers, {} occupied slots, {} zero-byte placeholders, {} invalid/unreadable headers, {} invalid region names, {} other entries not inspected{note}; payloads not read.",
+                    stats.headers, stats.occupied, stats.placeholders, stats.unreadable_headers,
+                    stats.invalid_names, stats.other,
+                ).unwrap();
+            }
+            Err(error) => {
+                writeln!(
+                    report,
+                    "{dimension} {folder} (omitted by terrain-only import): header scan unavailable: {error}; payloads not read."
+                ).unwrap();
+            }
+        }
+    }
+}
+
+fn scan_auxiliary_regions(
+    path: &Path,
+    entry_limit: usize,
+    region_limit: usize,
+) -> io::Result<Option<AuxiliaryRegionStats>> {
+    if !checked_directory(path)? {
+        return Ok(None);
+    }
+    let mut stats = AuxiliaryRegionStats::default();
+    let mut regions = 0;
+    for (index, entry) in fs::read_dir(path)?.enumerate() {
+        if index >= entry_limit {
+            stats.limit = Some(RegionScanLimit::DirectoryEntries(entry_limit));
+            break;
+        }
+        let path = entry?.path();
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mca"))
+        {
+            // Includes external .mcc files; neither inline nor external payloads are opened.
+            stats.other += 1;
+            continue;
+        }
+        let Some(coords @ (x, z)) = region_coords(&path) else {
+            stats.invalid_names += 1;
+            continue;
+        };
+        let canonical = format!("r.{x}.{z}.mca");
+        if path.file_name().and_then(|name| name.to_str()) != Some(canonical.as_str()) {
+            stats.invalid_names += 1;
+            continue;
+        }
+        if regions >= region_limit {
+            stats.limit = Some(RegionScanLimit::RegionFiles(region_limit));
+            break;
+        }
+        regions += 1;
+        match count_records_with_placeholders(&path, coords, None, true) {
+            Ok(Some(records)) => {
+                stats.headers += 1;
+                stats.occupied += records;
+            }
+            Ok(None) => stats.placeholders += 1,
+            Err(_) => stats.unreadable_headers += 1,
+        }
+    }
+    Ok(Some(stats))
+}
+
 fn region_coords(path: &Path) -> Option<(i32, i32)> {
     let name = path.file_name()?.to_str()?;
     let coords = name.strip_prefix("r.")?.strip_suffix(".mca")?;
@@ -992,9 +1082,19 @@ fn count_records(
     coords: (i32, i32),
     deep: Option<(&mut DeepReader, &mut DeepStats)>,
 ) -> io::Result<Option<usize>> {
+    let accept_placeholders = deep.is_some();
+    count_records_with_placeholders(path, coords, deep, accept_placeholders)
+}
+
+fn count_records_with_placeholders(
+    path: &Path,
+    coords: (i32, i32),
+    deep: Option<(&mut DeepReader, &mut DeepStats)>,
+    accept_placeholders: bool,
+) -> io::Result<Option<usize>> {
     let mut file = open_file(path)?;
     let size = file.metadata()?.len();
-    if size == 0 && deep.is_some() {
+    if size == 0 && accept_placeholders {
         // Old vanilla can leave a zero-sector placeholder for a region never saved.
         // Confirm EOF after opening a regular no-follow file, never treat a partial header as empty.
         if file.read(&mut [0])? == 0 {
@@ -1440,6 +1540,68 @@ mod tests {
         let bytes = level.encode_gzip().unwrap();
         fs::write(root.join("level.dat"), &bytes).unwrap();
         bytes
+    }
+
+    #[test]
+    fn auxiliary_region_counts_warn_of_side_data_without_reading_payloads() {
+        let world = Temp::new();
+        let level_bytes = level(&world.0, DATA_VERSION_1_21_11);
+        let entities = world.0.join("entities");
+        let nether_poi = world.0.join("DIM-1/poi");
+        fs::create_dir(&entities).unwrap();
+        fs::create_dir_all(&nether_poi).unwrap();
+        fs::create_dir(world.0.join("DIM1")).unwrap();
+        fs::write(world.0.join("DIM1/poi"), b"not a directory").unwrap();
+
+        // Valid location table; payload lengths and code bytes are intentionally garbage.
+        // A header-only scan must still count the records.
+        let path = entities.join("r.-1.0.mca");
+        let mut bytes = vec![0; 16384];
+        bytes[..4].copy_from_slice(&[0, 0, 2, 1]);
+        bytes[4092..4096].copy_from_slice(&[0, 0, 3, 1]);
+        bytes[8192..].fill(255);
+        fs::write(&path, &bytes).unwrap();
+        fs::write(entities.join("r.1.0.mca"), b"invalid file size").unwrap();
+        fs::write(entities.join("r.2.0.mca"), []).unwrap();
+        fs::write(entities.join("r.03.0.mca"), []).unwrap();
+        fs::write(entities.join("c.-1.0.mcc"), b"ignored payload").unwrap();
+        let mut poi = vec![0; 12288];
+        poi[4..8].copy_from_slice(&[0, 0, 2, 1]);
+        fs::write(nether_poi.join("r.0.0.mca"), poi).unwrap();
+
+        let report = inspect_deep(&world.0).unwrap();
+        assert!(report.contains("minecraft:overworld entities (omitted by terrain-only import): 1 region headers, 2 occupied slots, 1 zero-byte placeholders, 1 invalid/unreadable headers, 1 invalid region names, 1 other entries not inspected; payloads not read."));
+        assert!(report.contains("minecraft:the_nether poi (omitted by terrain-only import): 1 region headers, 1 occupied slots, 0 zero-byte placeholders, 0 invalid/unreadable headers, 0 invalid region names, 0 other entries not inspected; payloads not read."));
+        assert!(report.contains("minecraft:the_end poi (omitted by terrain-only import): header scan unavailable: expected a directory; payloads not read."));
+        assert!(!report.contains("minecraft:overworld poi (omitted"));
+        assert!(
+            !inspect(&world.0)
+                .unwrap()
+                .contains("omitted by terrain-only import")
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert_eq!(fs::read(world.0.join("level.dat")).unwrap(), level_bytes);
+    }
+
+    #[test]
+    fn auxiliary_region_scan_marks_limits_only_when_entries_are_left() {
+        let world = Temp::new();
+        let dir = world.0.join("entities");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("r.0.0.mca"), [0; 8192]).unwrap();
+        let exact = scan_auxiliary_regions(&dir, 1, 1).unwrap().unwrap();
+        assert_eq!((exact.headers, exact.occupied, exact.limit), (1, 0, None));
+        fs::write(dir.join("r.0.1.mca"), [0; 8192]).unwrap();
+        let entry = scan_auxiliary_regions(&dir, 1, 3).unwrap().unwrap();
+        assert_eq!(
+            (entry.headers, entry.limit),
+            (1, Some(RegionScanLimit::DirectoryEntries(1)))
+        );
+        let region = scan_auxiliary_regions(&dir, 3, 1).unwrap().unwrap();
+        assert_eq!(
+            (region.headers, region.limit),
+            (1, Some(RegionScanLimit::RegionFiles(1)))
+        );
     }
 
     fn player_fixture(uuid: u128, version: i32, dimension: &str) -> Compound {
