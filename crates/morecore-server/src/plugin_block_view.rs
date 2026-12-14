@@ -50,6 +50,40 @@ impl<'a> BlockView<'a> {
     }
 }
 
+/// A coordinator-tagged immutable snapshot. The owner must supply the actual
+/// region ID associated with the source, not a value from a plugin request.
+pub struct RegionBlockLease<'a> {
+    region: crate::plugin_parking::RegionId,
+    view: BlockView<'a>,
+}
+
+impl<'a> RegionBlockLease<'a> {
+    pub fn from_snapshot(
+        region: crate::plugin_parking::RegionId,
+        chunk: &'a Chunk,
+        stamp: ViewStamp,
+    ) -> Option<Self> {
+        Some(Self {
+            region,
+            view: BlockView::from_snapshot(chunk, stamp)?,
+        })
+    }
+
+    pub fn read(
+        &self,
+        coordinator: &crate::plugin_coordination::PluginCoordination,
+        actor: crate::plugin_gate::Actor,
+        ticket: crate::plugin_parking::Ticket,
+        stamp: ViewStamp,
+        position: BlockPos,
+    ) -> Option<BlockViewValue> {
+        if !coordinator.may_read_region(actor, ticket, self.region) {
+            return None;
+        }
+        self.view.read(stamp, position)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,5 +154,59 @@ mod tests {
         ] {
             assert!(view.read(stamp, miss).is_none());
         }
+    }
+
+    #[test]
+    fn leased_block_read_requires_ready_ticket_region_revision_and_lifetime() {
+        use crate::{
+            plugin_coordination::PluginCoordination,
+            plugin_gate::{Actor, Admission},
+            plugin_parking::RegionId,
+        };
+
+        let cp = ChunkPos::new(0, -1);
+        let chunk = Chunk::new_in_dimension(
+            cp,
+            0,
+            128,
+            biome_by_name("minecraft:nether_wastes").unwrap(),
+            Dimension::Nether,
+        );
+        let stamp = ViewStamp {
+            dimension: Dimension::Nether,
+            chunk: cp,
+            revision: 1,
+        };
+        let pos = BlockPos::new(0, 10, -1);
+        let [own, remote, unrelated] = [RegionId(1), RegionId(2), RegionId(3)];
+        let lease = RegionBlockLease::from_snapshot(remote, &chunk, stamp).unwrap();
+        let other = RegionBlockLease::from_snapshot(unrelated, &chunk, stamp).unwrap();
+        let mut coordinator = PluginCoordination::default();
+        let owner = Actor(1);
+        assert_eq!(coordinator.enter(owner), Some(Admission::Acquired));
+        let ticket = coordinator.park(owner, own, &[(remote, false)]).unwrap();
+        assert!(lease.read(&coordinator, owner, ticket, stamp, pos).is_none());
+        assert!(coordinator.parked(ticket, remote));
+        assert_eq!(
+            lease
+                .read(&coordinator, owner, ticket, stamp, pos)
+                .unwrap()
+                .block_data,
+            "minecraft:air"
+        );
+        assert!(
+            lease
+                .read(
+                    &coordinator,
+                    owner,
+                    ticket,
+                    ViewStamp { revision: 2, ..stamp },
+                    pos
+                )
+                .is_none()
+        );
+        assert!(other.read(&coordinator, owner, ticket, stamp, pos).is_none());
+        assert_eq!(coordinator.release(owner, ticket), Some(vec![remote]));
+        assert!(lease.read(&coordinator, owner, ticket, stamp, pos).is_none());
     }
 }
