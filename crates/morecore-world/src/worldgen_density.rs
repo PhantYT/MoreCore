@@ -604,6 +604,46 @@ pub enum NetherDrySurfaceBiome {
     SoulSandValley,
 }
 
+/// Reusable offline interpolation inputs tied to one world seed.
+pub struct SeededDryNether {
+    surface: LegacyNetherSurfaceSignals,
+    climate: crate::worldgen_climate::LegacyNetherClimate,
+    zoom_seed: i64,
+}
+
+impl SeededDryNether {
+    pub fn from_seed(seed: i64) -> Option<Self> {
+        Some(Self {
+            surface: LegacyNetherSurfaceSignals::from_seed(seed)?,
+            climate: crate::worldgen_climate::LegacyNetherClimate::from_seed(seed)?,
+            zoom_seed: biome_zoom_seed(seed),
+        })
+    }
+
+    /// Build the supported dry snapshot for externally supplied pre-surface blocks.
+    /// Ambiguous biome ties, invalid coordinates and unsupported materials fail closed.
+    /// There is no world, disk, chunk neighbor, or player involved in this API.
+    pub fn classify(
+        &self,
+        pos: morecore_types::ChunkPos,
+        base: &[morecore_data::BlockState],
+    ) -> Option<crate::Chunk> {
+        use crate::worldgen_climate::nether_biome;
+        self.surface
+            .classify_dry_chunk_with_biomes(pos, base, self.zoom_seed, |quart| {
+                let biome = match nether_biome(self.climate.sample(quart)?)? {
+                    "minecraft:nether_wastes" => NetherDrySurfaceBiome::Wastes,
+                    "minecraft:soul_sand_valley" => NetherDrySurfaceBiome::SoulSandValley,
+                    "minecraft:crimson_forest" => NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson),
+                    "minecraft:warped_forest" => NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped),
+                    "minecraft:basalt_deltas" => NetherDrySurfaceBiome::BasaltDeltas,
+                    _ => return None,
+                };
+                Some(biome)
+            })
+    }
+}
+
 impl LegacyNetherSurfaceSignals {
     pub fn from_seed(seed: i64) -> Option<Self> {
         use crate::worldgen_octaves::NormalNoise;
@@ -1874,6 +1914,41 @@ mod tests {
                 .classify_dry_chunk_with_biomes(pos, &blocks, biome_zoom_seed(-1), |_| Some(kind))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn seeded_dry_nether_stages_exact_raw_climate_palette_and_rejects_lava() {
+        use crate::worldgen_climate::{LegacyNetherClimate, nether_biome};
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::ChunkPos;
+
+        let mut base = vec![BlockState::AIR; 32_768];
+        let seed = 0;
+        let climate = LegacyNetherClimate::from_seed(seed).unwrap();
+        let surface = SeededDryNether::from_seed(seed).unwrap();
+        // Locate an attested, unambiguous fixture instead of making a policy for Java ties.
+        let pos = (-8..=8)
+            .map(|x| ChunkPos::new(x, -2))
+            .find(|pos| {
+                (0..4).all(|x| {
+                    (0..4).all(|z| {
+                        nether_biome(climate.sample([pos.x * 4 + x, 0, pos.z * 4 + z]).unwrap()).is_some()
+                    })
+                })
+            })
+            .unwrap();
+        let chunk = surface.classify(pos, &base).unwrap();
+        for y in 0..32 {
+            for z in 0..4 {
+                for x in 0..4 {
+                    let quart = [pos.x * 4 + x, y, pos.z * 4 + z];
+                    let key = nether_biome(climate.sample(quart).unwrap()).unwrap();
+                    assert_eq!(chunk.biome(4 * x, 4 * y, 4 * z), biome_by_name(key).unwrap());
+                }
+            }
+        }
+        base[24 * 256] = BlockState::parse("lava[level=0]").unwrap();
+        assert!(surface.classify(pos, &base).is_none());
     }
 
     #[test]
