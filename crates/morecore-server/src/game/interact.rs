@@ -3252,6 +3252,7 @@ impl Region {
             ctx.config.experimental_dry_coral_decay,
             ctx.config.experimental_dry_coral_fan_decay,
             ctx.config.experimental_dry_wall_coral_fan_decay,
+            ctx.config.experimental_dry_coral_plant_decay,
             |p| self.chunks.loaded_terrain_block(p),
         )
     }
@@ -3355,6 +3356,7 @@ impl Region {
         if ctx.config.experimental_dry_coral_decay
             || ctx.config.experimental_dry_coral_fan_decay
             || ctx.config.experimental_dry_wall_coral_fan_decay
+            || ctx.config.experimental_dry_coral_plant_decay
         {
             self.refresh_dry_coral(ctx, changes);
         }
@@ -5252,7 +5254,9 @@ impl Region {
         let outside = click.mode == 0 && click.slot == -999 && matches!(click.button, 0 | 1);
         let throw_result = (click.mode, click.slot, click.button) == (4, 0, 0);
         let throw_grid = click.mode == 4 && (1..=9).contains(&click.slot) && matches!(click.button, 0 | 1);
-        let ground_action = outside || throw_result || throw_grid;
+        let throw_backpack =
+            click.mode == 4 && (10..=45).contains(&click.slot) && matches!(click.button, 0 | 1);
+        let ground_action = outside || throw_result || throw_grid || throw_backpack;
         let prepared = if ground_action
             && wire_ok
             && view.legacy_rejection.is_none()
@@ -5262,6 +5266,8 @@ impl Region {
                 view.throw_result_plan()
             } else if throw_grid {
                 view.throw_grid_plan(click.slot, click.button == 1)
+            } else if throw_backpack {
+                view.throw_backpack_plan(click.slot, click.button == 1)
             } else {
                 view.drop_output_plan(click.button == 0)
             };

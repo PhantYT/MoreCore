@@ -559,3 +559,49 @@ fn occupied_slot_cursor_visits_only_existing_records_in_anvil_order() {
     assert_eq!(region.next_occupied_slot(usize::MAX).unwrap(), None);
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+/// Reuse the checksum-pinned owned r.0.0.mca used by the current-world interop test.
+/// No Java runtime is needed here; raw archive bytes form the comparison baseline.
+#[test]
+#[ignore = "requires a pinned owned 1.21.11 region fixture"]
+fn current_world_occupied_slot_cursor_matches_exact_saved_records() {
+    let source = PathBuf::from(std::env::var_os("MC_ANVIL_CURRENT_FIXTURE").expect("owned r.0.0.mca path"));
+    let source_bytes = std::fs::read(&source).unwrap();
+    // This fixture is the top-left 20×20 square of an otherwise empty 32×32 table.
+    assert_eq!(source_bytes.len(), 1_646_592);
+    let region_pos = RegionPos { x: 0, z: 0 };
+    let dir = Temp::new();
+    let copy = dir.file(region_pos);
+    std::fs::write(&copy, &source_bytes).unwrap();
+    let mut region = RegionFile::open(&copy, region_pos).unwrap();
+    let mut first = 0;
+    let mut records = 0;
+    for z in 0..32 {
+        for x in 0..32 {
+            let slot = (z * 32 + x) as usize;
+            let location = u32::from_be_bytes(source_bytes[slot * 4..slot * 4 + 4].try_into().unwrap());
+            assert_eq!(location != 0, x < 20 && z < 20);
+            if location == 0 {
+                continue;
+            }
+            assert_eq!(region.next_occupied_slot(first).unwrap(), Some(slot));
+            let record = region.read_chunk(ChunkPos::new(x, z)).unwrap().unwrap();
+            let head = (location >> 8) as usize * 4096;
+            let length = u32::from_be_bytes(source_bytes[head..head + 4].try_into().unwrap()) as usize;
+            let stamp = 4096 + slot * 4;
+            assert_eq!(record.timestamp.to_be_bytes(), source_bytes[stamp..stamp + 4]);
+            assert_eq!(source_bytes[head + 4], 2);
+            assert_eq!(record.compression, Compression::Zlib);
+            assert_eq!(
+                &record.payload,
+                &ChunkPayload::Inline(source_bytes[head + 5..head + 4 + length].to_vec())
+            );
+            first = slot + 1;
+            records += 1;
+        }
+    }
+    assert_eq!(records, 400);
+    assert_eq!(region.next_occupied_slot(first).unwrap(), None);
+    assert_eq!(std::fs::read(&copy).unwrap(), source_bytes);
+    assert_eq!(std::fs::read(source).unwrap(), source_bytes);
+}

@@ -181,6 +181,7 @@ pub struct ServerConfig {
     pub experimental_water_bucket_slab: bool,
     pub experimental_empty_bucket_slab: bool,
     pub experimental_dry_coral_decay: bool,
+    pub experimental_dry_coral_plant_decay: bool,
     pub experimental_dry_coral_fan_decay: bool,
     pub experimental_dry_wall_coral_fan_decay: bool,
     pub experimental_tall_flower_soil: bool,
@@ -674,6 +675,8 @@ impl ServerConfig {
             experimental_wet_sea_pickle_support: core.world.experimental_wet_sea_pickle_support
                 && !core.world.persistent,
             experimental_dry_coral_decay: core.world.experimental_dry_coral_decay && !core.world.persistent,
+            experimental_dry_coral_plant_decay: core.world.experimental_dry_coral_plant_decay
+                && !core.world.persistent,
             experimental_dry_coral_fan_decay: core.world.experimental_dry_coral_fan_decay
                 && !core.world.persistent,
             experimental_dry_wall_coral_fan_decay: core.world.experimental_dry_wall_coral_fan_decay

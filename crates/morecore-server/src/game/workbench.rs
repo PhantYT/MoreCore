@@ -1715,6 +1715,29 @@ impl Workbench {
         })
     }
 
+    /// Debit only the visible ordinary backpack portion. The canonical
+    /// stack may also back grid cells, whose reservations stay untouched.
+    pub(super) fn throw_backpack_plan(&self, slot: i16, all: bool) -> Option<(ItemStack, WorkbenchEdit)> {
+        if self.cursor.is_some() || self.output_home.is_some() {
+            return None;
+        }
+        let index = usize::try_from(slot).ok()?.checked_sub(FIRST_BACKPACK)?;
+        let source = self.backpack.get(index).copied().flatten()?;
+        let visible = self.source_visible(index)?;
+        let count = if all { visible.count } else { 1 };
+        let mut next = self.backpack;
+        next[index] = (source.count > count).then_some(ItemStack::new(source.item, source.count - count));
+        Some((
+            ItemStack::new(source.item, count),
+            WorkbenchEdit {
+                backpack: next,
+                output_home: None,
+                crafts_paid: 0,
+                grid_drop: None,
+            },
+        ))
+    }
+
     /// One/all units of an attested, escrow-backed ingredient. Other cells
     /// retain their reservations even when they share this same backing slot.
     pub(super) fn throw_grid_plan(&self, slot: i16, all: bool) -> Option<(ItemStack, WorkbenchEdit)> {
@@ -2152,6 +2175,31 @@ mod tests {
         assert_eq!(bench.contents().1, None);
         assert_eq!(bench.backpack[35], Some(item("dirt", 2)));
         assert_eq!(bench.backpack[27], Some(item("cobblestone", 1)));
+    }
+
+    #[test]
+    fn exact_backpack_throw_never_debits_reserved_grid_units() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("stick", 5));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in [1, 1, 2] {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.throw_backpack_plan(37, true).is_none());
+        assert!(bench.pickup(37, 0));
+        let (one, edit) = bench.throw_backpack_plan(37, false).unwrap();
+        assert_eq!(one, item("stick", 1));
+        bench.adopt(edit);
+        assert_eq!(bench.contents().0[37], Some(item("stick", 1)));
+        let (last, edit) = bench.throw_backpack_plan(37, true).unwrap();
+        assert_eq!(last, item("stick", 1));
+        bench.adopt(edit);
+        assert_eq!(bench.contents().0[1], Some(item("stick", 2)));
+        assert_eq!(bench.contents().0[2], Some(item("stick", 1)));
+        assert_eq!(bench.backpack[27], Some(item("stick", 3)));
+        assert!(bench.throw_backpack_plan(37, false).is_none());
+        assert!(bench.throw_backpack_plan(46, true).is_none());
     }
 
     #[test]

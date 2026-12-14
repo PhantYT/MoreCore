@@ -1,4 +1,4 @@
-//! Known dry full coral blocks and mounted fans share a bounded vanilla tick delay.
+//! Known dry full coral blocks, upright plants and mounted fans share a bounded vanilla tick delay.
 
 use morecore_data::BlockState;
 use morecore_types::{BlockPos, Direction};
@@ -11,6 +11,7 @@ pub fn dry_replacement(
     full_blocks: bool,
     floor_fans: bool,
     wall_fans: bool,
+    upright_plants: bool,
     mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<BlockState> {
     if !coral.is_valid() {
@@ -32,10 +33,15 @@ pub fn dry_replacement(
         "bubble_coral_wall_fan" if wall_fans => "dead_bubble_coral_wall_fan",
         "fire_coral_wall_fan" if wall_fans => "dead_fire_coral_wall_fan",
         "horn_coral_wall_fan" if wall_fans => "dead_horn_coral_wall_fan",
+        "tube_coral" if upright_plants => "dead_tube_coral",
+        "brain_coral" if upright_plants => "dead_brain_coral",
+        "bubble_coral" if upright_plants => "dead_bubble_coral",
+        "fire_coral" if upright_plants => "dead_fire_coral",
+        "horn_coral" if upright_plants => "dead_horn_coral",
         _ => return None,
     };
-    let fan = dead.ends_with("_fan");
-    if fan && coral.get("waterlogged") != Some("false") {
+    let needs_floor_or_wall = !dead.ends_with("_block");
+    if needs_floor_or_wall && coral.get("waterlogged") != Some("false") {
         return None;
     }
     let mounting = if dead.ends_with("_wall_fan") {
@@ -45,7 +51,7 @@ pub fn dry_replacement(
                 .find(|side| side.is_horizontal() && coral.get("facing") == Some(side.name()))?
                 .opposite(),
         )
-    } else if fan {
+    } else if needs_floor_or_wall {
         Some(Direction::Down)
     } else {
         None
@@ -64,7 +70,7 @@ pub fn dry_replacement(
         }
     }
     let dead = BlockState::default_of(dead)?;
-    if fan {
+    if needs_floor_or_wall {
         let dry = dead.with("waterlogged", "false")?;
         if let Some(facing) = coral.get("facing") {
             dry.with("facing", facing)
@@ -79,6 +85,53 @@ pub fn dry_replacement(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn older_kinds(
+        pos: BlockPos,
+        coral: BlockState,
+        full_blocks: bool,
+        floor_fans: bool,
+        wall_fans: bool,
+        loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+    ) -> Option<BlockState> {
+        dry_replacement(pos, coral, full_blocks, floor_fans, wall_fans, false, loaded)
+    }
+
+    #[test]
+    fn exact_dry_upright_coral_uses_its_own_gate_and_known_stone_floor() {
+        let p = BlockPos::new(4, 10, 4);
+        let floor = p.relative(Direction::Down);
+        let side = p.relative(Direction::North);
+        let pass = |sample| {
+            Some(if sample == floor {
+                BlockState::default_of("stone").unwrap()
+            } else {
+                BlockState::AIR
+            })
+        };
+        for color in ["tube", "brain", "bubble", "fire", "horn"] {
+            let wet = BlockState::parse(&format!("{color}_coral[waterlogged=true]")).unwrap();
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let dead = BlockState::parse(&format!("dead_{color}_coral[waterlogged=false]"));
+            assert_eq!(dry_replacement(p, dry, false, false, false, true, pass), dead);
+            assert_eq!(dry_replacement(p, dry, true, true, true, false, pass), None);
+            assert_eq!(dry_replacement(p, wet, false, false, false, true, pass), None);
+            assert_eq!(
+                dry_replacement(p, dry, false, false, false, true, |_| Some(BlockState::AIR)),
+                None
+            );
+            assert_eq!(
+                dry_replacement(p, dry, false, false, false, true, |cell| {
+                    if cell == side {
+                        BlockState::parse("stone_slab[waterlogged=true]")
+                    } else {
+                        pass(cell)
+                    }
+                }),
+                None
+            );
+        }
+    }
+
     #[test]
     fn wall_coral_stays_wall_mounted_faces_correctly_and_uses_its_own_option() {
         let p = BlockPos::new(4, 10, 4);
@@ -100,11 +153,11 @@ mod tests {
                     BlockState::AIR
                 })
             };
-            assert_eq!(dry_replacement(p, dry, false, false, true, loaded), expected);
-            assert_eq!(dry_replacement(p, dry, false, true, false, loaded), None);
-            assert_eq!(dry_replacement(p, wet, false, false, true, loaded), None);
+            assert_eq!(older_kinds(p, dry, false, false, true, loaded), expected);
+            assert_eq!(older_kinds(p, dry, false, true, false, loaded), None);
+            assert_eq!(older_kinds(p, wet, false, false, true, loaded), None);
             assert_eq!(
-                dry_replacement(p, dry, false, false, true, |_| Some(BlockState::AIR)),
+                older_kinds(p, dry, false, false, true, |_| Some(BlockState::AIR)),
                 None
             );
         }
@@ -123,15 +176,15 @@ mod tests {
                 Some(BlockState::AIR)
             }
         };
-        assert_eq!(dry_replacement(p, dry, false, true, false, state), dead);
-        assert_eq!(dry_replacement(p, dry, true, false, false, state), None);
-        assert_eq!(dry_replacement(p, wet, false, true, false, state), None);
+        assert_eq!(older_kinds(p, dry, false, true, false, state), dead);
+        assert_eq!(older_kinds(p, dry, true, false, false, state), None);
+        assert_eq!(older_kinds(p, wet, false, true, false, state), None);
         assert_eq!(
-            dry_replacement(p, dry, false, true, false, |_| Some(BlockState::AIR)),
+            older_kinds(p, dry, false, true, false, |_| Some(BlockState::AIR)),
             None
         );
         assert_eq!(
-            dry_replacement(
+            older_kinds(
                 p,
                 BlockState::default_of("tube_coral_wall_fan").unwrap(),
                 false,
@@ -150,7 +203,7 @@ mod tests {
             let coral = BlockState::default_of(&format!("{family}_coral_block")).unwrap();
             let dead = BlockState::default_of(&format!("dead_{family}_coral_block"));
             assert_eq!(
-                dry_replacement(p, coral, true, false, false, |_| Some(BlockState::AIR)),
+                older_kinds(p, coral, true, false, false, |_| Some(BlockState::AIR)),
                 dead
             );
             let below = p.relative(Direction::Down);
@@ -158,7 +211,7 @@ mod tests {
                 let wet = BlockState::parse(s);
                 assert!(wet.is_some());
                 assert_eq!(
-                    dry_replacement(p, coral, true, false, false, |pos| if pos == below {
+                    older_kinds(p, coral, true, false, false, |pos| if pos == below {
                         wet
                     } else {
                         Some(BlockState::AIR)
@@ -166,9 +219,9 @@ mod tests {
                     None
                 );
             }
-            assert_eq!(dry_replacement(p, coral, true, false, false, |_| None), None);
+            assert_eq!(older_kinds(p, coral, true, false, false, |_| None), None);
             assert_eq!(
-                dry_replacement(BlockPos::new(0, 10, 1), coral, true, false, false, |_| Some(
+                older_kinds(BlockPos::new(0, 10, 1), coral, true, false, false, |_| Some(
                     BlockState::AIR
                 )),
                 None

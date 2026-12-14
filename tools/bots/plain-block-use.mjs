@@ -47,9 +47,10 @@ const scaffoldPillarFixture = scaffoldSlabPillarFixture || process.env.MC_PLAIN_
 const scaffoldArmRiseFixture = process.env.MC_PLAIN_SCAFFOLDING_ARM_RISE === '1'
 const scaffoldCantileverFixture = scaffoldArmRiseFixture || process.env.MC_PLAIN_SCAFFOLDING_STONE_CANTILEVER === '1'
 const scaffoldGroundingFixture = process.env.MC_PLAIN_SCAFFOLDING_GROUNDING === '1'
+const coralPlantFixture = process.env.MC_PLAIN_DRY_CORAL_PLANT_DECAY === '1'
 const coralFanFixture = process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
 const coralWallFanFixture = process.env.MC_PLAIN_DRY_WALL_CORAL_FAN_DECAY === '1'
-const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture || coralWallFanFixture
+const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture || coralWallFanFixture || coralPlantFixture
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const mushroomFloorFixture = process.env.MC_PLAIN_MUSHROOM_SPECIAL_FLOOR === '1'
@@ -328,7 +329,7 @@ async function launch (label, experimental) {
       ((scaffoldPillarFixture && experimental) || scaffoldCantileverFixture || scaffoldGroundingFixture ? 'experimental-scaffolding-stone-pillar = true\n' : '') +
       ((scaffoldCantileverFixture && experimental) || scaffoldGroundingFixture ? 'experimental-scaffolding-stone-cantilever = true\n' : '') +
       (scaffoldGroundingFixture && experimental ? 'experimental-scaffolding-grounding = true\n' : '') +
-      (coralDecayFixture && experimental ? `experimental-dry-${coralWallFanFixture ? 'wall-' : ''}coral${coralFanFixture || coralWallFanFixture ? '-fan' : ''}-decay = true\n` : '') +
+      (coralDecayFixture && experimental ? `experimental-dry-${coralWallFanFixture ? 'wall-' : ''}coral${coralPlantFixture ? '-plant' : coralFanFixture || coralWallFanFixture ? '-fan' : ''}-decay = true\n` : '') +
       (basaltFixture ? 'flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:soul_soil,minecraft:lava[level=3]"\n' : '') +
       (basaltFixture && experimental ? 'experimental-lava-basalt-contact = true\n' : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
@@ -3185,15 +3186,16 @@ async function check (server, actor, viewer, enabled) {
     const wet = at(0, -2).offset(0, -1, 0)
     const replaced = at(-2, 0)
     const fullControl = at(2, 0)
-    const suffix = coralFanFixture ? 'fan' : 'block'
-    const dryName = `tube_coral_${suffix}`
-    const wetName = `brain_coral_${suffix}`
-    const replacedName = `horn_coral_${suffix}`
+    const mounted = coralFanFixture || coralPlantFixture
+    const suffix = coralPlantFixture ? '' : coralFanFixture ? '_fan' : '_block'
+    const dryName = `tube_coral${suffix}`
+    const wetName = `brain_coral${suffix}`
+    const replacedName = `horn_coral${suffix}`
     const under = p => p.offset(0, -1, 0)
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     await place('stone', 0, under(dry))
     await place('stone', 0, under(replaced))
-    if (coralFanFixture) {
+    if (mounted) {
       await place('stone', 0, under(fullControl))
       await place('brain_coral_block', 1, fullControl)
     }
@@ -3201,19 +3203,20 @@ async function check (server, actor, viewer, enabled) {
     await place(replacedName, 1, replaced)
     await place(dryName, 1, dry)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
-    if (coralFanFixture) assert.ok(prop(wet, 'waterlogged', true) &&
-      prop(dry, 'waterlogged', false), 'actual wet/dry coral fan states were not established')
+    if (mounted) assert.ok(prop(wet, 'waterlogged', true) &&
+      prop(dry, 'waterlogged', false), 'actual wet/dry mounted coral states were not established')
     actor.bot._client.write('block_dig', { status: 0, location: replaced, face: 1, sequence: ++actor.sequence })
     await wait(() => have(replaced, 'air'), 'scheduled coral fixture replacement did not break')
     await place('stone', 0, replaced)
+    if (coralPlantFixture) console.log(`CONTROL ${actor.version}: actual dry upright coral and a separate waterlogged plant established (flag ${enabled}).`)
     await sleep(900)
     assert.ok(have(dry, dryName), 'dry coral changed before the scheduled window')
     if (enabled) {
-      await wait(() => have(dry, `dead_${dryName}`) && (!coralFanFixture || prop(dry, 'waterlogged', false)), 'known dry coral did not mature to its exact dead variant')
+      await wait(() => have(dry, `dead_${dryName}`) && (!mounted || prop(dry, 'waterlogged', false)), 'known dry coral did not mature to its exact dead variant')
     }
     await sleep(4600)
     assert.ok(have(wet, wetName) && have(replaced, 'stone') &&
-      (!coralFanFixture || have(fullControl, 'brain_coral_block')) &&
+      (!mounted || have(fullControl, 'brain_coral_block')) &&
       have(dry, enabled ? `dead_${dryName}` : dryName),
     'wet coral, replaced coral, or default-off control changed')
     console.log(`PASS ${actor.version}: ${enabled ? 'dry coral dies after delay; wet contact and replaced timers stay correct' : 'dry-coral timer remains disabled'}.`)
