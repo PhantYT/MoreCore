@@ -19,6 +19,8 @@ const binary = process.env.MC_PLAIN_CHEST_TRANSFER_BINARY
   ? resolve(process.env.MC_PLAIN_CHEST_TRANSFER_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testChestHotbar = process.env.MC_PLAIN_CHEST_HOTBAR === '1'
+const testChestOffhand = process.env.MC_PLAIN_CHEST_OFFHAND === '1'
+const testChestDirect = testChestHotbar || testChestOffhand
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -125,9 +127,13 @@ function enter (server, profile) {
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
   bot._client.on('set_slot', p => {
     if ((p.windowId === 0 || p.windowId === -2) && p.slot === 36) state.held = p.item
+    if ((p.windowId === 0 || p.windowId === -2) && p.slot === 45) state.offhand = p.item
   })
   for (const name of ['open_window', 'window_items', 'close_window', 'transaction']) {
-    const observe = p => state.packets.push({ name, ...p })
+    const observe = p => {
+      if (name === 'window_items' && p.windowId === 0) state.offhand = p.items[45]
+      state.packets.push({ name, ...p })
+    }
     if (name === 'transaction') state.observeTransaction = observe
     bot._client.on(name, observe)
   }
@@ -199,7 +205,7 @@ async function check (server, actor, viewer, enabled) {
   select(1)
   use(actor, chest.offset(0, -1, 0), 1, [0.5, 1, 0.5])
   await wait(() => [actor, viewer].every(state => state.bot.blockAt(chest)?.name === 'chest'), 'chest fixture not placed')
-  if (testChestHotbar) {
+  if (testChestDirect) {
     actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(null) })
     await sendFence()
   }
@@ -213,9 +219,17 @@ async function check (server, actor, viewer, enabled) {
   positionPacket(viewer, [x + 2.5, 4, 7.5], true)
   await sendFence(viewer)
   const dirt = actor.bot.registry.itemsByName.dirt.id
-  if (testChestHotbar) {
+  if (testChestDirect) {
     viewer.bot.chat('/give @s minecraft:dirt 2')
     await wait(() => viewer.held?.itemId === dirt && viewer.held.itemCount === 2, 'viewer dirt fixture missing')
+  }
+  if (testChestOffhand) {
+    for (const [state, expected, count] of [[actor, stone, 5], [viewer, dirt, 2]]) {
+      state.bot._client.write('held_item_slot', { slotId: 0 })
+      state.bot._client.write('block_dig', { status: 6, location: chest, face: 0, sequence: ++state.sequence })
+      await wait(() => state.offhand?.itemId === expected && state.offhand.itemCount === count,
+        'trusted stack was not staged in the real offhand')
+    }
   }
   const contents = (state, mark, id) => state.packets.slice(mark)
     .filter(p => p.name === 'window_items' && p.windowId === id).at(-1)
@@ -316,17 +330,19 @@ async function check (server, actor, viewer, enabled) {
   }
 
   const [send, receive] = await Promise.all([open(actor), open(viewer)])
-  snapshot(send, 0, 5, 'initial depositor')
+  snapshot(send, 0, testChestOffhand ? 0 : 5, 'initial depositor')
   snapshot(receive, 0, 0, 'initial receiver')
-  assert.equal(send.items[54]?.itemCount, 5, 'fixture stone must occupy the chest-view hotbar slot')
+  if (!testChestOffhand) assert.equal(send.items[54]?.itemCount, 5, 'fixture stone must occupy the chest-view hotbar slot')
   const sentMark = actor.packets.length
   const seenMark = viewer.packets.length
-  const deposit = testChestHotbar ? shift(actor, send, 0, 2, 0) : shift(actor, send, 54)
+  const directButton = testChestOffhand ? 40 : 0
+  const deposit = testChestDirect ? shift(actor, send, 0, 2, directButton) : shift(actor, send, 54)
   await legacyAck(actor, sentMark, send.windowId, deposit, enabled)
   await wait(() => contents(actor, sentMark, send.windowId), 'depositor did not get reconciled')
   if (!enabled) {
     await sendFence(actor)
-    snapshot(contents(actor, sentMark, send.windowId), 0, 5, 'read-only control')
+    snapshot(contents(actor, sentMark, send.windowId), 0, testChestOffhand ? 0 : 5, 'read-only control')
+    if (testChestOffhand) assert.equal(actor.offhand?.itemCount, 5)
     assert.equal(contents(viewer, seenMark, receive.windowId), undefined, 'read-only control changed another viewer')
     console.log(`PASS ${actor.version}: both chest windows remain read-only without transfer opt-in.`)
     return
@@ -336,18 +352,18 @@ async function check (server, actor, viewer, enabled) {
   snapshot(contents(actor, sentMark, send.windowId), 5, 0, 'after deposit: actor')
   const observed = contents(viewer, seenMark, receive.windowId)
   snapshot(observed, 5, 0, 'after deposit: viewer')
-  if (testChestHotbar) {
+  if (testChestDirect) {
     const badMark = viewer.packets.length
-    const invalid = shift(viewer, viewer.legacy ? observed : receive, 0, 2, viewer.legacy ? 40 : 0)
+    const invalid = shift(viewer, viewer.legacy ? observed : receive, 0, 2, viewer.legacy ? 39 : directButton)
     await legacyAck(viewer, badMark, receive.windowId, invalid, false)
     await wait(() => contents(viewer, badMark, receive.windowId), 'invalid or stale hotbar swap did not resync')
     const visible = contents(viewer, badMark, receive.windowId)
     snapshot(visible, 5, 0, 'after refused hotbar swap')
-    assert.equal(visible.items[54]?.itemId, dirt)
+    assert.equal((testChestOffhand ? viewer.offhand : visible.items[54])?.itemId, dirt)
 
     const viewMark = viewer.packets.length
     const actMark = actor.packets.length
-    const trade = shift(viewer, visible, 0, 2, 0)
+    const trade = shift(viewer, visible, 0, 2, directButton)
     await legacyAck(viewer, viewMark, receive.windowId, trade, true)
     await wait(() => contents(viewer, viewMark, receive.windowId) && contents(actor, actMark, send.windowId),
       'occupied-to-occupied swap was not synchronized')
@@ -358,12 +374,13 @@ async function check (server, actor, viewer, enabled) {
       assert.equal(window.items[0]?.itemCount, 2)
       assert.ok(!window.carriedItem?.itemCount)
     }
-    assert.equal(viewed.items[54]?.itemId, stone)
-    assert.equal(viewed.items[54]?.itemCount, 5)
-    assert.ok(!acting.items[54]?.itemCount)
+    const received = testChestOffhand ? viewer.offhand : viewed.items[54]
+    assert.equal(received?.itemId, stone)
+    assert.equal(received?.itemCount, 5)
+    assert.ok(!(testChestOffhand ? actor.offhand : acting.items[54])?.itemCount)
     const lastMark = actor.packets.length
     const sawLast = viewer.packets.length
-    const retrieve = shift(actor, acting, 0, 2, 0)
+    const retrieve = shift(actor, acting, 0, 2, directButton)
     await legacyAck(actor, lastMark, send.windowId, retrieve, true)
     await wait(() => contents(actor, lastMark, send.windowId) && contents(viewer, sawLast, receive.windowId),
       'retrieval into empty hotbar did not reach both viewers')
@@ -371,11 +388,13 @@ async function check (server, actor, viewer, enabled) {
     const observation = contents(viewer, sawLast, receive.windowId)
     assert.ok(!inventory.items[0]?.itemCount)
     assert.ok(!observation.items[0]?.itemCount)
-    assert.equal(inventory.items[54]?.itemId, dirt)
-    assert.equal(inventory.items[54]?.itemCount, 2)
-    assert.equal(observation.items[54]?.itemId, stone)
-    assert.equal(observation.items[54]?.itemCount, 5)
-    console.log(`PASS ${actor.version}: Number key deposits, exchanges occupied stacks and withdraws with exact shared reconciliation.`)
+    const actorHeld = testChestOffhand ? actor.offhand : inventory.items[54]
+    const viewerHeld = testChestOffhand ? viewer.offhand : observation.items[54]
+    assert.equal(actorHeld?.itemId, dirt)
+    assert.equal(actorHeld?.itemCount, 2)
+    assert.equal(viewerHeld?.itemId, stone)
+    assert.equal(viewerHeld?.itemCount, 5)
+    console.log(`PASS ${actor.version}: ${testChestOffhand ? 'Offhand' : 'Number key'} deposits, exchanges occupied stacks and withdraws with exact shared reconciliation.`)
     return
   }
   const count = await itemCondition(items('if', 'container.0', 'minecraft:stone'),

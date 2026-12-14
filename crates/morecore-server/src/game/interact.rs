@@ -2763,6 +2763,28 @@ impl Region {
         }
     }
 
+    fn refresh_direct_gate_at(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
+        let mut neighbors = Direction::ALL.map(|side| {
+            let neighbor = pos.relative(side);
+            if neighbor.chunk() != pos.chunk() {
+                None
+            } else if !(ctx.world.min_y()..=ctx.world.max_y()).contains(&neighbor.y) {
+                Some(BlockState::AIR)
+            } else {
+                self.chunks.loaded_terrain_block(neighbor)
+            }
+        });
+        let observers = self.admit_direct_observer_inputs(ctx, pos, &mut neighbors);
+        if let Some(replacement) = block::toggle_use::direct_fence_gate_power(
+            state,
+            neighbors,
+            ctx.config.experimental_repeaters,
+            observers,
+        ) {
+            self.change_blocks_raw(ctx, &[(pos, replacement)], None);
+        }
+    }
+
     fn direct_comparator_power(
         &self,
         ctx: &Shared<'_>,
@@ -2945,19 +2967,7 @@ impl Region {
             if ctx.config.experimental_direct_fence_gates
                 && morecore_data::block_has_tag(state.block_id(), "fence_gates")
             {
-                let neighbors = Direction::ALL.map(|side| {
-                    let neighbor = pos.relative(side);
-                    (neighbor.chunk() == pos.chunk())
-                        .then(|| read(neighbor))
-                        .flatten()
-                });
-                if let Some(replacement) = block::toggle_use::direct_fence_gate_power(
-                    state,
-                    neighbors,
-                    ctx.config.experimental_repeaters,
-                ) {
-                    self.change_blocks_raw(ctx, &[(pos, replacement)], None);
-                }
+                self.refresh_direct_gate_at(ctx, pos, state);
                 continue;
             }
             if ctx.config.experimental_direct_wet_iron_trapdoors
@@ -4696,6 +4706,12 @@ impl Region {
                 self.refresh_direct_hopper_at(ctx, pos, state);
                 continue;
             }
+            if ctx.config.experimental_direct_fence_gates
+                && morecore_data::block_has_tag(state.block_id(), "fence_gates")
+            {
+                self.refresh_direct_gate_at(ctx, pos, state);
+                continue;
+            }
             if state.block().name == "redstone_lamp" {
                 self.try_hold_observer_lamp(ctx, pos, state);
                 continue;
@@ -5666,13 +5682,18 @@ impl Region {
                     1 if matches!(click.button, 0 | 1) && click.state_id.is_none_or(|id| id == state_id) => {
                         self.transfer_chest_stack(i, pos, pair, slot)
                     }
-                    2 if (0..=8).contains(&click.button) => {
+                    2 if matches!(click.button, 0..=8 | 40) => {
                         let wire_ok = if self.players[i].version == ProtocolVersion::V1_16_5 {
                             click.action.is_some() && click.state_id.is_none()
                         } else {
                             click.action.is_none() && click.state_id == Some(state_id)
                         };
-                        wire_ok && self.swap_plain_chest_hotbar(i, pos, pair, slot, click.button as usize)
+                        wire_ok
+                            && if click.button == 40 {
+                                self.swap_plain_chest_offhand(i, pos, pair, slot)
+                            } else {
+                                self.swap_plain_chest_hotbar(i, pos, pair, slot, click.button as usize)
+                            }
                     }
                     _ => false,
                 });
@@ -5692,6 +5713,12 @@ impl Region {
         if !accepted {
             Self::send_chest_snapshot(p, &self.chests);
             return;
+        }
+
+        // The carried grid omits the offhand. Refresh window zero after the
+        // commit, then send the normal authoritative chest view to each player.
+        if click.mode == 2 && click.button == 40 {
+            Self::send_plain_inventory_snapshot(p);
         }
 
         if ctx.config.experimental_comparators {
@@ -5772,6 +5799,44 @@ impl Region {
         if !player
             .inventory
             .apply_prepared_chest_inventory(&before, &updated_inventory)
+        {
+            return false;
+        }
+        self.commit_chest_storage(pos, updated_chest);
+        true
+    }
+
+    fn swap_plain_chest_offhand(
+        &mut self,
+        i: usize,
+        pos: BlockPos,
+        pair: Option<[BlockPos; 2]>,
+        slot: usize,
+    ) -> bool {
+        use super::chest_storage::{MAX_REGION_CHESTS, hotbar_swap_cell};
+        let Some((pos, slot)) = hotbar_swap_cell(pos, pair, slot) else {
+            return false;
+        };
+        let player = &mut self.players[i];
+        let Some(offhand) = player.inventory.plain_chest_offhand() else {
+            return false;
+        };
+        let old_storage = self.chests.get(&pos);
+        if old_storage.is_none() && self.chests.len() >= MAX_REGION_CHESTS {
+            return false;
+        }
+        let Some((updated_chest, from_chest)) = old_storage
+            .cloned()
+            .unwrap_or_default()
+            .plan_hotbar_swap(slot, offhand)
+        else {
+            return false;
+        };
+        if [from_chest, offhand]
+            .into_iter()
+            .flatten()
+            .any(|stack| morecore_data::remap::item_substituted(player.version, stack.item))
+            || !player.inventory.apply_plain_chest_offhand(offhand, from_chest)
         {
             return false;
         }

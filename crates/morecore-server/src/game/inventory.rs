@@ -1018,6 +1018,39 @@ impl Inventory {
         true
     }
 
+    /// Read only a definitely empty or attested ordinary offhand—not an
+    /// unknown occupied slot and never while a cursor reserves an endpoint.
+    pub(super) fn plain_chest_offhand(&self) -> Option<Option<ItemStack>> {
+        if self.plain_cursor.is_some() {
+            return None;
+        }
+        let Some(_) = self.get(OFFHAND) else {
+            return Some(None);
+        };
+        let special = self.trusted_pickaxes | self.trusted_hoes | self.trusted_combat;
+        if special & (1 << OFFHAND) != 0 {
+            return None;
+        }
+        self.known_window_stack(OFFHAND).map(|(stack, _)| Some(stack))
+    }
+
+    pub(super) fn apply_plain_chest_offhand(
+        &mut self,
+        expected: Option<ItemStack>,
+        replacement: Option<ItemStack>,
+    ) -> bool {
+        if self.plain_chest_offhand() != Some(expected)
+            || replacement.is_some_and(|stack| Self::window_stack_limit(stack).is_none())
+        {
+            return false;
+        }
+        match replacement {
+            Some(stack) => self.set_plain(OFFHAND, stack),
+            None => self.set(OFFHAND, None),
+        }
+        true
+    }
+
     /// Snapshot of an attested ordinary stack for an immediate same-region
     /// chest transfer. Special slots and a held inventory cursor are excluded.
     pub(super) fn plain_chest_source(&self, slot: usize) -> Option<ItemStack> {
@@ -1798,6 +1831,26 @@ impl Inventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_plain_chest_offhand_rejects_unknown_stale_and_reserved_state() {
+        let stone = ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 5);
+        let dirt = ItemStack::new(morecore_data::item_by_name("dirt").unwrap(), 2);
+        let mut inventory = Inventory::default();
+        assert_eq!(inventory.plain_chest_offhand(), Some(None));
+        assert!(inventory.apply_plain_chest_offhand(None, Some(stone)));
+        assert_eq!(inventory.plain_chest_offhand(), Some(Some(stone)));
+        assert!(!inventory.apply_plain_chest_offhand(None, Some(dirt)));
+        assert_eq!(inventory.get(OFFHAND), Some(stone));
+        inventory.set_plain(HOTBAR_START, dirt);
+        assert!(inventory.click_plain_left(HOTBAR_START as i16));
+        assert!(!inventory.apply_plain_chest_offhand(Some(stone), None));
+        assert!(inventory.click_plain_left(HOTBAR_START as i16));
+        inventory.set(OFFHAND, Some(dirt));
+        assert!(inventory.plain_chest_offhand().is_none());
+        assert!(!inventory.apply_plain_chest_offhand(Some(dirt), None));
+        assert_eq!(inventory.get(OFFHAND), Some(dirt));
+    }
 
     fn stack(item: u16) -> Option<ItemStack> {
         Some(ItemStack::new(item, 1))

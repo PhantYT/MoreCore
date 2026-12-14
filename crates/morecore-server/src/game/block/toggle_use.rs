@@ -556,6 +556,7 @@ pub(in crate::game) fn direct_fence_gate_power(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
     repeaters: bool,
+    observers: bool,
 ) -> Option<BlockState> {
     if !state.is_valid()
         || !block_has_tag(state.block_id(), "fence_gates")
@@ -563,10 +564,12 @@ pub(in crate::game) fn direct_fence_gate_power(
     {
         return None;
     }
-    let directed = repeaters
-        && Direction::ALL.into_iter().zip(neighbors).any(|(side, source)| {
-            source.is_some_and(|s| super::repeater_state::powers_toward(s, side.opposite()))
-        });
+    let directed = Direction::ALL.into_iter().zip(neighbors).any(|(side, source)| {
+        source.is_some_and(|s| {
+            (repeaters && super::repeater_state::powers_toward(s, side.opposite()))
+                || (observers && super::observer_state::output(s) == Some(side.opposite()))
+        })
+    });
     let pressed_switch = neighbors.iter().flatten().copied().any(|source| {
         (source.block().name == "lever" && source.get("powered") == Some("true"))
             || press_button(source) == Some(ButtonPress::AlreadyPowered)
@@ -880,6 +883,29 @@ mod tests {
     };
 
     #[test]
+    fn exact_admitted_observer_drives_gate_edges_without_overwriting_manual_state() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let shut = parse("oak_fence_gate[facing=north,in_wall=true,open=false,powered=false]");
+        let open = shut
+            .with("open", "true")
+            .unwrap()
+            .with("powered", "true")
+            .unwrap();
+        let manual = open.with("open", "false").unwrap();
+        let mut cells = [Some(BlockState::AIR); 6];
+        let east = Direction::East.id() as usize;
+        let aimed = parse("observer[facing=east,powered=true]");
+        cells[east] = Some(aimed);
+        assert_eq!(direct_fence_gate_power(shut, cells, false, false), None);
+        assert_eq!(direct_fence_gate_power(shut, cells, false, true), Some(open));
+        assert_eq!(direct_fence_gate_power(manual, cells, false, true), None);
+        cells[east] = aimed.with("facing", "north");
+        assert_eq!(direct_fence_gate_power(shut, cells, false, true), None);
+        cells[east] = aimed.with("powered", "false");
+        assert_eq!(direct_fence_gate_power(open, cells, false, true), Some(shut));
+    }
+
+    #[test]
     fn exact_admitted_observer_locks_only_its_rear_hopper() {
         let parse = |s| BlockState::parse(s).unwrap();
         let ready = parse("hopper[facing=north,enabled=true]");
@@ -1090,15 +1116,15 @@ mod tests {
         let mut sources = air;
         let north = Direction::North.id() as usize;
         sources[north] = Some(parse("repeater[facing=north,powered=true]"));
-        assert_eq!(direct_fence_gate_power(gate, sources, false), None);
-        assert_eq!(direct_fence_gate_power(gate, sources, true), Some(opened));
-        assert_eq!(direct_fence_gate_power(powered, sources, true), None);
+        assert_eq!(direct_fence_gate_power(gate, sources, false, false), None);
+        assert_eq!(direct_fence_gate_power(gate, sources, true, false), Some(opened));
+        assert_eq!(direct_fence_gate_power(powered, sources, true, false), None);
         sources[north] = Some(parse("repeater[facing=west,powered=true]"));
-        assert_eq!(direct_fence_gate_power(gate, sources, true), None);
+        assert_eq!(direct_fence_gate_power(gate, sources, true, false), None);
         sources[north] = Some(parse("repeater[facing=north,powered=false]"));
-        assert_eq!(direct_fence_gate_power(opened, sources, true), Some(gate));
+        assert_eq!(direct_fence_gate_power(opened, sources, true, false), Some(gate));
         sources[Direction::West.id() as usize] = None;
-        assert_eq!(direct_fence_gate_power(opened, sources, true), None);
+        assert_eq!(direct_fence_gate_power(opened, sources, true, false), None);
     }
 
     #[test]
@@ -2642,13 +2668,13 @@ mod tests {
         for face in 0..6 {
             let mut cells = [Some(BlockState::AIR); 6];
             cells[face] = Some(on);
-            assert_eq!(direct_fence_gate_power(shut, cells, false), Some(opened));
-            assert_eq!(direct_fence_gate_power(manually_shut, cells, false), None);
+            assert_eq!(direct_fence_gate_power(shut, cells, false, false), Some(opened));
+            assert_eq!(direct_fence_gate_power(manually_shut, cells, false, false), None);
             cells[face] = Some(off);
             cells[(face + 1) % 6] = Some(parse("redstone_block"));
-            assert_eq!(direct_fence_gate_power(manually_shut, cells, false), None);
+            assert_eq!(direct_fence_gate_power(manually_shut, cells, false, false), None);
             cells[(face + 1) % 6] = Some(BlockState::AIR);
-            assert_eq!(direct_fence_gate_power(opened, cells, false), Some(shut));
+            assert_eq!(direct_fence_gate_power(opened, cells, false, false), Some(shut));
         }
     }
 
@@ -2664,14 +2690,26 @@ mod tests {
             for side in 0..6 {
                 let mut adjacent = [Some(BlockState::AIR); 6];
                 adjacent[side] = Some(on);
-                assert_eq!(direct_fence_gate_power(shut, adjacent, false), Some(opened));
-                assert_eq!(direct_fence_gate_power(manually_shut, adjacent, false), None);
+                assert_eq!(
+                    direct_fence_gate_power(shut, adjacent, false, false),
+                    Some(opened)
+                );
+                assert_eq!(
+                    direct_fence_gate_power(manually_shut, adjacent, false, false),
+                    None
+                );
                 adjacent[side] = Some(off);
-                assert_eq!(direct_fence_gate_power(opened, adjacent, false), Some(shut));
+                assert_eq!(
+                    direct_fence_gate_power(opened, adjacent, false, false),
+                    Some(shut)
+                );
                 adjacent[side] = None;
-                assert_eq!(direct_fence_gate_power(opened, adjacent, false), None);
+                assert_eq!(direct_fence_gate_power(opened, adjacent, false, false), None);
                 adjacent[side] = Some(parse("tripwire_hook[powered=true]"));
-                assert_eq!(direct_fence_gate_power(opened, adjacent, false), Some(shut));
+                assert_eq!(
+                    direct_fence_gate_power(opened, adjacent, false, false),
+                    Some(shut)
+                );
             }
         }
     }
@@ -2683,17 +2721,17 @@ mod tests {
         let air = [Some(BlockState::AIR); 6];
         let mut power = air;
         power[3] = BlockState::default_of("redstone_block");
-        assert_eq!(direct_fence_gate_power(open, air, false), None);
-        let raised = direct_fence_gate_power(open, power, false).unwrap();
+        assert_eq!(direct_fence_gate_power(open, air, false, false), None);
+        let raised = direct_fence_gate_power(open, power, false, false).unwrap();
         assert_eq!(raised, open.with("powered", "true").unwrap());
         let closed_by_hand = raised.with("open", "false").unwrap();
-        assert_eq!(direct_fence_gate_power(closed_by_hand, power, false), None);
+        assert_eq!(direct_fence_gate_power(closed_by_hand, power, false, false), None);
         assert_eq!(
-            direct_fence_gate_power(raised, air, false),
+            direct_fence_gate_power(raised, air, false, false),
             open.with("open", "false")
         );
         power[0] = None;
-        assert_eq!(direct_fence_gate_power(open, power, false), None);
+        assert_eq!(direct_fence_gate_power(open, power, false, false), None);
     }
 
     #[test]
