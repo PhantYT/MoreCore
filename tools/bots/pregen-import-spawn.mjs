@@ -238,14 +238,20 @@ try {
     /Saved Overworld spawn 3, 79, 3 has a fully generated chunk.*Landing safety.*not checked/)
   assert.match(spawnCheck('overworld', 79, 1).stderr, /feet are blocked/)
   const savedBadRegion = join(source, 'region', 'r.0.0.mca')
-  await writeFile(savedBadRegion, syntheticRegion(-4, 'minecraft:not_a_block'))
+  const badBlockRegion = syntheticRegion(-4, 'minecraft:not_a_block')
+  await writeFile(savedBadRegion, badBlockRegion)
+  const badBlockReport = run(['world-inspect', '--deep', source], 0).stdout
+  assert.match(badBlockReport, /readiness: incompatible block section data; import refuses/)
+  assert.match(badBlockReport, /FULL records with incompatible block section data: 1/)
   assert.match(run(['world-check-spawn', '--saved', source], 1).stderr,
     /unknown block or property: minecraft:not_a_block/)
   const badSavedImport = join(root, 'bad-saved-import')
   assert.match(run(['world-import', '--pregen-only', source, badSavedImport], 1).stderr,
     /unknown block or property: minecraft:not_a_block/)
   await absent(badSavedImport)
+  assert.deepEqual(await readFile(savedBadRegion), badBlockRegion)
   await writeFile(savedBadRegion, region)
+  console.log("Unknown block palette: inspection and import agree; source unchanged.")
   await writeFile(join(source, 'level.dat'), level)
   assert.match(run(['world-check-spawn', '--column', 'overworld', '3', '3', source], 0).stdout,
     /Highest supported spawn in this column: 3 80 3.*No files written/)
