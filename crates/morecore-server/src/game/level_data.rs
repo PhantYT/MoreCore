@@ -89,6 +89,10 @@ impl LevelData {
 
     /// Reads the requested regular file. Rejects linked entries; no upgrade or backup fallback.
     pub fn read(path: &Path) -> Result<Self, LevelDataError> {
+        Self::decode_gzip(&Self::read_gzip_bytes(path)?)
+    }
+
+    pub(super) fn read_gzip_bytes(path: &Path) -> Result<Vec<u8>, LevelDataError> {
         if regular_level_file(path)?.len() > MAX_COMPRESSED as u64 {
             return Err(LevelDataError::CompressedLimit);
         }
@@ -102,7 +106,10 @@ impl LevelData {
         }
         let mut bytes = Vec::new();
         file.take(MAX_COMPRESSED as u64 + 1).read_to_end(&mut bytes)?;
-        Self::decode_gzip(&bytes)
+        if bytes.len() > MAX_COMPRESSED {
+            return Err(LevelDataError::CompressedLimit);
+        }
+        Ok(bytes)
     }
 
     pub fn decode_gzip(bytes: &[u8]) -> Result<Self, LevelDataError> {

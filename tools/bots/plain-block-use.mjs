@@ -152,11 +152,12 @@ const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
 const stickyEmptyPistonFixture = process.env.MC_PLAIN_STICKY_EMPTY_PISTON === '1'
+const pistonWeightedPlateFixture = process.env.MC_PLAIN_PISTON_SIDE_WEIGHTED_PLATE === '1'
 const pistonPlateFixture = process.env.MC_PLAIN_PISTON_SIDE_PLATE === '1'
 const pistonLeverFixture = process.env.MC_PLAIN_PISTON_SIDE_LEVER === '1'
 const pistonWoodButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_WOOD_BUTTON === '1'
 const pistonButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_BUTTON === '1' || pistonWoodButtonFixture
-const emptyPistonFixture = pistonPlateFixture || verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
+const emptyPistonFixture = pistonWeightedPlateFixture || pistonPlateFixture || verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorLeverFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_LEVER === '1'
 const trapdoorPowerFixture = trapdoorLeverFixture || process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -344,7 +345,8 @@ async function launch (label, experimental) {
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
       ((noteRepeaterFixture && experimental) || gateRepeaterFixture || diodeFloorFixture ? 'experimental-repeaters = true\n' : '') +
       (diodeFloorFixture ? 'experimental-comparators = true\n' : '') +
-      (pistonPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
+      ((pistonPlateFixture || pistonWeightedPlateFixture) ? 'experimental-pressure-plates = true\n' : '') +
+      (pistonWeightedPlateFixture ? 'experimental-weighted-plates = true\n' : '') +
       ((emptyPistonFixture && experimental) || pistonPushFixture || verticalPistonFixture ? 'experimental-empty-pistons = true\n' : '') +
       (verticalPistonFixture && experimental ? 'experimental-vertical-empty-pistons = true\n' : '') +
       (pistonPushFixture && experimental ? 'experimental-piston-single-push = true\n' : '') +
@@ -4232,6 +4234,35 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
     await place(pistonName, 0, piston)
     assert.ok(resting() && prop(piston, 'facing', 'north'), 'wrong piston fixture facing')
+    if (pistonWeightedPlateFixture) {
+      await place('light_weighted_pressure_plate', 1, side)
+      assert.ok(prop(side, 'power', 0) && resting() && have(head, 'air'))
+      const plateCenter = [side.x + 0.5, side.y, side.z + 0.5]
+      const strokes = states.map(() => [])
+      for (const [i, state] of states.entries()) state.bot.on('blockUpdate', (_prev, next) => {
+        if (next?.position.equals(piston) && next.name === 'piston') {
+          strokes[i].push(String(next.getProperties().extended))
+        }
+      })
+      positionPacket(viewer, plateCenter, true)
+      await wait(() => prop(side, 'power', 1), 'first real player did not supply weighted strength 1')
+      console.log(`CONTROL ${actor.version}: actual adjacent weighted plate reached 1 with a free head (flag ${enabled}).`)
+      await wait(() => enabled ? extended() : resting() && have(head, 'air'),
+        'strength 1 did not supply the exact opted-in stroke')
+      positionPacket(actor, plateCenter, true)
+      await wait(() => prop(side, 'power', 2), 'second real player did not supply weighted strength 2')
+      assert.ok(enabled ? extended() : resting())
+      positionPacket(actor, anchor, true)
+      await wait(() => prop(side, 'power', 1), 'leaving one player did not restore weighted strength 1')
+      assert.ok(enabled ? extended() : resting())
+      positionPacket(viewer, [x + 3, 4, 9.5], true)
+      await wait(() => prop(side, 'power', 0) && resting() && have(head, 'air'),
+        'final release did not retract the whole piston pair')
+      await sendFence()
+      for (const transitions of strokes) assert.deepEqual(transitions, enabled ? ['true', 'false'] : [])
+      console.log(`PASS ${actor.version}: real weighted plate 1→2→1→0 drives one protected stroke (flag ${enabled}).`)
+      return
+    }
     if (pistonPlateFixture) {
       await place('stone_pressure_plate', 1, side)
       assert.ok(prop(side, 'powered', false) && resting() && have(head, 'air'))

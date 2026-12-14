@@ -22,6 +22,7 @@ const testChestHotbar = process.env.MC_PLAIN_CHEST_HOTBAR === '1'
 const testChestOffhand = process.env.MC_PLAIN_CHEST_OFFHAND === '1'
 const testChestPartialShift = process.env.MC_PLAIN_CHEST_PARTIAL_SHIFT === '1'
 const testChestPartialWithdraw = process.env.MC_PLAIN_CHEST_PARTIAL_WITHDRAW === '1'
+const testChestWithdrawOrder = process.env.MC_PLAIN_CHEST_WITHDRAW_ORDER === '1'
 const testChestDirect = testChestHotbar || testChestOffhand
 const servers = []
 const clients = new Set()
@@ -433,6 +434,22 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(contents(actor, unchanged, send.windowId), undefined, 'fully rejected receipt changed the other viewer')
     snapshot(contents(viewer, blocked, receive.windowId), 3, 64, 'no room means no debit')
     console.log(`PASS ${actor.version}: fully occupied backpack accepts only two matching stones and the next retry leaves three in chest.`)
+    return
+  }
+  if (testChestWithdrawOrder) {
+    const took = viewer.packets.length
+    const saw = actor.packets.length
+    const withdrawal = shift(viewer, observed, 0)
+    await legacyAck(viewer, took, receive.windowId, withdrawal, true)
+    await wait(() => contents(viewer, took, receive.windowId) && contents(actor, saw, send.windowId),
+      'both viewers must receive an exact post-withdrawal image')
+    const after = contents(viewer, took, receive.windowId)
+    snapshot(after, 0, 5, 'reverse quick-move order')
+    assert.equal(after.items[62]?.itemId, stone)
+    assert.equal(after.items[62]?.itemCount, 5, 'the first empty destination must be hotbar key 9')
+    assert.ok(after.items.slice(27, 62).every(item => !item?.itemCount))
+    snapshot(contents(actor, saw, send.windowId), 0, 0, 'observed empty storage')
+    console.log(`PASS ${actor.version}: Shift withdrawal fills the last hotbar slot first without duplicating any viewer inventory.`)
     return
   }
   if (testChestPartialShift) {

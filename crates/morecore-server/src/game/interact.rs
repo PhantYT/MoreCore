@@ -3597,7 +3597,12 @@ impl Region {
             else {
                 continue;
             };
-            if pair.power(ctx.config.experimental_pressure_plates, read) != Some(true) {
+            if pair.power(
+                ctx.config.experimental_pressure_plates,
+                ctx.config.experimental_weighted_plates,
+                read,
+            ) != Some(true)
+            {
                 continue;
             }
             let _ = self
@@ -3662,7 +3667,12 @@ impl Region {
                         self.retire_piston(stroke);
                         continue;
                     };
-                    if pair.power(ctx.config.experimental_pressure_plates, read) != Some(true) {
+                    if pair.power(
+                        ctx.config.experimental_pressure_plates,
+                        ctx.config.experimental_weighted_plates,
+                        read,
+                    ) != Some(true)
+                    {
                         self.retire_piston(stroke);
                         continue;
                     }
@@ -3695,7 +3705,12 @@ impl Region {
                         self.retire_piston(stroke);
                         continue;
                     };
-                    if pair.power(ctx.config.experimental_pressure_plates, read) != Some(false) {
+                    if pair.power(
+                        ctx.config.experimental_pressure_plates,
+                        ctx.config.experimental_weighted_plates,
+                        read,
+                    ) != Some(false)
+                    {
                         stroke.phase = Phase::Extended { due: None };
                     } else {
                         let deadline = due.unwrap_or_else(|| ctx.tick.saturating_add(1));
@@ -5885,11 +5900,11 @@ impl Region {
             if morecore_data::remap::item_substituted(player.version, stack.item) {
                 return false;
             }
-            let Some((accepted, remaining)) = player.inventory.plan_plain_chest_receipt(stack) else {
+            let Some(receipt) = player.inventory.plan_plain_chest_receipt(stack) else {
                 return false;
             };
-            if !plan.replace_remainder(index, stack, remaining)
-                || !player.inventory.insert_plain_exact(accepted)
+            if !plan.replace_remainder(index, stack, receipt.remainder)
+                || !player.inventory.apply_plain_chest_receipt(&receipt)
             {
                 return false;
             }

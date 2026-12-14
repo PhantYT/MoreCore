@@ -1424,9 +1424,8 @@ pub fn import_pregen_group_at_spawns(
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     let (source, destination) = checked_import_paths(source, destination)?;
     let source_level = source.join(LEVEL_FILE);
-    require_file(&source_level).map_err(|e| fmt(&e))?;
-    let before = LevelData::read(&source_level).map_err(|e| fmt(&e))?;
-    let (_, metadata) = pregen_source_level(&before)?;
+    let (before, level) = ImportLevelSnapshot::capture(&source_level)?;
+    let (_, metadata) = pregen_source_level(&level)?;
     let coords = |[x, y, z]: [i32; 3]| BlockPos::new(x, y, z);
     let selections = [
         (Dimension::Overworld, overworld_spawn.map(coords)),
@@ -1508,17 +1507,12 @@ fn publish_verified_pregen_group(
     destination: &Path,
     group: &Path,
     source_level: &Path,
-    before: &LevelData,
+    before: &ImportLevelSnapshot,
     source_terrain: &[ImportedSourceTerrain],
 ) -> Result<(), String> {
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     verify_group_import_sources(source_terrain).map_err(|e| fmt(&e))?;
-    if !LevelData::read(source_level)
-        .map_err(|e| fmt(&e))?
-        .same_nbt(before)
-    {
-        return Err("source level.dat changed; stop vanilla before importing".into());
-    }
+    before.verify(source_level)?;
     let manifest = pregen_group_manifest(group).map_err(|e| fmt(&e))?;
     create_owned_file(&group.join(PREGEN_GROUP_MARKER), manifest.as_bytes()).map_err(|e| fmt(&e))?;
     sync_import_directory(group).map_err(|e| fmt(&e))?;
@@ -1527,6 +1521,39 @@ fn publish_verified_pregen_group(
     ).map_err(|e| fmt(&e))?;
     sync_dir(destination);
     Ok(())
+}
+
+/// Keep the exact bounded source gzip, not just decoded NBT equality. A save
+/// rewritten or replaced while copying violates the stopped-source contract.
+struct ImportLevelSnapshot {
+    compressed: Vec<u8>,
+    revision: ImportRegionRevision,
+}
+
+impl ImportLevelSnapshot {
+    fn capture(path: &Path) -> Result<(Self, LevelData), String> {
+        let captured = || {
+            let revision = ImportRegionRevision::of(path.symlink_metadata()?)?;
+            let compressed = LevelData::read_gzip_bytes(path)?;
+            revision.verify(path.symlink_metadata()?)?;
+            let decoded = LevelData::decode_gzip(&compressed)?;
+            Ok::<_, PersistentLevelError>((Self { compressed, revision }, decoded))
+        };
+        captured().map_err(|e| format!("source level.dat: {e}"))
+    }
+
+    fn verify(&self, path: &Path) -> Result<(), String> {
+        const CHANGED: &str = "source level.dat changed; stop vanilla before importing";
+        let verify_path = || self.revision.verify(path.symlink_metadata()?);
+        verify_path().map_err(|_| CHANGED)?;
+        let current = LevelData::read_gzip_bytes(path).map_err(|_| CHANGED)?;
+        verify_path().map_err(|_| CHANGED)?;
+        if current == self.compressed {
+            Ok(())
+        } else {
+            Err(CHANGED.into())
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -1772,8 +1799,7 @@ fn import_selected(
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     let (source, destination) = checked_import_paths(source, destination)?;
     let level_path = source.join(LEVEL_FILE);
-    require_file(&level_path).map_err(|e| fmt(&e))?;
-    let original = LevelData::read(&level_path).map_err(|e| fmt(&e))?;
+    let (snapshot, original) = ImportLevelSnapshot::capture(&level_path)?;
     let (flat, mut metadata, worldgen) = if pregen_only {
         let (worldgen, metadata) = pregen_source_level(&original)?;
         (FlatSettings::default(), metadata, Some(worldgen))
@@ -2085,12 +2111,7 @@ fn import_selected(
                 ),
         )
         .map_err(|e| fmt(&e))?;
-        if !LevelData::read(&level_path)
-            .map_err(|e| fmt(&e))?
-            .same_nbt(&original)
-        {
-            return Err("source level.dat changed; stop vanilla before importing".into());
-        }
+        snapshot.verify(&level_path)?;
         if let Some(group) = group_source {
             group.push(ImportedSourceTerrain {
                 dir: source_region_dir,
@@ -2686,6 +2707,8 @@ mod tests {
         .unwrap();
         before.write_atomic(&source_level).unwrap();
 
+        let (snapshot, _) = ImportLevelSnapshot::capture(&source_level).unwrap();
+
         // Disk fixtures establish that verification, not a missing member manifest, decides first.
         let copied_group_members = [Dimension::Overworld, Dimension::Nether, Dimension::End];
         for dimension in copied_group_members {
@@ -2702,7 +2725,7 @@ mod tests {
                 ImportRegionRevision::of(region.symlink_metadata().unwrap()).unwrap(),
             )],
         };
-        let recheck = |terrain: &[ImportedSourceTerrain], original: &LevelData| {
+        let recheck = |terrain: &[ImportedSourceTerrain], original: &ImportLevelSnapshot| {
             let error =
                 publish_verified_pregen_group(&destination.0, &group, &source_level, original, terrain)
                     .unwrap_err();
@@ -2714,11 +2737,16 @@ mod tests {
             error
         };
         fs::write(&region, b"changed after the copied region was verified").unwrap();
-        assert!(recheck(&[captured], &before).contains("source region changed"));
-        let original = before.clone();
+        assert!(recheck(&[captured], &snapshot).contains("source region changed"));
+        let mut recompressed = fs::read(&source_level).unwrap();
+        recompressed[4] ^= 1; // gzip header mtime, same decoded world
+        fs::write(&source_level, &recompressed).unwrap();
+        assert!(LevelData::read(&source_level).unwrap().same_nbt(&before));
+        assert!(recheck(&[], &snapshot).contains("source level.dat changed"));
+        let (snapshot, _) = ImportLevelSnapshot::capture(&source_level).unwrap();
         before.set_level_name("changed after copy".into());
         before.write_atomic(&source_level).unwrap();
-        assert!(recheck(&[], &original).contains("source level.dat changed"));
+        assert!(recheck(&[], &snapshot).contains("source level.dat changed"));
         assert_eq!(
             fs::read(&region).unwrap(),
             b"changed after the copied region was verified"

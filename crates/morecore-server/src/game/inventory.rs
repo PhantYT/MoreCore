@@ -143,6 +143,11 @@ struct PlainCursor {
     source: usize,
 }
 
+pub(super) struct PlainChestReceipt {
+    edits: Vec<(usize, Option<ItemStack>, ItemStack)>,
+    pub(super) remainder: Option<ItemStack>,
+}
+
 #[derive(Debug)]
 pub struct Inventory {
     slots: [Option<ItemStack>; SLOTS],
@@ -650,25 +655,60 @@ impl Inventory {
             .sum()
     }
 
-    /// The caller validates and projects the source removal before applying the
-    /// accepted portion through the exact insert path in the same region tick.
-    pub(super) fn plan_plain_chest_receipt(
-        &self,
-        stack: ItemStack,
-    ) -> Option<(ItemStack, Option<ItemStack>)> {
+    /// Chest quick-move visits the window's player range backwards (hotbar
+    /// 9→1 followed by reversed main inventory), merging before empty slots.
+    /// Project the exact destinations; offhand, special slots, and unknown
+    /// occupied content must never be treated as available space.
+    pub(super) fn plan_plain_chest_receipt(&self, stack: ItemStack) -> Option<PlainChestReceipt> {
         if self.plain_cursor.is_some() {
             return None;
         }
         let max = Self::window_stack_limit(stack)?;
-        let accepted = stack.count.min(self.plain_backpack_capacity(stack.item, max));
-        if accepted <= 0 {
-            return None;
+        let mut remaining = stack.count;
+        let mut edits = Vec::new();
+        for slot in (MAIN_START..OFFHAND).rev() {
+            if let Some((count, room)) = self.plain_merge_space(slot, stack.item, max) {
+                let added = room.min(remaining);
+                edits.push((slot, self.get(slot), ItemStack::new(stack.item, count + added)));
+                remaining -= added;
+                if remaining == 0 {
+                    break;
+                }
+            }
         }
-        let remaining = stack.count - accepted;
-        Some((
-            ItemStack::new(stack.item, accepted),
-            (remaining > 0).then(|| ItemStack::new(stack.item, remaining)),
-        ))
+        if remaining > 0
+            && let Some(slot) = (MAIN_START..OFFHAND).rev().find(|&slot| self.get(slot).is_none())
+        {
+            edits.push((slot, None, ItemStack::new(stack.item, remaining)));
+            remaining = 0;
+        }
+        Some(PlainChestReceipt {
+            edits,
+            remainder: (remaining > 0).then(|| ItemStack::new(stack.item, remaining)),
+        })
+        .filter(|plan| !plan.edits.is_empty())
+    }
+
+    pub(super) fn apply_plain_chest_receipt(&mut self, plan: &PlainChestReceipt) -> bool {
+        if self.plain_cursor.is_some()
+            || plan.edits.iter().any(|&(slot, before, _)| {
+                self.get(slot) != before
+                    || before.is_some_and(|stack| {
+                        self.plain_merge_space(
+                            slot,
+                            stack.item,
+                            i32::from(ITEMS[usize::from(stack.item)].max_stack),
+                        )
+                        .is_none()
+                    })
+            })
+        {
+            return false;
+        }
+        for &(slot, _, after) in &plan.edits {
+            self.set_plain(slot, after);
+        }
+        true
     }
 
     fn plain_merge_space(&self, slot: usize, item: u16, max: i32) -> Option<(i32, i32)> {
@@ -2717,6 +2757,34 @@ mod tests {
     }
 
     #[test]
+    fn exact_chest_receipt_merges_in_reverse_and_stale_plan_changes_nothing() {
+        let stone = named("stone", 5);
+        let mut inv = Inventory::default();
+        inv.set_plain(44, named("stone", 62));
+        inv.set_plain(39, named("stone", 63));
+        let receipt = inv.plan_plain_chest_receipt(stone).unwrap();
+        assert_eq!(
+            receipt.edits,
+            [
+                (44, Some(named("stone", 62)), named("stone", 64)),
+                (39, Some(named("stone", 63)), named("stone", 64)),
+                (43, None, named("stone", 2)),
+            ]
+        );
+        assert_eq!(receipt.remainder, None);
+        inv.set(39, Some(named("stone", 63))); // same visible stack, provenance revoked
+        assert!(!inv.apply_plain_chest_receipt(&receipt));
+        assert_eq!(inv.get(44), Some(named("stone", 62)));
+        assert_eq!(inv.get(43), None);
+        let mut empty = Inventory::default();
+        let receipt = empty.plan_plain_chest_receipt(stone).unwrap();
+        assert!(empty.apply_plain_chest_receipt(&receipt));
+        assert_eq!(empty.get(44), Some(stone));
+        assert_eq!(empty.get(36), None);
+        assert_eq!(empty.get(OFFHAND), None);
+    }
+
+    #[test]
     fn exact_partial_chest_receipt_projects_without_changing_provenance() {
         let mut inv = Inventory::default();
         for slot in MAIN_START..OFFHAND {
@@ -2725,14 +2793,13 @@ mod tests {
         inv.set_plain(HOTBAR_START, named("stone", 62));
         let _ = inv.take_changes().unwrap();
         let five = named("stone", 5);
-        let (accepted, rest) = inv.plan_plain_chest_receipt(five).unwrap();
-        assert_eq!(accepted, named("stone", 2));
-        assert_eq!(rest, Some(named("stone", 3)));
+        let receipt = inv.plan_plain_chest_receipt(five).unwrap();
+        assert_eq!(receipt.remainder, Some(named("stone", 3)));
         assert_eq!(inv.get(HOTBAR_START), Some(named("stone", 62)));
         assert!(inv.take_changes().is_none());
-        assert!(inv.insert_plain_exact(accepted));
+        assert!(inv.apply_plain_chest_receipt(&receipt));
         assert_eq!(inv.get(HOTBAR_START), Some(named("stone", 64)));
-        assert!(inv.plan_plain_chest_receipt(rest.unwrap()).is_none());
+        assert!(inv.plan_plain_chest_receipt(receipt.remainder.unwrap()).is_none());
         inv.set(OFFHAND, None);
         assert!(
             inv.plan_plain_chest_receipt(five).is_none(),
