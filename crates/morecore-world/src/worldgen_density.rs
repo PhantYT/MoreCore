@@ -922,6 +922,23 @@ impl SeededDryNether {
     /// The legacy Nether climate ignores Y. This stage never writes a world,
     /// does not generate structures or light, and is not server terrain.
     pub fn stage_uniform_wastes_surface(&self, pos: morecore_types::ChunkPos) -> Option<crate::Chunk> {
+        self.stage_uniform_surface(pos, NetherDrySurfaceBiome::Wastes)
+    }
+
+    /// The same offline snapshot for an attested naturally uniform forest.
+    pub fn stage_uniform_forest_surface(
+        &self,
+        pos: morecore_types::ChunkPos,
+        forest: NetherForestSurface,
+    ) -> Option<crate::Chunk> {
+        self.stage_uniform_surface(pos, NetherDrySurfaceBiome::Forest(forest))
+    }
+
+    fn stage_uniform_surface(
+        &self,
+        pos: morecore_types::ChunkPos,
+        expected: NetherDrySurfaceBiome,
+    ) -> Option<crate::Chunk> {
         use morecore_data::{BlockState, biome_by_name};
         let x0 = pos.x.checked_mul(16)?;
         let z0 = pos.z.checked_mul(16)?;
@@ -929,7 +946,7 @@ impl SeededDryNether {
         z0.checked_add(15)?;
         for qz in (z0 >> 2) - 1..=(z0 >> 2) + 4 {
             for qx in (x0 >> 2) - 1..=(x0 >> 2) + 4 {
-                if self.biome_at([qx, 0, qz]) != Some(NetherDrySurfaceBiome::Wastes) {
+                if self.biome_at([qx, 0, qz]) != Some(expected) {
                     return None;
                 }
             }
@@ -940,16 +957,27 @@ impl SeededDryNether {
             for x in 0..16 {
                 let col = |y: usize| y * 256 + z * 16 + x;
                 let input: [BlockState; 128] = std::array::from_fn(|y| base[col(y)]);
-                for (y, output) in self
-                    .classify_wastes_natural_column(x0 + x as i32, z0 + z as i32, &input)?
-                    .into_iter()
-                    .enumerate()
-                {
+                let surface = match expected {
+                    NetherDrySurfaceBiome::Wastes => {
+                        self.classify_wastes_natural_column(x0 + x as i32, z0 + z as i32, &input)?
+                    }
+                    NetherDrySurfaceBiome::Forest(forest) => {
+                        self.classify_forest_natural_column(forest, x0 + x as i32, z0 + z as i32, &input)?
+                    }
+                    _ => return None,
+                };
+                for (y, output) in surface.into_iter().enumerate() {
                     blocks[col(y)] = output;
                 }
             }
         }
-        assemble_base_nether_chunk(pos, &blocks, &[biome_by_name("minecraft:nether_wastes")?; 512])
+        let name = match expected {
+            NetherDrySurfaceBiome::Wastes => "minecraft:nether_wastes",
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson) => "minecraft:crimson_forest",
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped) => "minecraft:warped_forest",
+            _ => return None,
+        };
+        assemble_base_nether_chunk(pos, &blocks, &[biome_by_name(name)?; 512])
     }
 
     /// Reuse the attested terrain and climate to locate the next unsupported
@@ -2826,6 +2854,79 @@ mod tests {
                 .classify_forest_natural_column(forest, x, z, &base)
                 .unwrap();
             assert_eq!(encode(&result), f[8], "{row}");
+        }
+    }
+
+    #[test]
+    fn seeded_uniform_forest_chunks_match_java_blocks_heights_and_biomes() {
+        use crate::HeightmapKind;
+        use morecore_data::biome_by_name;
+        use morecore_types::ChunkPos;
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-forest-uniform-chunk-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 4);
+        for row in vectors.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let seed = f[0].parse().unwrap();
+            let pos = ChunkPos::new(f[1].parse().unwrap(), f[2].parse().unwrap());
+            let (forest, key, wrong) = if f[3] == "0" {
+                (
+                    NetherForestSurface::Crimson,
+                    "minecraft:crimson_forest",
+                    NetherForestSurface::Warped,
+                )
+            } else {
+                (
+                    NetherForestSurface::Warped,
+                    "minecraft:warped_forest",
+                    NetherForestSurface::Crimson,
+                )
+            };
+            let surface = SeededDryNether::from_seed(seed).unwrap();
+            let chunk = surface.stage_uniform_forest_surface(pos, forest).unwrap();
+            assert!(surface.stage_uniform_forest_surface(pos, wrong).is_none());
+            let (mut blocks, mut heights) = (0xcbf2_9ce4_8422_2325_u64, 0xcbf2_9ce4_8422_2325_u64);
+            let add = |h: u64, v: u64| (h ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+            let mut counts = [0; 8];
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in 0..128 {
+                        let index = [
+                            "air",
+                            "netherrack",
+                            "lava",
+                            "bedrock",
+                            "crimson_nylium",
+                            "warped_nylium",
+                            "nether_wart_block",
+                            "warped_wart_block",
+                        ]
+                        .iter()
+                        .position(|&b| b == chunk.block(x, y, z).block().name)
+                        .unwrap();
+                        blocks = add(blocks, index as u64);
+                        counts[index] += 1;
+                    }
+                    for kind in [
+                        HeightmapKind::WorldSurface,
+                        HeightmapKind::OceanFloor,
+                        HeightmapKind::MotionBlocking,
+                    ] {
+                        heights = add(heights, chunk.height_at(kind, x, z) as u64);
+                    }
+                }
+            }
+            assert_eq!(blocks, u64::from_str_radix(f[4], 16).unwrap(), "{row}");
+            assert_eq!(heights, u64::from_str_radix(f[5], 16).unwrap(), "{row}");
+            assert_eq!(
+                counts.as_slice(),
+                f[6..].iter().map(|n| n.parse().unwrap()).collect::<Vec<usize>>()
+            );
+            for i in 0..512 {
+                assert_eq!(
+                    chunk.biome((i & 3) * 4, (i >> 4) * 4, ((i >> 2) & 3) * 4),
+                    biome_by_name(key).unwrap()
+                );
+            }
         }
     }
 
