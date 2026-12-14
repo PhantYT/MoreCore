@@ -186,3 +186,68 @@ fn guarded_owned_block_place_commits_only_after_an_affirmative_decision() {
     assert!(coordinator.resumed(ticket, remote));
     assert!(coordinator.finish_release(actor, ticket));
 }
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn approved_jdk_reply_cannot_commit_a_stale_chunk_snapshot() {
+    use morecore_data::BlockState;
+    use morecore_server::{
+        plugin_block_place::{PlacementError, PlacementOwner, PreparedBlockPlace},
+        plugin_block_view::ViewStamp,
+    };
+    use morecore_types::{BlockPos, Dimension};
+    use morecore_world::Chunk;
+
+    let actor = Actor(78);
+    let region = RegionId(4);
+    let mut coordinator = PluginCoordination::default();
+    assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+    let ticket = coordinator.park(actor, region, &[]).unwrap();
+    let owner = PlacementOwner {
+        actor,
+        ticket,
+        region,
+    };
+    let interest = EventInterest::default();
+    interest.publish(&[EventKind::BlockPlace]);
+
+    let pos = BlockPos::new(-1, 10, -1);
+    let mut stamp = ViewStamp {
+        dimension: Dimension::Nether,
+        chunk: pos.chunk(),
+        revision: 12,
+    };
+    let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
+    let stone = BlockState::default_of("stone").unwrap();
+    let approve = |chunk: &Chunk, stamp| {
+        PreparedBlockPlace::prepare(&coordinator, owner, chunk, stamp, pos, stone)
+            .unwrap()
+            .dispatch(&coordinator, &interest, || {
+                let wire = run_owned_worker("HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKPLACE allow\nDISABLE\nSTOP\n");
+                if wire == "OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\nOK BLOCKPLACE proceed\nOK DISABLE\nOK STOP\n" {
+                    Ok(BlockPlaceDecision::Proceed)
+                } else {
+                    Err(wire)
+                }
+            })
+            .unwrap()
+            .unwrap()
+    };
+
+    let approved_before_edit = approve(&chunk, stamp);
+    // Simulate the owner changing a different block before applying the reply.
+    chunk.set_block(14, 10, 15, stone).unwrap();
+    stamp.revision += 1;
+    assert_eq!(
+        approved_before_edit.compare_and_commit(&coordinator, owner, &mut stamp, &mut chunk),
+        Err(PlacementError::StaleSnapshot)
+    );
+    assert_eq!(chunk.block(15, 10, 15), BlockState::AIR);
+    assert_eq!(chunk.block(14, 10, 15), stone);
+    assert_eq!(stamp.revision, 13);
+    approve(&chunk, stamp)
+        .compare_and_commit(&coordinator, owner, &mut stamp, &mut chunk)
+        .unwrap();
+    assert_eq!(chunk.block(15, 10, 15), stone);
+    assert_eq!(stamp.revision, 14);
+}

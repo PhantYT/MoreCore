@@ -1,0 +1,318 @@
+//! Owned placement transaction model, separate from the server's live block
+//! placement path. The host supplies the current chunk and its revision.
+use morecore_data::BlockState;
+use morecore_types::BlockPos;
+use morecore_world::Chunk;
+
+use crate::{
+    plugin_block_view::ViewStamp,
+    plugin_coordination::{BlockPlaceDecision, BlockPlaceDispatchError, PluginCoordination},
+    plugin_event_interest::EventInterest,
+    plugin_gate::Actor,
+    plugin_parking::{RegionId, Ticket},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlacementOwner {
+    pub actor: Actor,
+    pub ticket: Ticket,
+    /// Must identify the region that supplied the snapshot, not a plugin value.
+    pub region: RegionId,
+}
+
+#[must_use]
+pub struct PreparedBlockPlace {
+    owner: PlacementOwner,
+    stamp: ViewStamp,
+    pos: BlockPos,
+    expected: BlockState,
+    replacement: BlockState,
+}
+
+#[must_use]
+pub struct ApprovedBlockPlace(PreparedBlockPlace);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlacementError {
+    NotAdmitted,
+    InvalidTarget,
+    StaleSnapshot,
+    ChangedBlock,
+    RevisionExhausted,
+}
+
+fn local_coords(chunk: &Chunk, stamp: ViewStamp, pos: BlockPos) -> Option<(i32, i32, i32)> {
+    let offset = pos
+        .y
+        .checked_sub(chunk.min_y())
+        .and_then(|y| u32::try_from(y).ok())?;
+    (stamp.dimension == chunk.dimension()
+        && stamp.chunk == chunk.pos()
+        && pos.chunk() == chunk.pos()
+        && offset < chunk.height())
+    .then(|| (pos.x.rem_euclid(16), pos.y, pos.z.rem_euclid(16)))
+}
+
+impl PreparedBlockPlace {
+    /// Start from a host-owned snapshot while the relevant region is admitted.
+    pub fn prepare(
+        coordinator: &PluginCoordination,
+        owner: PlacementOwner,
+        chunk: &Chunk,
+        stamp: ViewStamp,
+        pos: BlockPos,
+        replacement: BlockState,
+    ) -> Result<Self, PlacementError> {
+        if !coordinator.may_read_region(owner.actor, owner.ticket, owner.region) {
+            return Err(PlacementError::NotAdmitted);
+        }
+        let (x, y, z) = local_coords(chunk, stamp, pos).ok_or(PlacementError::InvalidTarget)?;
+        let expected = chunk.block(x, y, z);
+        if !replacement.is_valid() || !expected.is_valid() || replacement == expected {
+            return Err(PlacementError::InvalidTarget);
+        }
+        Ok(Self {
+            owner,
+            stamp,
+            pos,
+            expected,
+            replacement,
+        })
+    }
+
+    /// Cancellation produces no permit, and callback errors propagate.
+    pub fn dispatch<E>(
+        self,
+        coordinator: &PluginCoordination,
+        interest: &EventInterest,
+        listener: impl FnOnce() -> Result<BlockPlaceDecision, E>,
+    ) -> Result<Option<ApprovedBlockPlace>, BlockPlaceDispatchError<E>> {
+        let decision = coordinator.before_block_place(
+            self.owner.actor,
+            self.owner.ticket,
+            self.owner.region,
+            interest,
+            listener,
+        )?;
+        Ok((decision == BlockPlaceDecision::Proceed).then_some(ApprovedBlockPlace(self)))
+    }
+}
+
+impl ApprovedBlockPlace {
+    /// Consume the permit, compare the owner, snapshot revision and old block,
+    /// then replace exactly one block and advance the host revision.
+    /// The caller must present the actual owner and current revision together
+    /// with exclusive access to its chunk; this helper never finds or loads one.
+    pub fn compare_and_commit(
+        self,
+        coordinator: &PluginCoordination,
+        owner: PlacementOwner,
+        stamp: &mut ViewStamp,
+        chunk: &mut Chunk,
+    ) -> Result<(), PlacementError> {
+        let prepared = self.0;
+        if owner != prepared.owner || !coordinator.may_read_region(owner.actor, owner.ticket, owner.region) {
+            return Err(PlacementError::NotAdmitted);
+        }
+        if *stamp != prepared.stamp {
+            return Err(PlacementError::StaleSnapshot);
+        }
+        let (x, y, z) = local_coords(chunk, *stamp, prepared.pos).ok_or(PlacementError::InvalidTarget)?;
+        if chunk.block(x, y, z) != prepared.expected {
+            return Err(PlacementError::ChangedBlock);
+        }
+        let revision = stamp
+            .revision
+            .checked_add(1)
+            .ok_or(PlacementError::RevisionExhausted)?;
+        chunk
+            .set_block(x, y, z, prepared.replacement)
+            .ok_or(PlacementError::InvalidTarget)?;
+        stamp.revision = revision;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{plugin_event_interest::EventKind, plugin_gate::Admission};
+    use morecore_types::{ChunkPos, Dimension};
+
+    #[test]
+    fn approved_block_place_cannot_commit_to_a_stale_owned_chunk() {
+        let mut coordinator = PluginCoordination::default();
+        let actor = Actor(10);
+        let [own, peer] = [RegionId(3), RegionId(4)];
+        assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+        let ticket = coordinator.park(actor, own, &[(peer, false)]).unwrap();
+        let owner = PlacementOwner {
+            actor,
+            ticket,
+            region: own,
+        };
+        let pos = BlockPos::new(-17, -64, -16);
+        let baseline = ViewStamp {
+            dimension: Dimension::Overworld,
+            chunk: pos.chunk(),
+            revision: 5,
+        };
+        let mut chunk = Chunk::new(baseline.chunk, -64, 384, 0);
+        let stone = BlockState::default_of("stone").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        let build = |coordinator: &PluginCoordination, chunk: &Chunk, stamp| {
+            PreparedBlockPlace::prepare(coordinator, owner, chunk, stamp, pos, stone)
+        };
+        assert!(matches!(
+            build(&coordinator, &chunk, baseline),
+            Err(PlacementError::NotAdmitted)
+        ));
+        assert!(coordinator.parked(ticket, peer));
+
+        for invalid in [
+            BlockPos::new(-16, -64, -16),
+            BlockPos::new(-17, -65, -16),
+            BlockPos::new(-17, 320, -16),
+        ] {
+            assert!(matches!(
+                PreparedBlockPlace::prepare(&coordinator, owner, &chunk, baseline, invalid, stone),
+                Err(PlacementError::InvalidTarget)
+            ));
+        }
+        assert!(matches!(
+            PreparedBlockPlace::prepare(&coordinator, owner, &chunk, baseline, pos, BlockState(u16::MAX)),
+            Err(PlacementError::InvalidTarget)
+        ));
+
+        let interest = EventInterest::default();
+        interest.publish(&[EventKind::BlockPlace]);
+        let approve = |coordinator: &PluginCoordination, chunk: &Chunk, stamp| {
+            build(coordinator, chunk, stamp)
+                .unwrap()
+                .dispatch(coordinator, &interest, || {
+                    Ok::<_, ()>(BlockPlaceDecision::Proceed)
+                })
+                .unwrap()
+                .unwrap()
+        };
+        assert!(
+            build(&coordinator, &chunk, baseline)
+                .unwrap()
+                .dispatch(&coordinator, &interest, || Ok::<_, ()>(
+                    BlockPlaceDecision::Cancelled
+                ))
+                .unwrap()
+                .is_none()
+        );
+        for spoofed in [
+            PlacementOwner {
+                actor: Actor(99),
+                ..owner
+            },
+            PlacementOwner {
+                region: peer,
+                ..owner
+            },
+        ] {
+            let mut current = baseline;
+            assert_eq!(
+                approve(&coordinator, &chunk, baseline).compare_and_commit(
+                    &coordinator,
+                    spoofed,
+                    &mut current,
+                    &mut chunk
+                ),
+                Err(PlacementError::NotAdmitted)
+            );
+            assert_eq!(current, baseline);
+        }
+        let mut wrong_chunk = Chunk::new(ChunkPos::new(-1, -1), -64, 384, 0);
+        let mut current = baseline;
+        assert_eq!(
+            approve(&coordinator, &chunk, baseline).compare_and_commit(
+                &coordinator,
+                owner,
+                &mut current,
+                &mut wrong_chunk
+            ),
+            Err(PlacementError::InvalidTarget)
+        );
+        assert_eq!(current, baseline);
+        assert_eq!(wrong_chunk.block(15, -64, 0), BlockState::AIR);
+
+        // A revision change must refuse even if the expected block is unchanged.
+        let mut current = ViewStamp {
+            revision: 6,
+            ..baseline
+        };
+        assert_eq!(
+            approve(&coordinator, &chunk, baseline).compare_and_commit(
+                &coordinator,
+                owner,
+                &mut current,
+                &mut chunk
+            ),
+            Err(PlacementError::StaleSnapshot)
+        );
+        assert_eq!(current.revision, 6);
+        assert_eq!(chunk.block(15, -64, 0), BlockState::AIR);
+
+        // Defense in depth: a bad host revision cannot hide a changed target.
+        let approved = approve(&coordinator, &chunk, current);
+        chunk.set_block(15, -64, 0, dirt).unwrap();
+        assert_eq!(
+            approved.compare_and_commit(&coordinator, owner, &mut current, &mut chunk),
+            Err(PlacementError::ChangedBlock)
+        );
+        assert_eq!(chunk.block(15, -64, 0), dirt);
+        assert_eq!(current.revision, 6);
+
+        let mut maxed = ViewStamp {
+            revision: u64::MAX,
+            ..baseline
+        };
+        assert_eq!(
+            approve(&coordinator, &chunk, maxed).compare_and_commit(
+                &coordinator,
+                owner,
+                &mut maxed,
+                &mut chunk
+            ),
+            Err(PlacementError::RevisionExhausted)
+        );
+        assert_eq!(chunk.block(15, -64, 0), dirt);
+
+        let stale_permit = approve(&coordinator, &chunk, current);
+        approve(&coordinator, &chunk, current)
+            .compare_and_commit(&coordinator, owner, &mut current, &mut chunk)
+            .unwrap();
+        assert_eq!(chunk.block(15, -64, 0), stone);
+        assert_eq!(current.revision, 7);
+        assert_eq!(
+            stale_permit.compare_and_commit(&coordinator, owner, &mut current, &mut chunk),
+            Err(PlacementError::StaleSnapshot)
+        );
+
+        chunk.set_block(15, -64, 0, BlockState::AIR).unwrap();
+        let released = approve(&coordinator, &chunk, current);
+        assert_eq!(coordinator.release(actor, ticket), Some(vec![peer]));
+        assert!(coordinator.resumed(ticket, peer));
+        assert!(coordinator.finish_release(actor, ticket));
+        assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+        let fresh = coordinator.park(actor, own, &[]).unwrap();
+        assert_eq!(
+            released.compare_and_commit(
+                &coordinator,
+                PlacementOwner {
+                    ticket: fresh,
+                    ..owner
+                },
+                &mut current,
+                &mut chunk
+            ),
+            Err(PlacementError::NotAdmitted)
+        );
+        assert_eq!(chunk.block(15, -64, 0), BlockState::AIR);
+        assert_eq!(current.revision, 7);
+    }
+}

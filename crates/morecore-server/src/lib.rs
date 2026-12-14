@@ -8,6 +8,7 @@ pub mod net;
 pub mod offline_nether_batch;
 pub mod paper_preflight;
 pub mod plugin_block_data;
+pub mod plugin_block_place;
 pub mod plugin_block_view;
 pub mod plugin_coordination;
 pub mod plugin_event_interest;
