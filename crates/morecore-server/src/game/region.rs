@@ -1532,6 +1532,19 @@ impl Region {
             ),
             Some(PlayPacket::ContainerClick(click))
                 if config.experimental_ground_drops
+                    && p.open_furnace.as_ref().is_some_and(|view| {
+                        click.window == i32::from(view.window_id)
+                            && match (click.mode, click.slot, click.button) {
+                                (4, 2, 0 | 1) => view.drop_output_plan(false).is_some(),
+                                (0, -999, 0 | 1) => view.drop_output_plan(true).is_some(),
+                                _ => false,
+                            }
+                    }) =>
+            {
+                1
+            }
+            Some(PlayPacket::ContainerClick(click))
+                if config.experimental_ground_drops
                     && p.open_workbench.as_ref().is_some_and(|view| {
                         click.window == i32::from(view.window_id)
                             && (((click.mode, click.slot, click.button) == (4, 0, 0)
@@ -1808,7 +1821,7 @@ impl Region {
             }
             PlayPacket::ContainerClick(click) => {
                 if self.players[i].open_furnace.is_some() {
-                    self.handle_furnace_click(i, click);
+                    self.handle_furnace_click(ctx, i, click);
                 } else if self.players[i].open_workbench.is_some() {
                     self.handle_workbench_click(ctx, i, click);
                 } else if self.players[i].open_chest.is_some() {

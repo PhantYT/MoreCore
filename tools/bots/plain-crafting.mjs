@@ -117,7 +117,8 @@ const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
 const testWorkbenchShiftRemainder = process.env.MC_PLAIN_WORKBENCH_SHIFT_REMAINDER === '1'
 const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
-const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
+const testFurnaceOutputDrop = process.env.MC_PLAIN_FURNACE_OUTPUT_DROP === '1'
+const testFurnaceOutput = testFurnaceOutputDrop || process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceNetherrack = process.env.MC_PLAIN_FURNACE_NETHERRACK === '1'
 const testFurnaceCactus = process.env.MC_PLAIN_FURNACE_CACTUS === '1'
 const testFurnaceSponge = process.env.MC_PLAIN_FURNACE_WET_SPONGE === '1'
@@ -253,7 +254,7 @@ async function launch (label, experimental, stems) {
     ((testWorkbenchRabbitStew || testWorkbenchGoldenCarrot) && experimental ? 'experimental-vitals = true\nexperimental-food = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     ((testFurnaceRetainHeat || testFurnaceRetainNeighbors || testFurnaceStaleTerrain) && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
-    (testOutputThrow || testInputThrow || testWorkbenchPaidDrop || testWorkbenchResultThrow || testWorkbenchGridThrow || testWorkbenchBackpackThrow || testWorkbenchIngredientDrop ? 'experimental-ground-drops = true\n' : '') +
+    (testOutputThrow || testInputThrow || testWorkbenchPaidDrop || testWorkbenchResultThrow || testWorkbenchGridThrow || testWorkbenchBackpackThrow || testWorkbenchIngredientDrop || testFurnaceOutputDrop ? 'experimental-ground-drops = true\n' : '') +
     (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
     (stems ? 'experimental-survival-stem-planting = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -1582,6 +1583,35 @@ async function check (server, state, index, enabled, stems) {
         const idle = paid().length
         await wait(() => paid().slice(idle).some(p => p.value > 0 && p.value < 1400),
           'paid heat did not burn while the output was waiting')
+        if (testFurnaceOutputDrop) {
+          const look = yaw => {
+            const flags = state.legacy ? { onGround: true }
+              : { flags: { onGround: true, hasHorizontalCollision: false } }
+            state.bot._client.write('look', { yaw, pitch: 0, ...flags })
+          }
+          const before = state.drops.length
+          live = await action(live, -999, 0, 0, false)
+          look(0)
+          live = await action(live, 2, 4, 0)
+          assert.equal(itemName(live.items[2]), null)
+          live = await action(live, 2, 4, 0, false)
+          const second = state.packets.length
+          live = await addBeefOnly(live)
+          live = await awaitCook(live, second)
+          live = await action(live, 2, 0, 0)
+          await verifyCursor(live, 'cooked_beef:1')
+          live = await action(live, 2, 4, 1, false)
+          look(180)
+          live = await action(live, -999, 0, 1)
+          await verifyCursor(live, null)
+          const drops = () => state.drops.slice(before).map(drop => itemName(state.dropItems.get(drop.entityId))).filter(Boolean)
+          await wait(() => drops().length === 2, 'missing both backed furnace releases')
+          assert.deepEqual(drops(), ['cooked_beef:1', 'cooked_beef:1'])
+          await close(live)
+          assert.deepEqual(liveState(), { 36: 'beef:1', 37: 'coal:1' })
+          console.log(`PASS ${state.version}: result and cursor release each spend one already-paid furnace output; fuel reused.`)
+          return
+        }
         if (testFurnaceOutput) {
           live = await action(live, 2, 0, 0)
           await verifyCursor(live, 'cooked_beef:1')

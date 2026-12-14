@@ -865,6 +865,10 @@ fn read_owner(path: &Path) -> Result<String, PersistentLevelError> {
 }
 
 fn create_owned_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    create_owned_file_handle(path, contents).map(drop)
+}
+
+fn create_owned_file_handle(path: &Path, contents: &[u8]) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -878,7 +882,7 @@ fn create_owned_file(path: &Path, contents: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(path);
         return Err(error);
     }
-    Ok(())
+    Ok(f)
 }
 
 /// A configuration is the last import step. Do not expose a writable prefix
@@ -986,16 +990,26 @@ fn unix_millis() -> i64 {
 struct WorldSession {
     path: PathBuf,
     token: String,
+    // Preserve the claimed inode while this lease is alive, even if its name disappears.
+    #[cfg(unix)]
+    claimed: File,
 }
 
 impl WorldSession {
     fn acquire(root: &Path) -> Result<Self, PersistentLevelError> {
         let path = root.join(SESSION_FILE);
         let token = format!("{} {:032x}\n", std::process::id(), rand::random::<u128>());
-        match create_owned_file(&path, token.as_bytes()) {
-            Ok(()) => {
+        match create_owned_file_handle(&path, token.as_bytes()) {
+            Ok(claimed) => {
                 sync_dir(root);
-                Ok(Self { path, token })
+                #[cfg(not(unix))]
+                drop(claimed);
+                Ok(Self {
+                    path,
+                    token,
+                    #[cfg(unix)]
+                    claimed,
+                })
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(PersistentLevelError::Locked),
             Err(error) => Err(error.into()),
@@ -1003,14 +1017,29 @@ impl WorldSession {
     }
 
     fn verify(&self) -> Result<(), PersistentLevelError> {
-        let mut current = Vec::new();
-        if !fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
-            || File::open(&self.path)
-                .and_then(|file| file.take(128).read_to_end(&mut current))
-                .is_err()
-            || current != self.token.as_bytes()
-        {
+        let lost = |_| PersistentLevelError::LostSession;
+        let path = self.path.symlink_metadata().map_err(lost)?;
+        if !path.is_file() || import_path_is_reparse_point(&path) {
             return Err(PersistentLevelError::LostSession);
+        }
+        let file = File::open(&self.path).map_err(lost)?;
+        let mut current = Vec::new();
+        (&file).take(128).read_to_end(&mut current).map_err(lost)?;
+        if current != self.token.as_bytes() {
+            return Err(PersistentLevelError::LostSession);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let key = |m: &fs::Metadata| (m.dev(), m.ino());
+            let claimed = key(&self.claimed.metadata().map_err(lost)?);
+            let final_path = self.path.symlink_metadata().map_err(lost)?;
+            if key(&path) != claimed
+                || key(&file.metadata().map_err(lost)?) != claimed
+                || key(&final_path) != claimed
+            {
+                return Err(PersistentLevelError::LostSession);
+            }
         }
         Ok(())
     }
@@ -4389,6 +4418,22 @@ mod tests {
         symlink(&outside.0, dim.join("region")).unwrap();
         assert!(matches!(open(), Err(PersistentLevelError::Unowned(_))));
         assert!(fs::read_dir(&outside.0).unwrap().next().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_rejects_and_keeps_a_byte_identical_replacement_lock() {
+        let f = Fixture::new();
+        let lease = WorldSession::acquire(&f.0).unwrap();
+        let lock = f.0.join(SESSION_FILE);
+        let token = fs::read(&lock).unwrap();
+        let replacement = f.0.join("replacement.lock");
+        fs::write(&replacement, &token).unwrap();
+        lease.verify().unwrap();
+        fs::rename(&replacement, &lock).unwrap();
+        assert!(matches!(lease.verify(), Err(PersistentLevelError::LostSession)));
+        drop(lease);
+        assert_eq!(fs::read(&lock).unwrap(), token);
     }
 
     #[test]

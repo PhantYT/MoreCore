@@ -5487,6 +5487,7 @@ impl Region {
 
     pub(super) fn handle_furnace_click(
         &mut self,
+        ctx: &Shared<'_>,
         i: usize,
         click: morecore_protocol::packets::play::ContainerClick,
     ) {
@@ -5504,35 +5505,62 @@ impl Region {
             Self::send_plain_inventory_snapshot(p);
             return;
         }
-        let p = &mut self.players[i];
-        let Some(view) = p.open_furnace.as_mut() else {
-            return;
-        };
         let wire_ok = if p.version == ProtocolVersion::V1_16_5 {
             click.action.is_some() && click.state_id.is_none()
         } else {
             click.action.is_none() && click.state_id == Some(view.state_id)
         };
+        let drop = match (click.mode, click.slot, click.button) {
+            (4, 2, 0 | 1) => Some(false),
+            (0, -999, 0 | 1) => Some(true),
+            _ => None,
+        };
+        let prepared = if wire_ok && view.legacy_rejection.is_none() && ctx.config.experimental_ground_drops {
+            drop.and_then(|from_cursor| view.drop_output_plan(from_cursor))
+                .and_then(|(stack, backpack)| {
+                    self.plain_drop_entity(ctx, i, stack)
+                        .map(|entity| (entity, backpack))
+                })
+        } else {
+            None
+        };
+        let mut spawned = None;
+        let p = &mut self.players[i];
+        let Some(view) = p.open_furnace.as_mut() else {
+            return;
+        };
         let accepted = wire_ok && view.legacy_rejection.is_none() && {
-            let edit = match (click.mode, click.slot) {
-                (2, 2) => Some(view.hotbar_output_plan(click.button)),
-                (0, _) if view.output_on_cursor() && matches!(click.button, 0 | 1) => {
-                    Some(view.place_output_plan(click.slot))
-                }
-                _ => None,
-            };
-            if let Some(edit) = edit {
-                edit.is_some_and(|backpack| {
-                    if p.inventory.apply_workbench_backpack(&view.backpack, &backpack) {
-                        view.adopt_output_placement(backpack);
-                        let _ = p.inventory.take_changes();
-                        true
-                    } else {
-                        false
+            if drop.is_some() {
+                prepared.is_some_and(|(entity, backpack)| {
+                    if !p.inventory.apply_workbench_backpack(&view.backpack, &backpack) {
+                        return false;
                     }
+                    view.adopt_output_placement(backpack);
+                    let _ = p.inventory.take_changes();
+                    spawned = Some(entity);
+                    true
                 })
             } else {
-                view.click(click.slot, click.mode, click.button)
+                let edit = match (click.mode, click.slot) {
+                    (2, 2) => Some(view.hotbar_output_plan(click.button)),
+                    (0, _) if view.output_on_cursor() && matches!(click.button, 0 | 1) => {
+                        Some(view.place_output_plan(click.slot))
+                    }
+                    _ => None,
+                };
+                if let Some(edit) = edit {
+                    edit.is_some_and(|backpack| {
+                        if p.inventory.apply_workbench_backpack(&view.backpack, &backpack) {
+                            view.adopt_output_placement(backpack);
+                            let _ = p.inventory.take_changes();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                } else {
+                    view.click(click.slot, click.mode, click.button)
+                }
             }
         };
         if let Some(action) = click.action {
@@ -5546,6 +5574,9 @@ impl Region {
             });
         }
         Self::send_furnace_snapshot(p);
+        if let Some(entity) = spawned {
+            self.add_ground_item(entity);
+        }
     }
 
     fn try_open_chest(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {

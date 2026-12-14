@@ -50,7 +50,8 @@ const scaffoldGroundingFixture = process.env.MC_PLAIN_SCAFFOLDING_GROUNDING === 
 const coralPlantFixture = process.env.MC_PLAIN_DRY_CORAL_PLANT_DECAY === '1'
 const coralTopSlabFixture = process.env.MC_PLAIN_DRY_CORAL_TOP_SLAB === '1'
 const coralFanFixture = coralTopSlabFixture || process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
-const coralWallFanFixture = process.env.MC_PLAIN_DRY_WALL_CORAL_FAN_DECAY === '1'
+const coralWallSlabFixture = process.env.MC_PLAIN_DRY_WALL_CORAL_SLAB === '1'
+const coralWallFanFixture = coralWallSlabFixture || process.env.MC_PLAIN_DRY_WALL_CORAL_FAN_DECAY === '1'
 const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture || coralWallFanFixture || coralPlantFixture
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
@@ -3152,8 +3153,18 @@ async function check (server, actor, viewer, enabled) {
     const back = p => p.offset(-1, 0, 0)
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
-    actor.bot.chat(`/setblock ${back(dry).x} ${back(dry).y} ${back(dry).z} stone`)
-    await wait(() => have(back(dry), 'stone'), 'dry wall fan fixture backing was not placed')
+    if (coralWallSlabFixture) {
+      const wall = back(dry)
+      await place('stone', 0, wall.offset(0, -2, 0))
+      await place('stone', 0, wall.offset(0, -1, 0))
+      await place('stone_slab', 0, wall)
+      use(wall, 1, [0.5, 1, 0.5])
+      await wait(() => have(wall, 'stone_slab') && prop(wall, 'type', 'double') &&
+        prop(wall, 'waterlogged', false), 'actual dry double stone slab backing not placed')
+    } else {
+      actor.bot.chat(`/setblock ${back(dry).x} ${back(dry).y} ${back(dry).z} stone`)
+      await wait(() => have(back(dry), 'stone'), 'dry wall fan fixture backing was not placed')
+    }
     await place('stone', 0, back(wet))
     await place('stone', 0, floorFan.offset(0, -1, 0))
     await place('tube_coral_fan', 1, floorFan)
@@ -3169,6 +3180,7 @@ async function check (server, actor, viewer, enabled) {
     }
     await attach(wet, 'brain', true)
     await attach(dry, 'fire', false)
+    if (coralWallSlabFixture) console.log(`CONTROL ${actor.version}: actual east-facing wall fan mounted on a dry double stone slab (flag ${enabled}).`)
     await sleep(900)
     assert.ok(have(dry, 'fire_coral_wall_fan'), 'wall fan decayed too early')
     if (enabled) {

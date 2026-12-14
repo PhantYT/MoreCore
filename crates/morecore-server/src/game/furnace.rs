@@ -516,6 +516,15 @@ impl Furnace {
         Some(next)
     }
 
+    /// One already-cooked item, in its exact projected location. No more
+    /// fuel or input is consumed; a co-resident backpack stack stays backed.
+    pub(super) fn drop_output_plan(&self, from_cursor: bool) -> Option<(ItemStack, Backpack)> {
+        let out = self.output.filter(|output| output.on_cursor == from_cursor)?;
+        let mut next = self.backpack;
+        let item = debit_one(&mut next, out.home)?;
+        Some((ItemStack::new(item, 1), next))
+    }
+
     pub(super) fn adopt_output_placement(&mut self, backpack: Backpack) {
         self.backpack = backpack;
         self.output = None;
@@ -1519,6 +1528,33 @@ mod tests {
         assert_eq!(f.contents().1, None);
         assert_eq!(f.contents().0[30], Some(item("beef", 4)));
         assert_eq!(f.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_furnace_output_drop_preserves_other_backed_units_and_heat() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        backpack[35] = Some(item("cooked_beef", 3));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        for tick in 10..210 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(210).unwrap();
+        f.adopt(done);
+        assert!(f.drop_output_plan(true).is_none());
+        assert!(f.click(2, 0, 1));
+        assert!(f.drop_output_plan(false).is_none());
+        let (one, next) = f.drop_output_plan(true).unwrap();
+        assert_eq!(one, item("cooked_beef", 1));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 4)));
+        f.adopt_output_placement(next);
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 3)));
+        assert_eq!(f.backpack[27], Some(item("beef", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.paid_heat, 1400);
+        assert!(f.drop_output_plan(true).is_none());
     }
 
     #[test]

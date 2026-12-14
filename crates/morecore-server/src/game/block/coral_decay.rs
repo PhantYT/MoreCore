@@ -63,9 +63,9 @@ pub fn dry_replacement(
         }
         let state = loaded(p).filter(|s| s.is_valid())?;
         let known_mount = state.block().name == "stone"
-            || (side == Direction::Down
-                && state.block().name == "stone_slab"
-                && matches!(state.get("type"), Some("top" | "double")));
+            || (state.block().name == "stone_slab"
+                && ((side == Direction::Down && matches!(state.get("type"), Some("top" | "double")))
+                    || (side.is_horizontal() && state.get("type") == Some("double"))));
         if (mounting == Some(side) && !known_mount)
             || state.block().name == "water"
             || super::holds_water(state)
@@ -101,7 +101,39 @@ mod tests {
     }
 
     #[test]
-    fn exact_dry_stone_slab_top_supports_floor_corals_but_not_wall_mounts() {
+    fn exact_double_stone_slab_is_a_wall_coral_mount_on_any_horizontal_face() {
+        let p = BlockPos::new(4, 10, 4);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let full = parse("stone_slab[type=double,waterlogged=false]");
+        for out in Direction::ALL.into_iter().filter(|side| side.is_horizontal()) {
+            let wet = parse(&format!(
+                "brain_coral_wall_fan[facing={},waterlogged=true]",
+                out.name()
+            ));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let dead = BlockState::parse(&format!(
+                "dead_brain_coral_wall_fan[facing={},waterlogged=false]",
+                out.name()
+            ));
+            let mounted = |kind, s| {
+                dry_replacement(p, kind, false, false, true, false, |at| {
+                    Some(if at == p.relative(out.opposite()) {
+                        s
+                    } else {
+                        BlockState::AIR
+                    })
+                })
+            };
+            assert_eq!(mounted(dry, full), dead);
+            assert_eq!(mounted(wet, full), None);
+            assert_eq!(mounted(dry, parse("stone_slab[type=bottom]")), None);
+            assert_eq!(mounted(dry, parse("oak_slab[type=double]")), None);
+            assert_eq!(mounted(dry, full.with("waterlogged", "true").unwrap()), None);
+        }
+    }
+
+    #[test]
+    fn exact_dry_stone_slab_top_supports_floor_corals_but_not_partial_wall_mounts() {
         let p = BlockPos::new(4, 10, 4);
         let floor = p.relative(Direction::Down);
         let parse = |s: &str| BlockState::parse(s).unwrap();
@@ -127,7 +159,7 @@ mod tests {
         assert_eq!(
             dry_replacement(p, wall, false, false, true, false, |at| {
                 Some(if at == p.relative(Direction::South) {
-                    double
+                    top
                 } else {
                     BlockState::AIR
                 })
