@@ -316,6 +316,7 @@ enum Ingredient {
     SmoothStone,
     StoneSlab,
     CarvableSlab,
+    MagmaCream,
     Brick,
     BrickBlock,
     StoneBricks,
@@ -413,6 +414,7 @@ impl Ingredient {
             "smooth_stone_slab" => Some(Self::SmoothStoneSlab),
             "stone_slab" => Some(Self::StoneSlab),
             name if chiseled_masonry(name).is_some() => Some(Self::CarvableSlab),
+            "magma_cream" => Some(Self::MagmaCream),
             "brick" => Some(Self::Brick),
             "bricks" => Some(Self::BrickBlock),
             "stone_bricks" => Some(Self::StoneBricks),
@@ -1207,6 +1209,11 @@ impl Workbench {
                 ("brewing_stand", 1)
             }
             BUCKET_UPPER | BUCKET_LOWER if uniform(Ingredient::Brick) => ("flower_pot", 1),
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::MagmaCream) =>
+            {
+                ("magma_block", 1)
+            }
             SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
                 if uniform(Ingredient::Brick) =>
             {
@@ -2655,6 +2662,37 @@ mod tests {
         assert_eq!(bench.backpack[29], Some(item("iron_ingot", 1)));
         assert_eq!(bench.backpack[35], Some(item("clock", 1)));
         assert!(bench.craft_plan(false).is_none());
+    }
+
+    #[test]
+    fn exact_magma_block_workbench_accepts_all_four_square_offsets() {
+        for (cells, valid) in [
+            (&[1, 2, 4, 5][..], true),
+            (&[2, 3, 5, 6][..], true),
+            (&[4, 5, 7, 8][..], true),
+            (&[5, 6, 8, 9][..], true),
+            (&[1, 2, 3, 4][..], false),
+            (&[1, 2, 4][..], false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("magma_cream", 5));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), valid.then(|| item("magma_block", 1)));
+            let plan = bench.craft_plan(false);
+            if valid {
+                let plan = plan.unwrap();
+                assert_eq!(plan.backpack[27], Some(item("magma_cream", 1)));
+                assert_eq!(plan.backpack[35], Some(item("magma_block", 1)));
+            } else {
+                assert!(plan.is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
     }
 
     #[test]

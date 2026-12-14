@@ -37,23 +37,14 @@ fn connects(wooden: bool, side: Direction, neighbor: BlockState) -> Option<bool>
     {
         return Some(false);
     }
+    // Tagged planks are full cubes, unlike stairs, slabs or other wooden blocks.
+    if block_has_tag(neighbor.block_id(), "planks") {
+        return Some(true);
+    }
     // Only the known ordinary full cubes, not a generic collision test.
     matches!(
         name,
-        "stone"
-            | "cobblestone"
-            | "granite"
-            | "diorite"
-            | "andesite"
-            | "grass_block"
-            | "dirt"
-            | "bedrock"
-            | "oak_planks"
-            | "spruce_planks"
-            | "birch_planks"
-            | "jungle_planks"
-            | "acacia_planks"
-            | "dark_oak_planks"
+        "stone" | "cobblestone" | "granite" | "diorite" | "andesite" | "grass_block" | "dirt" | "bedrock"
     )
     .then_some(true)
 }
@@ -118,6 +109,33 @@ mod tests {
             ),
             Some(state("nether_brick_fence[north=false,east=true]"))
         );
+    }
+
+    #[test]
+    fn all_full_planks_join_both_fence_families_without_changing_contained_water() {
+        let oak = state("oak_fence[waterlogged=true]");
+        let nether = state("nether_brick_fence");
+        let mut count = 0;
+        for (index, block) in morecore_data::BLOCKS.iter().enumerate() {
+            if block_has_tag(u16::try_from(index).unwrap(), "planks") {
+                count += 1;
+                let neighbor = Some(BlockState(block.default_state));
+                for fence in [oak, nether] {
+                    let connected = connected_fence(fence, [neighbor; 4]).unwrap();
+                    assert!(
+                        SIDES
+                            .iter()
+                            .all(|side| connected.get(side.name()) == Some("true"))
+                    );
+                    assert_eq!(connected.get("waterlogged"), fence.get("waterlogged"));
+                    let removed = connected_fence(connected, [None, Some(BlockState::AIR), None, None]);
+                    assert_eq!(removed, connected.with("east", "false"));
+                }
+            }
+        }
+        assert!(count >= 10);
+        let slab = Some(state("bamboo_slab[type=top]"));
+        assert_eq!(connected_fence(oak, [slab; 4]), Some(oak));
     }
 
     #[test]

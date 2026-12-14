@@ -233,36 +233,49 @@ try {
     await absent(malformed)
     assert.deepEqual(await readFile(savedBadRegion), wrong)
   }
-  const marker4 = encodeSingleRegionRecord(region, 4)
-  const sidecarLz4 = join(source, 'region', 'c.0.0.mcc')
-  for (const external of [false, true]) {
-    const encodedRegion = Buffer.from(marker4)
+  const sidecarPath = join(source, 'region', 'c.0.0.mcc')
+  for (const [label, marker, external, counts] of [
+    ['lz4-inline', 4, false, 'gzip 0, zlib 0, raw 0, Java LZ4 1'],
+    ['lz4-external', 4, true, 'gzip 0, zlib 0, raw 0, Java LZ4 1'],
+    ['gzip-external', 1, true, 'gzip 1, zlib 0, raw 0, Java LZ4 0'],
+    ['zlib-external', 2, true, 'gzip 0, zlib 1, raw 0, Java LZ4 0']
+  ]) {
+    const inline = encodeSingleRegionRecord(region, marker)
+    const offset = 2 * sector
+    const payload = inline.subarray(offset + 5, offset + 4 + inline.readUInt32BE(offset))
+    const encodedRegion = Buffer.from(inline)
     if (external) {
-      encodedRegion.fill(0, 2 * sector)
-      encodedRegion.writeUInt32BE(1, 2 * sector)
-      encodedRegion[2 * sector + 4] = 0x84
-      await writeFile(sidecarLz4, javaLz4)
+      encodedRegion.fill(0, offset)
+      encodedRegion.writeUInt32BE(1, offset)
+      encodedRegion[offset + 4] = 0x80 | marker
+      await writeFile(sidecarPath, payload)
     }
     await writeFile(savedBadRegion, encodedRegion)
-    const inspected = run(['world-inspect', '--deep', source], 0).stdout
-    assert.match(inspected, /decoded codecs: gzip 0, zlib 0, raw 0, Java LZ4 1/)
-    if (external) assert.match(inspected, /external sidecars: 1 present, 1 decoded, 0 missing/)
+    function assertCodec (world) {
+      const inspected = run(['world-inspect', '--deep', world], 0).stdout
+      assert.ok(inspected.includes(`decoded codecs: ${counts}`), inspected)
+      if (external) assert.match(inspected, /external sidecars: 1 present, 1 decoded, 0 missing/)
+    }
+    assertCodec(source)
     assert.match(spawnCheck('overworld', 80, 0).stdout, /Spawn 3, 80, 3/)
-    const target = join(root, external ? 'lz4-external' : 'lz4-inline')
+    const target = join(root, label)
     assert.match(run(at(3, 80, 3, target), 0).stdout, /Imported 1/)
-    const copied = join(target, 'morecore-world', 'region')
+    const copiedWorld = join(target, 'morecore-world')
+    const copied = join(copiedWorld, 'region')
     assert.deepEqual(await readFile(join(copied, 'r.0.0.mca')), encodedRegion)
     assert.deepEqual(await readFile(savedBadRegion), encodedRegion)
     if (external) {
-      assert.deepEqual(await readFile(join(copied, 'c.0.0.mcc')), javaLz4)
-      assert.deepEqual(await readFile(sidecarLz4), javaLz4)
-      await rm(sidecarLz4)
+      assert.deepEqual(await readFile(join(copied, 'c.0.0.mcc')), payload)
+      assert.deepEqual(await readFile(sidecarPath), payload)
+      await rm(sidecarPath)
     } else {
       await absent(join(copied, 'c.0.0.mcc'))
     }
+    assertCodec(copiedWorld)
   }
   await writeFile(savedBadRegion, region)
   console.log('Native Anvil framing: exact gzip/zlib and genuine Java LZ4 inline/external records copied byte-for-byte.')
+  console.log('Native sidecar interop: gzip, zlib and Java LZ4 imports were independently re-inspected after removing the fixture sidecar from the source.')
 
   const safe = join(root, 'safe')
   assert.match(run(at(3, 80, 3, safe), 0).stdout, /Imported 1/)

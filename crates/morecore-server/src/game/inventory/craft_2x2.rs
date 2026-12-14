@@ -159,6 +159,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
+        0b1111 if materials == [Some("magma_cream"); 4] => ("magma_block", 1),
         0b1111 if materials == [Some("clay_ball"); 4] => ("clay", 1),
         0b1111 if materials == [Some("iron_ingot"); 4] => ("iron_trapdoor", 1),
         0b1111 if materials == [Some("copper_ingot"); 4] => ("copper_trapdoor", 1),
@@ -627,6 +628,17 @@ mod tests {
             plan([bowl, brown, Some(item("red_mushroom_block", 1)), None]),
             None
         );
+    }
+
+    #[test]
+    fn exact_magma_block_needs_four_cream_and_preserves_surplus() {
+        let cream = Some(item("magma_cream", 1));
+        let extra = Some(item("magma_cream", 2));
+        let crafted = plan([cream, extra, cream, cream]).unwrap();
+        assert_eq!(crafted.output, item("magma_block", 1));
+        assert_eq!(crafted.remaining, [None, cream, None, None]);
+        assert_eq!(plan([cream, cream, cream, None]), None);
+        assert_eq!(plan([cream, cream, cream, Some(item("slime_ball", 1))]), None);
     }
 
     #[test]

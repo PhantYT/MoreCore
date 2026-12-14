@@ -15,6 +15,7 @@ import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
 const paneGlassFixture = process.env.MC_PLAIN_PANE_GLASS_CUBES === '1'
+const fencePlankFixture = process.env.MC_PLAIN_FENCE_PLANK_FACES === '1'
 const paneSlabFixture = process.env.MC_PLAIN_PANE_SLAB_FACES === '1'
 const paneWet = paneSlabFixture && process.env.MC_PLAIN_PANE_WET === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-connections-'))
@@ -249,6 +250,24 @@ async function check (server, actor, viewer, enabled) {
     await connect(pane, true, false, 'removing double slab did not clear just its own side')
     assert.ok(intact())
     console.log(`PASS ${actor.version}: ${enabled ? 'double slab connects then clears only its side' : 'slab connections remain separately disabled'}; ${paneWet ? 'wet' : 'dry'} pane state preserved.`)
+    return
+  }
+  if (fencePlankFixture) {
+    const capName = actor.legacy ? 'crimson_planks' : actor.version === '1.21.4' ? 'bamboo_planks' : 'pale_oak_planks'
+    for (const fence of ['oak_fence', 'nether_brick_fence']) {
+      await place(fence, 0, westFence)
+      await connect(westFence, false, false, 'isolated fence has unexpected arms')
+      await place('oak_slab', 1, eastFence)
+      await connect(westFence, false, false, 'partial wooden face provided a fence arm')
+      await dig(eastFence)
+      await place(capName, 1, eastFence)
+      await connect(westFence, enabled, false, 'full plank face did not update across the seam')
+      assert.ok(both(state => block(state, eastFence)?.name === capName), 'fence update changed the plank')
+      await dig(eastFence)
+      await connect(westFence, false, false, 'plank removal failed to clear the fence arm across the seam')
+      await dig(westFence)
+    }
+    console.log(`PASS ${actor.version}: actual ${capName} on the opposite chunk joins both fence types only with opt-in ${enabled}.`)
     return
   }
   const ground = actor.legacy ? { onGround: true } :
