@@ -49,6 +49,23 @@ pub enum PreparedDispatchError<E> {
     Dispatch(ScopedBlockPlaceError<E>),
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum FailureRelease {
+    /// Input/admission failed before the listener ran; the owner retains its scope.
+    NotNeeded,
+    /// Release was started. The host must acknowledge these peers and finish
+    /// release, even when the list is empty.
+    Started(Vec<RegionId>),
+    /// The coordinator could not start release; do not assume ownership changed.
+    Unavailable,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct PreparedReleaseError<E> {
+    pub cause: PreparedDispatchError<E>,
+    pub release: FailureRelease,
+}
+
 fn local_coords(chunk: &Chunk, stamp: ViewStamp, pos: BlockPos) -> Option<(i32, i32, i32)> {
     let offset = pos
         .y
@@ -129,6 +146,33 @@ impl PreparedBlockPlace {
             )
             .map_err(PreparedDispatchError::Dispatch)?;
         Ok((decision == BlockPlaceDecision::Proceed).then_some(ApprovedBlockPlace(self)))
+    }
+
+    /// Start releasing the owning attempt on an admitted listener error.
+    /// Ordinary cancellation and rejected input do not affect ownership.
+    pub fn dispatch_scoped_or_release<E>(
+        self,
+        coordinator: &mut PluginCoordination,
+        chunk: &Chunk,
+        stamp: ViewStamp,
+        interest: &EventInterest,
+        listener: impl FnOnce(&mut ScopedBlockReader<'_, '_>) -> Result<BlockPlaceDecision, E>,
+    ) -> Result<Option<ApprovedBlockPlace>, PreparedReleaseError<E>> {
+        let owner = self.owner;
+        self.dispatch_scoped(coordinator, chunk, stamp, interest, listener)
+            .map_err(|cause| {
+                let release = if matches!(
+                    &cause,
+                    PreparedDispatchError::Dispatch(ScopedBlockPlaceError::Listener(_))
+                ) {
+                    coordinator
+                        .release(owner.actor, owner.ticket)
+                        .map_or(FailureRelease::Unavailable, FailureRelease::Started)
+                } else {
+                    FailureRelease::NotNeeded
+                };
+                PreparedReleaseError { cause, release }
+            })
     }
 
     /// Cancellation produces no permit, and callback errors propagate.

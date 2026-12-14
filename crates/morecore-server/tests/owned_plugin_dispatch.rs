@@ -637,7 +637,10 @@ fn prepared_place_rejects_stale_snapshot_before_granting_its_scoped_reader() {
 fn owned_placement_callback_failure_releases_scope_before_fifo_successor() {
     use morecore_data::BlockState;
     use morecore_server::{
-        plugin_block_place::{PlacementOwner, PreparedBlockPlace, PreparedDispatchError},
+        plugin_block_place::{
+            FailureRelease, PlacementError, PlacementOwner, PreparedBlockPlace, PreparedDispatchError,
+            PreparedReleaseError,
+        },
         plugin_block_view::ViewStamp,
         plugin_coordination::ScopedBlockPlaceError,
     };
@@ -670,7 +673,23 @@ fn owned_placement_callback_failure_releases_scope_before_fifo_successor() {
         PreparedBlockPlace::prepare(coordinator, owner, chunk, stamp, pos, stone).unwrap()
     };
     let old = prepare(&coordinator, owner, &chunk, stamp);
-    let failed = prepare(&coordinator, owner, &chunk, stamp).dispatch_scoped(
+    let stale = prepare(&coordinator, owner, &chunk, stamp).dispatch_scoped_or_release(
+        &mut coordinator,
+        &chunk,
+        ViewStamp { revision: 4, ..stamp },
+        &interest,
+        |_| -> Result<BlockPlaceDecision, ()> { panic!("stale callback ran") },
+    );
+    assert!(matches!(
+        stale,
+        Err(PreparedReleaseError {
+            cause: PreparedDispatchError::Snapshot(PlacementError::StaleSnapshot),
+            release: FailureRelease::NotNeeded,
+        })
+    ));
+    assert!(coordinator.may_read_region(first, ticket, peer));
+
+    let failed = prepare(&coordinator, owner, &chunk, stamp).dispatch_scoped_or_release(
         &mut coordinator,
         &chunk,
         stamp,
@@ -692,14 +711,15 @@ fn owned_placement_callback_failure_releases_scope_before_fifo_successor() {
     );
     assert!(matches!(
         failed,
-        Err(PreparedDispatchError::Dispatch(ScopedBlockPlaceError::Listener(
-            "owned callback failed"
-        )))
+        Err(PreparedReleaseError {
+            cause: PreparedDispatchError::Dispatch(ScopedBlockPlaceError::Listener("owned callback failed")),
+            release: FailureRelease::Started(ref peers),
+        }) if peers == &[peer]
     ));
     assert_eq!(chunk.block(15, 10, 15), BlockState::AIR);
     assert_eq!(stamp.revision, 3);
 
-    assert_eq!(coordinator.release(first, ticket), Some(vec![peer]));
+    assert_eq!(coordinator.release(first, ticket), None);
     assert!(matches!(
         old.dispatch_scoped(
             &mut coordinator,
