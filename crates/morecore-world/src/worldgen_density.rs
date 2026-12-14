@@ -907,6 +907,56 @@ impl LegacyNetherSurfaceSignals {
         Some(output)
     }
 
+    /// Build an offline snapshot with an explicitly uniform Nether Wastes biome.
+    /// Each column must be all air or the verified Y18 rock/lava platform.
+    /// Unsupported data anywhere abandons the whole snapshot without mutation.
+    pub fn classify_wastes_lava_snapshot(
+        &self,
+        pos: morecore_types::ChunkPos,
+        base: &[morecore_data::BlockState],
+    ) -> Option<crate::Chunk> {
+        use morecore_data::{BlockState, biome_by_name};
+
+        if base.len() != 32_768 {
+            return None;
+        }
+        let x0 = pos.x.checked_mul(16)?;
+        let z0 = pos.z.checked_mul(16)?;
+        x0.checked_add(15)?;
+        z0.checked_add(15)?;
+        let lava = BlockState::parse("lava[level=0]")?;
+        let mut blocks = base.to_vec();
+        for z in 0..16 {
+            for x in 0..16 {
+                let col = |y: usize| y * 256 + z * 16 + x;
+                let Some(first) = (0..128).find(|&y| base[col(y)] != BlockState::AIR) else {
+                    continue;
+                };
+                if first != 18 {
+                    return None;
+                }
+                let last = (18..128).rfind(|&y| base[col(y)] != BlockState::AIR)?;
+                let first_lava = (18..=last).find(|&y| base[col(y)] == lava)?;
+                let states: Vec<_> = (18..=last).map(|y| base[col(y)]).collect();
+                for (i, state) in self
+                    .wastes_lava_platform(
+                        x0 + x as i32,
+                        z0 + z as i32,
+                        (first_lava as i32) - 1,
+                        last as i32,
+                        &states,
+                    )?
+                    .into_iter()
+                    .enumerate()
+                {
+                    blocks[col(i + 18)] = state;
+                }
+            }
+        }
+        let biomes = [biome_by_name("minecraft:nether_wastes")?; 512];
+        assemble_base_nether_chunk(pos, &blocks, &biomes)
+    }
+
     /// One in-memory dry Y0–127 column at an already resolved horizontal position.
     ///
     /// The caller supplies the resolved biome at each solid block, after biome zoom.
@@ -2102,6 +2152,35 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn offline_wastes_lava_snapshot_is_atomic_and_uses_absolute_coordinates() {
+        use morecore_data::BlockState;
+        use morecore_types::ChunkPos;
+
+        let surface = LegacyNetherSurfaceSignals::from_seed(0).unwrap();
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let lava = BlockState::parse("lava[level=0]").unwrap();
+        let souls = BlockState::default_of("soul_sand").unwrap();
+        let pos = ChunkPos::new(-128, -128);
+        let mut base = vec![BlockState::AIR; 32_768];
+        for y in 18..=30 {
+            base[y * 256] = rock;
+        }
+        base[31 * 256] = lava;
+        let original = base.clone();
+        let chunk = surface.classify_wastes_lava_snapshot(pos, &base).unwrap();
+        // This absolute column is present in the Java data with a 3-block soul sand cap.
+        for y in 28..=30 {
+            assert_eq!(chunk.block(0, y, 0), souls);
+        }
+        assert_eq!(chunk.block(0, 31, 0), lava);
+        assert_eq!(chunk.block(1, 31, 0), BlockState::AIR);
+        assert_eq!(base, original);
+        base[31 * 256 + 255] = lava;
+        assert!(surface.classify_wastes_lava_snapshot(pos, &base).is_none());
+        assert_eq!(base[30 * 256], rock);
     }
 
     #[test]
