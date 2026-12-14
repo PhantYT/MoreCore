@@ -609,6 +609,20 @@ pub enum NetherDrySurfaceBiome {
 /// This has no surface, bedrock, light, structures or liquid ticks, and is not
 /// suitable for writing to a playable world.
 pub fn stage_base_nether_chunk(seed: i64, pos: morecore_types::ChunkPos) -> Option<crate::Chunk> {
+    stage_nether_chunk_preview(seed, pos, false)
+}
+
+/// The diagnostic base snapshot with the verified floor and roof bedrock mask.
+/// This is still not the complete Java surface and must not be served to players.
+pub fn stage_bedrock_nether_chunk(seed: i64, pos: morecore_types::ChunkPos) -> Option<crate::Chunk> {
+    stage_nether_chunk_preview(seed, pos, true)
+}
+
+fn stage_nether_chunk_preview(
+    seed: i64,
+    pos: morecore_types::ChunkPos,
+    bedrock: bool,
+) -> Option<crate::Chunk> {
     use crate::worldgen_climate::{LegacyNetherClimate, nether_biome};
     use morecore_data::biome_by_name;
 
@@ -622,7 +636,16 @@ pub fn stage_base_nether_chunk(seed: i64, pos: morecore_types::ChunkPos) -> Opti
         let q = [x + (i & 3) as i32, (i >> 4) as i32, z + ((i >> 2) & 3) as i32];
         *dst = biome_by_name(nether_biome(climate.sample(q)?)?)?;
     }
-    let base = LegacyNetherDensity::from_seed(seed)?.base_slab(pos)?;
+    let mut base = LegacyNetherDensity::from_seed(seed)?.base_slab(pos)?;
+    if bedrock {
+        let mask = LegacyNetherBedrock::from_seed(seed).mask(pos, &base)?;
+        let bedrock = morecore_data::BlockState::default_of("bedrock")?;
+        for (block, replace) in base.iter_mut().zip(mask) {
+            if replace {
+                *block = bedrock;
+            }
+        }
+    }
     assemble_base_nether_chunk(pos, &base, &biomes)
 }
 
@@ -1303,6 +1326,12 @@ mod tests {
                 .fold(0xcbf2_9ce4_8422_2325, |h, &b| hash_word(h, u64::from(b)));
             assert_eq!(mask_hash, refs[3]);
             let (after_chunk, after_climate) = staged_nether_test_chunk(seed, pos, true).unwrap();
+            let api_bedrock = stage_bedrock_nether_chunk(seed, pos).unwrap();
+            assert_eq!(hash_biomes(&api_bedrock), refs[2]);
+            for i in 0..32768 {
+                let [x, y, z] = at(i);
+                assert_eq!(api_bedrock.block(x, y, z), after_chunk.block(x, y, z));
+            }
             assert_eq!(after_climate, refs[1]);
             let after: Vec<_> = base
                 .iter()
