@@ -757,6 +757,44 @@ impl SeededDryNether {
         })
     }
 
+    /// One verified shape for a caller-attested uniform Nether Wastes column:
+    /// netherrack from Y0 through a top in Y12–30, then source lava through Y31,
+    /// then air. The bottom mask and surface both use the same world seed.
+    pub fn classify_wastes_lava_floor(
+        &self,
+        x: i32,
+        z: i32,
+        base: &[morecore_data::BlockState; 128],
+    ) -> Option<[morecore_data::BlockState; 128]> {
+        use morecore_data::BlockState;
+        let rock = BlockState::default_of("netherrack")?;
+        let lava = BlockState::parse("lava[level=0]")?;
+        let bedrock = BlockState::default_of("bedrock")?;
+        let first = base[..32].iter().position(|&b| b == lava)?;
+        if !(13..32).contains(&first)
+            || base[..first].iter().any(|&b| b != rock)
+            || base[first..32].iter().any(|&b| b != lava)
+            || base[32..].iter().any(|&b| b != BlockState::AIR)
+        {
+            return None;
+        }
+        let (depth, _) = self.surface.sample(x, z)?;
+        let top = first as i32 - 1;
+        if depth > top - 5 {
+            // The putative surface would touch the low bedrock band; do not
+            // combine phases whose interaction is outside the verified geometry.
+            return None;
+        }
+        let mut output = *base;
+        output[5..first].copy_from_slice(&self.surface.wastes_run(x, z, 5, top, &base[5..first])?);
+        for (y, block) in output[..5].iter_mut().enumerate() {
+            if self.bedrock.selects([x, y as i32, z]) {
+                *block = bedrock;
+            }
+        }
+        Some(output)
+    }
+
     /// Reuse the attested terrain and climate to locate the next unsupported
     /// cases. This builds no playable chunk, and reports counts, not block edits.
     pub fn coverage(&self, pos: morecore_types::ChunkPos) -> Option<NetherSurfaceCoverage> {
@@ -2396,6 +2434,42 @@ mod tests {
             }
         }
         assert_eq!((verified, refused), (15, 10));
+    }
+
+    #[test]
+    fn wastes_lava_floor_and_surface_match_forty_nine_java_columns() {
+        use morecore_data::BlockState;
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let lava = BlockState::parse("lava[level=0]").unwrap();
+        let data = include_str!("../../../tools/datagen/worldgen-nether-wastes-lava-floor-1.21.11.txt");
+        assert_eq!(data.lines().count(), 49);
+        for row in data.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let seed = f[0].parse().unwrap();
+            let x = f[1].parse().unwrap();
+            let z = f[2].parse().unwrap();
+            let top: usize = f[6].parse().unwrap();
+            let surface = SeededDryNether::from_seed(seed).unwrap();
+            let mut input = [BlockState::AIR; 128];
+            input[..=top].fill(rock);
+            input[top + 1..32].fill(lava);
+            let result = surface.classify_wastes_lava_floor(x, z, &input).unwrap();
+            let observed: String = result[..35]
+                .iter()
+                .map(|b| match b.block().name {
+                    "air" => 'a',
+                    "netherrack" => 'n',
+                    "lava" => 'l',
+                    "bedrock" => 'b',
+                    "soul_sand" => 's',
+                    "gravel" => 'g',
+                    _ => panic!("unexpected local surface result"),
+                })
+                .collect();
+            assert_eq!(observed, f[8], "{row}");
+            input[31] = BlockState::AIR;
+            assert!(surface.classify_wastes_lava_floor(x, z, &input).is_none());
+        }
     }
 
     #[test]
