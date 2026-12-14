@@ -109,6 +109,43 @@ pub fn place_offline_nether_glowstone(
     Some(changes.len())
 }
 
+/// Java 1.21.11 default Nether placed glowstone feature variant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetherGlowstonePlacement {
+    Glowstone,
+    GlowstoneExtra,
+}
+
+/// Visit each ordered candidate before the biome predicate, given an already-seeded
+/// Legacy feature stream. The callback may consume the same stream: subsequent origins
+/// are sampled lazily after it, as in Java. This does not seed a decoration stream,
+/// check the biome, place a feature, or touch terrain.
+pub fn for_each_nether_glowstone_origin(
+    chunk: morecore_types::ChunkPos,
+    kind: NetherGlowstonePlacement,
+    rng: &mut LegacyRandom,
+    mut visit: impl FnMut([i32; 3], &mut LegacyRandom),
+) -> Option<usize> {
+    let x = chunk.x.checked_mul(16)?;
+    let z = chunk.z.checked_mul(16)?;
+    x.checked_add(15)?;
+    z.checked_add(15)?;
+    let (count, bottom, height) = match kind {
+        NetherGlowstonePlacement::Glowstone => (10, 0, 128),
+        NetherGlowstonePlacement::GlowstoneExtra => {
+            let bound = rng.next_bounded(10)? + 1;
+            (rng.next_bounded(bound)?, 4, 120)
+        }
+    };
+    for _ in 0..count {
+        let px = x + rng.next_bounded(16)?;
+        let pz = z + rng.next_bounded(16)?;
+        let py = bottom + rng.next_bounded(height)?;
+        visit([px, py, pz], rng);
+    }
+    Some(count as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +242,48 @@ mod tests {
             let i = ((z.div_euclid(16) + 2) * 3 + x.div_euclid(16) + 1) as usize;
             assert_eq!(chunks[i].block(x, y, z).block().name, "glowstone");
         }
+    }
+
+    #[test]
+    fn glowstone_placed_origins_and_interleaved_rng_match_native_modifiers() {
+        use morecore_types::ChunkPos;
+        let reference =
+            include_str!("../../../tools/datagen/worldgen-nether-glowstone-placement-1.21.11.txt");
+        assert_eq!(reference.lines().count(), 8);
+        let mut zero = false;
+        for row in reference.lines() {
+            let mut fields = row.split_ascii_whitespace();
+            let kind = match fields.next() {
+                Some("glowstone") => NetherGlowstonePlacement::Glowstone,
+                Some("glowstone_extra") => NetherGlowstonePlacement::GlowstoneExtra,
+                _ => panic!("unexpected native placed feature"),
+            };
+            let mut rng = LegacyRandom::from_seed(fields.next().unwrap().parse().unwrap());
+            let chunk = ChunkPos::new(
+                fields.next().unwrap().parse().unwrap(),
+                fields.next().unwrap().parse().unwrap(),
+            );
+            let after = fields.next().unwrap();
+            let count = for_each_nether_glowstone_origin(chunk, kind, &mut rng, |[x, y, z], rng| {
+                let interleaved = rng.next_bounded(7).unwrap();
+                assert_eq!(fields.next().unwrap(), format!("{x},{y},{z}:{interleaved}"));
+            })
+            .unwrap();
+            assert!(fields.next().is_none());
+            assert_eq!(format!("{:016x}", rng.next_u64()), after);
+            zero |= count == 0;
+        }
+        assert!(zero);
+        let mut rng = LegacyRandom::from_seed(0);
+        assert!(
+            for_each_nether_glowstone_origin(
+                ChunkPos::new(i32::MAX, 0),
+                NetherGlowstonePlacement::GlowstoneExtra,
+                &mut rng,
+                |_, _| panic!("overflow")
+            )
+            .is_none()
+        );
+        assert_eq!(rng.next_u64(), LegacyRandom::from_seed(0).next_u64());
     }
 }
