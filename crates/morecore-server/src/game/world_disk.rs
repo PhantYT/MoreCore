@@ -2260,7 +2260,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
-    fn java_structure_references_and_inhabited_time_survive_terrain_checkpoint() {
+    fn java_structure_references_times_and_blending_survive_terrain_checkpoint() {
         use morecore_nbt::{ReadLimits, Tag, read_named};
 
         let f = Fixture::new();
@@ -2314,10 +2314,13 @@ mod tests {
             (
                 root.get("structures").unwrap().clone(),
                 root.get("InhabitedTime").unwrap().clone(),
+                root.get("LastUpdate").unwrap().clone(),
+                root.get("blending_data").unwrap().clone(),
             )
         };
         let expected = retained();
         assert_eq!(expected.1, Tag::Long(4_294_967_795));
+        assert_eq!(expected.2, Tag::Long(8_589_934_711));
         let mut disk = f.open();
         let mut saved = disk.load_chunk(pos, MIN_Y, HEIGHT, biome()).unwrap().unwrap();
         assert!(saved.permits_terrain_edit());

@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
@@ -15,6 +16,7 @@ import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
@@ -31,10 +33,12 @@ import net.minecraft.world.level.chunk.storage.RegionFileVersion;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
 import net.minecraft.world.level.chunk.storage.SerializableChunkData;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.blending.BlendingData;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext;
 
 class StructureReferenceInterop {
+    private static final long LAST_UPDATE = 8589934711L;
     private static final long INHABITED = 4294967795L;
     private static final int X = 9, Z = 13, BASE_Y = 56, EDIT_Y = 72;
 
@@ -68,15 +72,20 @@ class StructureReferenceInterop {
         pack.setAccessible(true);
         var expectedStructures = (CompoundTag)pack.invoke(null, context, pos, Map.of(), Map.of(stronghold, references));
 
+        var blending = new BlendingData.Packed(0, 16, Optional.empty());
+        var blendingNbt = BlendingData.Packed.CODEC.encodeStart(NbtOps.INSTANCE, blending).getOrThrow();
         try (var region = new RegionFile(info, path, path.getParent(), RegionFileVersion.VERSION_DEFLATE, true)) {
             if (args[0].equals("write")) {
                 try (var input = new DataInputStream(Files.newInputStream(Path.of(args[4])))) {
                     var root = NbtIo.read(input, NbtAccounter.create(1L << 22));
                     root.putLong("InhabitedTime", INHABITED);
                     root.put("structures", expectedStructures);
+                    root.putLong("LastUpdate", LAST_UPDATE);
+                    root.put("blending_data", blendingNbt);
                     var data = SerializableChunkData.parse(heights, factory, root);
                     if (data == null || !data.chunkPos().equals(pos) || block(data, BASE_Y) != Blocks.STONE.defaultBlockState()
-                        || !block(data, EDIT_Y).isAir()) throw new AssertionError("incorrect fixture terrain");
+                        || !block(data, EDIT_Y).isAir() || !blending.equals(data.blendingData())
+                        || data.lastUpdateTime() != LAST_UPDATE) throw new AssertionError("incorrect fixture terrain");
                     try (var output = region.getChunkDataOutputStream(pos)) {
                         NbtIo.write(data.write(), output);
                     }
@@ -89,6 +98,9 @@ class StructureReferenceInterop {
                     if (data == null || !data.chunkPos().equals(pos) ||
                         data.inhabitedTime() != INHABITED || !data.structureData().equals(expectedStructures))
                         throw new AssertionError("retained structure references or inhabited time changed");
+                    if (!blending.equals(data.blendingData()) || !blendingNbt.equals(root.get("blending_data"))
+                        || data.lastUpdateTime() != LAST_UPDATE)
+                        throw new AssertionError("retained blending bounds or last update changed");
                     var unpack = SerializableChunkData.class.getDeclaredMethod(
                         "unpackStructureReferences", RegistryAccess.class, ChunkPos.class, CompoundTag.class);
                     unpack.setAccessible(true);
