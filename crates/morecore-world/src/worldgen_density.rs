@@ -757,6 +757,69 @@ impl LegacyNetherSurfaceSignals {
         Some(output)
     }
 
+    /// Classify a fresh, unlit Nether snapshot offline. This is not a world generator.
+    ///
+    /// Block inputs are Y,Z,X ordered (32,768 blocks), the raw biome palette is Y,Z,X
+    /// quart ordered (512 cells), and resolved labels use block positions. The caller must
+    /// supply biome zoom results separately from the raw palette. Returns no chunk if a
+    /// column is unsupported; input buffers are not modified. No light, liquid ticks, or
+    /// generation stages are scheduled, so this snapshot is not ready to serve to clients.
+    pub fn classify_dry_chunk(
+        &self,
+        pos: morecore_types::ChunkPos,
+        base: &[morecore_data::BlockState],
+        resolved: &[Option<NetherDrySurfaceBiome>],
+        quart_biomes: &[NetherDrySurfaceBiome; 512],
+    ) -> Option<crate::Chunk> {
+        use morecore_data::{BlockState, biome_by_name};
+
+        if base.len() != 32768 || resolved.len() != base.len() {
+            return None;
+        }
+        let x0 = pos.x.checked_mul(16)?;
+        let z0 = pos.z.checked_mul(16)?;
+        x0.checked_add(15)?;
+        z0.checked_add(15)?;
+        let (wastes, crimson, warped) = (
+            biome_by_name("minecraft:nether_wastes")?,
+            biome_by_name("minecraft:crimson_forest")?,
+            biome_by_name("minecraft:warped_forest")?,
+        );
+        let palette_ids = quart_biomes.map(|b| match b {
+            NetherDrySurfaceBiome::Wastes => wastes,
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson) => crimson,
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped) => warped,
+        });
+        let mut staged = Vec::with_capacity(256);
+        for z in 0..16 {
+            for x in 0..16 {
+                let read = |y: usize| y * 256 + z * 16 + x;
+                let input = std::array::from_fn(|y| base[read(y)]);
+                let labels = std::array::from_fn(|y| resolved[read(y)]);
+                staged.push(self.classify_dry_column(x0 + x as i32, z0 + z as i32, &input, &labels)?);
+            }
+        }
+        let mut chunk =
+            crate::Chunk::new_in_dimension(pos, 0, 128, wastes, morecore_types::Dimension::Nether);
+        for (i, states) in staged.into_iter().enumerate() {
+            for (y, b) in states.into_iter().enumerate() {
+                if b != BlockState::AIR {
+                    chunk.set_block_deferred_light((i & 15) as i32, y as i32, (i >> 4) as i32, b)?;
+                }
+            }
+        }
+        for (i, id) in palette_ids.into_iter().enumerate() {
+            chunk.set_biome(
+                ((i & 3) * 4) as i32,
+                ((i >> 4) * 4) as i32,
+                (((i >> 2) & 3) * 4) as i32,
+                id,
+            );
+        }
+        chunk.compact();
+        Some(chunk)
+    }
+
     /// A known dry, contiguous stone run in Basalt Deltas, above the gravel band and
     /// below the upper blanket rule. The caller must supply independently verified bounds.
     /// Applies the ceiling rule before the floor rule, as in the official sequence.
@@ -1226,64 +1289,6 @@ mod tests {
         }
     }
 
-    // This builds a fresh, unlit Chunk solely to exercise the ordinary terrain, biome and
-    // heightmap representations. The raw quart palette is distinct from the zoomed block labels.
-    fn stage_mixed_dry_fixture_chunk(
-        signals: &LegacyNetherSurfaceSignals,
-        pos: morecore_types::ChunkPos,
-        base: &[morecore_data::BlockState],
-        resolved: &[Option<NetherDrySurfaceBiome>],
-        quart_biomes: &[NetherDrySurfaceBiome; 512],
-    ) -> Option<crate::Chunk> {
-        use morecore_data::{BlockState, biome_by_name};
-
-        if base.len() != 32768 || resolved.len() != base.len() {
-            return None;
-        }
-        let x0 = pos.x.checked_mul(16)?;
-        let z0 = pos.z.checked_mul(16)?;
-        x0.checked_add(15)?;
-        z0.checked_add(15)?;
-        let (wastes, crimson, warped) = (
-            biome_by_name("minecraft:nether_wastes")?,
-            biome_by_name("minecraft:crimson_forest")?,
-            biome_by_name("minecraft:warped_forest")?,
-        );
-        let palette_ids = quart_biomes.map(|b| match b {
-            NetherDrySurfaceBiome::Wastes => wastes,
-            NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson) => crimson,
-            NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped) => warped,
-        });
-        let mut staged = Vec::with_capacity(256);
-        for z in 0..16 {
-            for x in 0..16 {
-                let read = |y: usize| y * 256 + z * 16 + x;
-                let input = std::array::from_fn(|y| base[read(y)]);
-                let labels = std::array::from_fn(|y| resolved[read(y)]);
-                staged.push(signals.classify_dry_column(x0 + x as i32, z0 + z as i32, &input, &labels)?);
-            }
-        }
-        let mut chunk =
-            crate::Chunk::new_in_dimension(pos, 0, 128, wastes, morecore_types::Dimension::Nether);
-        for (i, states) in staged.into_iter().enumerate() {
-            for (y, b) in states.into_iter().enumerate() {
-                if b != BlockState::AIR {
-                    chunk.set_block_deferred_light((i & 15) as i32, y as i32, (i >> 4) as i32, b)?;
-                }
-            }
-        }
-        for (i, id) in palette_ids.into_iter().enumerate() {
-            chunk.set_biome(
-                ((i & 3) * 4) as i32,
-                ((i >> 4) * 4) as i32,
-                (((i >> 2) & 3) * 4) as i32,
-                id,
-            );
-        }
-        chunk.compact();
-        Some(chunk)
-    }
-
     // Independent fixture-side Java BiomeManager mapping; not a live biome source.
     fn mixed_dry_biome(zoom_seed: i64, pos: [i32; 3]) -> usize {
         let shifted = pos.map(|v| v - 2);
@@ -1482,7 +1487,7 @@ mod tests {
                     }
                 }
             }
-            let chunk = stage_mixed_dry_fixture_chunk(&signals, pos, &base, &resolved, &raw).unwrap();
+            let chunk = signals.classify_dry_chunk(pos, &base, &resolved, &raw).unwrap();
             let mut quantities = [0; 9];
             for z in 0..16 {
                 for x in 0..16 {
@@ -1512,9 +1517,40 @@ mod tests {
             // A deliberately omitted all-air column is valid, but an unsupported solid in it
             // cannot be converted to air and must reject the entire in-memory snapshot.
             base[rejected.unwrap()] = states[1];
-            assert!(stage_mixed_dry_fixture_chunk(&signals, pos, &base, &resolved, &raw).is_none());
-            assert!(stage_mixed_dry_fixture_chunk(&signals, pos, &base[..32767], &resolved, &raw).is_none());
+            assert!(signals.classify_dry_chunk(pos, &base, &resolved, &raw).is_none());
+            assert!(
+                signals
+                    .classify_dry_chunk(pos, &base[..32767], &resolved, &raw)
+                    .is_none()
+            );
         }
+    }
+
+    #[test]
+    fn offline_dry_chunk_checks_coordinate_and_label_bounds_before_returning() {
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::{ChunkPos, Dimension};
+
+        let signals = LegacyNetherSurfaceSignals::from_seed(0).unwrap();
+        let base = vec![BlockState::AIR; 32_768];
+        let resolved = vec![None; base.len()];
+        let raw = [NetherDrySurfaceBiome::Wastes; 512];
+        for pos in [ChunkPos::new(i32::MAX, 0), ChunkPos::new(0, i32::MIN)] {
+            assert!(signals.classify_dry_chunk(pos, &base, &resolved, &raw).is_none());
+        }
+        let pos = ChunkPos::new(-1, -2);
+        assert!(
+            signals
+                .classify_dry_chunk(pos, &base, &resolved[1..], &raw)
+                .is_none()
+        );
+        let chunk = signals.classify_dry_chunk(pos, &base, &resolved, &raw).unwrap();
+        assert_eq!((chunk.pos(), chunk.min_y(), chunk.height()), (pos, 0, 128));
+        assert_eq!(chunk.dimension(), Dimension::Nether);
+        assert_eq!(
+            chunk.biome(15, 127, 15),
+            biome_by_name("minecraft:nether_wastes").unwrap()
+        );
     }
 
     #[test]
