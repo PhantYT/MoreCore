@@ -674,6 +674,8 @@ fn write_readiness(
         "source level metadata blocked"
     } else if deep.duplicate_nbt != 0 {
         "ambiguous duplicate NBT keys; import refuses"
+    } else if deep.full_retrogen != 0 {
+        "FULL records retain below_zero_retrogen; import refuses"
     } else if deep.examined != region.records || region.scan_limit.is_some() || deep.skipped != 0 {
         "partial sample; readiness unknown"
     } else if deep.noncanonical != 0 || deep.matching_geometry != deep.examined {
@@ -735,6 +737,7 @@ struct DeepStats {
     proto: usize,
     noncanonical: usize,
     duplicate_nbt: usize,
+    full_retrogen: usize,
     matching_geometry: usize,
     read_only: BTreeMap<&'static str, usize>,
     without_edit_blocker: usize,
@@ -804,6 +807,13 @@ impl fmt::Display for RegionStats {
             }
             if deep.duplicate_nbt != 0 {
                 write!(out, "; {} payloads with duplicate NBT keys", deep.duplicate_nbt)?;
+            }
+            if deep.full_retrogen != 0 {
+                write!(
+                    out,
+                    "; FULL records with below_zero_retrogen: {}",
+                    deep.full_retrogen
+                )?;
             }
             if deep.noncanonical_sidecars != 0 {
                 write!(
@@ -1181,6 +1191,7 @@ fn count_records_with_placeholders(
                     status,
                     matching_geometry,
                     duplicate_nbt,
+                    full_retrogen,
                     edit,
                     external,
                 } => {
@@ -1197,6 +1208,7 @@ fn count_records_with_placeholders(
                     }
                     deep.matching_geometry += usize::from(matching_geometry);
                     deep.duplicate_nbt += usize::from(duplicate_nbt);
+                    deep.full_retrogen += usize::from(full_retrogen);
                     if external {
                         deep.external += 1;
                         deep.sidecars_present += 1;
@@ -1245,6 +1257,7 @@ enum Payload {
         status: ChunkStatus,
         matching_geometry: bool,
         duplicate_nbt: bool,
+        full_retrogen: bool,
         edit: EditEstimate,
         external: bool,
     },
@@ -1499,6 +1512,7 @@ impl DeepReader {
             status,
             matching_geometry,
             duplicate_nbt: duplicate_keys,
+            full_retrogen: matches!(status, ChunkStatus::Full) && chunk.get("below_zero_retrogen").is_some(),
             edit,
             external,
         })
@@ -2405,11 +2419,18 @@ mod tests {
 
     #[test]
     fn deep_readiness_keeps_confirmed_level_and_nbt_blockers_in_partial_scans() {
-        for (pregen_level_ready, duplicate_nbt, expected) in [
-            (false, 0, "source level metadata blocked"),
-            (true, 1, "ambiguous duplicate NBT keys; import refuses"),
-            (false, 1, "source level metadata blocked"),
-            (true, 0, "partial sample; readiness unknown"),
+        for (pregen_level_ready, duplicate_nbt, full_retrogen, expected) in [
+            (false, 0, 0, "source level metadata blocked"),
+            (true, 1, 0, "ambiguous duplicate NBT keys; import refuses"),
+            (false, 1, 0, "source level metadata blocked"),
+            (true, 0, 0, "partial sample; readiness unknown"),
+            (
+                true,
+                0,
+                1,
+                "FULL records retain below_zero_retrogen; import refuses",
+            ),
+            (false, 0, 1, "source level metadata blocked"),
         ] {
             let stats = RegionStats {
                 records: 2,
@@ -2418,6 +2439,7 @@ mod tests {
                     examined: 1,
                     matching_geometry: 1,
                     duplicate_nbt,
+                    full_retrogen,
                     versions: BTreeMap::from([(DATA_VERSION_1_21_11, 1)]),
                     ..DeepStats::default()
                 }),
@@ -2438,6 +2460,10 @@ mod tests {
             assert_eq!(
                 formatted.contains("1 payloads with duplicate NBT keys"),
                 duplicate_nbt != 0
+            );
+            assert_eq!(
+                formatted.contains("FULL records with below_zero_retrogen: 1"),
+                full_retrogen != 0
             );
         }
     }
