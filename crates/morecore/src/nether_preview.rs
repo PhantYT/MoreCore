@@ -7,7 +7,7 @@ use morecore_world::worldgen_density::{
 };
 
 pub(crate) const USAGE: &str =
-    "Usage: morecore nether-preview [--bedrock | --coverage | --surface] <seed> <chunk-x> <chunk-z>";
+    "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -19,7 +19,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let bedrock = first == "--bedrock";
     let coverage = first == "--coverage";
     let surface = first == "--surface";
-    let seed: i64 = (if bedrock || coverage || surface {
+    let lit = first == "--lit";
+    let seed: i64 = (if bedrock || coverage || surface || lit {
         args.next().ok_or(USAGE)?
     } else {
         first
@@ -67,7 +68,11 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     } else {
         stage_base_nether_chunk
     };
-    let (chunk, description) = if surface {
+    let (chunk, description) = if lit {
+        let chunk = morecore_server::offline_nether_batch::stage_lit_nether_center(seed, pos, 2)
+            .map_err(|error| format!("Lit preview unavailable for this 3x3 neighborhood: {error:?}"))?;
+        (chunk, "seeded Nether surface with block light")
+    } else if surface {
         let preview = SeededDryNether::from_seed(seed).ok_or("Surface seed unavailable.")?;
         if let Some((kind, chunk)) = preview.stage_supported_uniform_surface(pos) {
             let description = match kind {
@@ -110,6 +115,24 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         "Offline Nether chunk ({}, {})\nStage: {}\nNo world was read or written; not playable terrain.\nBiome quart cells: {palettes}\n",
         pos.x, pos.z, description,
     );
+    if lit {
+        let mut count = 0;
+        let mut maximum = 0;
+        for y in 0..128 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let level = chunk.block_light_at(x, y, z);
+                    count += usize::from(level != 0);
+                    maximum = maximum.max(level);
+                }
+            }
+        }
+        writeln!(
+            report,
+            "Cells with block light: {count}\nMaximum block light: {maximum}"
+        )
+        .expect("String formatting never fails");
+    }
     for (name, count) in blocks {
         writeln!(report, "{name}: {count}").expect("String formatting never fails");
     }
@@ -179,5 +202,21 @@ mod tests {
         assert!(report.contains("\nbasalt: 1808\n"));
         assert!(report.contains("\nblackstone: 436\n"));
         assert!(report.contains("No world was read or written; not playable terrain."));
+    }
+
+    #[test]
+    fn lit_mode_builds_a_real_seeded_neighborhood_without_world_io() {
+        let run = |s: &str| run(s.split_ascii_whitespace().map(OsString::from));
+        let report = run("--lit 0 0 -16").unwrap();
+        assert!(report.contains("Stage: seeded Nether surface with block light"));
+        assert!(report.contains("Maximum block light: 15"));
+        let lit: usize = report
+            .lines()
+            .find_map(|line| line.strip_prefix("Cells with block light: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=32768).contains(&lit));
+        assert!(run("--lit 0 -12 4").is_err());
     }
 }
