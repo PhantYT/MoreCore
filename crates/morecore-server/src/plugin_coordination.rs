@@ -4,11 +4,13 @@ use std::collections::BTreeSet;
 
 use crate::plugin_event_interest::{EventInterest, EventKind};
 use crate::plugin_gate::{Actor, Admission, PluginGate};
+use crate::plugin_host_scope::{HostLease, HostScope};
 use crate::plugin_parking::{PluginParking, RegionId, Ticket};
 
 #[derive(Default)]
 pub struct PluginCoordination {
     gate: PluginGate,
+    host_scope: HostScope,
     parking: PluginParking,
     active: Option<(Actor, Ticket)>,
     resuming: Option<Resume>,
@@ -29,6 +31,13 @@ pub enum BlockPlaceDecision {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BlockPlaceDispatchError<E> {
     NotAdmitted,
+    Listener(E),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScopedBlockPlaceError<E> {
+    NotAdmitted,
+    HostUnavailable,
     Listener(E),
 }
 
@@ -94,6 +103,32 @@ impl PluginCoordination {
             .map_err(BlockPlaceDispatchError::Listener)
     }
 
+    /// Let an admitted listener spend host requests only while its callback runs.
+    /// No listener means no lease; any error refuses to commit the placement.
+    pub fn before_scoped_block_place<E>(
+        &mut self,
+        actor: Actor,
+        ticket: Ticket,
+        region: RegionId,
+        interest: &EventInterest,
+        listener: impl FnOnce(&mut HostLease<'_>) -> Result<BlockPlaceDecision, E>,
+    ) -> Result<BlockPlaceDecision, ScopedBlockPlaceError<E>> {
+        if !self.may_read_region(actor, ticket, region) {
+            return Err(ScopedBlockPlaceError::NotAdmitted);
+        }
+        if !interest.might_dispatch(EventKind::BlockPlace) {
+            return Ok(BlockPlaceDecision::Proceed);
+        }
+        let owner = i32::try_from(actor.0)
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or(ScopedBlockPlaceError::HostUnavailable)?;
+        self.host_scope
+            .with_lease(owner, listener)
+            .ok_or(ScopedBlockPlaceError::HostUnavailable)?
+            .map_err(ScopedBlockPlaceError::Listener)
+    }
+
     /// Begin normal release or abort. The returned peers must confirm their
     /// resumes before another owner is allowed to acquire the gate.
     pub fn release(&mut self, actor: Actor, ticket: Ticket) -> Option<Vec<RegionId>> {
@@ -136,6 +171,67 @@ impl PluginCoordination {
 mod tests {
     use super::*;
     use crate::plugin_gate::Admission::{Acquired, Queued};
+
+    #[test]
+    fn scoped_placement_revokes_host_calls_on_error_and_unwind() {
+        let mut coordinator = PluginCoordination::default();
+        let [actor, foreign] = [Actor(17), Actor(19)];
+        let region = RegionId(12);
+        assert_eq!(coordinator.enter(actor), Some(Acquired));
+        let ticket = coordinator.park(actor, region, &[]).unwrap();
+        let interest = EventInterest::default();
+        assert_eq!(
+            coordinator.before_scoped_block_place(actor, ticket, region, &interest, |_| -> Result<_, ()> {
+                panic!("uninterested")
+            }),
+            Ok(BlockPlaceDecision::Proceed)
+        );
+        interest.publish(&[EventKind::BlockPlace]);
+        assert_eq!(
+            coordinator.before_scoped_block_place(foreign, ticket, region, &interest, |_| -> Result<_, ()> {
+                panic!("foreign")
+            }),
+            Err(ScopedBlockPlaceError::NotAdmitted)
+        );
+
+        let mut generation = 0;
+        assert_eq!(
+            coordinator.before_scoped_block_place(actor, ticket, region, &interest, |lease| {
+                generation = lease.generation();
+                assert!(lease.consume());
+                Err("bad reply")
+            }),
+            Err(ScopedBlockPlaceError::Listener("bad reply"))
+        );
+        assert!(!coordinator.host_scope.consume(17, generation));
+
+        let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = coordinator.before_scoped_block_place(
+                actor,
+                ticket,
+                region,
+                &interest,
+                |lease| -> Result<_, ()> {
+                    generation = lease.generation();
+                    assert!(lease.consume());
+                    panic!("owned fixture unwind");
+                },
+            );
+        }));
+        assert!(panic_result.is_err());
+        assert!(!coordinator.host_scope.consume(17, generation));
+
+        assert_eq!(
+            coordinator.before_scoped_block_place(actor, ticket, region, &interest, |lease| {
+                assert_ne!(lease.generation(), generation);
+                assert!(lease.consume());
+                assert!(lease.consume());
+                assert!(!lease.consume());
+                Ok::<_, ()>(BlockPlaceDecision::Cancelled)
+            }),
+            Ok(BlockPlaceDecision::Cancelled)
+        );
+    }
 
     #[test]
     fn admission_and_interest_control_block_place_callback() {

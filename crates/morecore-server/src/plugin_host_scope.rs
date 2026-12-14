@@ -4,12 +4,46 @@ pub struct HostScope {
     active: Option<(i32, u8)>,
 }
 
+/// One callback's borrowed lease. The host owns it and lends only a reference.
+pub struct HostLease<'a> {
+    scope: &'a mut HostScope,
+    owner: i32,
+    generation: i64,
+}
+
+impl HostLease<'_> {
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
+
+    pub fn consume(&mut self) -> bool {
+        self.scope.consume(self.owner, self.generation)
+    }
+}
+
+impl Drop for HostLease<'_> {
+    fn drop(&mut self) {
+        let _ = self.scope.end(self.owner, self.generation);
+    }
+}
+
 impl HostScope {
     pub const fn new() -> Self {
         Self {
             generation: 1_i64 << 32,
             active: None,
         }
+    }
+
+    /// Close the lease on all callback exits, including an unwinding panic.
+    pub fn with_lease<R>(&mut self, owner: i32, call: impl FnOnce(&mut HostLease<'_>) -> R) -> Option<R> {
+        let generation = self.begin(owner)?;
+        let mut lease = HostLease {
+            scope: self,
+            owner,
+            generation,
+        };
+        Some(call(&mut lease))
     }
 
     pub fn begin(&mut self, owner: i32) -> Option<i64> {

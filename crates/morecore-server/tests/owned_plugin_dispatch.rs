@@ -251,3 +251,38 @@ fn approved_jdk_reply_cannot_commit_a_stale_chunk_snapshot() {
     assert_eq!(chunk.block(15, 10, 15), stone);
     assert_eq!(stamp.revision, 14);
 }
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn owned_jdk_callback_runs_inside_one_scoped_host_budget() {
+    let mut coordinator = PluginCoordination::default();
+    let actor = Actor(77);
+    let region = RegionId(14);
+    assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+    let ticket = coordinator.park(actor, region, &[]).unwrap();
+    let interest = EventInterest::default();
+    interest.publish(&[EventKind::BlockPlace]);
+    for command in ["allow", "cancel"] {
+        let decision = coordinator.before_scoped_block_place(actor, ticket, region, &interest, |lease| {
+            assert!(lease.consume());
+            let wire = run_owned_worker(&format!(
+                "HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKPLACE {command}\nDISABLE\nSTOP\n"
+            ));
+            assert!(lease.consume());
+            assert!(!lease.consume());
+            let answer = if command == "allow" { "proceed" } else { "cancelled" };
+            if wire != format!("OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\nOK BLOCKPLACE {answer}\nOK DISABLE\nOK STOP\n") {
+                return Err(wire);
+            }
+            Ok(if command == "allow" { BlockPlaceDecision::Proceed } else { BlockPlaceDecision::Cancelled })
+        });
+        assert_eq!(
+            decision,
+            Ok(if command == "allow" {
+                BlockPlaceDecision::Proceed
+            } else {
+                BlockPlaceDecision::Cancelled
+            })
+        );
+    }
+}

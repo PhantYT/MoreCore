@@ -65,6 +65,7 @@ extern "C" fn morecore_fixture_placement_scope(
     }
 }
 
+#[allow(dead_code)] // Fixture uses the raw ABI; the server owns the scoped API.
 #[path = "../../crates/morecore-server/src/plugin_host_scope.rs"]
 mod plugin_host_scope;
 use plugin_host_scope::HostScope;
