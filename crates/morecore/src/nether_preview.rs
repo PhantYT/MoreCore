@@ -118,7 +118,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     if lit {
         let mut count = 0;
         let mut maximum = 0;
-        for y in 0..128 {
+        for y in 0..chunk.height() as i32 {
             for z in 0..16 {
                 for x in 0..16 {
                     let level = chunk.block_light_at(x, y, z);
@@ -216,7 +216,7 @@ mod tests {
             .unwrap()
             .parse()
             .unwrap();
-        assert!((1..=32768).contains(&lit));
+        assert!((1..=65536).contains(&lit));
         assert!(run("--lit 0 -12 4").is_err());
     }
 }

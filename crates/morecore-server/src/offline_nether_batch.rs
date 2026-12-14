@@ -19,6 +19,7 @@ pub enum BatchError {
     WorkerPool,
     SeedUnsupported,
     SnapshotUnavailable(ChunkPos),
+    EnvelopeUnavailable(ChunkPos),
 }
 
 /// Returns snapshots in caller order. The first failure is reported in caller
@@ -62,7 +63,7 @@ pub fn stage_nether_surface_batch(
 }
 
 /// Stage a complete 3×3 base-surface neighborhood off-tick and rebuild
-/// center block light from the actual emitting states at and across its
+/// center block light in the full dimension envelope from emitting states across its
 /// edges. No sky light, saved data, or runtime generation is involved.
 pub fn stage_lit_nether_center(seed: i64, center: ChunkPos, workers: usize) -> Result<Chunk, BatchError> {
     let mut positions = Vec::with_capacity(9);
@@ -74,6 +75,15 @@ pub fn stage_lit_nether_center(seed: i64, center: ChunkPos, workers: usize) -> R
         }
     }
     let chunks = stage_nether_surface_batch(seed, &positions, workers)?;
+    let chunks = chunks
+        .into_iter()
+        .map(|chunk| {
+            let pos = chunk.pos();
+            chunk
+                .into_unlit_nether_envelope()
+                .ok_or(BatchError::EnvelopeUnavailable(pos))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(light_center(chunks))
 }
 
@@ -158,5 +168,41 @@ mod tests {
         assert_eq!(center.block_light_at(1, 64, 7), 13);
         assert_eq!(center.sky_light_at(0, 64, 7), 0);
         assert!(stage_lit_nether_center(0, ChunkPos::new(i32::MAX, 0), 2).is_err());
+    }
+
+    #[test]
+    fn nether_light_reaches_upper_envelope_across_the_chunk_edge() {
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::Dimension;
+        let biome = biome_by_name("minecraft:nether_wastes").unwrap();
+        let mut chunks = Vec::new();
+        for z in -1..=1 {
+            for x in -1..=1 {
+                chunks.push(Chunk::new_in_dimension(
+                    ChunkPos::new(x, z),
+                    0,
+                    128,
+                    biome,
+                    Dimension::Nether,
+                ));
+            }
+        }
+        chunks[3]
+            .set_block_deferred_light(15, 127, 7, BlockState::parse("lava[level=0]").unwrap())
+            .unwrap();
+        let center = light_center(
+            chunks
+                .into_iter()
+                .map(|chunk| chunk.into_unlit_nether_envelope().unwrap())
+                .collect(),
+        );
+        assert_eq!(center.height(), Dimension::Nether.height());
+        assert_eq!(center.block_light().len(), 18);
+        assert_eq!(center.block_light_at(0, 127, 7), 14);
+        assert_eq!(center.block_light_at(0, 128, 7), 13);
+        assert_eq!(center.block_light_at(0, 140, 7), 1);
+        assert_eq!(center.block_light_at(0, 141, 7), 0);
+        assert_eq!(center.sky_light_at(0, 128, 7), 0);
+        assert_eq!(center.block(0, 128, 7), BlockState::AIR);
     }
 }
