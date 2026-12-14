@@ -555,3 +555,79 @@ fn owned_jdk_correlated_decision_refuses_replay_duplicate_and_misframing_before_
         }
     }
 }
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn prepared_place_rejects_stale_snapshot_before_granting_its_scoped_reader() {
+    use morecore_data::BlockState;
+    use morecore_server::{
+        plugin_block_place::{PlacementError, PlacementOwner, PreparedBlockPlace, PreparedDispatchError},
+        plugin_block_view::ViewStamp,
+    };
+    use morecore_types::{BlockPos, Dimension};
+    use morecore_world::Chunk;
+
+    let mut coordinator = PluginCoordination::default();
+    let actor = Actor(67);
+    let region = RegionId(8);
+    assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+    let ticket = coordinator.park(actor, region, &[]).unwrap();
+    let owner = PlacementOwner {
+        actor,
+        ticket,
+        region,
+    };
+    let interest = EventInterest::default();
+    interest.publish(&[EventKind::BlockPlace]);
+    let pos = BlockPos::new(-1, 10, -1);
+    let mut stamp = ViewStamp {
+        dimension: Dimension::Nether,
+        chunk: pos.chunk(),
+        revision: 6,
+    };
+    let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
+    let log = BlockState::parse("oak_log[axis=x]").unwrap();
+    let stone = BlockState::default_of("stone").unwrap();
+    let prepare = |coordinator: &PluginCoordination, chunk: &Chunk, stamp| {
+        PreparedBlockPlace::prepare(coordinator, owner, chunk, stamp, pos, stone).unwrap()
+    };
+    let old = prepare(&coordinator, &chunk, stamp);
+    let changed = prepare(&coordinator, &chunk, stamp);
+    assert!(matches!(
+        old.dispatch_scoped(
+            &mut coordinator,
+            &chunk,
+            ViewStamp { revision: 7, ..stamp },
+            &interest,
+            |_| -> Result<BlockPlaceDecision, ()> { panic!("stale revision reached callback") }
+        ),
+        Err(PreparedDispatchError::Snapshot(PlacementError::StaleSnapshot))
+    ));
+    chunk.set_block(15, 10, 15, log).unwrap();
+    assert!(matches!(
+        changed.dispatch_scoped(
+            &mut coordinator,
+            &chunk,
+            stamp,
+            &interest,
+            |_| -> Result<BlockPlaceDecision, ()> { panic!("changed block reached callback") }
+        ),
+        Err(PreparedDispatchError::Snapshot(PlacementError::ChangedBlock))
+    ));
+    stamp.revision = 7;
+    let fresh = prepare(&coordinator, &chunk, stamp);
+    let permit = fresh.dispatch_scoped(&mut coordinator, &chunk, stamp, &interest, |reader| {
+        let data = reader.read(stamp, pos).unwrap().block_data;
+        assert_eq!(data, "minecraft:oak_log[axis=x]");
+        let value = run_owned_worker(&format!("HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKDATA {data}\nBLOCKPLACE 43 allow\nDISABLE\nSTOP\n"));
+        let expected = "OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\nOK CONSUMED minecraft:oak_log[axis=x]\nOK BLOCKPLACE 43 proceed\nOK DISABLE\nOK STOP\n";
+        if value == expected { Ok(BlockPlaceDecision::Proceed) } else { Err(value) }
+    }).unwrap().unwrap();
+    assert_eq!(chunk.block(15, 10, 15), log);
+    assert_eq!(stamp.revision, 7);
+    permit
+        .compare_and_commit(&coordinator, owner, &mut stamp, &mut chunk)
+        .unwrap();
+    assert_eq!(chunk.block(15, 10, 15), stone);
+    assert_eq!(stamp.revision, 8);
+}

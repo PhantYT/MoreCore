@@ -5,8 +5,10 @@ use morecore_types::BlockPos;
 use morecore_world::Chunk;
 
 use crate::{
-    plugin_block_view::ViewStamp,
-    plugin_coordination::{BlockPlaceDecision, BlockPlaceDispatchError, PluginCoordination},
+    plugin_block_view::{RegionBlockLease, ScopedBlockReader, ViewStamp},
+    plugin_coordination::{
+        BlockPlaceDecision, BlockPlaceDispatchError, PluginCoordination, ScopedBlockPlaceError,
+    },
     plugin_event_interest::EventInterest,
     plugin_gate::Actor,
     plugin_parking::{RegionId, Ticket},
@@ -39,6 +41,12 @@ pub enum PlacementError {
     StaleSnapshot,
     ChangedBlock,
     RevisionExhausted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreparedDispatchError<E> {
+    Snapshot(PlacementError),
+    Dispatch(ScopedBlockPlaceError<E>),
 }
 
 fn local_coords(chunk: &Chunk, stamp: ViewStamp, pos: BlockPos) -> Option<(i32, i32, i32)> {
@@ -80,6 +88,49 @@ impl PreparedBlockPlace {
         })
     }
 
+    fn recheck(&self, chunk: &Chunk, stamp: ViewStamp) -> Result<(i32, i32, i32), PlacementError> {
+        if stamp != self.stamp {
+            return Err(PlacementError::StaleSnapshot);
+        }
+        let (x, y, z) = local_coords(chunk, stamp, self.pos).ok_or(PlacementError::InvalidTarget)?;
+        if chunk.block(x, y, z) != self.expected {
+            return Err(PlacementError::ChangedBlock);
+        }
+        Ok((x, y, z))
+    }
+
+    /// Revalidate before exposing this same immutable snapshot to a budgeted
+    /// listener. After it returns, a successful decision is still only a
+    /// permit: the exclusive host must separately compare-and-commit.
+    pub fn dispatch_scoped<E>(
+        self,
+        coordinator: &mut PluginCoordination,
+        chunk: &Chunk,
+        stamp: ViewStamp,
+        interest: &EventInterest,
+        listener: impl FnOnce(&mut ScopedBlockReader<'_, '_>) -> Result<BlockPlaceDecision, E>,
+    ) -> Result<Option<ApprovedBlockPlace>, PreparedDispatchError<E>> {
+        if !coordinator.may_read_region(self.owner.actor, self.owner.ticket, self.owner.region) {
+            return Err(PreparedDispatchError::Dispatch(
+                ScopedBlockPlaceError::NotAdmitted,
+            ));
+        }
+        self.recheck(chunk, stamp)
+            .map_err(PreparedDispatchError::Snapshot)?;
+        let snapshot = RegionBlockLease::from_snapshot(self.owner.region, chunk, stamp)
+            .ok_or(PreparedDispatchError::Snapshot(PlacementError::InvalidTarget))?;
+        let decision = coordinator
+            .before_block_place_with_reader(
+                self.owner.actor,
+                self.owner.ticket,
+                &snapshot,
+                interest,
+                listener,
+            )
+            .map_err(PreparedDispatchError::Dispatch)?;
+        Ok((decision == BlockPlaceDecision::Proceed).then_some(ApprovedBlockPlace(self)))
+    }
+
     /// Cancellation produces no permit, and callback errors propagate.
     pub fn dispatch<E>(
         self,
@@ -114,13 +165,7 @@ impl ApprovedBlockPlace {
         if owner != prepared.owner || !coordinator.may_read_region(owner.actor, owner.ticket, owner.region) {
             return Err(PlacementError::NotAdmitted);
         }
-        if *stamp != prepared.stamp {
-            return Err(PlacementError::StaleSnapshot);
-        }
-        let (x, y, z) = local_coords(chunk, *stamp, prepared.pos).ok_or(PlacementError::InvalidTarget)?;
-        if chunk.block(x, y, z) != prepared.expected {
-            return Err(PlacementError::ChangedBlock);
-        }
+        let (x, y, z) = prepared.recheck(chunk, *stamp)?;
         let revision = stamp
             .revision
             .checked_add(1)
