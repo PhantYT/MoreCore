@@ -13,6 +13,7 @@ use morecore_server::net::{NetShared, listen};
 use tokio::sync::watch;
 
 mod bridge_doctor;
+mod bridge_preflight;
 mod chest_recover;
 mod nether_preview;
 mod paper_plan;
@@ -40,6 +41,7 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        Some("bridge-preflight") => Some(bridge_preflight::run(args)),
         Some("bridge-doctor") => {
             let (Some(home), None) = (args.next(), args.next()) else {
                 eprintln!("{}", bridge_doctor::USAGE);
