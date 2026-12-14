@@ -164,6 +164,47 @@ def run(binary, yaml, jdk):
         print("Offline plugin plan: Paper report refused by legacy planner")
         print("Offline plugin plan: fixed library declarations stay unresolved")
         print("Offline plugin plan: informational descriptor fields and legacy status passed")
+        if jdk:
+            source = root / "Main.java"
+            source.write_text("package owned; public final class Main {}\n")
+            compiled = root / "owned-class"
+            subprocess.run([javac, "-proc:none", "--release", "25", "-d", str(compiled), str(source)],
+                           check=True, timeout=30)
+            archive = root / "checked-bukkit.jar"
+            entry = "owned/Main.class"
+            def inspect_checked(write_class=True):
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("plugin.yml", "name: OwnedClassic\nmain: owned.Main\nversion: 1\napi-version: 1.21.11\n")
+                    if write_class:
+                        z.write(compiled / entry, entry)
+                return subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", "--bukkit-checked", str(archive)],
+                                      capture_output=True, timeout=10)
+            checked = inspect_checked()
+            assert checked.returncode == 0 and not checked.stderr, checked.stderr
+            assert b"checked.main=owned.Main,major:69,minor:0,entry-version:base" in checked.stdout
+            checked_file = root / "checked-bukkit.txt"
+            def bridge(*args):
+                return subprocess.run([str(binary), "bridge-preflight", *map(str, args)], cwd=root,
+                                      capture_output=True, text=True, timeout=10)
+            checked_file.write_bytes(checked.stdout)
+            accepted = bridge("--bukkit-checked", jdk, checked_file)
+            assert accepted.returncode == 0 and not accepted.stderr, (accepted.stdout, accepted.stderr)
+            assert "Bukkit main headers checked in supplied Java 25 reports." in accepted.stdout
+            assert accepted.stdout.splitlines()[-1] == "OwnedClassic"
+            plain = export("PlainClassic")
+            for args in [(jdk, checked_file), ("--paper-checked", jdk, checked_file),
+                         ("--bukkit-checked", jdk, plain), ("--bukkit-checked", jdk, checked_file, plain)]:
+                refused = bridge(*args)
+                assert refused.returncode != 0 and not refused.stdout
+            for needle, substitute in [(b"checked.main=owned.Main", b"checked.main=owned.Other"),
+                                       (b"major:69", b"major:70"), (b"minor:0", b"minor:1"),
+                                       (b"entry-version:base", b"entry-version:26")]:
+                checked_file.write_bytes(checked.stdout.replace(needle, substitute))
+                refused = bridge("--bukkit-checked", jdk, checked_file)
+                assert refused.returncode != 0 and not refused.stdout
+            missing = inspect_checked(write_class=False)
+            assert missing.returncode != 0 and not missing.stdout and b"missing-base-main-class" in missing.stderr
+
         print("Offline plugin plan: phase partition and reverse-edge rejection passed")
         print("Offline plugin plan: exact alias resolution and rejection controls passed")
         print("Offline plugin plan: Java exports, two newline formats and rejection controls passed")

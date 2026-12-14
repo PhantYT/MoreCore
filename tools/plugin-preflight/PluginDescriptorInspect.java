@@ -534,6 +534,7 @@ public final class PluginDescriptorInspect {
     }
 
     public static void main(String[] args) {
+        boolean checkedBukkit = args.length == 2 && args[0].equals("--bukkit-checked");
         boolean checkedPaper = args.length == 2 && args[0].equals("--paper-checked");
         boolean reportPaper = checkedPaper || (args.length == 2 && args[0].equals("--paper"));
         boolean entrypoint = args.length >= 2 && args[0].equals("--entrypoint");
@@ -543,8 +544,8 @@ public final class PluginDescriptorInspect {
         boolean target = effective || (readHeaders && args.length == 4 && args[1].equals("--target-java"));
         boolean singleArchive = args.length == 1 && !args[0].startsWith("--");
         boolean plainHeader = readHeaders && args.length == 2 && !Set.of("--target-java", "--effective-java").contains(args[1]);
-        if (!(singleArchive || reportPaper || plainHeader || target)) {
-            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --paper-checked | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
+        if (!(singleArchive || reportPaper || checkedBukkit || plainHeader || target)) {
+            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --paper-checked | --bukkit-checked | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
             System.exit(2);
         }
         Integer release = null;
@@ -576,6 +577,12 @@ public final class PluginDescriptorInspect {
             if (entrypoint) {
                 reportEntrypoint(jar, m, release, effective, ceiling);
                 return;
+            }
+            if (checkedBukkit) {
+                var header = classHeader(jar, m.main(), hasMultiReleaseManifest(jar) ? 25 : 0);
+                checkJavaTarget(header, 25);
+                System.out.printf("format=bukkit-checked-report%nchecked-target-java=25%nchecked.main=%s,major:%d,minor:%d,entry-version:%s%n",
+                    m.main(), header.major(), header.minor(), header.variantLabel());
             }
             System.out.printf("name=%s%nmain=%s%nversion=%s%napi-version=%s%ndepend=%s%nsoftdepend=%s%nloadbefore=%s%n",
                 m.name(), m.main(), m.version(), m.api(), String.join(",", m.depend()),

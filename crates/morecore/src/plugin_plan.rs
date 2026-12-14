@@ -197,6 +197,44 @@ fn parse(text: &str) -> Result<Export<'_>, &'static str> {
     })
 }
 
+fn parse_checked(text: &str) -> Result<Export<'_>, &'static str> {
+    let line_ending = if text.ends_with("\r\n") { "\r\n" } else { "\n" };
+    let mut parts = text.splitn(4, line_ending);
+    if parts.next() != Some("format=bukkit-checked-report") || parts.next() != Some("checked-target-java=25")
+    {
+        return Err("expected a Java 25 checked Bukkit report");
+    }
+    let mut entry = parts
+        .next()
+        .and_then(|line| line.strip_prefix("checked.main="))
+        .ok_or("missing checked Bukkit main")?
+        .split(',');
+    let body = parts.next().ok_or("missing Bukkit descriptor")?;
+    let main = body.lines().nth(1).and_then(|line| line.strip_prefix("main="));
+    let cls = entry.next();
+    if cls.is_none() || cls != main {
+        return Err("checked Bukkit main does not match descriptor");
+    }
+    let number = |field: Option<&str>, prefix| -> Option<u16> {
+        let n = field?.strip_prefix(prefix)?;
+        (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| n.parse().ok())
+            .flatten()
+    };
+    let major = number(entry.next(), "major:")
+        .filter(|n| (45..=69).contains(n))
+        .ok_or("invalid checked Java major")?;
+    let minor_ok = number(entry.next(), "minor:").is_some_and(|n| n != u16::MAX && (major < 56 || n == 0));
+    let variant_ok = match entry.next() {
+        Some("entry-version:base") => true,
+        field => number(field, "entry-version:").is_some_and(|n| (9..=25).contains(&n)),
+    };
+    if !minor_ok || !variant_ok || entry.next().is_some() {
+        return Err("invalid checked Bukkit minor or entry version");
+    }
+    parse(body)
+}
+
 pub(super) fn read_export(path: &Path) -> Result<String, &'static str> {
     let meta = fs::symlink_metadata(path).map_err(|_| "cannot inspect the supplied file")?;
     if !meta.is_file() || meta.len() > MAX_EXPORT {
@@ -278,6 +316,14 @@ fn graphviz(plan: &PluginPreflight<'_>) -> String {
 }
 
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    run_for(args, false)
+}
+
+pub(crate) fn run_checked(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    run_for(args, true)
+}
+
+fn run_for(args: impl Iterator<Item = OsString>, checked: bool) -> Result<String, String> {
     let mut args = args.peekable();
     let mut library_versions = false;
     let mut explain = false;
@@ -325,7 +371,10 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let parsed = pages
         .iter()
         .enumerate()
-        .map(|(i, s)| parse(s).map_err(|e| format!("Export {}: {e}", i + 1)))
+        .map(|(i, s)| {
+            let result = if checked { parse_checked(s) } else { parse(s) };
+            result.map_err(|e| format!("Export {}: {e}", i + 1))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((number, target)) = target_api {
         if let Some(plugin) = parsed
@@ -344,6 +393,10 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
         return Ok(graphviz(&plan));
     }
     let mut out = String::from("Offline order (metadata only; no plugins loaded):\n");
+    if checked {
+        out.push_str("Bukkit main headers checked in supplied Java 25 reports.\n");
+    }
+
     if plan.startup_count > 0 {
         out.push_str("STARTUP:\n");
     }
