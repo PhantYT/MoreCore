@@ -633,7 +633,9 @@ try {
   for (const [label, changedLevel] of [
     ['large_biomes', levelWithSettings('minecraft:large_biomes')],
     ['amplified', levelWithSettings('minecraft:amplified')],
-    ['single_biome_surface', levelWithSettings('minecraft:overworld', 'minecraft:nether', 'minecraft:plains')]
+    ['single_biome_surface', levelWithSettings('minecraft:overworld', 'minecraft:nether', 'minecraft:plains')],
+    ['fixed-desert', levelWithSettings('minecraft:overworld', 'minecraft:nether', 'minecraft:desert')],
+    ['fixed-cherry-grove', levelWithSettings('minecraft:overworld', 'minecraft:nether', 'minecraft:cherry_grove')]
   ]) {
     await writeFile(join(source, 'level.dat'), changedLevel)
     assert.match(run(['world-inspect', '--deep', source], 0).stdout, /Pregen-only level metadata: prerequisite passed/)
@@ -649,7 +651,9 @@ try {
     assert.deepEqual(await readFile(join(source, 'region', 'r.0.0.mca')), region)
   }
   for (const [label, invalid] of [
-    ['other-fixed-biome', levelWithSettings('minecraft:overworld', 'minecraft:nether', 'minecraft:desert')],
+    ['unknown-fixed-biome', levelWithSettings('minecraft:overworld', 'minecraft:nether', 'minecraft:not_a_biome')],
+    ['custom-fixed-biome', levelWithSettings('minecraft:overworld', 'minecraft:nether', 'example:desert')],
+    ['unqualified-fixed-biome', levelWithSettings('minecraft:overworld', 'minecraft:nether', 'desert')],
     ['fixed-plains-amplified', levelWithSettings('minecraft:amplified', 'minecraft:nether', 'minecraft:plains')],
     ['unrecognized-overworld-preset', levelWithSettings('example:custom')],
     ['overworld-preset-used-in-nether', levelWithSettings('minecraft:overworld', 'minecraft:amplified')]
@@ -661,7 +665,7 @@ try {
     assert.deepEqual(await readFile(join(source, 'level.dat')), invalid)
   }
   await writeFile(join(source, 'level.dat'), level)
-  console.log('Native extra vanilla presets: Large Biomes, Amplified and Single Biome Surface (plains) copied and preserved; unsupported and cross-dimension settings refused.')
+  console.log('Native extra vanilla presets: Large Biomes, Amplified and Single Biome Surface (plains, desert, cherry grove) copied and preserved; unsupported and cross-dimension settings refused.')
 } finally {
   await rm(root, { force: true, recursive: true })
 }

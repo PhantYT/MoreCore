@@ -354,6 +354,14 @@ impl PersistentLevel {
         &self.root
     }
 
+    /// Fallback for absent biome palettes only, not a terrain-generation setting.
+    pub(super) fn fixed_pregen_biome(&self) -> Option<u16> {
+        if self.dimension != Dimension::Overworld {
+            return None;
+        }
+        fixed_pregen_overworld_biome(self.level.data().get_compound("WorldGenSettings")?)
+    }
+
     /// The signed seed of this world's persisted generation settings, never a config fallback.
     pub fn seed(&self) -> Option<i64> {
         self.level.generation_seed()
@@ -1063,6 +1071,25 @@ impl Drop for WorldSession {
     }
 }
 
+fn fixed_builtin_biome(source: &Compound) -> Option<u16> {
+    if source.len() != 2 || source.get_str("type") != Some("minecraft:fixed") {
+        return None;
+    }
+    let biome = source.get_str("biome")?;
+    if !biome.starts_with("minecraft:") {
+        return None;
+    }
+    morecore_data::biome_by_name(biome)
+}
+
+fn fixed_pregen_overworld_biome(worldgen: &Compound) -> Option<u16> {
+    let generator = worldgen
+        .get_compound("dimensions")?
+        .get_compound(Dimension::Overworld.key())?
+        .get_compound("generator")?;
+    fixed_builtin_biome(generator.get_compound("biome_source")?)
+}
+
 fn canonical_noise(level: &LevelData) -> Option<&Compound> {
     let worldgen = level.data().get_compound("WorldGenSettings")?;
     let dimensions = worldgen.get_compound("dimensions")?;
@@ -1091,18 +1118,15 @@ fn canonical_noise(level: &LevelData) -> Option<&Compound> {
         let standard_biome = biome.len() == 1 + usize::from(preset.is_some())
             && biome.get_str("type") == Some(biome_type)
             && biome.get_str("preset") == preset;
-        // The built-in Single Biome Surface preset defaults to fixed plains. Other chosen
-        // biomes and custom settings remain unsupported. No generator is instantiated.
+        // Single Biome Surface keeps the ordinary Overworld noise settings
+        // with one built-in fixed biome. No generator is instantiated.
         let preset_match = if dimension == Dimension::Overworld {
-            let fixed_plains = biome.len() == 2
-                && biome.get_str("type") == Some("minecraft:fixed")
-                && biome.get_str("biome") == Some("minecraft:plains");
             (standard_biome
                 && matches!(
                     source_settings,
                     "minecraft:overworld" | "minecraft:large_biomes" | "minecraft:amplified"
                 ))
-                || (source_settings == "minecraft:overworld" && fixed_plains)
+                || (source_settings == "minecraft:overworld" && fixed_builtin_biome(biome).is_some())
         } else {
             source_settings == settings && standard_biome
         };
@@ -1262,19 +1286,23 @@ pub fn import_pregen_group(
     import_pregen_group_at_spawns(source, destination, None, nether_spawn, end_spawn)
 }
 
-fn read_pregen_spawn_source(source: &Path) -> Result<(PathBuf, WorldMetadata), String> {
+fn read_pregen_spawn_source(source: &Path) -> Result<(PathBuf, WorldMetadata, u16), String> {
     let source = checked_import_source(source)?;
     let path = source.join(LEVEL_FILE);
     let (_, level) = ImportLevelSnapshot::capture(&path)?;
-    let (_, metadata) = pregen_source_level(&level)?;
-    Ok((source, metadata))
+    let (worldgen, metadata) = pregen_source_level(&level)?;
+    Ok((
+        source,
+        metadata,
+        fixed_pregen_overworld_biome(worldgen).unwrap_or(FlatSettings::default().biome),
+    ))
 }
 
 /// Check whether the saved Overworld spawn has a complete terrain record, as in implicit import.
 pub fn check_pregen_saved_spawn(source: &Path) -> Result<String, String> {
-    let (source, metadata) = read_pregen_spawn_source(source)?;
+    let (source, metadata, overworld_biome) = read_pregen_spawn_source(source)?;
     let spawn = metadata.spawn;
-    check_source_spawn_record(&source, Dimension::Overworld, spawn, false)
+    check_source_spawn_record(&source, Dimension::Overworld, spawn, false, overworld_biome)
         .map_err(|detail| format!(
             "saved Overworld spawn {}, {}, {}: {detail}; choose another point with world-check-spawn overworld X Y Z",
             spawn.x, spawn.y, spawn.z
@@ -1288,11 +1316,11 @@ pub fn check_pregen_saved_spawn(source: &Path) -> Result<String, String> {
 /// Check one explicit landing in a stopped, supported vanilla world's source terrain.
 pub fn check_pregen_spawn(source: &Path, selected: &str, spawn: [i32; 3]) -> Result<String, String> {
     let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
-    let (source, metadata) = read_pregen_spawn_source(source)?;
+    let (source, metadata, overworld_biome) = read_pregen_spawn_source(source)?;
     let [x, y, z] = spawn;
     let spawn = BlockPos::new(x, y, z);
     checked_import_spawn_metadata(metadata, spawn, dimension)?;
-    check_source_spawn_record(&source, dimension, spawn, true)?;
+    check_source_spawn_record(&source, dimension, spawn, true, overworld_biome)?;
     Ok(format!(
         "Spawn {x}, {y}, {z} in {} passed the pregenerated landing check. No files written; other chunks were not checked.\n",
         dimension.key()
@@ -1309,7 +1337,7 @@ fn highest_import_spawn_y(dimension: Dimension, mut safe: impl FnMut(i32) -> boo
 /// Search one column of one pregenerated chunk for a point accepted by explicit spawn import.
 pub fn find_pregen_spawn_column(source: &Path, selected: &str, x: i32, z: i32) -> Result<String, String> {
     let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
-    let (source, metadata) = read_pregen_spawn_source(source)?;
+    let (source, metadata, overworld_biome) = read_pregen_spawn_source(source)?;
     let base = BlockPos::new(x, dimension.min_y() + 1, z);
     checked_import_spawn_metadata(metadata, base, dimension)?;
     let (compression, encoded) = read_source_spawn_record(&source, dimension, base)?;
@@ -1318,7 +1346,7 @@ pub fn find_pregen_spawn_column(source: &Path, selected: &str, x: i32, z: i32) -
         encoded,
         dimension,
         base,
-        import_default_biome(dimension, FlatSettings::default().biome),
+        import_default_biome(dimension, overworld_biome),
     )?;
     let y = highest_import_spawn_y(dimension, |y| {
         validate_import_spawn(verified.chunk(), BlockPos::new(x, y, z)).is_ok()
@@ -1363,7 +1391,7 @@ fn nearest_import_spawn(
 /// Find the nearest supported landing in exactly one decoded source chunk.
 pub fn find_pregen_spawn_near(source: &Path, selected: &str, coords: [i32; 3]) -> Result<String, String> {
     let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
-    let (source, metadata) = read_pregen_spawn_source(source)?;
+    let (source, metadata, overworld_biome) = read_pregen_spawn_source(source)?;
     let [x, y, z] = coords;
     let target = BlockPos::new(x, y, z);
     checked_import_spawn_metadata(metadata, target, dimension)?;
@@ -1373,7 +1401,7 @@ pub fn find_pregen_spawn_near(source: &Path, selected: &str, coords: [i32; 3]) -
         encoded,
         dimension,
         target,
-        import_default_biome(dimension, FlatSettings::default().biome),
+        import_default_biome(dimension, overworld_biome),
     )?;
     let found = nearest_import_spawn(dimension, target, |p| {
         validate_import_spawn(verified.chunk(), p).is_ok()
@@ -1446,6 +1474,7 @@ fn check_source_spawn_record(
     dimension: Dimension,
     spawn: BlockPos,
     explicit: bool,
+    overworld_biome: u16,
 ) -> Result<(), String> {
     let (compression, encoded) = read_source_spawn_record(source, dimension, spawn)?;
     verify_source_spawn_payload(
@@ -1454,7 +1483,7 @@ fn check_source_spawn_record(
         dimension,
         spawn,
         explicit,
-        import_default_biome(dimension, FlatSettings::default().biome),
+        import_default_biome(dimension, overworld_biome),
     )
 }
 
@@ -1470,7 +1499,8 @@ pub fn import_pregen_group_at_spawns(
     let (source, destination) = checked_import_paths(source, destination)?;
     let source_level = source.join(LEVEL_FILE);
     let (before, level) = ImportLevelSnapshot::capture(&source_level)?;
-    let (_, metadata) = pregen_source_level(&level)?;
+    let (worldgen, metadata) = pregen_source_level(&level)?;
+    let overworld_biome = fixed_pregen_overworld_biome(worldgen).unwrap_or(FlatSettings::default().biome);
     let coords = |[x, y, z]: [i32; 3]| BlockPos::new(x, y, z);
     let selections = [
         (Dimension::Overworld, overworld_spawn.map(coords)),
@@ -1492,6 +1522,7 @@ pub fn import_pregen_group_at_spawns(
             dimension,
             spawn.unwrap_or(metadata.spawn),
             spawn.is_some(),
+            overworld_biome,
         )?;
     }
 
@@ -2173,7 +2204,12 @@ fn import_selected(
     if let Some(spawn) = requested_spawn {
         metadata = checked_import_spawn_metadata(metadata, spawn, dimension)?;
     }
-    let default_biome = import_default_biome(dimension, flat.biome);
+    let default_biome = import_default_biome(
+        dimension,
+        worldgen
+            .and_then(fixed_pregen_overworld_biome)
+            .unwrap_or(flat.biome),
+    );
     let source_terrain = dimension_terrain_root(&source, dimension);
     require_dir(&source_terrain).map_err(|e| fmt(&e))?;
     let source_border = ImportBorder::capture(&source_terrain)
@@ -4340,6 +4376,57 @@ mod tests {
             assert_eq!(fs::read(&level_path).unwrap(), bytes);
             fs::write(&level_path, &original_bytes).unwrap();
         }
+        let mut fixed = source_gen.clone();
+        let mut dimensions = fixed.get_compound("dimensions").unwrap().clone();
+        let mut overworld = dimensions.get_compound("minecraft:overworld").unwrap().clone();
+        let mut generator = overworld.get_compound("generator").unwrap().clone();
+        generator.insert(
+            "biome_source",
+            Compound::new()
+                .with("type", "minecraft:fixed")
+                .with("biome", "minecraft:desert"),
+        );
+        overworld.insert("generator", generator);
+        dimensions.insert("minecraft:overworld", overworld);
+        fixed.insert("dimensions", dimensions);
+        let variant = with_data(original.data().clone().with("WorldGenSettings", fixed.clone()));
+        let level_path = vanilla.0.join(LEVEL_FILE);
+        variant.write_atomic(&level_path).unwrap();
+        let source_level_bytes = fs::read(&level_path).unwrap();
+        let variant_dest = server.0.join("fixed-desert");
+        import_pregen_overworld(&vanilla.0, &variant_dest).unwrap();
+        let config = crate::config::ServerConfig::from_parts(
+            &variant_dest,
+            &crate::config::properties::Properties::default(),
+            &toml::from_str(&fs::read_to_string(variant_dest.join("morecore.toml")).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(config.pregen_only);
+        let (opened, _) =
+            super::super::WorldRuntime::open(&config, Dimension::Overworld, Some(&variant_dest)).unwrap();
+        let desert = morecore_data::biome_by_name("desert").unwrap();
+        assert_eq!(opened.info.default_biome(), desert);
+        drop(opened);
+        let managed = PersistentLevel::open_pregen(&variant_dest, name, GameMode::Survival).unwrap();
+        assert_eq!(
+            managed.level.data().get_compound("WorldGenSettings"),
+            Some(&fixed)
+        );
+        assert_eq!(
+            fs::read(managed.world_root().join("region/r.0.0.mca")).unwrap(),
+            source_bytes
+        );
+        let mut copied = WorldDisk::open(managed.world_root()).unwrap();
+        let terrain = copied
+            .load_chunk(ChunkPos::new(0, 0), -64, 384, desert)
+            .unwrap()
+            .unwrap();
+        // The explicit source palette survives even though the fallback is now desert.
+        assert_eq!(terrain.chunk().biome(3, 69, 3), flat.biome);
+        assert_eq!(fs::read(&level_path).unwrap(), source_level_bytes);
+        drop(managed);
+        fs::write(&level_path, &original_bytes).unwrap();
+
         let grouped = server.0.join("grouped");
         assert!(
             import_pregen_group(&vanilla.0, &grouped, [3, 70, 3], [3, 70, 3])

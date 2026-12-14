@@ -498,6 +498,15 @@ impl WorldRuntime {
             }
             .map_err(|e| format!("cannot open the managed MoreCore world {}: {e}", dim.key()))?;
             let metadata = level.metadata();
+            if let Some(biome) = level.fixed_pregen_biome().filter(|_| config.pregen_only) {
+                info = WorldInfo::flat(
+                    dim,
+                    morecore_world::FlatSettings {
+                        biome,
+                        ..flat.clone()
+                    },
+                );
+            }
             if config.pregen_only && (config.multiworld || dim != Dimension::Overworld) {
                 // Refuse to join into a placeholder if copied terrain was moved or damaged
                 // after import. Only validate the spawn record here; players may legitimately
