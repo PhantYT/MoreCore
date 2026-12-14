@@ -696,6 +696,11 @@ pub struct NetherSurfaceCoverage {
     pub dry: u16,
     pub lava_platform: u16,
     pub unsupported: u16,
+    /// One conservative primary reason per unsupported column.
+    pub unsupported_lava: u16,
+    pub unsupported_edge: u16,
+    pub unsupported_biome: u16,
+    pub unsupported_dry_shape: u16,
 }
 
 /// Reusable offline interpolation inputs tied to one world seed.
@@ -767,6 +772,7 @@ impl SeededDryNether {
                         counts.lava_platform += 1;
                     } else {
                         counts.unsupported += 1;
+                        counts.unsupported_lava += 1;
                     }
                 } else if self
                     .surface
@@ -776,6 +782,17 @@ impl SeededDryNether {
                     counts.dry += 1;
                 } else {
                     counts.unsupported += 1;
+                    if first < 5 || col[122..].iter().any(|&b| b != BlockState::AIR) {
+                        counts.unsupported_edge += 1;
+                    } else if (first..128).any(|at| {
+                        col[at] != BlockState::AIR
+                            && (labels[at].is_none()
+                                || at > 0 && col[at - 1] != BlockState::AIR && labels[at - 1] != labels[at])
+                    }) {
+                        counts.unsupported_biome += 1;
+                    } else {
+                        counts.unsupported_dry_shape += 1;
+                    }
                 }
             }
         }
@@ -2273,6 +2290,14 @@ mod tests {
                 256
             );
             assert!(counts.unsupported > 0);
+            assert_eq!(
+                counts.unsupported,
+                counts.unsupported_lava
+                    + counts.unsupported_edge
+                    + counts.unsupported_biome
+                    + counts.unsupported_dry_shape
+            );
+            assert!(counts.unsupported_lava + counts.unsupported_edge > 0);
             assert_eq!(pipeline.coverage(pos), Some(counts));
             assert!(pipeline.coverage(ChunkPos::new(i32::MAX, 0)).is_none());
         }
