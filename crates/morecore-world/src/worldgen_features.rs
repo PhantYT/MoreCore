@@ -1,0 +1,209 @@
+//! Bounded, offline primitives for Java 1.21.11 Nether configured features.
+//! The biome decoration scheduler and live terrain integration are separate.
+
+use std::collections::HashSet;
+
+use morecore_data::BlockState;
+
+use crate::worldgen_random::LegacyRandom;
+
+/// Plan ordered glowstone placements for one supplied origin and Legacy RNG.
+/// The reader sees only the original snapshot; the planner overlays earlier placements.
+/// An empty result is a native unsupported/occupied origin. Missing data or an origin
+/// outside the safe extent returns None without changing the caller's RNG or snapshot.
+pub fn plan_nether_glowstone(
+    origin: [i32; 3],
+    random: &mut LegacyRandom,
+    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<Vec<[i32; 3]>> {
+    let [x, y, z] = origin;
+    for coordinate in [x, z] {
+        coordinate.checked_sub(8)?;
+        coordinate.checked_add(8)?;
+    }
+    if !(12..=126).contains(&y) {
+        return None;
+    }
+    if !read(origin)?.is_air()
+        || !matches!(
+            read([x, y + 1, z])?.block().name,
+            "netherrack" | "basalt" | "blackstone"
+        )
+    {
+        return Some(Vec::new());
+    }
+    let mut rng = random.clone();
+    let mut ordered = vec![origin];
+    let mut overlay = HashSet::from([origin]);
+    for _ in 0..1500 {
+        let dx = rng.next_bounded(8)? - rng.next_bounded(8)?;
+        let dy = -rng.next_bounded(12)?;
+        let dz = rng.next_bounded(8)? - rng.next_bounded(8)?;
+        let p = [x + dx, y + dy, z + dz];
+        if overlay.contains(&p) || !read(p)?.is_air() {
+            continue;
+        }
+        let [px, py, pz] = p;
+        let neighbors = [
+            [px, py - 1, pz],
+            [px, py + 1, pz],
+            [px, py, pz - 1],
+            [px, py, pz + 1],
+            [px - 1, py, pz],
+            [px + 1, py, pz],
+        ];
+        let mut glowing = 0;
+        for neighbor in neighbors {
+            if overlay.contains(&neighbor) || read(neighbor)?.block().name == "glowstone" {
+                glowing += 1;
+                if glowing == 2 {
+                    break;
+                }
+            }
+        }
+        if glowing == 1 {
+            overlay.insert(p);
+            ordered.push(p);
+        }
+    }
+    *random = rng;
+    Some(ordered)
+}
+
+/// Apply one bounded glowstone feature to nine owned unlit Nether snapshots in row-major
+/// order. Unknown/mismatched neighbors fail before any terrain mutation.
+pub fn place_offline_nether_glowstone(
+    chunks: &mut [crate::Chunk; 9],
+    origin: [i32; 3],
+    random: &mut LegacyRandom,
+) -> Option<usize> {
+    let center = chunks[4].pos();
+    if origin[0].div_euclid(16) != center.x || origin[2].div_euclid(16) != center.z {
+        return None;
+    }
+    for (i, chunk) in chunks.iter().enumerate() {
+        if chunk.pos().x != center.x.checked_add((i % 3) as i32 - 1)?
+            || chunk.pos().z != center.z.checked_add((i / 3) as i32 - 1)?
+            || chunk.dimension() != morecore_types::Dimension::Nether
+            || chunk.min_y() != 0
+            || chunk.height() != 128
+            || chunk.block_light().iter().any(|layer| !layer.is_dark())
+        {
+            return None;
+        }
+    }
+    let slot = |x: i32, z: i32| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        ((0..3).contains(&dx) && (0..3).contains(&dz)).then_some((dz * 3 + dx) as usize)
+    };
+    let glowstone = BlockState::default_of("glowstone")?;
+    let changes = plan_nether_glowstone(origin, random, |[x, y, z]| {
+        Some(chunks[slot(x, z)?].block(x, y, z))
+    })?;
+    for &[x, y, z] in &changes {
+        chunks[slot(x, z).expect("validated glowstone extent")]
+            .set_block_deferred_light(x, y, z, glowstone)
+            .expect("validated glowstone height");
+    }
+    Some(changes.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write as _;
+
+    #[test]
+    fn glowstone_feature_growth_and_rng_match_native_java() {
+        let state = |name| BlockState::default_of(name).unwrap();
+        let mut actual = String::new();
+        for (mode, roof) in ["netherrack", "basalt", "blackstone", "stone", "netherrack"]
+            .into_iter()
+            .enumerate()
+        {
+            let seed = match mode {
+                1 => -1,
+                2 => i64::MIN,
+                _ => 0,
+            };
+            let [x, y, z] = [if mode == 1 { -1 } else { 15 }, 70, -16];
+            let mut rng = LegacyRandom::from_seed(seed);
+            let placements = plan_nether_glowstone([x, y, z], &mut rng, |p| {
+                Some(state(if p == [x, y + 1, z] {
+                    roof
+                } else if p == [x, y - 1, z] {
+                    "blackstone"
+                } else if p == [x + 2, y - 2, z] {
+                    "glowstone"
+                } else if mode == 4 && p == [x, y, z] {
+                    "lava"
+                } else {
+                    "cave_air"
+                }))
+            })
+            .unwrap();
+            write!(
+                actual,
+                "{mode} {} {:016x}",
+                !placements.is_empty(),
+                rng.next_u64()
+            )
+            .unwrap();
+            for [x, y, z] in placements {
+                write!(actual, " {x},{y},{z}").unwrap();
+            }
+            actual.push('\n');
+        }
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-glowstone-1.21.11.txt")
+        );
+        let mut rng = LegacyRandom::from_seed(0);
+        assert!(
+            plan_nether_glowstone([0, 70, 0], &mut rng, |p| if p == [0, 71, 0] {
+                Some(state("basalt"))
+            } else if p == [0, 70, 0] {
+                Some(state("air"))
+            } else {
+                None
+            })
+            .is_none()
+        );
+        assert_eq!(rng.next_u64(), LegacyRandom::from_seed(0).next_u64());
+    }
+    #[test]
+    fn owned_glowstone_placement_crosses_a_chunk_boundary() {
+        use morecore_types::{ChunkPos, Dimension};
+        let mut chunks = std::array::from_fn(|i| {
+            crate::Chunk::new_in_dimension(
+                ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 2),
+                0,
+                128,
+                0,
+                Dimension::Nether,
+            )
+        });
+        chunks[4]
+            .set_block_deferred_light(15, 71, -16, BlockState::default_of("netherrack").unwrap())
+            .unwrap();
+        chunks[4]
+            .set_block_deferred_light(15, 69, -16, BlockState::default_of("blackstone").unwrap())
+            .unwrap();
+        chunks[5]
+            .set_block_deferred_light(17, 68, -16, BlockState::default_of("glowstone").unwrap())
+            .unwrap();
+        let mut rng = LegacyRandom::from_seed(0);
+        assert_eq!(
+            place_offline_nether_glowstone(&mut chunks, [15, 70, -16], &mut rng),
+            Some(67)
+        );
+        let reference = include_str!("../../../tools/datagen/worldgen-nether-glowstone-1.21.11.txt");
+        for point in reference.lines().next().unwrap().split_ascii_whitespace().skip(3) {
+            let mut p = point.split(',').map(|n| n.parse::<i32>().unwrap());
+            let [x, y, z] = std::array::from_fn(|_| p.next().unwrap());
+            let i = ((z.div_euclid(16) + 2) * 3 + x.div_euclid(16) + 1) as usize;
+            assert_eq!(chunks[i].block(x, y, z).block().name, "glowstone");
+        }
+    }
+}

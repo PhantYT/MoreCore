@@ -18,6 +18,7 @@ pub mod state;
 pub mod worldgen_carver;
 pub mod worldgen_climate;
 pub mod worldgen_density;
+pub mod worldgen_features;
 pub mod worldgen_noise;
 pub mod worldgen_octaves;
 pub mod worldgen_random;
