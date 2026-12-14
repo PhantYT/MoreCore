@@ -68,6 +68,7 @@ fn known_wall_mount(
 pub(in crate::game) struct BellPowerSources {
     pub repeaters: bool,
     pub torches: bool,
+    pub observers: bool,
     pub ordinary_plates: bool,
     pub weighted_plates: bool,
     pub comparator: Option<bool>,
@@ -117,6 +118,7 @@ pub fn direct_mounted_power(
                 && super::repeater_state::output_direction(source) == Some(side.opposite())
                 && source.get("powered") == Some("true"))
             || (sources.torches && super::torch_state::emits_towards(source, side.opposite()))
+            || (sources.observers && super::observer_state::output(source) == Some(side.opposite()))
             || (sources.ordinary_plates && super::plate_state::powered(source) == Some(true))
             || (sources.weighted_plates
                 && super::plate_state::weighted_power(source).is_some_and(|power| power > 0))
@@ -136,6 +138,7 @@ mod tests {
     const BELL_BASIC: BellPowerSources = BellPowerSources {
         repeaters: false,
         torches: false,
+        observers: false,
         ordinary_plates: false,
         weighted_plates: false,
         comparator: Some(false),
@@ -193,6 +196,32 @@ mod tests {
         cells[east] = attached_away.with("facing", "east");
         assert_eq!(direct_mounted_power(off, cells, sources), None);
         cells[east] = attached_away.with("lit", "false");
+        assert_eq!(direct_mounted_power(on, cells, sources), Some((off, None)));
+    }
+
+    #[test]
+    fn exact_admitted_observer_rings_only_at_rear_once() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let off = parse("bell[attachment=floor,facing=north,powered=false]");
+        let on = off.with("powered", "true").unwrap();
+        let mut cells = [Some(BlockState::AIR); 6];
+        cells[Direction::Down.id() as usize] = Some(parse("stone"));
+        let east = Direction::East.id() as usize;
+        let sources = BellPowerSources {
+            observers: true,
+            ..BELL_BASIC
+        };
+        let aimed = parse("observer[facing=east,powered=true]");
+        cells[east] = Some(aimed);
+        assert_eq!(direct_mounted_power(off, cells, BELL_BASIC), None);
+        assert_eq!(
+            direct_mounted_power(off, cells, sources),
+            Some((on, Some(Direction::North)))
+        );
+        assert_eq!(direct_mounted_power(on, cells, sources), None);
+        cells[east] = aimed.with("facing", "north");
+        assert_eq!(direct_mounted_power(off, cells, sources), None);
+        cells[east] = aimed.with("powered", "false");
         assert_eq!(direct_mounted_power(on, cells, sources), Some((off, None)));
     }
 

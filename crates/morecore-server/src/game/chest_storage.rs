@@ -5,6 +5,7 @@ use morecore_data::{AIR_ITEM, ITEMS};
 use morecore_protocol::packets::play::ItemStack;
 
 pub(super) const CHEST_SLOTS: usize = 27;
+pub(super) const MAX_REGION_CHESTS: usize = 64;
 
 type Slots = [Option<ItemStack>; CHEST_SLOTS];
 
@@ -57,6 +58,25 @@ impl ChestStorage {
         }
     }
 
+    /// Plan an exact volatile single-slot exchange. Do not touch the live
+    /// chest until the inventory transaction has accepted the other half.
+    pub(super) fn plan_hotbar_swap(
+        &self,
+        slot: usize,
+        from_hotbar: Option<ItemStack>,
+    ) -> Option<(Self, Option<ItemStack>)> {
+        let from_chest = *self.slots.get(slot)?;
+        if from_chest == from_hotbar
+            || from_hotbar.is_some_and(|stack| plain_max(stack).is_none())
+            || from_chest.is_some_and(|stack| plain_max(stack).is_none())
+        {
+            return None;
+        }
+        let mut next = self.clone();
+        next.slots[slot] = from_hotbar;
+        Some((next, from_chest))
+    }
+
     /// Finish an extraction only if the expected stack remains at this slot and
     /// the operation strictly removes items. Never replaces the item identifier.
     pub(super) fn replace_remainder(
@@ -88,6 +108,28 @@ mod tests {
 
     fn item(name: &str, count: i32) -> ItemStack {
         ItemStack::new(item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn exact_hotbar_exchange_is_a_nonmutating_plan() {
+        let empty = ChestStorage::default();
+        let stone = item("stone", 5);
+        let dirt = item("dirt", 2);
+        let (filled, to_hotbar) = empty.plan_hotbar_swap(26, Some(stone)).unwrap();
+        assert_eq!(to_hotbar, None);
+        assert!(empty.is_empty());
+        assert_eq!(filled.get(26), Some(stone));
+        let (swapped, to_hotbar) = filled.plan_hotbar_swap(26, Some(dirt)).unwrap();
+        assert_eq!(to_hotbar, Some(stone));
+        assert_eq!(swapped.get(26), Some(dirt));
+        assert_eq!(filled.get(26), Some(stone));
+        let (drained, to_hotbar) = swapped.plan_hotbar_swap(26, None).unwrap();
+        assert_eq!(to_hotbar, Some(dirt));
+        assert!(drained.is_empty());
+        assert!(drained.plan_hotbar_swap(26, None).is_none());
+        assert!(filled.plan_hotbar_swap(26, Some(stone)).is_none());
+        assert!(filled.plan_hotbar_swap(27, Some(stone)).is_none());
+        assert!(filled.plan_hotbar_swap(26, Some(item("stone", 65))).is_none());
     }
 
     #[test]

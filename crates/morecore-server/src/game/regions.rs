@@ -488,6 +488,8 @@ impl<T: RegionData> Regionizer<T> {
         let owner = &mut self.owner;
         let region = self.slots[id as usize].as_mut().expect("checked region exists");
         let sections = region.sections_mut();
+        let local_check = !self.single && !sections.check_connectivity && sections.dead == 1;
+        let mut removed = None;
         sections.checked = tick;
         sections.check_connectivity = false;
         // A far teleport can request connectivity checking while every old section
@@ -496,6 +498,9 @@ impl<T: RegionData> Regionizer<T> {
             sections.map.retain(|s, sec| {
                 let dead = sec.is_dead();
                 if dead {
+                    if local_check {
+                        removed = Some(*s);
+                    }
                     owner.remove(s);
                 }
                 !dead
@@ -508,7 +513,7 @@ impl<T: RegionData> Regionizer<T> {
             self.free.push(id);
             return;
         }
-        if self.single {
+        if self.single || removed.is_some_and(|s| neighbors_share_hub(s, &sections.map)) {
             return;
         }
         let mut parts = connected_parts(sections.map.keys().copied());
@@ -582,6 +587,27 @@ impl<T: RegionData> Regionizer<T> {
             }
         }
     }
+}
+
+/// A sufficient shortcut for deleting one vertex in a previously connected region:
+/// if a surviving neighbor touches every other surviving neighbor, paths through
+/// the removed section can instead pass through that hub. Otherwise use the full
+/// component scan (including when there was an independent connectivity request).
+fn neighbors_share_hub(removed: SectionPos, sections: &FxHashMap<SectionPos, Section>) -> bool {
+    let mut neighbors = [removed; MERGE_NEIGHBOURS];
+    let mut len = 0;
+    for pos in removed.near(MERGE_RADIUS) {
+        if sections.contains_key(&pos) {
+            neighbors[len] = pos;
+            len += 1;
+        }
+    }
+    let live = &neighbors[..len];
+    live.iter().any(|hub| {
+        live.iter().all(|other| {
+            hub.x.abs_diff(other.x) <= MERGE_RADIUS as u32 && hub.z.abs_diff(other.z) <= MERGE_RADIUS as u32
+        })
+    })
 }
 
 /// Groups sections into parts where each section is within the merge radius of another one of its
@@ -905,6 +931,35 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_ne!(region_of(&r, 1), region_of(&r, 3));
         assert_eq!(region_of(&r, 2), region_of(&r, 3));
+    }
+
+    #[test]
+    fn single_pruned_section_uses_local_hub_without_hiding_real_splits() {
+        let center = s(0, 0);
+        let positions: Vec<_> = center.near(MERGE_RADIUS).filter(|&p| p != center).collect();
+        for mask in 0..1 << positions.len() {
+            let map: FxHashMap<_, _> = positions
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1 << index) != 0)
+                .map(|(_, &p)| (p, Section { refs: 1, owned: true }))
+                .collect();
+            if neighbors_share_hub(center, &map) {
+                assert_eq!(connected_parts(map.keys().copied()).len(), 1);
+            }
+        }
+        let mut r = Regionizer::<Things>::new(false);
+        for label in 0..10 {
+            add(&mut r, label, s(label as i32, 0));
+        }
+        r.resolve(1);
+        remove(&mut r, 9);
+        assert!(r.resolve(1 + CHECK_INTERVAL_TICKS).is_empty());
+        assert_eq!(r.owner_of(s(9, 0)), None);
+        remove(&mut r, 4);
+        assert_eq!(r.resolve(1 + 2 * CHECK_INTERVAL_TICKS).len(), 2);
+        r.check();
+        assert_ne!(region_of(&r, 3), region_of(&r, 5));
     }
 
     #[test]

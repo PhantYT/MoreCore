@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-chest-transfer-'))
 const binary = process.env.MC_PLAIN_CHEST_TRANSFER_BINARY
   ? resolve(process.env.MC_PLAIN_CHEST_TRANSFER_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testChestHotbar = process.env.MC_PLAIN_CHEST_HOTBAR === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -198,6 +199,10 @@ async function check (server, actor, viewer, enabled) {
   select(1)
   use(actor, chest.offset(0, -1, 0), 1, [0.5, 1, 0.5])
   await wait(() => [actor, viewer].every(state => state.bot.blockAt(chest)?.name === 'chest'), 'chest fixture not placed')
+  if (testChestHotbar) {
+    actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(null) })
+    await sendFence()
+  }
   select(4)
   const mode = async (state, name) => {
     state.bot.chat('/gamemode ' + name)
@@ -207,6 +212,11 @@ async function check (server, actor, viewer, enabled) {
   await Promise.all([mode(actor, 'survival'), mode(viewer, 'survival')])
   positionPacket(viewer, [x + 2.5, 4, 7.5], true)
   await sendFence(viewer)
+  const dirt = actor.bot.registry.itemsByName.dirt.id
+  if (testChestHotbar) {
+    viewer.bot.chat('/give @s minecraft:dirt 2')
+    await wait(() => viewer.held?.itemId === dirt && viewer.held.itemCount === 2, 'viewer dirt fixture missing')
+  }
   const contents = (state, mark, id) => state.packets.slice(mark)
     .filter(p => p.name === 'window_items' && p.windowId === id).at(-1)
   const open = async state => {
@@ -227,9 +237,9 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(p.items[0]?.itemCount || 0, chestCount, role + ': stone not in first chest slot')
     assert.ok(!p.carriedItem?.itemCount, role + ': shift click left an item on cursor')
   }
-  const shift = (state, window, slot) => {
+  const shift = (state, window, slot, mode = 1, mouseButton = 0) => {
     const action = ++state.action
-    const base = { windowId: window.windowId, slot, mouseButton: 0, mode: 1 }
+    const base = { windowId: window.windowId, slot, mouseButton, mode }
     if (state.legacy) {
       state.bot._client.write('window_click', { ...base, action, item: { present: false } })
     } else {
@@ -311,7 +321,7 @@ async function check (server, actor, viewer, enabled) {
   assert.equal(send.items[54]?.itemCount, 5, 'fixture stone must occupy the chest-view hotbar slot')
   const sentMark = actor.packets.length
   const seenMark = viewer.packets.length
-  const deposit = shift(actor, send, 54)
+  const deposit = testChestHotbar ? shift(actor, send, 0, 2, 0) : shift(actor, send, 54)
   await legacyAck(actor, sentMark, send.windowId, deposit, enabled)
   await wait(() => contents(actor, sentMark, send.windowId), 'depositor did not get reconciled')
   if (!enabled) {
@@ -326,6 +336,48 @@ async function check (server, actor, viewer, enabled) {
   snapshot(contents(actor, sentMark, send.windowId), 5, 0, 'after deposit: actor')
   const observed = contents(viewer, seenMark, receive.windowId)
   snapshot(observed, 5, 0, 'after deposit: viewer')
+  if (testChestHotbar) {
+    const badMark = viewer.packets.length
+    const invalid = shift(viewer, viewer.legacy ? observed : receive, 0, 2, viewer.legacy ? 40 : 0)
+    await legacyAck(viewer, badMark, receive.windowId, invalid, false)
+    await wait(() => contents(viewer, badMark, receive.windowId), 'invalid or stale hotbar swap did not resync')
+    const visible = contents(viewer, badMark, receive.windowId)
+    snapshot(visible, 5, 0, 'after refused hotbar swap')
+    assert.equal(visible.items[54]?.itemId, dirt)
+
+    const viewMark = viewer.packets.length
+    const actMark = actor.packets.length
+    const trade = shift(viewer, visible, 0, 2, 0)
+    await legacyAck(viewer, viewMark, receive.windowId, trade, true)
+    await wait(() => contents(viewer, viewMark, receive.windowId) && contents(actor, actMark, send.windowId),
+      'occupied-to-occupied swap was not synchronized')
+    const viewed = contents(viewer, viewMark, receive.windowId)
+    const acting = contents(actor, actMark, send.windowId)
+    for (const window of [acting, viewed]) {
+      assert.equal(window.items[0]?.itemId, dirt)
+      assert.equal(window.items[0]?.itemCount, 2)
+      assert.ok(!window.carriedItem?.itemCount)
+    }
+    assert.equal(viewed.items[54]?.itemId, stone)
+    assert.equal(viewed.items[54]?.itemCount, 5)
+    assert.ok(!acting.items[54]?.itemCount)
+    const lastMark = actor.packets.length
+    const sawLast = viewer.packets.length
+    const retrieve = shift(actor, acting, 0, 2, 0)
+    await legacyAck(actor, lastMark, send.windowId, retrieve, true)
+    await wait(() => contents(actor, lastMark, send.windowId) && contents(viewer, sawLast, receive.windowId),
+      'retrieval into empty hotbar did not reach both viewers')
+    const inventory = contents(actor, lastMark, send.windowId)
+    const observation = contents(viewer, sawLast, receive.windowId)
+    assert.ok(!inventory.items[0]?.itemCount)
+    assert.ok(!observation.items[0]?.itemCount)
+    assert.equal(inventory.items[54]?.itemId, dirt)
+    assert.equal(inventory.items[54]?.itemCount, 2)
+    assert.equal(observation.items[54]?.itemId, stone)
+    assert.equal(observation.items[54]?.itemCount, 5)
+    console.log(`PASS ${actor.version}: Number key deposits, exchanges occupied stacks and withdraws with exact shared reconciliation.`)
+    return
+  }
   const count = await itemCondition(items('if', 'container.0', 'minecraft:stone'),
     /commands\.execute\.conditional\.pass_count/)
   assert.match(count, /"5\\*"/, 'chest condition did not return five matching items')

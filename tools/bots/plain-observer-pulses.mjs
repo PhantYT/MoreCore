@@ -16,6 +16,7 @@ import { versions } from './local-client.mjs'
 
 const lampHandoffFixture = process.env.MC_PLAIN_OBSERVER_LAMP_HANDOFF === '1'
 const lampFixture = process.env.MC_PLAIN_OBSERVER_LAMP === '1'
+const bellFixture = process.env.MC_PLAIN_OBSERVER_BELL === '1'
 const bulbFixture = process.env.MC_PLAIN_OBSERVER_COPPER_BULB === '1'
 const noteFixture = process.env.MC_PLAIN_OBSERVER_NOTE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-observers-'))
@@ -59,7 +60,8 @@ async function launch (label, experimental, persistent) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
-    (experimental ? 'experimental-observer-pulses = true\n' : '') +
+    ((experimental || bellFixture) ? 'experimental-observer-pulses = true\n' : '') +
+    (experimental && bellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
     (lampFixture || lampHandoffFixture ? 'experimental-observer-lamps = true\n' : '') +
     (persistent ? 'persistent = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -278,6 +280,64 @@ async function check (server, actor, viewer, enabled, persistent) {
     await wait(() => prop(back, 'lit', false), 'lamp did not release after final source removal')
     for (const events of seen) assert.deepEqual(events.slice(4), first, 'lamp emitted duplicate transitions')
     console.log(`PASS ${actor.version}: rear observer lamp delays darkness; continued direct source cancels off until removed.`)
+    return
+  }
+  if (bellFixture) {
+    for (const bell of [back, side]) {
+      const floor = bell.offset(0, -1, 0)
+      dig(floor)
+      await wait(() => has(floor, 'air'), 'could not expose stone bell footing')
+      await place('stone', floor)
+      await place('bell', bell)
+      assert.ok(prop(bell, 'attachment', 'floor') && prop(bell, 'facing', 'south'))
+    }
+    await place('observer', observer)
+    assert.ok(prop(observer, 'facing', 'south') && prop(observer, 'powered', false))
+    const actions = states.map(() => [])
+    const sounds = states.map(() => [])
+    const edges = states.map(() => [])
+    for (const [i, state] of states.entries()) {
+      state.bot._client.on('block_action', event => {
+        if (back.equals(event.location) || side.equals(event.location)) actions[i].push(event)
+      })
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.bell.use') sounds[i].push(event)
+        })
+      }
+      state.bot.on('blockUpdate', (_prev, next) => {
+        if (!next) return
+        const part = next.position.equals(observer) && next.name === 'observer' ? 'observer'
+          : next.position.equals(back) && next.name === 'bell' ? 'rear'
+          : next.position.equals(side) && next.name === 'bell' ? 'side' : undefined
+        if (part) edges[i].push([part, String(next.getProperties().powered)])
+      })
+    }
+    const rings = n => actions.every(list => list.length === n) && sounds.every(list => list.length === n)
+    await place('stone', unrelated)
+    await sleep(350)
+    assert.ok(edges.every(list => list.length === 0) && rings(0), 'side edit armed observer')
+    await place('stone', front)
+    if (persistent) {
+      await sleep(350)
+      assert.ok(edges.every(list => list.length === 0) && rings(0), 'persistent guard let a pulse through')
+      return
+    }
+    const settled = n => edges.every(list => list.filter(([part]) => part === 'observer').length >= n)
+    await wait(() => settled(2), 'native observer did not finish its first pulse')
+    console.log(`CONTROL ${actor.version}: actual observer pulse completed behind the mounted bell (bell flag ${enabled}).`)
+    await wait(() => rings(enabled ? 1 : 0), 'committed observer pulse did not ring precisely one rear bell')
+    dig(front)
+    await wait(() => settled(4) && rings(enabled ? 2 : 0), 'second pulse did not produce the exact rear bell result')
+    await fence()
+    await sleep(250)
+    const one = enabled
+      ? [['observer', 'true'], ['rear', 'true'], ['observer', 'false'], ['rear', 'false']]
+      : [['observer', 'true'], ['observer', 'false']]
+    for (const list of edges) assert.deepEqual(list, [...one, ...one])
+    assert.ok(actions.every(list => list.every(packet => back.equals(packet.location) && packet.byte1 === 1 && packet.byte2 === 3)))
+    assert.ok(rings(enabled ? 2 : 0), 'extra ring on fall or side')
+    console.log(`PASS ${actor.version}: exact scheduled rear observer pulse rings once per rise (bell flag ${enabled}).`)
     return
   }
   if (bulbFixture) {

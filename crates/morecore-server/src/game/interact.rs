@@ -2828,7 +2828,7 @@ impl Region {
     }
 
     fn refresh_direct_mounted_bell(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
-        let adjacent = Direction::ALL.map(|side| {
+        let mut adjacent = Direction::ALL.map(|side| {
             let at = pos.relative(side);
             if at.chunk() != pos.chunk() {
                 None
@@ -2838,7 +2838,9 @@ impl Region {
                 self.chunks.loaded_terrain_block(at)
             }
         });
+        let observers = self.admit_direct_observer_inputs(ctx, pos, &mut adjacent);
         let sources = block::bell_ring::BellPowerSources {
+            observers,
             repeaters: ctx.config.experimental_repeaters,
             torches: ctx.config.experimental_redstone_torches,
             ordinary_plates: ctx.config.experimental_pressure_plates,
@@ -4684,6 +4686,10 @@ impl Region {
             let Some(state) = self.chunks.loaded_terrain_block(pos).filter(|s| s.is_valid()) else {
                 continue;
             };
+            if Self::direct_bell_enabled(ctx, state) {
+                self.refresh_direct_mounted_bell(ctx, pos, state);
+                continue;
+            }
             if state.block().name == "redstone_lamp" {
                 self.try_hold_observer_lamp(ctx, pos, state);
                 continue;
@@ -5644,16 +5650,26 @@ impl Region {
             && editable
             && !pending
             && !unsent
-            && click.state_id.is_none_or(|id| id == state_id)
-            && click.mode == 1
-            && matches!(click.button, 0 | 1)
             && matches!(
                 self.players[i].game_mode,
                 GameMode::Survival | GameMode::Adventure
             )
             && usize::try_from(click.slot)
                 .ok()
-                .is_some_and(|slot| self.transfer_chest_stack(i, pos, pair, slot));
+                .is_some_and(|slot| match click.mode {
+                    1 if matches!(click.button, 0 | 1) && click.state_id.is_none_or(|id| id == state_id) => {
+                        self.transfer_chest_stack(i, pos, pair, slot)
+                    }
+                    2 if pair.is_none() && (0..=8).contains(&click.button) => {
+                        let wire_ok = if self.players[i].version == ProtocolVersion::V1_16_5 {
+                            click.action.is_some() && click.state_id.is_none()
+                        } else {
+                            click.action.is_none() && click.state_id == Some(state_id)
+                        };
+                        wire_ok && self.swap_plain_chest_hotbar(i, pos, slot, click.button as usize)
+                    }
+                    _ => false,
+                });
 
         let p = &mut self.players[i];
         if let Some(action) = click.action {
@@ -5707,6 +5723,46 @@ impl Region {
         }
     }
 
+    fn swap_plain_chest_hotbar(&mut self, i: usize, pos: BlockPos, slot: usize, hotbar: usize) -> bool {
+        use super::chest_storage::{CHEST_SLOTS, MAX_REGION_CHESTS};
+        if slot >= CHEST_SLOTS || hotbar >= 9 {
+            return false;
+        }
+        let player = &mut self.players[i];
+        let Some(before) = player.inventory.prepared_chest_snapshot() else {
+            return false;
+        };
+        let hotbar_slot = 27 + hotbar;
+        let old_storage = self.chests.get(&pos);
+        if old_storage.is_none() && self.chests.len() >= MAX_REGION_CHESTS {
+            return false;
+        }
+        let Some((updated_chest, from_chest)) = old_storage
+            .cloned()
+            .unwrap_or_default()
+            .plan_hotbar_swap(slot, before[hotbar_slot])
+        else {
+            return false;
+        };
+        if [from_chest, before[hotbar_slot]]
+            .into_iter()
+            .flatten()
+            .any(|stack| morecore_data::remap::item_substituted(player.version, stack.item))
+        {
+            return false;
+        }
+        let mut updated_inventory = before;
+        updated_inventory[hotbar_slot] = from_chest;
+        if !player
+            .inventory
+            .apply_prepared_chest_inventory(&before, &updated_inventory)
+        {
+            return false;
+        }
+        self.commit_chest_storage(pos, updated_chest);
+        true
+    }
+
     fn transfer_chest_stack(
         &mut self,
         i: usize,
@@ -5714,8 +5770,7 @@ impl Region {
         pair: Option<[BlockPos; 2]>,
         slot: usize,
     ) -> bool {
-        use super::chest_storage::CHEST_SLOTS;
-        const MAX_REGION_CHESTS: usize = 64;
+        use super::chest_storage::{CHEST_SLOTS, MAX_REGION_CHESTS};
         let chest_slots = if pair.is_some() {
             CHEST_SLOTS * 2
         } else {
