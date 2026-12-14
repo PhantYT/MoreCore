@@ -15,11 +15,13 @@ pub enum Admission {
     Queued,
     QueueFull,
     ReentryLimit,
+    GenerationLimit,
 }
 
 #[derive(Default)]
 pub struct PluginGate {
     owner: Option<(Actor, u32)>,
+    generation: u64,
     pending: VecDeque<Actor>,
 }
 
@@ -37,6 +39,10 @@ impl PluginGate {
                 return Admission::Acquired;
             }
         } else if self.pending.front().is_none_or(|head| *head == actor) {
+            let Some(generation) = self.generation.checked_add(1) else {
+                return Admission::GenerationLimit;
+            };
+            self.generation = generation;
             if !self.pending.is_empty() {
                 self.pending.pop_front();
             }
@@ -79,6 +85,11 @@ impl PluginGate {
 
     pub fn owner(&self) -> Option<Actor> {
         self.owner.map(|(actor, _)| actor)
+    }
+
+    /// Reentry keeps its original generation; final leave invalidates it.
+    pub fn generation_for(&self, actor: Actor) -> Option<u64> {
+        (self.owner() == Some(actor)).then_some(self.generation)
     }
 
     /// The next eligible actor if the gate is idle.

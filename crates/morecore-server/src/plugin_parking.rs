@@ -21,6 +21,7 @@ enum Target {
 
 struct Attempt {
     owner: Actor,
+    generation: u64,
     ticket: Ticket,
     targets: BTreeMap<RegionId, Target>,
 }
@@ -44,6 +45,7 @@ impl PluginParking {
         if self.active.is_some() || gate.owner() != Some(owner) || targets.len() > MAX_TARGETS {
             return None;
         }
+        let generation = gate.generation_for(owner)?;
         let mut plan = BTreeMap::new();
         for &(id, waiting) in targets {
             if id == own_region
@@ -65,6 +67,7 @@ impl PluginParking {
         self.newest = id;
         self.active = Some(Attempt {
             owner,
+            generation,
             ticket: Ticket(id),
             targets: plan,
         });
@@ -73,8 +76,12 @@ impl PluginParking {
 
     /// Called only at a safe point by a requested region. A stale or wrong
     /// ticket cannot authorize suspension.
-    pub fn acknowledge(&mut self, ticket: Ticket, region: RegionId) -> bool {
-        let Some(attempt) = self.active.as_mut().filter(|a| a.ticket == ticket) else {
+    pub fn acknowledge(&mut self, gate: &PluginGate, ticket: Ticket, region: RegionId) -> bool {
+        let Some(attempt) = self
+            .active
+            .as_mut()
+            .filter(|a| a.ticket == ticket && gate.generation_for(a.owner) == Some(a.generation))
+        else {
             return false;
         };
         match attempt.targets.entry(region) {
@@ -89,7 +96,10 @@ impl PluginParking {
     pub fn ready(&self, gate: &PluginGate, owner: Actor, ticket: Ticket) -> bool {
         gate.owner() == Some(owner)
             && self.active.as_ref().is_some_and(|a| {
-                a.ticket == ticket && a.owner == owner && !a.targets.values().any(|s| *s == Target::Pending)
+                a.ticket == ticket
+                    && a.owner == owner
+                    && gate.generation_for(owner) == Some(a.generation)
+                    && !a.targets.values().any(|s| *s == Target::Pending)
             })
     }
 
@@ -131,12 +141,32 @@ mod tests {
             .begin(&gate, a, own, &[(waits, true), (free, false)])
             .unwrap();
         assert!(!parking.ready(&gate, a, id));
-        assert!(!parking.acknowledge(id, waits));
-        assert!(parking.acknowledge(id, free));
-        assert!(!parking.acknowledge(id, free));
+        assert!(!parking.acknowledge(&gate, id, waits));
+        assert!(parking.acknowledge(&gate, id, free));
+        assert!(!parking.acknowledge(&gate, id, free));
         assert!(parking.ready(&gate, a, id));
         assert_eq!(parking.finish(b, id), None);
         assert_eq!(parking.finish(a, id), Some(vec![free]));
+    }
+
+    #[test]
+    fn release_and_reacquire_by_same_actor_cannot_revalidate_old_attempt() {
+        let a = Actor(1);
+        let mut gate = PluginGate::default();
+        let mut parking = PluginParking::default();
+        assert_eq!(gate.enter(a), Admission::Acquired);
+        let target = RegionId(2);
+        let id = parking.begin(&gate, a, RegionId(1), &[(target, false)]).unwrap();
+        assert!(parking.acknowledge(&gate, id, target));
+        assert_eq!(gate.enter(a), Admission::Acquired);
+        assert!(parking.ready(&gate, a, id));
+        assert!(gate.leave(a));
+        assert!(parking.ready(&gate, a, id));
+        assert!(gate.leave(a));
+        assert_eq!(gate.enter(a), Admission::Acquired);
+        assert!(!parking.ready(&gate, a, id));
+        assert!(!parking.acknowledge(&gate, id, target));
+        assert_eq!(parking.finish(a, id), Some(vec![target]));
     }
 
     #[test]
@@ -147,11 +177,11 @@ mod tests {
         let mut parking = PluginParking::default();
         let targets = [(RegionId(3), false), (RegionId(2), false)];
         let first = parking.begin(&gate, a, RegionId(1), &targets).unwrap();
-        assert!(parking.acknowledge(first, RegionId(3)));
+        assert!(parking.acknowledge(&gate, first, RegionId(3)));
         assert_eq!(parking.finish(a, first), Some(vec![RegionId(3)]));
         let next = parking.begin(&gate, a, RegionId(1), &targets).unwrap();
         assert_ne!(first, next);
-        assert!(!parking.acknowledge(first, RegionId(2)));
+        assert!(!parking.acknowledge(&gate, first, RegionId(2)));
         assert!(!parking.ready(&gate, a, next));
     }
 }
