@@ -650,6 +650,8 @@ fn write_readiness(
         "missing referenced external sidecars; import refuses"
     } else if deep.sidecars_invalid != 0 {
         "unusable referenced external sidecars; import refuses"
+    } else if deep.custom_compression != 0 {
+        "unsupported custom Anvil compression; import refuses"
     } else if region.records == 0 && !region.truncated {
         "no chunk records"
     } else if deep.examined != region.records || region.truncated || deep.skipped != 0 {
@@ -705,6 +707,7 @@ struct DeepStats {
     sidecars_decoded: usize,
     sidecars_missing: usize,
     sidecars_invalid: usize,
+    custom_compression: usize,
     unreferenced_sidecars: usize,
     noncanonical_sidecars: usize,
     unsupported_terrain_entries: usize,
@@ -740,6 +743,13 @@ impl fmt::Display for RegionStats {
                     deep.sidecars_decoded,
                     deep.sidecars_missing,
                     deep.sidecars_invalid,
+                )?;
+            }
+            if deep.custom_compression != 0 {
+                write!(
+                    out,
+                    "; {} records with custom Anvil compression",
+                    deep.custom_compression
                 )?;
             }
             if deep.noncanonical_sidecars != 0 {
@@ -1021,9 +1031,13 @@ fn count_records(
                         }
                     }
                 }
-                Payload::Skipped { sidecar } => {
+                Payload::Skipped {
+                    sidecar,
+                    custom_compression,
+                } => {
                     deep.examined += 1;
                     deep.skipped += 1;
+                    deep.custom_compression += usize::from(custom_compression);
                     if let Some(state) = sidecar {
                         deep.external += 1;
                         match state {
@@ -1056,6 +1070,7 @@ enum Payload {
     },
     Skipped {
         sidecar: Option<SidecarState>,
+        custom_compression: bool,
     },
     Budget,
 }
@@ -1112,16 +1127,22 @@ impl DeepReader {
             return Err(invalid(format!("unknown Anvil compression marker {compression}")));
         }
         let external = marker & 0x80 != 0;
+        let custom_compression = compression == 127;
         let (payload_len, sidecar) = if external {
             if length != 1 {
                 return Err(invalid("Anvil external record contains inline payload"));
             }
-            let skipped = |state| Ok(Payload::Skipped { sidecar: Some(state) });
+            let skipped = |state| {
+                Ok(Payload::Skipped {
+                    sidecar: Some(state),
+                    custom_compression,
+                })
+            };
             let Some(path) = external_sidecar_path(region_path, (rx, rz), slot) else {
                 return skipped(SidecarState::Invalid);
             };
             let state = external_sidecar_state(&path);
-            if compression == 127 || !matches!(state, SidecarState::Present) {
+            if custom_compression || !matches!(state, SidecarState::Present) {
                 return skipped(state);
             }
             let Ok(source) = open_file(&path) else {
@@ -1137,8 +1158,11 @@ impl DeepReader {
             if payload_len == 0 {
                 return Err(invalid("empty Anvil chunk payload"));
             }
-            if compression == 127 {
-                return Ok(Payload::Skipped { sidecar: None });
+            if custom_compression {
+                return Ok(Payload::Skipped {
+                    sidecar: None,
+                    custom_compression,
+                });
             }
             (payload_len, None)
         };
@@ -2050,7 +2074,7 @@ mod tests {
     }
 
     #[test]
-    fn deep_readiness_distinguishes_blocked_sidecars_from_unknown_payloads() {
+    fn deep_readiness_distinguishes_blocked_sidecars_from_custom_compression() {
         let root = Temp::new();
         let region = root.0.join("r.0.0.mca");
         let sidecar = root.0.join("c.0.0.mcc");
@@ -2070,7 +2094,13 @@ mod tests {
                 0,
                 1,
             ),
-            (0xff, Some(&[42][..]), "partial sample; readiness unknown", 0, 0),
+            (
+                0xff,
+                Some(&[42][..]),
+                "unsupported custom Anvil compression; import refuses",
+                0,
+                0,
+            ),
         ] {
             set_record(&mut bytes, 0, 2, marker, &[]);
             fs::write(&region, &bytes).unwrap();
@@ -2081,6 +2111,7 @@ mod tests {
             let deep = stats.deep.as_ref().unwrap();
             assert_eq!((deep.sidecars_missing, deep.sidecars_invalid), (missing, invalid));
             assert_eq!((deep.skipped, deep.unreferenced_sidecars), (1, 0));
+            assert_eq!(deep.custom_compression, usize::from(marker == 0xff));
             let mut report = String::new();
             write_readiness(
                 &mut report,
@@ -2099,6 +2130,51 @@ mod tests {
                 assert!(!sidecar.exists());
             }
         }
+    }
+
+    #[test]
+    fn deep_readiness_counts_inline_and_external_custom_compression_without_decoding() {
+        let root = Temp::new();
+        let region = root.0.join("r.0.0.mca");
+        let sidecar = root.0.join("c.1.0.mcc");
+        let mut bytes = vec![0; 5 * SECTOR as usize];
+        set_record(&mut bytes, 0, 2, 127, &[4, 5]);
+        set_record(&mut bytes, 1, 3, 0xff, &[]);
+        set_record(&mut bytes, 2, 4, 3, &chunk_nbt(DATA_VERSION_1_21_11, 2, 0));
+        fs::write(&region, &bytes).unwrap();
+        fs::write(&sidecar, [7, 8]).unwrap();
+
+        let stats = scan_regions(&root.0, true, -4).unwrap().unwrap();
+        let deep = stats.deep.as_ref().unwrap();
+        assert_eq!((deep.examined, deep.skipped, deep.custom_compression), (3, 2, 2));
+        assert_eq!((deep.sidecars_present, deep.sidecars_decoded), (1, 0));
+        assert!(
+            stats
+                .to_string()
+                .contains("2 records with custom Anvil compression")
+        );
+        let mut report = String::new();
+        write_readiness(
+            &mut report,
+            "minecraft:overworld",
+            Some(DATA_VERSION_1_21_11),
+            true,
+            &stats,
+            -4,
+        );
+        assert!(
+            report.contains("unsupported custom Anvil compression; import refuses"),
+            "{report}"
+        );
+        assert!(
+            !scan_regions(&root.0, false, -4)
+                .unwrap()
+                .unwrap()
+                .to_string()
+                .contains("custom")
+        );
+        assert_eq!(fs::read(region).unwrap(), bytes);
+        assert_eq!(fs::read(sidecar).unwrap(), [7, 8]);
     }
 
     #[test]

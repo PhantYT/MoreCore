@@ -1478,7 +1478,7 @@ pub(in crate::game) fn known_wet_sign_slab_floor(support: BlockState) -> bool {
         && support.get("waterlogged") == Some("false")
 }
 
-/// Retain the contained source when an ordinary wet sign loses its exact stone support.
+/// Retain the contained source when a wet sign loses a known direct support.
 pub(in crate::game) fn wet_sign_after_stone_loss(
     sign: BlockState,
     support: BlockState,
@@ -1492,6 +1492,11 @@ pub(in crate::game) fn wet_sign_after_stone_loss(
             ((stone || known_wet_sign_slab_floor(support))
                 && dry_standing_sign_uses_support(dry, support, face))
                 || (stone && dry_wall_sign_uses_face(dry, face))
+                || (stone
+                    && face == Down
+                    && dry.block().name.ends_with("_hanging_sign")
+                    && dry.get("rotation").is_some()
+                    && matches!(dry.get("attached"), Some("true" | "false")))
         }))
     .then(|| BlockState::parse("water[level=0]"))
     .flatten()
@@ -4525,6 +4530,37 @@ mod soil_tests {
         }
         for other in ["moss_carpet", "pale_moss_carpet", "white_wool", "air"] {
             assert!(!wool_carpet_uses_support(block(other), block("stone"), Up));
+        }
+    }
+
+    #[test]
+    fn wet_ceiling_hanging_sign_restores_source_only_on_direct_stone_loss() {
+        let block = |s| BlockState::parse(s).unwrap();
+        let stone = block("stone");
+        let water = Some(block("water[level=0]"));
+        for sign in [
+            "oak_hanging_sign[attached=false,rotation=0,waterlogged=true]",
+            "spruce_hanging_sign[attached=true,rotation=15,waterlogged=true]",
+        ] {
+            let wet = block(sign);
+            for face in Direction::ALL {
+                assert_eq!(
+                    wet_sign_after_stone_loss(wet, stone, face),
+                    if face == Down { water } else { None }
+                );
+            }
+            for ceiling in ["dirt", "stone_slab[type=double]", "air"] {
+                assert_eq!(wet_sign_after_stone_loss(wet, block(ceiling), Down), None);
+            }
+            let dry = wet.with("waterlogged", "false").unwrap();
+            assert_eq!(wet_sign_after_stone_loss(dry, stone, Down), None);
+        }
+        for sign in [
+            "oak_sign[waterlogged=true]",
+            "oak_wall_sign[waterlogged=true]",
+            "oak_wall_hanging_sign[waterlogged=true]",
+        ] {
+            assert_eq!(wet_sign_after_stone_loss(block(sign), stone, Down), None);
         }
     }
 

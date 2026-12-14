@@ -153,6 +153,20 @@ assert.ok(plantSmelting === null || Object.hasOwn(plantSmelted, plantSmelting),
   'choose chorus_fruit or sea_pickle')
 assert.ok(plantSmelting === null || (crackedMasonry === null && smoothMasonry === null && charcoalLogVariant === null),
   'choose one standalone smelting fixture')
+const mineralSmelting = process.env.MC_PLAIN_FURNACE_MINERAL_ORE ?? null
+const mineralSmelted = {
+  coal_ore: 'coal', deepslate_coal_ore: 'coal',
+  lapis_ore: 'lapis_lazuli', deepslate_lapis_ore: 'lapis_lazuli',
+  redstone_ore: 'redstone', deepslate_redstone_ore: 'redstone',
+  emerald_ore: 'emerald', deepslate_emerald_ore: 'emerald',
+  diamond_ore: 'diamond', deepslate_diamond_ore: 'diamond',
+  nether_quartz_ore: 'quartz', ancient_debris: 'netherite_scrap'
+}
+assert.ok(mineralSmelting === null || Object.hasOwn(mineralSmelted, mineralSmelting),
+  'choose a supported mineral ore')
+assert.ok(mineralSmelting === null ||
+  (plantSmelting === null && crackedMasonry === null && smoothMasonry === null && charcoalLogVariant === null),
+  'choose one standalone smelting fixture')
 const testFurnaceSmoothQuartz = process.env.MC_PLAIN_FURNACE_SMOOTH_QUARTZ === '1'
 const testFurnaceGlazed = process.env.MC_PLAIN_FURNACE_GLAZED === '1'
 const testFurnaceIron = process.env.MC_PLAIN_FURNACE_IRON === '1'
@@ -205,7 +219,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
-const testFurnace = plantSmelting !== null || charcoalLogVariant !== null || crackedMasonry !== null || smoothMasonry !== null || testFurnaceStaleTerrain || testFurnaceRetainNeighbors || testFurnaceGold || testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
+const testFurnace = mineralSmelting !== null || plantSmelting !== null || charcoalLogVariant !== null || crackedMasonry !== null || smoothMasonry !== null || testFurnaceStaleTerrain || testFurnaceRetainNeighbors || testFurnaceGold || testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchIronConversion = process.env.MC_PLAIN_WORKBENCH_IRON_CONVERSION === '1'
 const testWorkbenchMetalConversion = testWorkbenchIronConversion ||
@@ -1580,12 +1594,14 @@ async function check (server, state, index, enabled, stems) {
         return
       }
 
-      if (crackedMasonry !== null || smoothMasonry !== null || charcoalLogVariant !== null || plantSmelting !== null) {
-        const source = crackedMasonry ?? smoothMasonry ?? charcoalLogVariant ?? plantSmelting
-        const cooked = plantSmelting !== null ? plantSmelted[source]
-          : charcoalLogVariant !== null ? 'charcoal' : crackedMasonry !== null ? `cracked_${source}` : `smooth_${source}`
+      if (crackedMasonry !== null || smoothMasonry !== null || charcoalLogVariant !== null ||
+          plantSmelting !== null || mineralSmelting !== null) {
+        const source = crackedMasonry ?? smoothMasonry ?? charcoalLogVariant ?? plantSmelting ?? mineralSmelting
+        const cooked = mineralSmelted[source] ?? plantSmelted[source] ??
+          (charcoalLogVariant !== null ? 'charcoal' : crackedMasonry !== null ? `cracked_${source}` : `smooth_${source}`)
         if (!state.bot.registry.itemsByName[source] || !state.bot.registry.itemsByName[cooked]) {
           assert.equal(state.version, '1.16.5')
+          if (mineralSmelting !== null) assert.ok(source.startsWith('deepslate_'))
           return
         }
         await receiveFurnaceMaterial(source, 2, 38, true)

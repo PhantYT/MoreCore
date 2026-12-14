@@ -38,8 +38,9 @@ const wetCopperLanternFixture = process.env.MC_PLAIN_WET_COPPER_LANTERN_SUPPORT 
 const wetLanternFixture = wetCopperLanternFixture || process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
 const wetWallHangingSignFixture = process.env.MC_PLAIN_WET_WALL_HANGING_SIGN_SUPPORT === '1'
+const wetCeilingHangingSignFixture = process.env.MC_PLAIN_WET_CEILING_HANGING_SIGN === '1'
 const wetStandingSignSlab = process.env.MC_PLAIN_WET_STANDING_SIGN_SLAB === '1'
-const wetStandingSignFixture = wetStandingSignSlab || wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
+const wetStandingSignFixture = wetStandingSignSlab || wetCeilingHangingSignFixture || wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
 const wetLadderSlab = process.env.MC_PLAIN_WET_LADDER_DOUBLE_SLAB === '1'
 const wetLadderFixture = wetLadderSlab || process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const wetAmethystSlab = process.env.MC_PLAIN_WET_AMETHYST_SLAB_SUPPORT === '1'
@@ -3608,6 +3609,54 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) : have(wet, 'oak_wall_sign'),
       'waterlogged wall sign did not restore its source after the exact backing broke')
     console.log(`PASS ${actor.version}: exact wet wall sign Stone backing loss (flag ${enabled}).`)
+    return
+  }
+  if (wetCeilingHangingSignFixture) {
+    if (actor.legacy) {
+      console.log(`SKIP ${actor.version}: ceiling hanging signs do not exist on 1.16.5.`)
+      return
+    }
+    const wet = at(0, 2).offset(0, -1, 0)
+    const dry = at(0, -2)
+    const roof = pos => pos.offset(0, 1, 0)
+    const lateral = wet.offset(-1, 0, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const mounted = (pos, wet) => have(pos, 'oak_hanging_sign') && prop(pos, 'waterlogged', wet)
+    const breakStone = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 0, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'ceiling sign fixture stone did not break')
+      await sendFence()
+    }
+    const attach = async (target, waterlogged) => {
+      actor.bot._client.write('set_creative_slot', { slot: 37,
+        item: Item.toNotch(new Item(actor.bot.registry.itemsByName.oak_hanging_sign.id, 1)) })
+      select(1)
+      use(roof(target), 0, [0.5, 0, 0.5])
+      await wait(() => mounted(target, waterlogged), 'actual ceiling hanging sign did not replicate')
+    }
+    const dryRoof = roof(dry)
+    // Seed only support blocks; both signs are placed through the client.
+    for (const support of [roof(wet), dryRoof]) {
+      actor.bot.chat(`/setblock ${support.x} ${support.y} ${support.z} stone`)
+      await wait(() => have(support, 'stone'), 'stone support did not appear')
+    }
+    await place('stone', 0, lateral)
+    await attach(wet, true)
+    await attach(dry, false)
+    const rotation = property(actor, wet, 'rotation')
+    const attached = property(actor, wet, 'attached')
+    const wetUnchanged = () => mounted(wet, true) && prop(wet, 'rotation', rotation) &&
+      prop(wet, 'attached', attached)
+    await breakStone(dryRoof)
+    assert.ok(mounted(dry, false), 'wet experiment changed the dry input')
+    await breakStone(lateral)
+    assert.ok(wetUnchanged(), 'side stone incorrectly released wet ceiling hanging sign')
+    await breakStone(roof(wet))
+    await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) : wetUnchanged(),
+      'wet ceiling hanging sign did not reflect the configured ceiling support behavior')
+    console.log(`PASS ${actor.version}: exact wet ceiling hanging sign stone loss (flag ${enabled}).`)
     return
   }
   if (wetWallHangingSignFixture && !actor.legacy) {

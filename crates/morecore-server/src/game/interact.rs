@@ -1681,16 +1681,17 @@ impl Region {
             && (state.block().name == "stone" || block::known_wet_sign_slab_floor(state))
             && self.may_use(pos.chunk())
         {
-            let (_, max_y) = self.build_limits(ctx, &self.players[i]);
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
             for face in [
                 Direction::Up,
+                Direction::Down,
                 Direction::North,
                 Direction::South,
                 Direction::East,
                 Direction::West,
             ] {
                 let mount = pos.relative(face);
-                if mount.y <= max_y
+                if (min_y..=max_y).contains(&mount.y)
                     && mount.chunk() == pos.chunk()
                     && self.may_build_at(ctx, i, mount)
                     && !changes.iter().any(|&(p, _)| p == mount)
