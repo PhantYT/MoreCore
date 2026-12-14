@@ -369,11 +369,29 @@ pub fn plan_nether_fire_patch(
     random: &mut LegacyRandom,
     mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
 ) -> Option<Vec<[i32; 3]>> {
-    plan_fire_patch(origin, random, &mut read, LegacyRandom::next_bounded)
+    plan_fire_patch(
+        origin,
+        "netherrack",
+        random,
+        &mut read,
+        LegacyRandom::next_bounded,
+    )
+}
+
+/// Plan the configured Nether soul-fire patch. Its exact configured predicate
+/// requires ordinary air over soul soil; soul sand supports survival but is not
+/// a valid base for this placed feature's inner predicate.
+pub fn plan_nether_soul_fire_patch(
+    origin: [i32; 3],
+    random: &mut LegacyRandom,
+    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<Vec<[i32; 3]>> {
+    plan_fire_patch(origin, "soul_soil", random, &mut read, LegacyRandom::next_bounded)
 }
 
 fn plan_fire_patch<R: Clone>(
     origin: [i32; 3],
+    support: &str,
     random: &mut R,
     mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
     draw: impl Fn(&mut R, i32) -> Option<i32>,
@@ -397,7 +415,7 @@ fn plan_fire_patch<R: Clone>(
         // The real placement filter tests the exact air block, not BlockState::isAir.
         if !occupied.contains(&pos)
             && read(pos)?.block().name == "air"
-            && read([px, py - 1, pz])?.block().name == "netherrack"
+            && read([px, py - 1, pz])?.block().name == support
         {
             occupied.insert(pos);
             result.push(pos);
@@ -471,6 +489,7 @@ pub fn place_seeded_offline_nether_fire(
                 nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?)?;
                 let placements = plan_fire_patch(
                     origin,
+                    "netherrack",
                     rng,
                     |[x, y, z]| Some(staged[slot(x, z)?].block(x, y, z)),
                     DecorationRandom::next_bounded,
@@ -1029,5 +1048,46 @@ mod tests {
             actual,
             include_str!("../../../tools/datagen/worldgen-nether-fire-compose-1.21.11.txt")
         );
+    }
+    #[test]
+    fn configured_nether_soul_fire_matches_native_soil_predicate_and_rng() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-soul-fire-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 3);
+        fn material([x, y, z]: [i32; 3]) -> Option<BlockState> {
+            let pattern = ((x + 1) * 7 + (z - 15) * 11).rem_euclid(6);
+            BlockState::default_of(match (y, pattern) {
+                (69, p) if p % 3 == 0 => "soul_soil",
+                (69, p) if p % 3 == 1 => "soul_sand",
+                (69, _) => "netherrack",
+                (70, 4) => "cave_air",
+                (70, 5) => "lava",
+                _ => "air",
+            })
+        }
+        let mut total = 0;
+        for row in vectors.lines() {
+            let mut fields = row.split_ascii_whitespace();
+            assert_eq!(fields.next(), Some("patch_soul_fire"));
+            let seed = fields.next().unwrap().parse().unwrap();
+            let grew = fields.next().unwrap().parse::<bool>().unwrap();
+            let after = fields.next().unwrap();
+            let mut rng = LegacyRandom::from_seed(seed);
+            let writes = plan_nether_soul_fire_patch([-1, 70, 15], &mut rng, material).unwrap();
+            assert_eq!(!writes.is_empty(), grew);
+            for [x, y, z] in writes {
+                assert_eq!(fields.next().unwrap(), format!("{x},{y},{z}"));
+                assert_eq!(material([x, y - 1, z]).unwrap().block().name, "soul_soil");
+                total += 1;
+            }
+            assert!(fields.next().is_none());
+            assert_eq!(format!("{:016x}", rng.next_u64()), after);
+        }
+        assert!(total > 0);
+        let mut rng = LegacyRandom::from_seed(0);
+        let none = plan_nether_soul_fire_patch([0, 70, 0], &mut rng, |[_, y, _]| {
+            BlockState::default_of(if y == 69 { "soul_sand" } else { "air" })
+        })
+        .unwrap();
+        assert!(none.is_empty());
     }
 }
