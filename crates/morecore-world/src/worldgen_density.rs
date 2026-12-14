@@ -822,6 +822,46 @@ impl LegacyNetherSurfaceSignals {
         Some(output)
     }
 
+    /// Reproduce the verified dry Soul Sand Valley platform only: a netherrack
+    /// run starting at Y12, with top at Y28–35 and air immediately above and below.
+    /// This does not cover flooded or naturally mixed-biome terrain.
+    pub fn soul_valley_platform(
+        &self,
+        x: i32,
+        z: i32,
+        top: i32,
+        base: &[morecore_data::BlockState],
+    ) -> Option<Vec<morecore_data::BlockState>> {
+        use morecore_data::BlockState;
+
+        if !(28..=35).contains(&top) || base.len() != (top - 11) as usize {
+            return None;
+        }
+        let rock = BlockState::default_of("netherrack")?;
+        if base.iter().any(|&block| block != rock) {
+            return None;
+        }
+        let (depth, selector) = self.sample(x, z)?;
+        let patch = self.patch(x, z)?;
+        let soul = BlockState::default_of(if selector >= 0.0 { "soul_sand" } else { "soul_soil" })?;
+        let gravel = BlockState::default_of("gravel")?;
+        Some(
+            (12..=top)
+                .map(|y| {
+                    let ceiling = y - 11 <= depth + 1;
+                    let floor = top + 1 - y <= depth + 1;
+                    if !ceiling && floor && (30..35).contains(&(top + 1)) && patch >= -0.012 {
+                        gravel
+                    } else if ceiling || floor {
+                        soul
+                    } else {
+                        rock
+                    }
+                })
+                .collect(),
+        )
+    }
+
     /// Classify a fresh, unlit Nether snapshot offline. This is not a world generator.
     ///
     /// Block inputs are Y,Z,X ordered (32,768 blocks), the raw biome palette is Y,Z,X
@@ -1743,6 +1783,50 @@ mod tests {
                 .classify_dry_chunk(pos, &blocks, &labels, &[biome; 512])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn offline_soul_valley_platform_matches_java_gravel_materials() {
+        use morecore_data::BlockState;
+
+        let kinds = ["", "netherrack", "soul_sand", "soul_soil", "", "gravel"];
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let data = include_str!("../../../tools/datagen/worldgen-nether-soul-gravel-platform-1.21.11.txt");
+        for row in data.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let surface = LegacyNetherSurfaceSignals::from_seed(f[1].parse().unwrap()).unwrap();
+            let expected = u64::from_str_radix(f[6], 16).unwrap();
+            let columns: Vec<_> = (0..256)
+                .map(|i| {
+                    let top = 28 + i % 8;
+                    surface
+                        .soul_valley_platform(
+                            -48 + i % 16,
+                            48 + i / 16,
+                            top,
+                            &vec![rock; (top - 11) as usize],
+                        )
+                        .unwrap()
+                })
+                .collect();
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for y in 11..=36 {
+                for (i, column) in columns.iter().enumerate() {
+                    let kind = if y == 29 && i == 1 {
+                        4
+                    } else if y < 12 {
+                        0
+                    } else {
+                        column.get((y - 12) as usize).map_or(0, |block| {
+                            kinds.iter().position(|&s| s == block.block().name).unwrap() as u64
+                        })
+                    };
+                    hash = (hash ^ kind).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            assert_eq!(hash, expected, "{row}");
+            assert!(surface.soul_valley_platform(-48, 48, 27, &[rock; 16]).is_none());
+        }
     }
 
     #[test]
