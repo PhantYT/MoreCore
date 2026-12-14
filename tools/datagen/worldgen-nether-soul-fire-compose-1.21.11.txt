@@ -1,0 +1,20 @@
+candidate -7 45 16
+write -8 45 20
+write -4 45 20
+write -4 45 18
+write -3 45 15
+write -5 45 13
+write -14 45 20
+write -10 45 18
+write -5 45 17
+write -6 45 12
+result true
+candidate -1 21 30
+result false
+candidate -5 84 23
+result false
+candidate -9 51 24
+result false
+candidate -11 107 18
+result false
+end a9e1240b8830e1ac

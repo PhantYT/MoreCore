@@ -481,6 +481,23 @@ pub fn place_seeded_offline_nether_fire(
     chunks: &mut [crate::Chunk; 9],
     seed: i64,
 ) -> Option<(Vec<NetherFireInvocation>, DecorationRandom)> {
+    place_seeded_offline_nether_fire_variant(chunks, seed, false)
+}
+
+/// Execute the default soul-fire feature (step 7/index 5), respecting its distinct
+/// biome and soul-soil predicates, on an owned scratch neighborhood.
+pub fn place_seeded_offline_nether_soul_fire(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<(Vec<NetherFireInvocation>, DecorationRandom)> {
+    place_seeded_offline_nether_fire_variant(chunks, seed, true)
+}
+
+fn place_seeded_offline_nether_fire_variant(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+    soul: bool,
+) -> Option<(Vec<NetherFireInvocation>, DecorationRandom)> {
     use crate::{
         worldgen_climate::{LegacyNetherClimate, nether_biome},
         worldgen_density::{biome_zoom_seed, nearest_biome_quart},
@@ -492,7 +509,7 @@ pub fn place_seeded_offline_nether_fire(
     }
     let climate = LegacyNetherClimate::from_seed(seed)?;
     let zoom = biome_zoom_seed(seed);
-    let fire = BlockState::default_of("fire")?;
+    let fire = BlockState::default_of(if soul { "soul_fire" } else { "fire" })?;
     let mut staged = chunks.clone();
     let mut trace = Some(Vec::new());
     let slot = |x: i32, z: i32| {
@@ -500,15 +517,16 @@ pub fn place_seeded_offline_nether_fire(
         let z = z.div_euclid(16) - center.z + 1;
         ((0..3).contains(&x) && (0..3).contains(&z)).then_some((z * 3 + x) as usize)
     };
-    let (_, random) = seeded_nether_fire_origins(seed, center, |origin, rng| {
+    let (_, random) = visit_seeded_fire_origins(seed, center, if soul { 5 } else { 4 }, |origin, rng| {
         if let Some(mut visits) = trace.take() {
             let mut attempt = || {
-                // A genuine position-zoomed default Nether biome is required, even
-                // though all five known outputs permit this placed feature.
-                nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?)?;
+                let biome = nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?)?;
+                if soul && biome.strip_prefix("minecraft:").unwrap_or(biome) == "crimson_forest" {
+                    return Some(None);
+                }
                 let placements = plan_fire_patch(
                     origin,
-                    "netherrack",
+                    if soul { "soul_soil" } else { "netherrack" },
                     rng,
                     |[x, y, z]| Some(staged[slot(x, z)?].block(x, y, z)),
                     DecorationRandom::next_bounded,
@@ -516,10 +534,10 @@ pub fn place_seeded_offline_nether_fire(
                 for &[x, y, z] in &placements {
                     staged[slot(x, z)?].set_block_deferred_light(x, y, z, fire)?;
                 }
-                Some(NetherFireInvocation { origin, placements })
+                Some(Some(NetherFireInvocation { origin, placements }))
             };
             if let Some(invocation) = attempt() {
-                visits.push(invocation);
+                visits.extend(invocation);
                 trace = Some(visits);
             }
         }
@@ -1140,5 +1158,68 @@ mod tests {
             assert!(fields.next().is_none());
         }
         assert_eq!(count, 13);
+    }
+    #[test]
+    fn nether_soul_fire_composition_matches_native_placed_feature() {
+        use morecore_types::{ChunkPos, Dimension};
+        let mut chunks = std::array::from_fn(|i| {
+            crate::Chunk::new_in_dimension(
+                ChunkPos::new((i % 3) as i32 - 2, (i / 3) as i32),
+                0,
+                128,
+                0,
+                Dimension::Nether,
+            )
+        });
+        for chunk in &mut chunks {
+            let pos = chunk.pos();
+            for z in 0..16 {
+                for x in 0..16 {
+                    let pattern = ((pos.x * 16 + x) * 7 + (pos.z * 16 + z) * 11).rem_euclid(6);
+                    let floor = if pattern % 2 == 0 {
+                        "soul_soil"
+                    } else {
+                        "soul_sand"
+                    };
+                    chunk
+                        .set_block_deferred_light(x, 44, z, BlockState::default_of(floor).unwrap())
+                        .unwrap();
+                    if pattern == 4 {
+                        chunk
+                            .set_block_deferred_light(x, 45, z, BlockState::default_of("cave_air").unwrap())
+                            .unwrap();
+                    }
+                }
+            }
+        }
+        let mut invalid = chunks.clone();
+        invalid.swap(0, 1);
+        assert!(place_seeded_offline_nether_soul_fire(&mut invalid, 0).is_none());
+        assert_eq!(invalid[4].block(-7, 45, 16).block().name, "air");
+        let (trace, mut rng) = place_seeded_offline_nether_soul_fire(&mut chunks, 0).unwrap();
+        let mut actual = String::new();
+        let mut count = 0;
+        for visit in trace {
+            let [x, y, z] = visit.origin;
+            writeln!(actual, "candidate {x} {y} {z}").unwrap();
+            let grew = !visit.placements.is_empty();
+            for [x, y, z] in visit.placements {
+                writeln!(actual, "write {x} {y} {z}").unwrap();
+                let i = ((z.div_euclid(16)) * 3 + x.div_euclid(16) + 2) as usize;
+                assert_eq!(chunks[i].block(x, y - 1, z).block().name, "soul_soil");
+                assert_eq!(
+                    chunks[i].block(x, y, z),
+                    BlockState::default_of("soul_fire").unwrap()
+                );
+                count += 1;
+            }
+            writeln!(actual, "result {grew}").unwrap();
+        }
+        assert!(count > 0);
+        writeln!(actual, "end {:016x}", rng.next_u64()).unwrap();
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-soul-fire-compose-1.21.11.txt")
+        );
     }
 }
