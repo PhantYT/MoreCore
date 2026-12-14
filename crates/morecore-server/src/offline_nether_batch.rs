@@ -29,6 +29,15 @@ pub fn stage_nether_surface_batch(
     positions: &[ChunkPos],
     workers: usize,
 ) -> Result<Vec<Chunk>, BatchError> {
+    stage_nether_batch(seed, positions, workers, false)
+}
+
+fn stage_nether_batch(
+    seed: i64,
+    positions: &[ChunkPos],
+    workers: usize,
+    carved: bool,
+) -> Result<Vec<Chunk>, BatchError> {
     if !(1..=MAX_CHUNKS).contains(&positions.len()) || !(1..=MAX_WORKERS).contains(&workers) {
         return Err(BatchError::Limits);
     }
@@ -52,9 +61,13 @@ pub fn stage_nether_surface_batch(
         positions
             .par_iter()
             .map(|&pos| {
-                surface
-                    .stage_mixed_supported_surface(pos)
-                    .ok_or(BatchError::SnapshotUnavailable(pos))
+                let snapshot = if carved {
+                    morecore_world::worldgen_carver::stage_carved_nether_chunk(seed, pos)
+                        .map(|result| result.chunk)
+                } else {
+                    surface.stage_mixed_supported_surface(pos)
+                };
+                snapshot.ok_or(BatchError::SnapshotUnavailable(pos))
             })
             .collect::<Vec<_>>()
     })
@@ -66,6 +79,20 @@ pub fn stage_nether_surface_batch(
 /// center block light in the full dimension envelope from emitting states across its
 /// edges. No sky light, saved data, or runtime generation is involved.
 pub fn stage_lit_nether_center(seed: i64, center: ChunkPos, workers: usize) -> Result<Chunk, BatchError> {
+    stage_lit_center(seed, center, workers, false)
+}
+
+/// Stage and relight the full offline post-carver neighborhood. Neither the raw
+/// surface path nor a partial neighborhood is substituted on a failed carve.
+pub fn stage_lit_carved_nether_center(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<Chunk, BatchError> {
+    stage_lit_center(seed, center, workers, true)
+}
+
+fn stage_lit_center(seed: i64, center: ChunkPos, workers: usize, carved: bool) -> Result<Chunk, BatchError> {
     let mut positions = Vec::with_capacity(9);
     for dz in -1..=1 {
         for dx in -1..=1 {
@@ -74,7 +101,7 @@ pub fn stage_lit_nether_center(seed: i64, center: ChunkPos, workers: usize) -> R
             positions.push(ChunkPos::new(x, z));
         }
     }
-    let chunks = stage_nether_surface_batch(seed, &positions, workers)?;
+    let chunks = stage_nether_batch(seed, &positions, workers, carved)?;
     let chunks = chunks
         .into_iter()
         .map(|chunk| {
