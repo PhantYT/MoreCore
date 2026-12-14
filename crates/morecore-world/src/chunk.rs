@@ -135,6 +135,45 @@ impl Chunk {
         self
     }
 
+    /// Expand an offline, pre-lighting Nether surface snapshot to the dimension's full
+    /// height. This is only valid for the verified vertical biome layout; it rejects
+    /// already lit or differently shaped data instead of discarding information.
+    pub fn into_unlit_nether_envelope(mut self) -> Option<Self> {
+        let dim = Dimension::Nether;
+        if self.dimension != dim
+            || self.min_y != dim.min_y()
+            || self.height() != dim.logical_height()
+            || self.block_light.iter().any(|layer| !layer.is_dark())
+        {
+            return None;
+        }
+        let first = self.sections.first()?;
+        let mut upper = Section::filled(BlockState::AIR.0, first.biome(0, 0, 0));
+        for z in 0..4 {
+            for x in 0..4 {
+                let biome = first.biome(x, 0, z);
+                if self
+                    .sections
+                    .iter()
+                    .any(|section| (0..4).any(|y| section.biome(x, y, z) != biome))
+                {
+                    return None;
+                }
+                for y in 0..4 {
+                    upper.set_biome(x, y, z, biome);
+                }
+            }
+        }
+        upper.compact();
+        let section_count = (dim.height() / 16) as usize;
+        let mut sections = self.sections.into_vec();
+        sections.resize(section_count, upper);
+        self.sections = sections.into_boxed_slice();
+        self.sky_light = vec![LightLayer::Uniform(0); section_count + 2].into_boxed_slice();
+        self.block_light = self.sky_light.clone();
+        Some(self)
+    }
+
     /// Lowest block y.
     pub fn min_y(&self) -> i32 {
         self.min_y
@@ -775,5 +814,40 @@ mod tests {
         assert_eq!(c.sky_light_at(5, 0, 5), 14);
         assert_eq!(c.sky_light_at(5, -10, 5), 14);
         assert_eq!(c.sky_light_at(6, -10, 6), 0);
+    }
+
+    #[test]
+    fn unlit_nether_envelope_preserves_terrain_and_rejects_other_snapshots() {
+        let pos = ChunkPos::new(-7, 4);
+        let mut small = Chunk::new_in_dimension(pos, 0, 128, 0, Dimension::Nether);
+        let rock = BlockState::default_of("netherrack").unwrap();
+        small.set_block_deferred_light(3, 127, 11, rock).unwrap();
+        for y in (0..128).step_by(4) {
+            small.set_biome(12, y, 8, 7);
+        }
+        let full = small.clone().into_unlit_nether_envelope().unwrap();
+        assert_eq!(full.pos(), pos);
+        assert_eq!(full.min_y(), 0);
+        assert_eq!(full.height(), 256);
+        assert_eq!(&full.sections()[..8], small.sections());
+        assert!(full.sections()[8..].iter().all(Section::is_empty));
+        for kind in HeightmapKind::ALL {
+            assert_eq!(full.heightmap(kind), small.heightmap(kind));
+        }
+        for y in 128..256 {
+            assert_eq!(full.biome(12, y, 8), 7);
+            assert_eq!(full.biome(11, y, 8), 0);
+        }
+        assert_eq!(full.block_light().len(), 18);
+        assert!(full.block_light().iter().all(LightLayer::is_dark));
+        assert_eq!(full.sky_light().len(), 18);
+        assert!(full.sky_light().iter().all(LightLayer::is_dark));
+        assert!(full.into_unlit_nether_envelope().is_none());
+        assert!(Chunk::new(pos, 0, 128, 0).into_unlit_nether_envelope().is_none());
+        let mut changed = small.clone();
+        changed.set_biome(12, 4, 8, 0);
+        assert!(changed.into_unlit_nether_envelope().is_none());
+        small.block_light[1].set(0, 1);
+        assert!(small.into_unlit_nether_envelope().is_none());
     }
 }

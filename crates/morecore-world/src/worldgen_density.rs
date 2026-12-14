@@ -3213,10 +3213,24 @@ mod tests {
 
     #[test]
     fn seeded_all_biome_surface_chunks_match_native_java() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-all-biome-surface-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 4);
+        let additional = include_str!("../../../tools/datagen/worldgen-nether-surface-grid-1.21.11.txt");
+        assert_eq!(additional.lines().count(), 16);
+        assert_seeded_surface_vectors(vectors.lines().chain(additional.lines()), false);
+    }
+
+    #[test]
+    fn seeded_nether_full_envelope_matches_native_java() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-height-envelope-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 20);
+        assert_seeded_surface_vectors(vectors.lines(), true);
+    }
+
+    fn assert_seeded_surface_vectors<'a>(vectors: impl Iterator<Item = &'a str>, full_height: bool) {
         use crate::HeightmapKind;
         use morecore_data::biome_by_name;
         use morecore_types::ChunkPos;
-        let vectors = include_str!("../../../tools/datagen/worldgen-nether-all-biome-surface-1.21.11.txt");
         let ids = [
             "minecraft:nether_wastes",
             "minecraft:crimson_forest",
@@ -3225,10 +3239,7 @@ mod tests {
             "minecraft:soul_sand_valley",
         ]
         .map(|name| biome_by_name(name).unwrap());
-        assert_eq!(vectors.lines().count(), 4);
-        let additional = include_str!("../../../tools/datagen/worldgen-nether-surface-grid-1.21.11.txt");
-        assert_eq!(additional.lines().count(), 16);
-        for row in vectors.lines().chain(additional.lines()) {
+        for row in vectors {
             let f: Vec<_> = row.split_ascii_whitespace().collect();
             let seed = f[0].parse().unwrap();
             let pos = ChunkPos::new(f[1].parse().unwrap(), f[2].parse().unwrap());
@@ -3236,12 +3247,18 @@ mod tests {
                 .unwrap()
                 .stage_mixed_supported_surface(pos)
                 .unwrap();
+            let chunk = if full_height {
+                chunk.into_unlit_nether_envelope().unwrap()
+            } else {
+                chunk
+            };
+            let height = chunk.height() as i32;
             let mut hashes = [0xcbf2_9ce4_8422_2325_u64; 3];
             let add = |h: u64, v: u64| (h ^ v).wrapping_mul(0x0000_0100_0000_01b3);
             let mut counts = [0; 13];
             for z in 0..16 {
                 for x in 0..16 {
-                    for y in 0..128 {
+                    for y in 0..height {
                         let index = [
                             "air",
                             "netherrack",
@@ -3272,7 +3289,7 @@ mod tests {
                     }
                 }
             }
-            for i in 0..512 {
+            for i in 0..(height / 4 * 16) {
                 let id = chunk.biome((i & 3) * 4, (i >> 4) * 4, ((i >> 2) & 3) * 4);
                 hashes[2] = add(hashes[2], ids.iter().position(|&v| v == id).unwrap() as u64);
             }
