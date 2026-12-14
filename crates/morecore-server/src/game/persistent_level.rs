@@ -1419,7 +1419,8 @@ fn read_source_spawn_record(
     require_dir(&terrain).map_err(|e| at_spawn(&e))?;
     require_dir(&dir).map_err(|e| at_spawn(&e))?;
     require_file(&path).map_err(|e| at_spawn(&e))?;
-    let mut region = RegionFile::open(&path, region_pos).map_err(|e| at_spawn(&e))?;
+    let handle = open_import_terrain_read_handle(&path).map_err(|e| at_spawn(&e))?;
+    let mut region = RegionFile::from_read_handle(handle, region_pos).map_err(|e| at_spawn(&e))?;
     let record = region
         .read_chunk(chunk)
         .map_err(|e| at_spawn(&e))?
@@ -1674,7 +1675,7 @@ struct ImportRegionRevision {
 
 impl ImportRegionRevision {
     fn of(meta: fs::Metadata) -> io::Result<Self> {
-        if !meta.is_file() {
+        if !meta.is_file() || import_path_is_reparse_point(&meta) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "source region is not a regular file",
@@ -1801,7 +1802,7 @@ impl ImportBorder {
             return Err(invalid("world border SavedData is not a bounded ordinary file"));
         }
         let revision = ImportRegionRevision::of(meta)?;
-        let file = File::open(&path)?;
+        let file = open_import_terrain_read_handle(&path)?;
         revision.verify(file.metadata()?)?;
         let mut bytes = Vec::new();
         (&file).take(MAX_BORDER_FILE as u64 + 1).read_to_end(&mut bytes)?;
@@ -1951,9 +1952,36 @@ pub fn terrain_sidecar_position(name: &str) -> Option<morecore_types::ChunkPos> 
     .then_some(pos)
 }
 
+// Path checks earlier in preflight do not constrain a later open. Refuse a
+// last-component replacement without following links or waiting on a FIFO.
+fn open_import_terrain_read_handle(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let input = options.open(path)?;
+    let metadata = input.metadata()?;
+    if !metadata.is_file() || import_path_is_reparse_point(&metadata) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "source terrain is not an ordinary file",
+        ));
+    }
+    Ok(input)
+}
+
 fn copy_import_file(from: &Path, to: &Path, revision: &ImportRegionRevision) -> io::Result<()> {
     revision.verify(from.symlink_metadata()?)?;
-    let mut input = File::open(from)?;
+    let mut input = open_import_terrain_read_handle(from)?;
     revision.verify(input.metadata()?)?;
     let mut output = OpenOptions::new().create_new(true).write(true).open(to)?;
     let copied = io::copy(&mut (&mut input).take(revision.len + 1), &mut output)?;
@@ -1967,7 +1995,7 @@ fn copy_import_file(from: &Path, to: &Path, revision: &ImportRegionRevision) -> 
 
 fn read_import_sidecar(from: &Path, revision: &ImportRegionRevision) -> io::Result<Vec<u8>> {
     revision.verify(from.symlink_metadata()?)?;
-    let mut input = File::open(from)?;
+    let mut input = open_import_terrain_read_handle(from)?;
     revision.verify(input.metadata()?)?;
     let mut encoded = Vec::new();
     (&mut input).take(revision.len + 1).read_to_end(&mut encoded)?;
@@ -2171,7 +2199,12 @@ fn import_selected(
         revision
             .verify(path.symlink_metadata().map_err(|e| fmt(&e))?)
             .map_err(|e| fmt(&e))?;
-        let mut region = RegionFile::open(path, wanted).map_err(|e| format!("{}: {e}", path.display()))?;
+        let region_error = |error: io::Error| format!("{}: {error}", path.display());
+        let handle = open_import_terrain_read_handle(path).map_err(region_error)?;
+        revision
+            .verify(handle.metadata().map_err(region_error)?)
+            .map_err(region_error)?;
+        let mut region = RegionFile::from_read_handle(handle, wanted).map_err(region_error)?;
         let record = region
             .read_chunk(chunk)
             .map_err(|e| format!("{}: {e}", path.display()))?
@@ -2965,6 +2998,45 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg(unix)]
+    #[test]
+    fn import_terrain_handle_refuses_links_and_nonblocking_fifo_before_read() {
+        use std::os::unix::fs::symlink;
+        use std::time::Duration;
+
+        let source = Fixture::new();
+        let file = source.0.join("r.0.0.mca");
+        let link = source.0.join("symbolic-region");
+        let fifo = source.0.join("source-sidecar-fifo");
+        fs::write(&file, b"owned input").unwrap();
+        symlink(&file, &link).unwrap();
+        assert!(open_import_terrain_read_handle(&link).is_err());
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            tx.send(open_import_terrain_read_handle(&fifo).map(|_| ()))
+                .unwrap();
+        });
+        let result = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("opening a FIFO must not wait for a writer");
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        worker.join().unwrap();
+
+        let revision = ImportRegionRevision::of(file.symlink_metadata().unwrap()).unwrap();
+        let output = source.0.join("copy");
+        copy_import_file(&file, &output, &revision).unwrap();
+        assert_eq!(read_import_sidecar(&file, &revision).unwrap(), b"owned input");
+        assert_eq!(fs::read(output).unwrap(), b"owned input");
+        assert_eq!(fs::read(file).unwrap(), b"owned input");
+    }
+
     #[test]
     fn import_source_region_replacement_with_same_size_is_not_the_original() {
         let f = Fixture::new();

@@ -153,7 +153,12 @@ enum OpenMode {
 impl RegionFile {
     /// Read an existing region without modifying it.
     pub fn open(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
-        Self::load(File::open(path)?, pos, OpenMode::Read)
+        Self::from_read_handle(File::open(path)?, pos)
+    }
+
+    /// Parse a region through a file handle already opened and checked by the caller.
+    pub fn from_read_handle(file: File, pos: RegionPos) -> io::Result<Self> {
+        Self::load(file, pos, OpenMode::Read)
     }
 
     /// Open a writable existing region without creating or initializing it.
