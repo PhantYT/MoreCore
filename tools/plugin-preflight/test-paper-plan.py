@@ -77,6 +77,45 @@ def run(binary, yaml, jdk):
                 refused = bridge(*args)
                 assert refused.returncode != 0 and not refused.stdout and refused.stderr, args
             assert not (root / "eula.txt").exists()
+            owned = root / "checked-classes"
+            owned.mkdir()
+            for role in ("Entry", "Boot", "Loader"):
+                src = root / f"{role}.java"
+                src.write_text(f"package fixture; public final class {role} {{}}\n")
+                subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(owned), str(src)],
+                               check=True, timeout=10)
+            archive = root / "checked.jar"
+            def checked_report(omit=None, multi_release=False):
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("paper-plugin.yml", "name: OwnedCheck\nmain: fixture.Entry\n"
+                               "version: 1\napi-version: 1.21.11\nbootstrapper: fixture.Boot\nloader: fixture.Loader\n")
+                    for role in ("Entry", "Boot", "Loader"):
+                        if role != omit:
+                            entry = f"fixture/{role}.class"
+                            z.write(owned / entry, entry)
+                    if multi_release:
+                        z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nMulti-Release: true\n\n")
+                return subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", "--paper-checked", str(archive)],
+                                      capture_output=True, timeout=10)
+            checked = checked_report()
+            assert checked.returncode == 0 and not checked.stderr, checked.stderr
+            checked_path = root / "checked.txt"
+            checked_path.write_bytes(checked.stdout)
+            good = bridge("--paper-checked", jdk, checked_path)
+            assert good.returncode == 0 and not good.stderr, (good.stdout, good.stderr)
+            assert good.stdout.splitlines()[-4:] == ["Bootstrap:", "OwnedCheck", "Server:", "OwnedCheck"]
+            for args in [("--paper", jdk, checked_path), ("--paper-checked", jdk, a),
+                         ("--paper-checked", jdk, checked_path, a)]:
+                refused = bridge(*args)
+                assert refused.returncode != 0 and not refused.stdout and refused.stderr, args
+            for needle, replacement in [(b"checked.main=fixture.Entry", b"checked.main=fixture.Boot"),
+                                        (b"major:69", b"major:70"), (b"minor:0", b"minor:65535")]:
+                checked_path.write_bytes(checked.stdout.replace(needle, replacement, 1))
+                refused = bridge("--paper-checked", jdk, checked_path)
+                assert refused.returncode != 0 and not refused.stdout and refused.stderr
+            for malformed in [checked_report(omit="Loader"), checked_report(multi_release=True)]:
+                assert malformed.returncode != 0 and not malformed.stdout and malformed.stderr
+
 
         execute(["--target-api", "1.21.11", b, a], expected)
         execute(["--target-api", "1.21.4", b, a], expected)

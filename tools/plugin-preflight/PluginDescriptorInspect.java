@@ -514,11 +514,18 @@ public final class PluginDescriptorInspect {
         return new PaperMetadata(name, main, version, api, bootstrapper, loader, deps);
     }
 
-    private static void reportPaper(DescriptorText descriptor, PaperMetadata metadata) {
+    private static void reportPaper(DescriptorText descriptor, PaperMetadata metadata, List<PaperEntrypoint> checked) {
         // Separate report prefix: the legacy Rust planner must reject this format.
-        System.out.printf("format=paper-report%nlegacy-descriptor-present=%s%nname=%s%nmain=%s%nversion=%s%napi-version=%s%nbootstrapper=%s%nloader=%s%n",
-            descriptor.legacyPresent(), metadata.name(), metadata.main(), metadata.version(),
+        System.out.printf("format=%s%nlegacy-descriptor-present=%s%nname=%s%nmain=%s%nversion=%s%napi-version=%s%nbootstrapper=%s%nloader=%s%n",
+            checked == null ? "paper-report" : "paper-checked-report", descriptor.legacyPresent(), metadata.name(), metadata.main(), metadata.version(),
             metadata.api(), metadata.bootstrapper(), metadata.loader());
+        if (checked != null) {
+            System.out.println("checked-target-java=25");
+            for (var entry : checked) {
+                System.out.printf("checked.%s=%s,major:%d,minor:%d%n", entry.role(), entry.className(),
+                    entry.header().major(), entry.header().minor());
+            }
+        }
         for (var dependency : metadata.dependencies()) {
             System.out.printf("dependency.%s=%s,load:%s,required:%s,join-classpath:%s%n", dependency.phase(),
                 dependency.name(), dependency.order(), dependency.required(), dependency.joinClasspath());
@@ -526,7 +533,8 @@ public final class PluginDescriptorInspect {
     }
 
     public static void main(String[] args) {
-        boolean reportPaper = args.length == 2 && args[0].equals("--paper");
+        boolean checkedPaper = args.length == 2 && args[0].equals("--paper-checked");
+        boolean reportPaper = checkedPaper || (args.length == 2 && args[0].equals("--paper"));
         boolean entrypoint = args.length >= 2 && args[0].equals("--entrypoint");
         boolean paperEntrypoints = args.length >= 2 && args[0].equals("--paper-entrypoints");
         boolean readHeaders = entrypoint || paperEntrypoints;
@@ -535,7 +543,7 @@ public final class PluginDescriptorInspect {
         boolean singleArchive = args.length == 1 && !args[0].startsWith("--");
         boolean plainHeader = readHeaders && args.length == 2 && !Set.of("--target-java", "--effective-java").contains(args[1]);
         if (!(singleArchive || reportPaper || plainHeader || target)) {
-            System.err.println("Usage: PluginDescriptorInspect.java [--paper | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
+            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --paper-checked | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
             System.exit(2);
         }
         Integer release = null;
@@ -552,7 +560,15 @@ public final class PluginDescriptorInspect {
             if (reportPaper || paperEntrypoints) {
                 var metadata = parsePaper(descriptor.text());
                 if (paperEntrypoints) reportPaperEntrypoints(jar, metadata, release, effective, ceiling);
-                else reportPaper(descriptor, metadata);
+                else if (checkedPaper) {
+                    require(!descriptor.legacyPresent(), "paper-checked-requires-pure-paper");
+                    require(!hasMultiReleaseManifest(jar), "paper-checked-does-not-select-multi-release-entries");
+                    var entries = new ArrayList<PaperEntrypoint>(3);
+                    entries.add(paperEntrypoint(jar, "main", metadata.main(), 25, 0));
+                    if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper(), 25, 0));
+                    if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader(), 25, 0));
+                    reportPaper(descriptor, metadata, entries);
+                } else reportPaper(descriptor, metadata, null);
                 return;
             }
             var m = parse(descriptor.text());

@@ -2,7 +2,7 @@
 //! The caller supplies both inputs. No JAVA_HOME, network, JVM or plugin load.
 use std::{ffi::OsString, path::Path};
 
-const USAGE: &str = "Usage: morecore bridge-preflight [--paper] <trusted-jdk-25> <descriptor-export> [<descriptor-export> ...]";
+const USAGE: &str = "Usage: morecore bridge-preflight [--paper | --paper-checked] <trusted-jdk-25> <descriptor-export> [<descriptor-export> ...]";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let home = args.next().ok_or(USAGE)?;
@@ -12,7 +12,12 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         ));
     }
     let paper = home == "--paper";
-    let home = if paper { args.next().ok_or(USAGE)? } else { home };
+    let checked = home == "--paper-checked";
+    let home = if paper || checked {
+        args.next().ok_or(USAGE)?
+    } else {
+        home
+    };
     if home.as_encoded_bytes().starts_with(b"--") {
         return Err(USAGE.into());
     }
@@ -23,16 +28,18 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     {
         return Err(USAGE.into());
     }
-    inspect(Path::new(&home), inputs, paper)
+    inspect(Path::new(&home), inputs, paper, checked)
 }
 
-fn inspect(home: &Path, exports: Vec<OsString>, paper: bool) -> Result<String, String> {
+fn inspect(home: &Path, exports: Vec<OsString>, paper: bool, checked: bool) -> Result<String, String> {
     let jdk = crate::bridge_doctor::inspect(home).map_err(|why| format!("JDK layout refused: {why}"))?;
     let args = ["--target-api", "1.21.11"]
         .into_iter()
         .map(OsString::from)
         .chain(exports);
-    let order = if paper {
+    let order = if checked {
+        crate::paper_plan::run_checked(args)?
+    } else if paper {
         crate::paper_plan::run(args)?
     } else {
         crate::plugin_plan::run(args)?

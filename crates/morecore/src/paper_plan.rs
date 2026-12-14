@@ -85,7 +85,7 @@ fn parse_dependency(line: &str) -> Result<(PaperPhase, PaperDependency<'_>), &'s
     ))
 }
 
-fn parse(text: &str) -> Result<PaperExport<'_>, &'static str> {
+fn parse_for(text: &str, checked: bool) -> Result<PaperExport<'_>, &'static str> {
     if !text.ends_with('\n') || text.len() as u64 > MAX_EXPORT {
         return Err("incomplete or oversized report");
     }
@@ -109,7 +109,12 @@ fn parse(text: &str) -> Result<PaperExport<'_>, &'static str> {
         *out = value;
     }
     let [format, dual, identity, main, version, api, bootstrapper, loader] = values;
-    if format != "paper-report" || dual != "false" {
+    let expected_format = if checked {
+        "paper-checked-report"
+    } else {
+        "paper-report"
+    };
+    if format != expected_format || dual != "false" {
         return Err("expected a pure Paper report without a legacy descriptor");
     }
     if !name_ok(identity)
@@ -121,6 +126,39 @@ fn parse(text: &str) -> Result<PaperExport<'_>, &'static str> {
             .all(|c| c.is_empty() || class_ok(c))
     {
         return Err("invalid Paper identity, class or version");
+    }
+    if checked {
+        if lines.next() != Some("checked-target-java=25") {
+            return Err("expected a Java 25 checked report");
+        }
+        for (role, class) in [("main", main), ("bootstrapper", bootstrapper), ("loader", loader)] {
+            if class.is_empty() {
+                continue;
+            }
+            let (key, value) = lines
+                .next()
+                .and_then(|line| line.split_once('='))
+                .ok_or("missing checked role")?;
+            let mut fields = value.split(',');
+            let class_ok = fields.next() == Some(class);
+            let number = |field: Option<&str>, prefix| -> Option<u16> {
+                let n = field?.strip_prefix(prefix)?;
+                if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                n.parse().ok()
+            };
+            let major = number(fields.next(), "major:");
+            let minor = number(fields.next(), "minor:");
+            if key.strip_prefix("checked.") != Some(role)
+                || !class_ok
+                || !major.is_some_and(|n| (45..=69).contains(&n))
+                || !minor.is_some_and(|n| n != u16::MAX)
+                || fields.next().is_some()
+            {
+                return Err("invalid checked role, class or Java header");
+            }
+        }
     }
     let mut report = PaperExport {
         identity,
@@ -170,6 +208,14 @@ fn graphviz(plan: &PaperPreflight<'_>) -> String {
 }
 
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    run_for(args, false)
+}
+
+pub(crate) fn run_checked(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    run_for(args, true)
+}
+
+fn run_for(args: impl Iterator<Item = OsString>, checked: bool) -> Result<String, String> {
     let mut args = args.peekable();
     let mut explain = false;
     let mut dot = false;
@@ -211,7 +257,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let reports = pages
         .iter()
         .enumerate()
-        .map(|(i, s)| parse(s).map_err(|e| format!("Paper report {}: {e}", i + 1)))
+        .map(|(i, s)| parse_for(s, checked).map_err(|e| format!("Paper report {}: {e}", i + 1)))
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((number, target)) = target_api {
         if let Some(plugin) = reports
@@ -280,13 +326,13 @@ mod tests {
 
     #[test]
     fn report_accepts_exact_phase_fields_and_crlf() {
-        let parsed = parse(PAPER).unwrap();
+        let parsed = parse_for(PAPER, false).unwrap();
         assert!(parsed.bootstrapper);
         assert!(parsed.server.is_empty());
         assert_eq!(parsed.bootstrap[0].name, "Other");
         assert_eq!(parsed.bootstrap[0].order, PaperOrder::Before);
         assert!(parsed.bootstrap[0].required && !parsed.bootstrap[0].join_classpath);
-        assert!(parse(&PAPER.replace('\n', "\r\n")).is_ok());
+        assert!(parse_for(&PAPER.replace('\n', "\r\n"), false).is_ok());
     }
 
     #[test]
@@ -304,7 +350,7 @@ mod tests {
             PAPER.replace("dependency.bootstrap", "dependency.startup"),
             PAPER.replacen('\n', "\r\n", 1),
         ] {
-            assert!(parse(&raw).is_err(), "{raw:?}");
+            assert!(parse_for(&raw, false).is_err(), "{raw:?}");
         }
     }
 }
