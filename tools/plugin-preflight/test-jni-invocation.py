@@ -108,6 +108,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         owned_jar = root / "own-input.jar"
         with zipfile.ZipFile(owned_jar, "w") as packed:
             packed.writestr(zipfile.ZipInfo(entry), callback_class)
+            packed.writestr(zipfile.ZipInfo("owned/lifecycle-context.fixture"), b"archive-only")
         # Keep the existing standalone archive entry point as a regression.
         standalone = run(java_home / "bin/java", "-cp", root / "archive-loader", "J0OwnedArchiveLifecycle", owned_jar)
         assert standalone.returncode == 0 and not standalone.stderr, standalone.stderr
@@ -137,10 +138,12 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         scope = "JNI Rust request: 12 exact immutable coordinate objects and scope decisions"
         lifecycle = "JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload"
         foreign_result = "Java FFM: Rust lease scopes, request budget, revocation and fresh generation"
-        assert decision.stdout.splitlines() == [*lines, extra, scope, foreign_result, lifecycle], decision.stdout
+        context = "JNI owned archive scope: private resource isolated; callback context restored on success and failure"
+        assert decision.stdout.splitlines() == [*lines, extra, scope, foreign_result, lifecycle, context], decision.stdout
         print(foreign_result)
         assert not list(root.glob("owned-archive-*")), "temporary owned archive was not removed"
         print(lifecycle)
+        print(context)
         print(extra)
         print(scope)
 

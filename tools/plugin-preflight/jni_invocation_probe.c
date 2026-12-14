@@ -498,6 +498,7 @@ int main(int argc, char **argv) {
         puts("JNI Rust request: 12 exact immutable coordinate objects and scope decisions");
         puts("Java FFM: Rust lease scopes, request budget, revocation and fresh generation");
         puts("JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload");
+        puts("JNI owned archive scope: private resource isolated; callback context restored on success and failure");
 #endif
     }
     return 0;
