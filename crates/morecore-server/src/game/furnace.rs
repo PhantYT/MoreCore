@@ -287,7 +287,14 @@ impl Furnace {
         // Paid heat belongs to the furnace clock, not the next staged
         // fuel item. Replacing the input or an unpaid fuel source still
         // discards the old cook attempt.
-        if input != (self.sources[0], self.input_count)
+        // A whole-stack Shift top-up adds identical units from the same
+        // attested origin; the input already being cooked has not changed.
+        let same_input_top_up = self.shift_whole_input
+            && mode == 1
+            && input.0.is_some()
+            && input.0 == self.sources[0]
+            && self.input_count > input.1;
+        if (!same_input_top_up && input != (self.sources[0], self.input_count))
             || (fuel != self.sources[1] && !matches!(self.timing, Some((_, Heat::Paid))))
         {
             self.timing = None;
@@ -816,6 +823,37 @@ mod tests {
             assert!(f.click(0, 1, 0));
             assert_eq!(f.contents().0[30], Some(item("beef", 3)));
         }
+    }
+
+    #[test]
+    fn exact_furnace_shift_top_up_keeps_clock_and_only_pays_one_input() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 3));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        f.shift_whole_input = true;
+        assert!(f.click(30, 0, 1));
+        assert!(f.click(0, 0, 1));
+        assert!(f.click(30, 0, 0));
+        assert!(f.click(31, 1, 0));
+        for tick in 10..110 {
+            assert!(f.tick(tick).is_none());
+        }
+        let timing = f.timing;
+        assert!(timing.is_some());
+        assert_eq!(f.properties(109)[2], 99);
+        assert!(f.click(30, 1, 0));
+        assert!(f.timing == timing);
+        assert_eq!(f.backpack, backpack);
+        for tick in 110..210 {
+            assert!(f.tick(tick).is_none());
+        }
+        let plan = f.tick(210).unwrap();
+        f.adopt(plan);
+        assert_eq!(f.backpack[27], Some(item("beef", 2)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.contents().0[0], Some(item("beef", 2)));
+        assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
     }
 
     #[test]

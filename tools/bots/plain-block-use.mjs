@@ -110,8 +110,9 @@ const campfireDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_CAMPFIRE === '1'
 const campfireWetFixture = campfireDrainFixture || wetCampfireHayFixture || process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const doorLeverFixture = process.env.MC_PLAIN_DOOR_LEVER
-const ironDoorPowerFixture = doorLeverFixture === 'iron' || process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
-const woodenDoorPowerFixture = doorLeverFixture === 'wood' || process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
+const doorButtonFixture = process.env.MC_PLAIN_DOOR_BUTTON
+const ironDoorPowerFixture = doorButtonFixture === 'iron' || doorLeverFixture === 'iron' || process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
+const woodenDoorPowerFixture = doorButtonFixture === 'wood' || doorLeverFixture === 'wood' || process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
 const copperDoorFloorFixture = process.env.MC_PLAIN_COPPER_DOOR_FLOOR_LOSS === '1'
 const doorSlabFloorFixture = process.env.MC_PLAIN_DOOR_SLAB_FLOOR_LOSS === '1'
 const doorFloorFixture = doorSlabFloorFixture || copperDoorFloorFixture || process.env.MC_PLAIN_DOOR_FLOOR_LOSS === '1'
@@ -1540,6 +1541,22 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(exact(enabled, enabled), 'redundant lower source did not hold both wooden halves')
     await remove(redundant)
     await wait(() => exact(false, false), 'last direct source loss did not close the wooden door')
+    if (doorButtonFixture === 'wood') {
+      await place('stone_button', 2, first)
+      assert.ok(prop(first, 'face', 'floor') && prop(first, 'powered', false))
+      for (const count of [1, 2]) {
+        select(4)
+        use(first, 1, [0.5, 1, 0.5])
+        await wait(() => prop(first, 'powered', true), 'actual upper stone button did not press')
+        console.log(`CONTROL ${actor.version}: actual adjacent upper button pressed beside paired oak door (flag ${enabled}, edge ${count}).`)
+        await wait(() => exact(enabled, enabled), 'upper button did not open both exact wooden halves')
+        if (enabled && count === 1) {
+          toggle()
+          await wait(() => exact(false, true), 'manual override did not close the still-powered pair')
+        }
+        await wait(() => prop(first, 'powered', false) && exact(false, false), 'button expiry did not clear both wooden halves')
+      }
+    }
     if (doorLeverFixture === 'wood') {
       await place('lever', 1, first)
       const switchLever = () => { select(4); use(first, 1, [0.5, 1, 0.5]) }
@@ -1591,6 +1608,18 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(pair(enabled), 'remaining lower source failed to hold the door')
     await clear(lowSource)
     await wait(() => pair(false), 'last direct source removal failed to close both halves')
+    if (doorButtonFixture === 'iron') {
+      await place('stone_button', 2, highSource)
+      assert.ok(prop(highSource, 'face', 'floor') && prop(highSource, 'powered', false))
+      for (const count of [1, 2]) {
+        select(4)
+        use(highSource, 1, [0.5, 1, 0.5])
+        await wait(() => prop(highSource, 'powered', true), 'actual upper stone button did not press')
+        console.log(`CONTROL ${actor.version}: actual adjacent upper button pressed beside paired iron door (flag ${enabled}, edge ${count}).`)
+        await wait(() => pair(enabled), 'upper button did not open both exact iron halves')
+        await wait(() => prop(highSource, 'powered', false) && pair(false), 'button expiry did not clear both iron halves')
+      }
+    }
     if (doorLeverFixture === 'iron') {
       await place('lever', 1, lowSource)
       const switchLever = () => { select(4); use(lowSource, 1, [0.5, 1, 0.5]) }

@@ -117,6 +117,7 @@ fn door_pair_direct_power(
     edge_only: bool,
     mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<[(BlockPos, BlockState); 2]> {
+    use super::toggle_use::{ButtonPress, press_button};
     let lower = match state.get("half")? {
         "lower" => pos,
         "upper" => BlockPos::new(pos.x, pos.y.checked_sub(1)?, pos.z),
@@ -142,7 +143,8 @@ fn door_pair_direct_power(
             match loaded(other).filter(|state| state.is_valid()) {
                 Some(source)
                     if source.block().name == "redstone_block"
-                        || (source.block().name == "lever" && source.get("powered") == Some("true")) =>
+                        || (source.block().name == "lever" && source.get("powered") == Some("true"))
+                        || press_button(source) == Some(ButtonPress::AlreadyPowered) =>
                 {
                     powered = true;
                 }
@@ -174,6 +176,58 @@ mod tests {
             "{name}[half=lower,facing=west,hinge=right,powered=true,open=true]"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn exact_timed_button_powers_both_door_halves_from_only_known_adjacent_input() {
+        let lower = BlockPos::new(8, 64, 8);
+        let upper = lower.relative(Direction::Up);
+        let next = upper.relative(Direction::East);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for name in ["oak_door", "iron_door"] {
+            let on = door(name);
+            let off = on
+                .with("powered", "false")
+                .unwrap()
+                .with("open", "false")
+                .unwrap();
+            let manual = on.with("open", "false").unwrap();
+            let power = |current: BlockState, source, at| {
+                let read = |p| {
+                    if p == lower {
+                        Some(current)
+                    } else if p == upper {
+                        current.with("half", "upper")
+                    } else if p == at {
+                        source
+                    } else {
+                        Some(BlockState::AIR)
+                    }
+                };
+                if name == "iron_door" {
+                    iron_door_direct_power(upper, current.with("half", "upper")?, read)
+                } else {
+                    wooden_door_direct_power(lower, current, read)
+                }
+            };
+            for button in ["oak_button", "stone_button"] {
+                let pressed = parse(&format!("{button}[face=floor,powered=true]"));
+                let done = pressed.with("powered", "false");
+                assert_eq!(
+                    power(off, Some(pressed), next),
+                    Some([(lower, on), (upper, on.with("half", "upper").unwrap())])
+                );
+                assert_eq!(power(off, Some(pressed), next.relative(Direction::East)), None);
+                if name == "oak_door" {
+                    assert_eq!(power(manual, Some(pressed), next), None);
+                }
+                assert_eq!(
+                    power(on, done, next),
+                    Some([(lower, off), (upper, off.with("half", "upper").unwrap())])
+                );
+                assert_eq!(power(on, None, next), None);
+            }
+        }
     }
 
     #[test]

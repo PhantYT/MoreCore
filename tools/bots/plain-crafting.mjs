@@ -157,7 +157,8 @@ const animalMeal = rawAnimal === null ? null : {
 }[rawAnimal]
 assert.ok(rawAnimal === null || Array.isArray(animalMeal), 'choose chicken, mutton or rabbit')
 const testFurnaceMeal = animalMeal !== null || testFurnacePork || testFurnaceCod || testFurnaceSalmon || testFurnaceKelp
-const testFurnaceShiftTopUp = process.env.MC_PLAIN_FURNACE_SHIFT_TOP_UP === '1'
+const testFurnaceShiftTopUpClock = process.env.MC_PLAIN_FURNACE_SHIFT_TOP_UP_CLOCK === '1'
+const testFurnaceShiftTopUp = testFurnaceShiftTopUpClock || process.env.MC_PLAIN_FURNACE_SHIFT_TOP_UP === '1'
 const testFurnaceRightSplit = testFurnaceShiftTopUp || process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
 const testFurnaceShiftWhole = testFurnaceShiftTopUp || process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
 const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
@@ -1067,6 +1068,27 @@ async function check (server, state, index, enabled, stems) {
           live = await action(live, 0, 0, 1)
           await verifyCursor(live, null)
           assert.equal(itemName(live.items[0]), `${input}:1`)
+        }
+        if (testFurnaceShiftTopUpClock && server.label === 'opt-in') {
+          const id = live.windowId
+          live = await action(live, 31, 1, 0)
+          const progress = (after, match) => state.packets.slice(after).some(p => p.name === 'craft_progress_bar' &&
+            p.windowId === id && p.property === 2 && match(p.value))
+          await wait(() => progress(0, value => value >= 20), 'initial furnace clock did not advance')
+          const after = state.packets.length
+          live = await action(live, 30, 1, 0)
+          assert.equal(itemName(live.items[0]), `${input}:3`)
+          await wait(() => progress(after, value => value >= 25), 'topped-up clock did not advance')
+          assert.ok(!progress(after, value => value < 20), 'exact backed top-up reset cook progress')
+          const cookedSnapshot = () => state.packets.slice(after).find(p => p.name === 'window_items' &&
+            p.windowId === id && itemName(p.items[0]) === `${input}:2` && itemName(p.items[2]) === `${cooked}:1`)
+          await wait(cookedSnapshot, 'top-up did not produce exactly one cooked item')
+          live = await action(cookedSnapshot(), 2, 1, 0)
+          await close(live)
+          assert.deepEqual(liveState(), { 36: `${input}:2`, 37: 'coal:1', 44: `${cooked}:1` })
+          assertFurnaceGround()
+          console.log(`PASS ${state.version}: Shift top-up retained active progress and paid for one cooked portion.`)
+          return
         }
         if (testFurnaceShiftWhole) {
           const canTopUp = !testFurnaceShiftTopUp || server.label !== 'shift-stack-off'

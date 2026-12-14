@@ -65,6 +65,23 @@ const levelWithSettings = (overworld, nether = 'minecraft:nether', fixedBiome) =
 })))
 const level = levelWithSettings('minecraft:overworld')
 
+function worldBorder (centerX, size, moving) {
+  return gzipSync(nbt.writeUncompressed(nbt.comp({
+    DataVersion: nbt.int(dataVersion),
+    data: nbt.comp({
+      center_x: nbt.double(centerX),
+      center_z: nbt.double(0),
+      damage_per_block: nbt.double(0.2),
+      warning_time: nbt.int(15),
+      size: nbt.double(size),
+      safe_zone: nbt.double(5),
+      warning_blocks: nbt.int(5),
+      lerp_target: nbt.double(moving ? size + 8 : size),
+      lerp_time: nbt.long([0, moving ? 2500 : 0])
+    })
+  })))
+}
+
 function syntheticRegion (bottom, floor) {
   const payload = nbt.writeUncompressed(nbt.comp({
     DataVersion: nbt.int(dataVersion),
@@ -251,6 +268,33 @@ try {
   const blockedGroup = join(root, 'blocked-group')
   assert.match(run(groupAt([4, 80, 3], 79, blockedGroup), 1).stderr, /clear feet\/head/)
   await absent(blockedGroup)
+  const borders = new Map([
+    ['', worldBorder(8, 320, false)],
+    ['DIM-1', worldBorder(-16, 160, true)],
+    ['DIM1', worldBorder(32, 640, false)]
+  ])
+  const borderPath = (root, folder) => join(root, folder, 'data', 'world_border.dat')
+  for (const [folder, border] of borders) {
+    await mkdir(join(source, folder, 'data'))
+    await writeFile(borderPath(source, folder), border)
+    await writeFile(join(source, folder, 'data', 'unrelated.dat'), 'leave source data alone')
+  }
+  const standaloneWithBorder = join(root, 'standalone-with-border')
+  assert.match(run(at(3, 80, 3, standaloneWithBorder), 0).stdout, /Imported 1/)
+  const standaloneRoot = join(standaloneWithBorder, 'morecore-world')
+  assert.deepEqual(await readFile(borderPath(standaloneRoot, '')), borders.get(''))
+  assert.deepEqual(await readdir(join(standaloneRoot, 'data')), ['world_border.dat'])
+  await absent(join(standaloneRoot, 'DIM-1'))
+
+  const malformedEndBorder = join(root, 'malformed-end-border')
+  await writeFile(borderPath(source, 'DIM1'), Buffer.from('not saved data'))
+  assert.match(run(groupAt([4, 80, 3], 80, malformedEndBorder), 1).stderr,
+    /world_border\.dat/)
+  // Terrain may remain quarantined, but a malformed member cannot publish either readiness signal.
+  await absent(join(malformedEndBorder, 'morecore.toml'))
+  await absent(join(malformedEndBorder, 'morecore-multiworld', '.morecore-pregen-group-v1'))
+  await writeFile(borderPath(source, 'DIM1'), borders.get('DIM1'))
+
   const grouped = join(root, 'grouped')
   assert.match(run(groupAt([4, 80, 3], 80, grouped), 0).stdout, /Imported grouped pregen terrain/)
   assert.match(await readFile(join(grouped, 'morecore.toml'), 'utf8'), /multiworld = true/)
@@ -272,6 +316,10 @@ try {
     const rel = join(folder, 'region', 'r.0.0.mca')
     assert.deepEqual(await readFile(join(groupRoot, member, rel)), sourceRegion)
     assert.deepEqual(await readFile(join(source, rel)), sourceRegion)
+    assert.deepEqual(await readFile(borderPath(join(groupRoot, member), folder)), borders.get(folder))
+    assert.deepEqual(await readFile(borderPath(source, folder)), borders.get(folder))
+    assert.deepEqual(await readdir(join(groupRoot, member, folder, 'data')), ['world_border.dat'])
+    assert.equal(await readFile(join(source, folder, 'data', 'unrelated.dat'), 'utf8'), 'leave source data alone')
   }
   assert.deepEqual(await readFile(join(source, 'level.dat')), level)
   console.log('Native grouped import: checked three spawns; blocked End stopped before staging; exact source and terrain bytes preserved.')
