@@ -796,6 +796,35 @@ impl SeededDryNether {
         Some(output)
     }
 
+    /// The verified Wastes floor/lava run plus a continuous netherrack roof.
+    /// Requires an air gap above the source lava. The caller attests uniform
+    /// Wastes and a known roof band; no liquid ticks or structures are scheduled.
+    pub fn classify_wastes_lava_with_roof(
+        &self,
+        x: i32,
+        z: i32,
+        base: &[morecore_data::BlockState; 128],
+    ) -> Option<[morecore_data::BlockState; 128]> {
+        use morecore_data::BlockState;
+
+        let rock = BlockState::default_of("netherrack")?;
+        let bedrock = BlockState::default_of("bedrock")?;
+        let roof = (32..128).find(|&y| base[y] != BlockState::AIR)?;
+        if !(36..=122).contains(&roof) || base[roof..].iter().any(|&b| b != rock) {
+            return None;
+        }
+        let mut lower = *base;
+        lower[roof..].fill(BlockState::AIR);
+        let mut output = self.classify_wastes_lava_floor(x, z, &lower)?;
+        output[roof..].copy_from_slice(&base[roof..]);
+        for (i, state) in output[123..].iter_mut().enumerate() {
+            if self.bedrock.selects([x, (i + 123) as i32, z]) {
+                *state = bedrock;
+            }
+        }
+        Some(output)
+    }
+
     /// Reuse the attested terrain and climate to locate the next unsupported
     /// cases. This builds no playable chunk, and reports counts, not block edits.
     pub fn coverage(&self, pos: morecore_types::ChunkPos) -> Option<NetherSurfaceCoverage> {
@@ -2486,6 +2515,44 @@ mod tests {
             assert_eq!(observed, f[8], "{row}");
             input[31] = BlockState::AIR;
             assert!(surface.classify_wastes_lava_floor(x, z, &input).is_none());
+        }
+    }
+
+    #[test]
+    fn wastes_lava_floor_with_separate_roof_matches_four_hundred_eighty_three_java_columns() {
+        use morecore_data::BlockState;
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let lava = BlockState::parse("lava[level=0]").unwrap();
+        let data = include_str!("../../../tools/datagen/worldgen-nether-wastes-lava-roof-1.21.11.txt");
+        assert_eq!(data.lines().count(), 483);
+        for row in data.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let seed = f[0].parse().unwrap();
+            let x = f[1].parse().unwrap();
+            let z = f[2].parse().unwrap();
+            let top: usize = f[6].parse().unwrap();
+            let roof: usize = f[8].parse().unwrap();
+            let surface = SeededDryNether::from_seed(seed).unwrap();
+            let mut input = [BlockState::AIR; 128];
+            input[..=top].fill(rock);
+            input[top + 1..32].fill(lava);
+            input[roof..].fill(rock);
+            let result = surface.classify_wastes_lava_with_roof(x, z, &input).unwrap();
+            let observed: String = result
+                .iter()
+                .map(|b| match b.block().name {
+                    "air" => 'a',
+                    "netherrack" => 'n',
+                    "lava" => 'l',
+                    "bedrock" => 'b',
+                    "soul_sand" => 's',
+                    "gravel" => 'g',
+                    _ => panic!("unexpected local surface result"),
+                })
+                .collect();
+            assert_eq!(observed, f[9], "{row}");
+            input[126] = BlockState::AIR;
+            assert!(surface.classify_wastes_lava_with_roof(x, z, &input).is_none());
         }
     }
 
