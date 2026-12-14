@@ -601,6 +601,7 @@ pub enum NetherDrySurfaceBiome {
     Forest(NetherForestSurface),
     Wastes,
     BasaltDeltas,
+    SoulSandValley,
 }
 
 impl LegacyNetherSurfaceSignals {
@@ -798,6 +799,17 @@ impl LegacyNetherSurfaceSignals {
                     let top = end - 1;
                     output[top] = self.forest_floor(forest, [x, top as i32, z], input[top])?;
                 }
+                NetherDrySurfaceBiome::SoulSandValley => {
+                    if start != 12 {
+                        return None;
+                    }
+                    output[start..end].copy_from_slice(&self.soul_valley_platform(
+                        x,
+                        z,
+                        (end - 1) as i32,
+                        &input[start..end],
+                    )?);
+                }
                 NetherDrySurfaceBiome::BasaltDeltas => {
                     output[start..end].copy_from_slice(&self.basalt_deltas_run(
                         x,
@@ -885,15 +897,17 @@ impl LegacyNetherSurfaceSignals {
         let z0 = pos.z.checked_mul(16)?;
         x0.checked_add(15)?;
         z0.checked_add(15)?;
-        let (wastes, crimson, warped, basalt) = (
+        let (wastes, crimson, warped, basalt, soul_valley) = (
             biome_by_name("minecraft:nether_wastes")?,
             biome_by_name("minecraft:crimson_forest")?,
             biome_by_name("minecraft:warped_forest")?,
             biome_by_name("minecraft:basalt_deltas")?,
+            biome_by_name("minecraft:soul_sand_valley")?,
         );
         let palette_ids = quart_biomes.map(|b| match b {
             NetherDrySurfaceBiome::Wastes => wastes,
             NetherDrySurfaceBiome::BasaltDeltas => basalt,
+            NetherDrySurfaceBiome::SoulSandValley => soul_valley,
             NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson) => crimson,
             NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped) => warped,
         });
@@ -1827,6 +1841,39 @@ mod tests {
             assert_eq!(hash, expected, "{row}");
             assert!(surface.soul_valley_platform(-48, 48, 27, &[rock; 16]).is_none());
         }
+    }
+
+    #[test]
+    fn offline_soul_valley_snapshot_accepts_only_the_verified_platform_shape() {
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::ChunkPos;
+
+        let surface = LegacyNetherSurfaceSignals::from_seed(-1).unwrap();
+        let kind = NetherDrySurfaceBiome::SoulSandValley;
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let mut blocks = vec![BlockState::AIR; 32_768];
+        let pos = ChunkPos::new(-3, 3);
+        for y in 12..=33 {
+            blocks[y * 256] = rock;
+        }
+        let chunk = surface
+            .classify_dry_chunk_with_biomes(pos, &blocks, biome_zoom_seed(-1), |_| Some(kind))
+            .unwrap();
+        let expected = surface.soul_valley_platform(-48, 48, 33, &[rock; 22]).unwrap();
+        assert_eq!(
+            (12..=33).map(|y| chunk.block(0, y, 0)).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            chunk.biome(15, 127, 15),
+            biome_by_name("minecraft:soul_sand_valley").unwrap()
+        );
+        blocks[11 * 256] = rock;
+        assert!(
+            surface
+                .classify_dry_chunk_with_biomes(pos, &blocks, biome_zoom_seed(-1), |_| Some(kind))
+                .is_none()
+        );
     }
 
     #[test]
