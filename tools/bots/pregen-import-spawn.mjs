@@ -514,13 +514,22 @@ try {
   await absent(join(standaloneRoot, 'DIM-1'))
 
   const malformedEndBorder = join(root, 'malformed-end-border')
-  await writeFile(borderPath(source, 'DIM1'), Buffer.from('not saved data'))
+  const badBorder = Buffer.from('not saved data')
+  await writeFile(borderPath(source, 'DIM1'), badBorder)
+  const malformedBorderReport = run(['world-inspect', '--deep', source], 0).stdout
+  assert.match(malformedBorderReport, /minecraft:the_end world border SavedData blocks terrain import/)
+  assert.match(malformedBorderReport, /minecraft:the_end readiness: world border SavedData blocked; import refuses/)
+  assert.match(malformedBorderReport, /minecraft:the_nether readiness: canonical finished metadata found/)
+  assert.deepEqual(await readFile(borderPath(source, 'DIM1')), badBorder)
   assert.match(run(groupAt([4, 80, 3], 80, malformedEndBorder), 1).stderr,
     /world_border\.dat/)
   // Terrain may remain quarantined, but a malformed member cannot publish either readiness signal.
   await absent(join(malformedEndBorder, 'morecore.toml'))
   await absent(join(malformedEndBorder, 'morecore-multiworld', '.morecore-pregen-group-v1'))
+  assert.deepEqual(await readFile(borderPath(source, 'DIM1')), badBorder)
+  assert.deepEqual(await readFile(join(source, 'DIM1', 'region', 'r.0.0.mca')), alternate)
   await writeFile(borderPath(source, 'DIM1'), borders.get('DIM1'))
+  console.log('Malformed End border: inspection and import agree; source border and region unchanged.')
 
   // Built-in level metadata and all three spawns are valid, but an orphaned custom
   // dimension cannot be silently excluded. Neither import form creates an output.

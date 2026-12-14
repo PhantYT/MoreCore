@@ -1855,8 +1855,21 @@ struct ImportBorder {
     revision: ImportRegionRevision,
 }
 
+/// Inspect the same bounded, exact SavedData that terrain import would accept.
+pub fn inspect_terrain_import_border(
+    terrain: &Path,
+) -> io::Result<Option<super::world_border_data::VanillaBorder>> {
+    Ok(ImportBorder::capture_with_info(terrain)?.map(|(_, info)| info))
+}
+
 impl ImportBorder {
     fn capture(terrain: &Path) -> io::Result<Option<Self>> {
+        Ok(Self::capture_with_info(terrain)?.map(|(snapshot, _)| snapshot))
+    }
+
+    fn capture_with_info(
+        terrain: &Path,
+    ) -> io::Result<Option<(Self, super::world_border_data::VanillaBorder)>> {
         use super::world_border_data::{MAX_BORDER_FILE, decode_vanilla_border};
         let data = terrain.join("data");
         let path = data.join("world_border.dat");
@@ -1888,8 +1901,8 @@ impl ImportBorder {
         (&file).take(MAX_BORDER_FILE as u64 + 1).read_to_end(&mut bytes)?;
         revision.verify_handle(&file)?;
         revision.verify_path(&path)?;
-        decode_vanilla_border(&bytes).map_err(invalid)?;
-        Ok(Some(Self { bytes, revision }))
+        let info = decode_vanilla_border(&bytes).map_err(invalid)?;
+        Ok(Some((Self { bytes, revision }, info)))
     }
 
     fn require_ordinary_root(root: &Path) -> io::Result<()> {

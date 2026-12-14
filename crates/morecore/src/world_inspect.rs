@@ -12,9 +12,11 @@ use libdeflater::{DecompressionError, Decompressor};
 use morecore_nbt::{ReadLimits, Tag, read_named_with_duplicates};
 use morecore_server::game::{
     level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData},
-    persistent_level::{check_flat_source_level, check_pregen_source_level, check_terrain_import_layout},
+    persistent_level::{
+        check_flat_source_level, check_pregen_source_level, check_terrain_import_layout,
+        inspect_terrain_import_border,
+    },
     playerdata::{Error as PlayerError, PlayerData},
-    world_border_data::{MAX_BORDER_FILE, decode_vanilla_border},
     world_disk::{MAX_COMPRESSED as MAX_SIDECAR_BYTES, WorldDiskError, decode_java_lz4},
 };
 use morecore_server::profile::{parse_uuid, uuid_string};
@@ -420,11 +422,16 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
         let expected_y_pos = if name == "minecraft:overworld" { -4 } else { 0 };
         let regions = match checked_directory(&dir) {
             Ok(true) => {
+                let border_blocker = deep && write_world_border_metadata(&mut report, name, &dir);
                 if deep {
-                    write_world_border_metadata(&mut report, name, &dir);
                     write_omitted_side_data(&mut report, name, &dir);
                 }
-                scan_regions(&region_dir, deep, expected_y_pos)
+                scan_regions(&region_dir, deep, expected_y_pos).map(|stats| {
+                    stats.map(|mut stats| {
+                        stats.border_blocker = border_blocker;
+                        stats
+                    })
+                })
             }
             Ok(false) => Ok(None),
             Err(error) => Err(error),
@@ -514,37 +521,26 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
     Ok(report)
 }
 
-fn write_world_border_metadata(report: &mut String, dimension: &str, root: &Path) {
-    let dir = root.join("data");
-    match checked_directory(&dir) {
-        Ok(false) => return,
-        Ok(true) => {}
-        Err(e) => {
-            writeln!(report, "{dimension} world border metadata not inspected: {e}.").unwrap();
-            return;
+/// Returns whether the importer's read-only border preflight would refuse this dimension.
+fn write_world_border_metadata(report: &mut String, dimension: &str, root: &Path) -> bool {
+    match inspect_terrain_import_border(root) {
+        Ok(None) => false,
+        Ok(Some(border)) => {
+            writeln!(report,
+                "{dimension} world border SavedData: center {}, {}; size {}; moving {}; retained by compatible terrain import; not applied by MoreCore.",
+                border.center_x, border.center_z, border.size, border.moving,
+            ).unwrap();
+            false
+        }
+        Err(error) => {
+            writeln!(
+                report,
+                "{dimension} world border SavedData blocks terrain import: {error}."
+            )
+            .unwrap();
+            true
         }
     }
-    let path = dir.join("world_border.dat");
-    let file = match open_file(&path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-        Err(e) => {
-            writeln!(report, "{dimension} world border metadata not inspected: {e}.").unwrap();
-            return;
-        }
-    };
-    let mut bytes = Vec::new();
-    let result = file
-        .take(MAX_BORDER_FILE as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())
-        .and_then(|_| decode_vanilla_border(&bytes).map_err(str::to_owned));
-    match result {
-        Ok(border) => writeln!(report,
-            "{dimension} world border SavedData: center {}, {}; size {}; moving {}; retained by compatible terrain import; not applied by MoreCore.",
-            border.center_x, border.center_z, border.size, border.moving),
-        Err(e) => writeln!(report, "{dimension} world border SavedData not classified: {e}."),
-    }.unwrap();
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -651,7 +647,9 @@ fn write_readiness(
     expected_y_pos: i32,
 ) {
     let Some(deep) = &region.deep else { return };
-    let status = if deep.noncanonical_sidecars != 0 {
+    let status = if region.border_blocker {
+        "world border SavedData blocked; import refuses"
+    } else if deep.noncanonical_sidecars != 0 {
         "invalid external sidecar filenames; import refuses"
     } else if deep.unsupported_terrain_entries != 0 {
         "unsupported entries in terrain directory; import refuses"
@@ -702,6 +700,7 @@ enum RegionScanLimit {
 
 #[derive(Default, Debug)]
 struct RegionStats {
+    border_blocker: bool,
     files: usize,
     empty_placeholders: usize,
     records: usize,
@@ -2476,6 +2475,34 @@ mod tests {
                 full_retrogen != 0
             );
         }
+    }
+
+    #[test]
+    fn deep_readiness_keeps_known_bad_border_in_partial_scan() {
+        let stats = RegionStats {
+            border_blocker: true,
+            records: 2,
+            scan_limit: Some(RegionScanLimit::RegionFiles(MAX_REGIONS_PER_DIMENSION)),
+            deep: Some(DeepStats {
+                examined: 1,
+                full: 1,
+                matching_geometry: 1,
+                versions: BTreeMap::from([(DATA_VERSION_1_21_11, 1)]),
+                ..DeepStats::default()
+            }),
+            ..RegionStats::default()
+        };
+        let mut report = String::new();
+        write_readiness(
+            &mut report,
+            "minecraft:the_end",
+            Some(DATA_VERSION_1_21_11),
+            true,
+            &stats,
+            0,
+        );
+        assert!(report.contains("readiness: world border SavedData blocked; import refuses"));
+        assert!(stats.to_string().contains("1 not sampled"));
     }
 
     #[test]
