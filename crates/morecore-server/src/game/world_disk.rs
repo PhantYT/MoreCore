@@ -2154,6 +2154,83 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
+    fn java_structure_references_and_inhabited_time_survive_terrain_checkpoint() {
+        use morecore_nbt::{ReadLimits, Tag, read_named};
+
+        let f = Fixture::new();
+        let pos = ChunkPos::new(-33, -7);
+        let (region, path) = f.region(pos);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../morecore-world/tests/fixtures/StructureReferenceInterop.java");
+        let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+        let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+        let image = f.0.join("terrain.nbt");
+        let run_java = |operation: &str| {
+            let output = std::process::Command::new(&java)
+                .current_dir(&f.0)
+                .arg("-XX:ActiveProcessorCount=2")
+                .arg("--class-path")
+                .arg(&cp)
+                .arg(&fixture)
+                .arg(operation)
+                .arg(&path)
+                .arg(pos.x.to_string())
+                .arg(pos.z.to_string())
+                .arg(&image)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "Java {operation}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let base = BlockPos::new(pos.x * 16 + 9, 56, pos.z * 16 + 13);
+        let edit = BlockPos::new(base.x, 72, base.z);
+        let andesite = BlockState::default_of("polished_andesite").unwrap();
+        let mut terrain = Chunk::new(pos, MIN_Y, HEIGHT, biome());
+        terrain.set_block(base.x, base.y, base.z, stone()).unwrap();
+        fs::write(&image, ChunkNbt::from_chunk(terrain).encode().unwrap()).unwrap();
+        run_java("write");
+        let original = fs::read(&path).unwrap();
+        let retained = || {
+            let record = RegionFile::open(&path, region)
+                .unwrap()
+                .read_chunk(pos)
+                .unwrap()
+                .unwrap();
+            let ChunkPayload::Inline(data) = record.payload else {
+                panic!("expected inline fixture");
+            };
+            let data = inflate(record.compression, data).unwrap();
+            let (_, root) = read_named(&mut data.as_slice(), ReadLimits::trusted()).unwrap();
+            (
+                root.get("structures").unwrap().clone(),
+                root.get("InhabitedTime").unwrap().clone(),
+            )
+        };
+        let expected = retained();
+        assert_eq!(expected.1, Tag::Long(4_294_967_795));
+        let mut disk = f.open();
+        let mut saved = disk.load_chunk(pos, MIN_Y, HEIGHT, biome()).unwrap().unwrap();
+        assert!(saved.permits_terrain_edit());
+        disk.save_chunk(&mut saved).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(saved.edit_block(edit, andesite), Some(BlockState::AIR));
+        disk.save_chunk(&mut saved).unwrap();
+        drop(disk);
+        assert_ne!(fs::read(&path).unwrap(), original);
+        assert_eq!(retained(), expected);
+        run_java("verify");
+        let mut reopened = f.open();
+        let terrain = reopened.load_chunk(pos, MIN_Y, HEIGHT, biome()).unwrap().unwrap();
+        assert_eq!(terrain.chunk().block(base.x, base.y, base.z), stone());
+        assert_eq!(terrain.chunk().block(edit.x, edit.y, edit.z), andesite);
+    }
+
+    #[test]
     #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
     fn vanilla_lz4_chunk_loads_and_reopens_as_modified_zlib() {
         vanilla_chunk_recompression("write-lz4", Compression::Lz4);

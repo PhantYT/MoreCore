@@ -1771,6 +1771,42 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_edit_keeps_structure_references_and_long_inhabited_time() {
+        let chunk = flat();
+        let pos = chunk.pos();
+        let west = (i64::from(pos.z - 3) << 32) | i64::from((pos.x - 1) as u32);
+        let east = (i64::from(pos.z + 1) << 32) | i64::from((pos.x + 2) as u32);
+        let structures = Compound::new().with("starts", Compound::new()).with(
+            "References",
+            Compound::new().with("minecraft:stronghold", Tag::LongArray(vec![west, east])),
+        );
+        let inhabited = i64::from(u32::MAX) + 500;
+        let source = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap())
+            .with("structures", structures.clone())
+            .with("InhabitedTime", inhabited);
+        let bytes = serialized(&source);
+        let mut document = decode(&bytes).unwrap();
+        let at = BlockPos::new(pos.x * 16 + 9, 72, pos.z * 16 + 13);
+        let state = BlockState::default_of("polished_andesite").unwrap();
+        assert!(document.can_edit_block(at));
+        assert_eq!(document.encode().unwrap(), bytes);
+        assert_eq!(document.edit_block(at, state, true), Some(BlockState::AIR));
+        let edited = document.encode().unwrap();
+        assert_ne!(edited, bytes);
+        let root = parsed(&edited);
+        assert_eq!(root.get("structures"), Some(&Tag::Compound(structures)));
+        assert_eq!(root.get("InhabitedTime"), Some(&Tag::Long(inhabited)));
+        let reopened = decode(&edited).unwrap();
+        assert_eq!(reopened.chunk().block(at.x, at.y, at.z), state);
+        assert_eq!(
+            reopened
+                .chunk()
+                .height_at(HeightmapKind::WorldSurface, at.x, at.z),
+            at.y + 1
+        );
+    }
+
+    #[test]
     fn lightweight_terrain_edit_screen_distinguishes_blocked_clear_and_invalid_metadata() {
         let safe = header().with("sections", List::End);
         assert_eq!(terrain_edit_blocker(&safe), Ok(None));
