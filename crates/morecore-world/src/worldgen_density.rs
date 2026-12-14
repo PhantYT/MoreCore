@@ -860,6 +860,55 @@ impl LegacyNetherSurfaceSignals {
         Some(chunk)
     }
 
+    /// Build the same offline snapshot using caller-provided absolute quart biomes.
+    ///
+    /// The sampler is called once per required quart, including any neighbors reached
+    /// by biome zoom. A missing palette cell or a biome needed by a solid rejects the
+    /// entire chunk. Air blocks do not require zoom samples. The sampler must be in-memory;
+    /// this adapter never opens other chunks itself or starts live generation.
+    pub fn classify_dry_chunk_with_biomes(
+        &self,
+        pos: morecore_types::ChunkPos,
+        base: &[morecore_data::BlockState],
+        zoom_seed: i64,
+        mut biome_at: impl FnMut([i32; 3]) -> Option<NetherDrySurfaceBiome>,
+    ) -> Option<crate::Chunk> {
+        use morecore_data::BlockState;
+        use std::collections::{BTreeMap, btree_map::Entry};
+
+        if base.len() != 32_768 {
+            return None;
+        }
+        let x0 = pos.x.checked_mul(16)?;
+        let z0 = pos.z.checked_mul(16)?;
+        x0.checked_add(15)?;
+        z0.checked_add(15)?;
+        let mut cache = BTreeMap::new();
+        let mut lookup = |quart| match cache.entry(quart) {
+            Entry::Occupied(entry) => Some(*entry.get()),
+            Entry::Vacant(entry) => Some(*entry.insert(biome_at(quart)?)),
+        };
+        let mut palette = [NetherDrySurfaceBiome::Wastes; 512];
+        for (i, dst) in palette.iter_mut().enumerate() {
+            *dst = lookup([
+                (x0 >> 2) + (i & 3) as i32,
+                (i >> 4) as i32,
+                (z0 >> 2) + ((i >> 2) & 3) as i32,
+            ])?;
+        }
+        let mut resolved = vec![None; base.len()];
+        for (i, &block) in base.iter().enumerate() {
+            if block != BlockState::AIR {
+                let quart = nearest_biome_quart(
+                    zoom_seed,
+                    [x0 + (i & 15) as i32, (i >> 8) as i32, z0 + ((i >> 4) & 15) as i32],
+                );
+                resolved[i] = Some(lookup(quart)?);
+            }
+        }
+        self.classify_dry_chunk(pos, base, &resolved, &palette)
+    }
+
     /// A known dry, contiguous stone run in Basalt Deltas, above the gravel band and
     /// below the upper blanket rule. The caller must supply independently verified bounds.
     /// Applies the ceiling rule before the floor rule, as in the official sequence.
@@ -1508,11 +1557,17 @@ mod tests {
                     }
                 }
             }
-            let chunk = signals.classify_dry_chunk(pos, &base, &resolved, &raw).unwrap();
+            let chunk = signals
+                .classify_dry_chunk_with_biomes(pos, &base, zoom, |[qx, qy, qz]| {
+                    Some(biome_kind[(qx + qz + i32::from(qy >= 5)).rem_euclid(3) as usize])
+                })
+                .unwrap();
+            let explicit = signals.classify_dry_chunk(pos, &base, &resolved, &raw).unwrap();
             let mut quantities = [0; 9];
             for z in 0..16 {
                 for x in 0..16 {
                     for y in 0..128 {
+                        assert_eq!(chunk.block(x, y, z), explicit.block(x, y, z));
                         let found = states.iter().position(|&b| b == chunk.block(x, y, z)).unwrap();
                         h_blocks = extend(h_blocks, found);
                         quantities[found] += 1;
@@ -1572,6 +1627,45 @@ mod tests {
             chunk.biome(15, 127, 15),
             biome_by_name("minecraft:nether_wastes").unwrap()
         );
+    }
+
+    #[test]
+    fn offline_dry_chunk_sampler_requires_quart_neighbors_once_and_fails_closed() {
+        use morecore_data::BlockState;
+        use morecore_types::ChunkPos;
+        use std::collections::BTreeSet;
+
+        let signals = LegacyNetherSurfaceSignals::from_seed(0).unwrap();
+        let pos = ChunkPos::new(-1, 0);
+        let seed = 0x7a0b_81a1_f570_55af;
+        let mut blocks = vec![BlockState::AIR; 32_768];
+        let index = (6..120)
+            .map(|y| y * 256)
+            .find(|&at| {
+                let [qx, _, qz] = nearest_biome_quart(seed, [-16, (at >> 8) as i32, 0]);
+                !(-4..0).contains(&qx) || !(0..4).contains(&qz)
+            })
+            .unwrap();
+        blocks[index] = BlockState::default_of("netherrack").unwrap();
+        let missing = nearest_biome_quart(seed, [-16, (index >> 8) as i32, 0]);
+        let kind = NetherDrySurfaceBiome::Wastes;
+        assert!(
+            signals
+                .classify_dry_chunk_with_biomes(pos, &blocks, seed, |quart| (quart != missing)
+                    .then_some(kind))
+                .is_none()
+        );
+        let mut seen = BTreeSet::new();
+        let chunk = signals
+            .classify_dry_chunk_with_biomes(pos, &blocks, seed, |quart| {
+                assert!(seen.insert(quart));
+                Some(kind)
+            })
+            .unwrap();
+        assert_eq!(seen.len(), 513);
+        assert!(seen.contains(&missing));
+        assert_eq!(chunk.height(), 128);
+        assert_eq!(blocks[index], BlockState::default_of("netherrack").unwrap());
     }
 
     #[test]
