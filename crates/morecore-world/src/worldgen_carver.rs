@@ -1,5 +1,5 @@
 //! Offline start, origin, and tunnel ellipsoid primitives for the default Java 1.21.11 Nether carver.
-//! These primitives do not replace terrain, run world generation, or write world data.
+//! These primitives can update an owned offline snapshot, never a running world or saved data.
 
 use std::sync::OnceLock;
 
@@ -255,6 +255,7 @@ fn collect_tunnel_ellipsoids(
 const NETHER_LOGICAL_CELLS: usize = 16 * 128 * 16;
 
 /// The visitation mask of one fresh, non-upgrading Nether chunk, before material replacement.
+#[derive(Clone)]
 pub struct NetherCarveMask {
     target: ChunkPos,
     words: [u64; NETHER_LOGICAL_CELLS / 64],
@@ -343,6 +344,47 @@ pub fn visit_nether_ellipsoid_cells(
         }
     }
     Some(())
+}
+
+/// Apply one default Nether ellipsoid to an owned, unlit 128-block snapshot, before extending
+/// its wire envelope or computing light. Uses the exact canonical Java 1.21.11 replacement tag.
+/// The floor (Y <= 31) becomes source lava; changed blocks above become cave air.
+/// Returns no result and leaves both arguments unchanged for an incompatible snapshot.
+pub fn carve_offline_nether_ellipsoid(
+    chunk: &mut crate::Chunk,
+    mask: &mut NetherCarveMask,
+    ellipsoid: NetherTunnelEllipsoid,
+) -> Option<usize> {
+    use morecore_data::{BlockState, block_tag};
+    if chunk.dimension() != morecore_types::Dimension::Nether
+        || chunk.pos() != mask.target
+        || chunk.min_y() != 0
+        || chunk.height() != 128
+        || chunk.block_light().iter().any(|layer| !layer.is_dark())
+    {
+        return None;
+    }
+    let replaceable = block_tag("nether_carver_replaceables")?;
+    let lava = BlockState::parse("lava[level=0]")?;
+    let air = BlockState::default_of("cave_air")?;
+    let mut changed = 0;
+    visit_nether_ellipsoid_cells(mask, ellipsoid, |ordinal| {
+        let (x, y, z) = (
+            i32::from(ordinal & 15),
+            i32::from(ordinal >> 8),
+            i32::from((ordinal >> 4) & 15),
+        );
+        if replaceable
+            .binary_search(&chunk.block(x, y, z).block_id())
+            .is_ok()
+        {
+            chunk
+                .set_block_deferred_light(x, y, z, if y <= 31 { lava } else { air })
+                .expect("bounded offline Nether snapshot");
+            changed += 1;
+        }
+    })?;
+    Some(changed)
 }
 
 #[cfg(test)]
@@ -528,12 +570,16 @@ mod tests {
             label: &str,
             mask: &mut NetherCarveMask,
             ellipsoids: impl IntoIterator<Item = NetherTunnelEllipsoid>,
+            chunk: &mut crate::Chunk,
         ) {
             let (mut visited, mut lava, mut air, mut unchanged) = (0, 0, 0, 0);
             let mut digest = 0xcbf2_9ce4_8422_2325_u64;
             let mut material_digest = digest;
+            let mut independent_mask = mask.clone();
+            let mut changes = 0;
             for ellipsoid in ellipsoids {
-                visit_nether_ellipsoid_cells(mask, ellipsoid, |ordinal| {
+                changes += carve_offline_nether_ellipsoid(chunk, mask, ellipsoid).unwrap();
+                visit_nether_ellipsoid_cells(&mut independent_mask, ellipsoid, |ordinal| {
                     visited += 1;
                     digest = (digest ^ u64::from(ordinal)).wrapping_mul(0x0100_0000_01b3);
                     let (x, y, z) = (ordinal & 15, ordinal >> 8, (ordinal >> 4) & 15);
@@ -556,7 +602,8 @@ mod tests {
                 })
                 .unwrap();
             }
-            let changed = lava + air > 0;
+            assert_eq!(changes, lava + air);
+            let changed = changes > 0;
             writeln!(
                 output,
                 "sweep {label} {visited} {digest:016x} {material_digest:016x} {lava} {air} {unchanged} {changed}"
@@ -583,7 +630,53 @@ mod tests {
             writeln!(output, "mask {count} {}", runs.join(",")).unwrap();
         }
 
+        const KINDS: [&str; 9] = [
+            "bedrock",
+            "glass",
+            "air",
+            "lava",
+            "basalt",
+            "warped_nylium",
+            "soul_sand",
+            "netherrack",
+            "cave_air",
+        ];
+        fn sample(target: ChunkPos) -> crate::Chunk {
+            let mut chunk =
+                crate::Chunk::new_in_dimension(target, 0, 128, 0, morecore_types::Dimension::Nether);
+            let states = KINDS.map(|name| morecore_data::BlockState::default_of(name).unwrap());
+            for y in 0..128 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let kind = ((x * 17 + y * 13 + z * 7) % 19).min(7) as usize;
+                        chunk.set_block_deferred_light(x, y, z, states[kind]).unwrap();
+                    }
+                }
+            }
+            chunk
+        }
+        fn report_terrain(output: &mut String, chunk: &crate::Chunk) {
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for y in 0..128 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let name = chunk.block(x, y, z).block().name;
+                        let kind = KINDS.iter().position(|&k| k == name).unwrap();
+                        hash = (hash ^ kind as u64).wrapping_mul(0x0100_0000_01b3);
+                    }
+                }
+            }
+            writeln!(output, "terrain {hash:016x}").unwrap();
+        }
         let mut output = String::new();
+        let mut names = morecore_data::block_tag("nether_carver_replaceables")
+            .unwrap()
+            .iter()
+            .map(|&id| morecore_data::BLOCKS[usize::from(id)].name)
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        writeln!(output, "tag {}", names.join(",")).unwrap();
+        let mut chunk = sample(ChunkPos::new(-1, 2));
         let mut mask = NetherCarveMask::new(ChunkPos::new(-1, 2));
         assert_eq!(mask.mark(SEED_MASK_ORDINAL), Some(true));
         assert_eq!(mask.mark(u16::MAX), None);
@@ -604,9 +697,11 @@ mod tests {
                     horizontal_radius: hr,
                     vertical_radius: vr,
                 }],
+                &mut chunk,
             );
         }
         report_mask(&mut output, &mask);
+        report_terrain(&mut output, &chunk);
 
         let target = ChunkPos::new(1_874_998, -1_874_998);
         let mut mask = NetherCarveMask::new(target);
@@ -623,8 +718,10 @@ mod tests {
             },
         )
         .unwrap();
-        report_sweep(&mut output, "path", &mut mask, path);
+        let mut chunk = sample(target);
+        report_sweep(&mut output, "path", &mut mask, path, &mut chunk);
         report_mask(&mut output, &mask);
+        report_terrain(&mut output, &chunk);
         assert_eq!(output, vectors);
     }
 }

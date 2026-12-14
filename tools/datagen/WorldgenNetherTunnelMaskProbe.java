@@ -175,6 +175,16 @@ class WorldgenNetherTunnelMaskProbe {
             i = bitset.nextSetBit(end);
         }
         out.printf(Locale.ROOT, "mask %d %s%n", bitset.cardinality(), runs);
+        long hash = 0xcbf29ce484222325L;
+        var kinds = List.of(Blocks.BEDROCK, Blocks.GLASS, Blocks.AIR, Blocks.LAVA, Blocks.BASALT,
+            Blocks.WARPED_NYLIUM, Blocks.SOUL_SAND, Blocks.NETHERRACK, Blocks.CAVE_AIR);
+        var pos = chunk.getPos();
+        for (int y = 0; y < 128; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+            int kind = kinds.indexOf(chunk.getBlockState(new BlockPos(pos.getBlockX(x), y, pos.getBlockZ(z))).getBlock());
+            if (kind < 0) throw new AssertionError("unexpected final material");
+            hash = (hash ^ kind) * 0x100000001b3L;
+        }
+        out.printf(Locale.ROOT, "terrain %016x%n", hash);
     }
 
     // Registry bootstrap does not perform the server's tag-reload phase. For this offline
@@ -227,6 +237,8 @@ class WorldgenNetherTunnelMaskProbe {
         var holder = biomes.getOrThrow(Biomes.NETHER_WASTES);
         var configured = registries.lookupOrThrow(Registries.CONFIGURED_CARVER).getOrThrow(Carvers.NETHER_CAVE).value();
         var config = withNativeTag((CaveCarverConfiguration) configured.config());
+        out.println("tag " + config.replaceable.stream().map(b -> BuiltInRegistries.BLOCK.getKey(b.value()).getPath())
+            .sorted().collect(java.util.stream.Collectors.joining(",")));
         var probe = new Probe();
         var state = RandomState.create(registries, NoiseGeneratorSettings.NETHER, 0);
         var context = new CarvingContext(generator, access, height, null, state, noise.value().surfaceRule());
