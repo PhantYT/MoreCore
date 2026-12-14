@@ -128,7 +128,11 @@ impl LevelData {
         if regular_level_file(path)?.len() > MAX_COMPRESSED as u64 {
             return Err(LevelDataError::CompressedLimit);
         }
-        let file = File::open(path)?;
+        Self::read_gzip_handle(&File::open(path)?)
+    }
+
+    /// Read bounded gzip bytes from a source handle checked by the caller.
+    pub(super) fn read_gzip_handle(file: &File) -> Result<Vec<u8>, LevelDataError> {
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "level.dat is not a regular file").into());

@@ -1265,9 +1265,7 @@ pub fn import_pregen_group(
 fn read_pregen_spawn_source(source: &Path) -> Result<(PathBuf, WorldMetadata), String> {
     let source = checked_import_source(source)?;
     let path = source.join(LEVEL_FILE);
-    require_file(&path).map_err(|e| e.to_string())?;
-    let bytes = LevelData::read_gzip_bytes(&path).map_err(|e| e.to_string())?;
-    let level = LevelData::decode_gzip_single_member(&bytes).map_err(|e| e.to_string())?;
+    let (_, level) = ImportLevelSnapshot::capture(&path)?;
     let (_, metadata) = pregen_source_level(&level)?;
     Ok((source, metadata))
 }
@@ -1419,7 +1417,7 @@ fn read_source_spawn_record(
     require_dir(&terrain).map_err(|e| at_spawn(&e))?;
     require_dir(&dir).map_err(|e| at_spawn(&e))?;
     require_file(&path).map_err(|e| at_spawn(&e))?;
-    let handle = open_import_terrain_read_handle(&path).map_err(|e| at_spawn(&e))?;
+    let handle = open_import_source_read_handle(&path).map_err(|e| at_spawn(&e))?;
     let mut region = RegionFile::from_read_handle(handle, region_pos).map_err(|e| at_spawn(&e))?;
     let record = region
         .read_chunk(chunk)
@@ -1431,10 +1429,7 @@ fn read_source_spawn_record(
             let from = dir.join(&file_name);
             require_file(&from)
                 .map_err(|e| at_spawn(&format_args!("missing or unavailable sidecar {file_name}: {e}")))?;
-            let revision = from
-                .symlink_metadata()
-                .and_then(ImportRegionRevision::of)
-                .map_err(|e| at_spawn(&e))?;
+            let revision = ImportRegionRevision::capture(&from).map_err(|e| at_spawn(&e))?;
             if revision.len == 0 || revision.len > super::world_disk::MAX_COMPRESSED as u64 {
                 return Err(at_spawn(&format_args!(
                     "invalid size of external terrain sidecar {file_name}"
@@ -1612,21 +1607,30 @@ struct ImportLevelSnapshot {
 impl ImportLevelSnapshot {
     fn capture(path: &Path) -> Result<(Self, LevelData), String> {
         let captured = || {
-            let revision = ImportRegionRevision::of(path.symlink_metadata()?)?;
-            let compressed = LevelData::read_gzip_bytes(path)?;
-            revision.verify(path.symlink_metadata()?)?;
+            let revision = ImportRegionRevision::capture(path)?;
+            let compressed = Self::read_verified(path, &revision)?;
             let decoded = LevelData::decode_gzip_single_member(&compressed)?;
             Ok::<_, PersistentLevelError>((Self { compressed, revision }, decoded))
         };
         captured().map_err(|e| format!("source level.dat: {e}"))
     }
 
+    fn read_verified(path: &Path, revision: &ImportRegionRevision) -> Result<Vec<u8>, PersistentLevelError> {
+        revision.verify_path(path)?;
+        let input = open_import_source_read_handle(path)?;
+        revision.verify_handle(&input)?;
+        let bytes = LevelData::read_gzip_handle(&input)?;
+        revision.verify_handle(&input)?;
+        revision.verify_path(path)?;
+        if bytes.len() as u64 != revision.len {
+            return Err(io::Error::other("level.dat size changed while reading").into());
+        }
+        Ok(bytes)
+    }
+
     fn verify(&self, path: &Path) -> Result<(), String> {
         const CHANGED: &str = "source level.dat changed; stop vanilla before importing";
-        let verify_path = || self.revision.verify(path.symlink_metadata()?);
-        verify_path().map_err(|_| CHANGED)?;
-        let current = LevelData::read_gzip_bytes(path).map_err(|_| CHANGED)?;
-        verify_path().map_err(|_| CHANGED)?;
+        let current = Self::read_verified(path, &self.revision).map_err(|_| CHANGED)?;
         if current == self.compressed {
             Ok(())
         } else {
@@ -1671,11 +1675,48 @@ struct ImportRegionRevision {
     modified: SystemTime,
     #[cfg(unix)]
     identity_and_change_time: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    identity: (u64, u64),
 }
 
 impl ImportRegionRevision {
-    fn of(meta: fs::Metadata) -> io::Result<Self> {
-        if !meta.is_file() || import_path_is_reparse_point(&meta) {
+    fn capture(path: &Path) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            Self::from_handle(&open_import_source_read_handle(path)?)
+        }
+        #[cfg(not(windows))]
+        {
+            Self::from_metadata(path.symlink_metadata()?)
+        }
+    }
+
+    fn from_handle(file: &File) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            let meta = file.metadata()?;
+            if !meta.is_file() || import_path_is_reparse_point(&meta) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "source region is not a regular file",
+                ));
+            }
+            let info = winapi_util::file::information(file)?;
+            Ok(Self {
+                len: meta.len(),
+                modified: meta.modified()?,
+                identity: (info.volume_serial_number(), info.file_index()),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Self::from_metadata(file.metadata()?)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn from_metadata(meta: fs::Metadata) -> io::Result<Self> {
+        if !meta.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "source region is not a regular file",
@@ -1691,8 +1732,16 @@ impl ImportRegionRevision {
         })
     }
 
-    fn verify(&self, meta: fs::Metadata) -> io::Result<()> {
-        if *self == Self::of(meta)? {
+    fn verify_path(&self, path: &Path) -> io::Result<()> {
+        self.verify(Self::capture(path)?)
+    }
+
+    fn verify_handle(&self, file: &File) -> io::Result<()> {
+        self.verify(Self::from_handle(file)?)
+    }
+
+    fn verify(&self, actual: Self) -> io::Result<()> {
+        if *self == actual {
             Ok(())
         } else {
             Err(io::Error::other(
@@ -1760,7 +1809,7 @@ fn verify_import_region_set<'a>(
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         let revision = expected.remove(path.as_path()).ok_or_else(changed)?;
-        revision.verify(path.symlink_metadata()?)?;
+        revision.verify_path(&path)?;
     }
     if !expected.is_empty() {
         return Err(changed());
@@ -1801,13 +1850,13 @@ impl ImportBorder {
         if !meta.is_file() || import_path_is_reparse_point(&meta) || meta.len() > MAX_BORDER_FILE as u64 {
             return Err(invalid("world border SavedData is not a bounded ordinary file"));
         }
-        let revision = ImportRegionRevision::of(meta)?;
-        let file = open_import_terrain_read_handle(&path)?;
-        revision.verify(file.metadata()?)?;
+        let revision = ImportRegionRevision::capture(&path)?;
+        let file = open_import_source_read_handle(&path)?;
+        revision.verify_handle(&file)?;
         let mut bytes = Vec::new();
         (&file).take(MAX_BORDER_FILE as u64 + 1).read_to_end(&mut bytes)?;
-        revision.verify(file.metadata()?)?;
-        revision.verify(path.symlink_metadata()?)?;
+        revision.verify_handle(&file)?;
+        revision.verify_path(&path)?;
         decode_vanilla_border(&bytes).map_err(invalid)?;
         Ok(Some(Self { bytes, revision }))
     }
@@ -1954,7 +2003,7 @@ pub fn terrain_sidecar_position(name: &str) -> Option<morecore_types::ChunkPos> 
 
 // Path checks earlier in preflight do not constrain a later open. Refuse a
 // last-component replacement without following links or waiting on a FIFO.
-fn open_import_terrain_read_handle(path: &Path) -> io::Result<File> {
+fn open_import_source_read_handle(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -1973,37 +2022,37 @@ fn open_import_terrain_read_handle(path: &Path) -> io::Result<File> {
     if !metadata.is_file() || import_path_is_reparse_point(&metadata) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "source terrain is not an ordinary file",
+            "source import entry is not an ordinary file",
         ));
     }
     Ok(input)
 }
 
 fn copy_import_file(from: &Path, to: &Path, revision: &ImportRegionRevision) -> io::Result<()> {
-    revision.verify(from.symlink_metadata()?)?;
-    let mut input = open_import_terrain_read_handle(from)?;
-    revision.verify(input.metadata()?)?;
+    revision.verify_path(from)?;
+    let mut input = open_import_source_read_handle(from)?;
+    revision.verify_handle(&input)?;
     let mut output = OpenOptions::new().create_new(true).write(true).open(to)?;
     let copied = io::copy(&mut (&mut input).take(revision.len + 1), &mut output)?;
     if copied != revision.len {
         return Err(io::Error::other("source terrain file changed during import"));
     }
-    revision.verify(input.metadata()?)?;
-    revision.verify(from.symlink_metadata()?)?;
+    revision.verify_handle(&input)?;
+    revision.verify_path(from)?;
     output.sync_all()
 }
 
 fn read_import_sidecar(from: &Path, revision: &ImportRegionRevision) -> io::Result<Vec<u8>> {
-    revision.verify(from.symlink_metadata()?)?;
-    let mut input = open_import_terrain_read_handle(from)?;
-    revision.verify(input.metadata()?)?;
+    revision.verify_path(from)?;
+    let mut input = open_import_source_read_handle(from)?;
+    revision.verify_handle(&input)?;
     let mut encoded = Vec::new();
     (&mut input).take(revision.len + 1).read_to_end(&mut encoded)?;
     if encoded.len() as u64 != revision.len {
         return Err(io::Error::other("source terrain sidecar changed during import"));
     }
-    revision.verify(input.metadata()?)?;
-    revision.verify(from.symlink_metadata()?)?;
+    revision.verify_handle(&input)?;
+    revision.verify_path(from)?;
     Ok(encoded)
 }
 
@@ -2140,8 +2189,7 @@ fn import_selected(
         let file = file_name.to_str().ok_or("non-UTF-8 terrain filename")?;
         let path = entry.path();
         require_file(&path).map_err(|e| fmt(&e))?;
-        let revision =
-            ImportRegionRevision::of(entry.metadata().map_err(|e| fmt(&e))?).map_err(|e| fmt(&e))?;
+        let revision = ImportRegionRevision::capture(&path).map_err(|e| fmt(&e))?;
         bytes = bytes
             .checked_add(revision.len)
             .filter(|n| *n <= (8u64 << 30))
@@ -2196,14 +2244,10 @@ fn import_selected(
             .iter()
             .find(|(pos, _, _)| *pos == wanted)
             .ok_or_else(missing)?;
-        revision
-            .verify(path.symlink_metadata().map_err(|e| fmt(&e))?)
-            .map_err(|e| fmt(&e))?;
+        revision.verify_path(path).map_err(|e| fmt(&e))?;
         let region_error = |error: io::Error| format!("{}: {error}", path.display());
-        let handle = open_import_terrain_read_handle(path).map_err(region_error)?;
-        revision
-            .verify(handle.metadata().map_err(region_error)?)
-            .map_err(region_error)?;
+        let handle = open_import_source_read_handle(path).map_err(region_error)?;
+        revision.verify_handle(&handle).map_err(region_error)?;
         let mut region = RegionFile::from_read_handle(handle, wanted).map_err(region_error)?;
         let record = region
             .read_chunk(chunk)
@@ -2230,9 +2274,7 @@ fn import_selected(
             requested_spawn.is_some(),
             default_biome,
         )?;
-        revision
-            .verify(path.symlink_metadata().map_err(|e| fmt(&e))?)
-            .map_err(|e| fmt(&e))?;
+        revision.verify_path(path).map_err(|e| fmt(&e))?;
     }
     if !create_root(&destination).map_err(|e| fmt(&e))? {
         return Err("destination already exists; choose an unused directory".into());
@@ -3010,7 +3052,7 @@ mod tests {
         let fifo = source.0.join("source-sidecar-fifo");
         fs::write(&file, b"owned input").unwrap();
         symlink(&file, &link).unwrap();
-        assert!(open_import_terrain_read_handle(&link).is_err());
+        assert!(open_import_source_read_handle(&link).is_err());
         assert!(
             std::process::Command::new("mkfifo")
                 .arg(&fifo)
@@ -3020,7 +3062,7 @@ mod tests {
         );
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            tx.send(open_import_terrain_read_handle(&fifo).map(|_| ()))
+            tx.send(open_import_source_read_handle(&fifo).map(|_| ()))
                 .unwrap();
         });
         let result = rx
@@ -3029,7 +3071,7 @@ mod tests {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
         worker.join().unwrap();
 
-        let revision = ImportRegionRevision::of(file.symlink_metadata().unwrap()).unwrap();
+        let revision = ImportRegionRevision::capture(&file).unwrap();
         let output = source.0.join("copy");
         copy_import_file(&file, &output, &revision).unwrap();
         assert_eq!(read_import_sidecar(&file, &revision).unwrap(), b"owned input");
@@ -3045,12 +3087,18 @@ mod tests {
         fs::write(&path, b"old").unwrap();
         fs::write(&replacement, b"new").unwrap();
         let input = File::open(&path).unwrap();
-        let captured = ImportRegionRevision::of(input.metadata().unwrap()).unwrap();
-        captured.verify(path.symlink_metadata().unwrap()).unwrap();
+        let captured = ImportRegionRevision::from_handle(&input).unwrap();
+        captured.verify_path(&path).unwrap();
         assert_eq!(fs::metadata(&replacement).unwrap().len(), captured.len);
 
         fs::rename(&replacement, &path).unwrap();
-        assert!(captured.verify(path.symlink_metadata().unwrap()).is_err());
+        let replacement = File::options().write(true).open(&path).unwrap();
+        replacement.set_modified(captured.modified).unwrap();
+        drop(replacement);
+        let updated = ImportRegionRevision::capture(&path).unwrap();
+        assert_eq!(updated.len, captured.len);
+        assert_eq!(updated.modified, captured.modified);
+        assert!(captured.verify_path(&path).is_err());
         assert_eq!(fs::read(path).unwrap(), b"new");
     }
 
@@ -3088,8 +3136,8 @@ mod tests {
         let later = fixture.0.join("r.1.0.mca");
         fs::write(&first, b"old bytes").unwrap();
         fs::write(&later, b"second region").unwrap();
-        let a = ImportRegionRevision::of(first.symlink_metadata().unwrap()).unwrap();
-        let b = ImportRegionRevision::of(later.symlink_metadata().unwrap()).unwrap();
+        let a = ImportRegionRevision::capture(&first).unwrap();
+        let b = ImportRegionRevision::capture(&later).unwrap();
         let directory = ImportRegionDirectory::capture(&fixture.0).unwrap();
         let verify = || {
             verify_import_region_set(
@@ -3416,10 +3464,7 @@ mod tests {
                 border: None,
                 directory: ImportRegionDirectory::capture(&dir).unwrap(),
                 dir,
-                regions: vec![(
-                    path.clone(),
-                    ImportRegionRevision::of(path.symlink_metadata().unwrap()).unwrap(),
-                )],
+                regions: vec![(path.clone(), ImportRegionRevision::capture(&path).unwrap())],
             }
         };
         let group = [capture("overworld"), capture("nether"), capture("end")];
@@ -3431,6 +3476,43 @@ mod tests {
         fs::write(&group[0].regions[0].0, b"first dimension was written again").unwrap();
         let error = verify_group_import_sources(&group).unwrap_err().to_string();
         assert!(error.contains("overworld") && error.contains("source region changed"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopped_level_snapshot_rejects_same_bytes_at_new_inode_and_refuses_links() {
+        use std::os::unix::fs::symlink;
+        let source = Fixture::new();
+        let path = source.0.join(LEVEL_FILE);
+        let original = source.0.join("original.dat");
+        let flat = FlatSettings::default();
+        let level = new_level(
+            &flat,
+            flat_profile(&flat, Dimension::Overworld).unwrap(),
+            "fixture",
+            GameMode::Survival,
+            "fixture-owner",
+            Dimension::Overworld,
+        )
+        .unwrap();
+        level.write_atomic(&path).unwrap();
+        let exact = fs::read(&path).unwrap();
+        let (observed, parsed) = ImportLevelSnapshot::capture(&path).unwrap();
+        assert!(level.same_nbt(&parsed));
+        observed.verify(&path).unwrap();
+        fs::rename(&path, &original).unwrap();
+        fs::write(&path, &exact).unwrap();
+        assert!(
+            observed
+                .verify(&path)
+                .unwrap_err()
+                .contains("source level.dat changed")
+        );
+        assert_eq!(fs::read(&path).unwrap(), exact);
+        fs::remove_file(&path).unwrap();
+        symlink(&original, &path).unwrap();
+        assert!(ImportLevelSnapshot::capture(&path).is_err());
+        assert_eq!(fs::read(&original).unwrap(), exact);
     }
 
     #[test]
@@ -3467,10 +3549,7 @@ mod tests {
             border: None,
             directory: ImportRegionDirectory::capture(&terrain).unwrap(),
             dir: terrain,
-            regions: vec![(
-                region.clone(),
-                ImportRegionRevision::of(region.symlink_metadata().unwrap()).unwrap(),
-            )],
+            regions: vec![(region.clone(), ImportRegionRevision::capture(&region).unwrap())],
         };
         let recheck = |terrain: &[ImportedSourceTerrain], original: &ImportLevelSnapshot| {
             let error =
