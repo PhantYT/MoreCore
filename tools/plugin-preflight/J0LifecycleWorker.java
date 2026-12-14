@@ -185,6 +185,10 @@ public final class J0LifecycleWorker {
                 String tag = command.substring("BLOCKPLACE ".length(), "BLOCKPLACE ".length() + 2);
                 yield "OK BLOCKPLACE " + tag + (command.endsWith("allow") ? " proceed" : " cancelled");
             }
+            case "BLOCKPLACE fail" -> {
+                if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
+                throw new FixtureCallbackFailure();
+            }
             case "BLOCKPLACE allow", "BLOCKPLACE cancel" -> {
                 if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
                 yield command.equals("BLOCKPLACE cancel") ? "OK BLOCKPLACE cancelled" : "OK BLOCKPLACE proceed";

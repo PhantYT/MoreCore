@@ -631,3 +631,117 @@ fn prepared_place_rejects_stale_snapshot_before_granting_its_scoped_reader() {
     assert_eq!(chunk.block(15, 10, 15), stone);
     assert_eq!(stamp.revision, 8);
 }
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn owned_placement_callback_failure_releases_scope_before_fifo_successor() {
+    use morecore_data::BlockState;
+    use morecore_server::{
+        plugin_block_place::{PlacementOwner, PreparedBlockPlace, PreparedDispatchError},
+        plugin_block_view::ViewStamp,
+        plugin_coordination::ScopedBlockPlaceError,
+    };
+    use morecore_types::{BlockPos, Dimension};
+    use morecore_world::Chunk;
+
+    let mut coordinator = PluginCoordination::default();
+    let [first, next, later] = [Actor(80), Actor(81), Actor(82)];
+    let [own, peer] = [RegionId(6), RegionId(7)];
+    assert_eq!(coordinator.enter(first), Some(Admission::Acquired));
+    assert_eq!(coordinator.enter(next), Some(Admission::Queued));
+    let ticket = coordinator.park(first, own, &[(peer, false)]).unwrap();
+    assert!(coordinator.parked(ticket, peer));
+    let owner = PlacementOwner {
+        actor: first,
+        ticket,
+        region: peer,
+    };
+    let interest = EventInterest::default();
+    interest.publish(&[EventKind::BlockPlace]);
+    let pos = BlockPos::new(-1, 10, -1);
+    let mut stamp = ViewStamp {
+        dimension: Dimension::Nether,
+        chunk: pos.chunk(),
+        revision: 3,
+    };
+    let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
+    let stone = BlockState::default_of("stone").unwrap();
+    let prepare = |coordinator: &PluginCoordination, owner: PlacementOwner, chunk: &Chunk, stamp| {
+        PreparedBlockPlace::prepare(coordinator, owner, chunk, stamp, pos, stone).unwrap()
+    };
+    let old = prepare(&coordinator, owner, &chunk, stamp);
+    let failed = prepare(&coordinator, owner, &chunk, stamp).dispatch_scoped(
+        &mut coordinator,
+        &chunk,
+        stamp,
+        &interest,
+        |reader| -> Result<BlockPlaceDecision, &str> {
+            assert_eq!(reader.read(stamp, pos).unwrap().block_data, "minecraft:air");
+            let output = run_owned_worker(
+                "HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKPLACE fail\nBLOCKPLACE allow\nTRACE\nSTOP\n",
+            );
+            assert_eq!(
+                output,
+                concat!(
+                    "OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\nERR CALLBACK\n",
+                    "ERR STATE\nOK TRACE 1 1 0 0 1\nOK STOP\n"
+                )
+            );
+            Err("owned callback failed")
+        },
+    );
+    assert!(matches!(
+        failed,
+        Err(PreparedDispatchError::Dispatch(ScopedBlockPlaceError::Listener(
+            "owned callback failed"
+        )))
+    ));
+    assert_eq!(chunk.block(15, 10, 15), BlockState::AIR);
+    assert_eq!(stamp.revision, 3);
+
+    assert_eq!(coordinator.release(first, ticket), Some(vec![peer]));
+    assert!(matches!(
+        old.dispatch_scoped(
+            &mut coordinator,
+            &chunk,
+            stamp,
+            &interest,
+            |_| -> Result<BlockPlaceDecision, ()> { panic!("released callback ran") }
+        ),
+        Err(PreparedDispatchError::Dispatch(
+            ScopedBlockPlaceError::NotAdmitted
+        ))
+    ));
+    assert_eq!(coordinator.enter(next), Some(Admission::Queued));
+    assert_eq!(coordinator.enter(later), Some(Admission::Queued));
+    assert!(!coordinator.finish_release(first, ticket));
+    assert!(coordinator.resumed(ticket, peer));
+    assert!(coordinator.finish_release(first, ticket));
+    assert_eq!(coordinator.enter(later), Some(Admission::Queued));
+    assert_eq!(coordinator.enter(next), Some(Admission::Acquired));
+
+    let fresh = coordinator.park(next, peer, &[]).unwrap();
+    assert_ne!(fresh, ticket);
+    let successor = PlacementOwner {
+        actor: next,
+        ticket: fresh,
+        region: peer,
+    };
+    let permit = prepare(&coordinator, successor, &chunk, stamp)
+        .dispatch_scoped(&mut coordinator, &chunk, stamp, &interest, |reader| {
+            assert!(reader.read(stamp, pos).is_some());
+            assert!(reader.read(stamp, pos).is_some());
+            assert!(reader.read(stamp, pos).is_none());
+            let output = run_owned_worker(
+                "HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKPLACE 43 allow\nDISABLE\nSTOP\n",
+            );
+            correlated_owned_reply(&output, 43)
+        })
+        .unwrap()
+        .unwrap();
+    permit
+        .compare_and_commit(&coordinator, successor, &mut stamp, &mut chunk)
+        .unwrap();
+    assert_eq!(chunk.block(15, 10, 15), stone);
+    assert_eq!(stamp.revision, 4);
+}
