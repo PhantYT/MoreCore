@@ -917,6 +917,78 @@ impl SeededDryNether {
         Some(output)
     }
 
+    /// Classify baseline noise in a caller-attested uniform Basalt Deltas
+    /// or Soul Sand Valley column. No features, lighting or fluid simulation.
+    pub fn classify_deltas_or_soul_natural_column(
+        &self,
+        biome: NetherDrySurfaceBiome,
+        x: i32,
+        z: i32,
+        base: &[morecore_data::BlockState; 128],
+    ) -> Option<[morecore_data::BlockState; 128]> {
+        use morecore_data::BlockState;
+        let basalt_biome = match biome {
+            NetherDrySurfaceBiome::BasaltDeltas => true,
+            NetherDrySurfaceBiome::SoulSandValley => false,
+            _ => return None,
+        };
+        let rock = BlockState::default_of("netherrack")?;
+        let bedrock = BlockState::default_of("bedrock")?;
+        let lava = BlockState::parse("lava[level=0]")?;
+        let basalt = BlockState::parse("basalt[axis=y]")?;
+        let (depth, selector) = self.surface.sample(x, z)?;
+        let patch = self.surface.patch(x, z)?;
+        let floor_material = BlockState::default_of(match (basalt_biome, selector >= 0.0) {
+            (true, true) => "basalt",
+            (true, false) => "blackstone",
+            (false, true) => "soul_sand",
+            (false, false) => "soul_soil",
+        })?;
+        let gravel = BlockState::default_of("gravel")?;
+        let mut output = *base;
+        let mut ceiling_depth = [0; 128];
+        let mut up = 0;
+        for (i, &state) in base.iter().enumerate() {
+            if state == rock {
+                up += 1;
+            } else if state == lava || state == BlockState::AIR {
+                up = 0;
+            } else {
+                return None;
+            }
+            ceiling_depth[i] = up;
+        }
+        let mut down = 0;
+        for y in (0..128).rev() {
+            if base[y] == BlockState::AIR {
+                down = 0;
+                continue;
+            }
+            if base[y] == lava {
+                continue;
+            }
+            down += 1;
+            let ceiling = ceiling_depth[y] <= depth + 1;
+            let floor = down <= depth + 1;
+            output[y] = if self.bedrock.selects([x, y as i32, z]) {
+                bedrock
+            } else if y >= 123 {
+                rock
+            } else if !ceiling && floor && (30..35).contains(&(y as i32 + down)) && patch >= -0.012 {
+                gravel
+            } else if ceiling && basalt_biome {
+                basalt
+            } else if ceiling || floor {
+                floor_material
+            } else if down == 1 && y < 32 && depth <= 0 {
+                lava
+            } else {
+                rock
+            };
+        }
+        Some(output)
+    }
+
     /// Compute an offline natural surface on biome seams where every raw
     /// quart in the chunk and zoom margin belongs to one of the three attested
     /// biomes. Climate ties and other biomes reject the whole snapshot.
@@ -3097,6 +3169,65 @@ mod tests {
                 counts.as_slice(),
                 f[6..].iter().map(|n| n.parse().unwrap()).collect::<Vec<usize>>()
             );
+        }
+    }
+
+    #[test]
+    fn native_deltas_and_soul_surface_match_noise_and_capped_lava_vectors() {
+        use morecore_data::BlockState;
+        let natural = include_str!("../../../tools/datagen/worldgen-nether-deltas-soul-natural-1.21.11.txt");
+        let sandwich = include_str!("../../../tools/datagen/worldgen-nether-deltas-soul-lava-1.21.11.txt");
+        let encode = |states: &[BlockState; 128]| {
+            states
+                .iter()
+                .map(|b| match b.block().name {
+                    "air" => 'a',
+                    "netherrack" => 'n',
+                    "lava" => 'l',
+                    "bedrock" => 'b',
+                    "basalt" => 't',
+                    "blackstone" => 'k',
+                    "soul_sand" => 's',
+                    "soul_soil" => 'o',
+                    "gravel" => 'g',
+                    _ => panic!("unexpected fixture state"),
+                })
+                .collect::<String>()
+        };
+        assert_eq!((natural.lines().count(), sandwich.lines().count()), (288, 336));
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let lava = BlockState::parse("lava[level=0]").unwrap();
+        for (data, seeded) in [(natural, true), (sandwich, false)] {
+            for row in data.lines() {
+                let f: Vec<_> = row.split_ascii_whitespace().collect();
+                let biome = match f[0] {
+                    "0" => NetherDrySurfaceBiome::BasaltDeltas,
+                    "1" => NetherDrySurfaceBiome::SoulSandValley,
+                    _ => unreachable!(),
+                };
+                let seed = f[1].parse().unwrap();
+                let x = f[2].parse().unwrap();
+                let z = f[3].parse().unwrap();
+                let surface = SeededDryNether::from_seed(seed).unwrap();
+                let base = if seeded {
+                    LegacyNetherDensity::from_seed(seed)
+                        .unwrap()
+                        .base_column(x, z)
+                        .unwrap()
+                } else {
+                    std::array::from_fn(|i| match f[7].as_bytes()[i] {
+                        b'a' => BlockState::AIR,
+                        b'n' => rock,
+                        b'l' => lava,
+                        _ => unreachable!(),
+                    })
+                };
+                assert_eq!(encode(&base), f[7], "{row}");
+                let result = surface
+                    .classify_deltas_or_soul_natural_column(biome, x, z, &base)
+                    .unwrap();
+                assert_eq!(encode(&result), f[8], "{row}");
+            }
         }
     }
 
