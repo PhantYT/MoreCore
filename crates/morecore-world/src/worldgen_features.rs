@@ -180,6 +180,57 @@ fn visit_glowstone_origins<R>(
     Some(count as usize)
 }
 
+/// Default Java 1.21.11 BiomeFilter membership for the two Nether glowstone variants.
+/// Both have identical membership across the canonical biome registry.
+pub fn default_nether_glowstone_biome(biome: &str) -> Option<bool> {
+    let biome = biome.strip_prefix("minecraft:").unwrap_or(biome);
+    morecore_data::biome_by_name(biome)?;
+    Some(matches!(
+        biome,
+        "nether_wastes" | "crimson_forest" | "warped_forest" | "basalt_deltas" | "soul_sand_valley"
+    ))
+}
+
+/// One offline candidate and its native-style position-zoomed biome decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GlowstoneBiomeCandidate {
+    pub pos: [i32; 3],
+    pub biome: &'static str,
+    pub accepted: bool,
+}
+
+/// Evaluate the default glowstone biome gate over single-feature seeded candidates.
+/// No feature is invoked and no placement consumes random draws in this diagnostic.
+pub fn seeded_glowstone_biome_candidates(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    kind: NetherGlowstonePlacement,
+    index: i32,
+    step: i32,
+) -> Option<(Vec<GlowstoneBiomeCandidate>, DecorationRandom)> {
+    use crate::{
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+    };
+    if !(-1_874_998..=1_874_998).contains(&chunk.x) || !(-1_874_998..=1_874_998).contains(&chunk.z) {
+        return None;
+    }
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let zoom = biome_zoom_seed(seed);
+    let mut positions = Vec::new();
+    let (_, rng) =
+        seeded_nether_glowstone_origins(seed, chunk, kind, index, step, |pos, _| positions.push(pos))?;
+    let matches = positions
+        .into_iter()
+        .map(|pos| {
+            let biome = nether_biome(climate.sample(nearest_biome_quart(zoom, pos))?)?;
+            let accepted = default_nether_glowstone_biome(biome)?;
+            Some(GlowstoneBiomeCandidate { pos, biome, accepted })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((matches, rng))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,5 +402,63 @@ mod tests {
             assert_eq!(format!("{:016x}", rng.next_u64()), final_bits);
             assert!(f.next().is_none());
         }
+    }
+
+    #[test]
+    fn glowstone_biome_filter_matches_native_registry_and_seeded_origins() {
+        use morecore_types::ChunkPos;
+        let mut yes = 0;
+        let mut no = 0;
+        let mut seeded = 0;
+        for row in include_str!("../../../tools/datagen/worldgen-nether-glowstone-biome-1.21.11.txt").lines()
+        {
+            let mut f = row.split_ascii_whitespace();
+            match f.next().unwrap() {
+                "biome" => {
+                    assert!(matches!(f.next(), Some("glowstone" | "glowstone_extra")));
+                    let name = f.next().unwrap();
+                    let expected = f.next().unwrap().parse::<bool>().unwrap();
+                    assert_eq!(default_nether_glowstone_biome(name), Some(expected), "{name}");
+                    yes += usize::from(expected);
+                    no += usize::from(!expected);
+                }
+                "seed" => {
+                    let kind = match f.next() {
+                        Some("glowstone") => NetherGlowstonePlacement::Glowstone,
+                        Some("glowstone_extra") => NetherGlowstonePlacement::GlowstoneExtra,
+                        _ => panic!("feature"),
+                    };
+                    let seed = f.next().unwrap().parse().unwrap();
+                    let chunk = ChunkPos::new(
+                        f.next().unwrap().parse().unwrap(),
+                        f.next().unwrap().parse().unwrap(),
+                    );
+                    let index = f.next().unwrap().parse().unwrap();
+                    let step = f.next().unwrap().parse().unwrap();
+                    let _ = f.next().unwrap();
+                    let after = f.next().unwrap();
+                    let (candidates, mut rng) =
+                        seeded_glowstone_biome_candidates(seed, chunk, kind, index, step).unwrap();
+                    for candidate in candidates {
+                        let [x, y, z] = candidate.pos;
+                        let biome = candidate
+                            .biome
+                            .strip_prefix("minecraft:")
+                            .unwrap_or(candidate.biome);
+                        assert_eq!(
+                            f.next().unwrap(),
+                            format!("{x},{y},{z}:{biome}:{}", candidate.accepted)
+                        );
+                        seeded += 1;
+                    }
+                    assert_eq!(format!("{:016x}", rng.next_u64()), after);
+                }
+                _ => panic!("vector kind"),
+            }
+            assert!(f.next().is_none());
+        }
+        assert_eq!(yes, 10);
+        assert!(no > 100 && seeded > 40);
+        assert!(default_nether_glowstone_biome("other:unknown").is_none());
     }
 }
