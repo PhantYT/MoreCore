@@ -3563,7 +3563,6 @@ impl Region {
     }
 
     fn refresh_empty_pistons(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
-        use block::piston_stroke::Pair;
         if changes.len() > 32 {
             return;
         }
@@ -3575,43 +3574,65 @@ impl Region {
         candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
         candidates.dedup();
         for pos in candidates {
-            if !self.may_use(pos.chunk()) || self.pistons.contains(pos) {
-                continue;
-            }
-            let Some(state) = self.chunks.loaded_terrain_block(pos) else {
-                continue;
-            };
-            let Some(pair) = Pair::new(
-                pos,
-                state,
-                ctx.world.min_y(),
-                ctx.world.max_y(),
-                ctx.config.experimental_vertical_empty_pistons,
-            ) else {
-                continue;
-            };
-            let read = |p| self.chunks.loaded_terrain_block(p);
-            let Some(front) = read(pair.head) else { continue };
-            let Some(extension) =
-                pair.plan_extension(front, ctx.config.experimental_piston_single_push, read)
-            else {
-                continue;
-            };
-            if pair.power(
-                ctx.config.experimental_pressure_plates,
-                ctx.config.experimental_weighted_plates,
-                ctx.config.experimental_repeaters,
-                read,
-            ) != Some(true)
-            {
-                continue;
-            }
-            let _ = self
-                .pistons
-                .arm(&ctx.world.piston_budget, pair, extension, ctx.tick, || {
-                    self.chunks.pin_simulation(pos.chunk())
-                });
+            self.try_arm_empty_piston(ctx, pos);
         }
+    }
+
+    fn piston_power(&self, ctx: &Shared<'_>, pair: block::piston_stroke::Pair) -> Option<bool> {
+        let read = |pos| self.chunks.loaded_terrain_block(pos);
+        let direct = pair.power(
+            ctx.config.experimental_pressure_plates,
+            ctx.config.experimental_weighted_plates,
+            ctx.config.experimental_repeaters,
+            read,
+        );
+        if direct == Some(true) || !ctx.config.experimental_comparators {
+            return direct;
+        }
+        let adjacent = Direction::ALL.map(|side| {
+            if side == pair.facing {
+                Some(BlockState::AIR)
+            } else {
+                read(pair.base.relative(side))
+            }
+        });
+        block::piston_stroke::combine_sampled_power(
+            direct,
+            self.direct_comparator_power(ctx, pair.base, adjacent),
+        )
+    }
+
+    fn try_arm_empty_piston(&mut self, ctx: &Shared<'_>, pos: BlockPos) {
+        use block::piston_stroke::Pair;
+        if !self.may_use(pos.chunk()) || self.pistons.contains(pos) {
+            return;
+        }
+        let Some(state) = self.chunks.loaded_terrain_block(pos) else {
+            return;
+        };
+        let Some(pair) = Pair::new(
+            pos,
+            state,
+            ctx.world.min_y(),
+            ctx.world.max_y(),
+            ctx.config.experimental_vertical_empty_pistons,
+        ) else {
+            return;
+        };
+        let read = |p| self.chunks.loaded_terrain_block(p);
+        let Some(front) = read(pair.head) else { return };
+        let Some(extension) = pair.plan_extension(front, ctx.config.experimental_piston_single_push, read)
+        else {
+            return;
+        };
+        if self.piston_power(ctx, pair) != Some(true) {
+            return;
+        }
+        let _ = self
+            .pistons
+            .arm(&ctx.world.piston_budget, pair, extension, ctx.tick, || {
+                self.chunks.pin_simulation(pos.chunk())
+            });
     }
 
     fn retire_piston(&mut self, stroke: block::piston_stroke::Stroke<super::world::SimulationPin>) {
@@ -3668,13 +3689,7 @@ impl Region {
                         self.retire_piston(stroke);
                         continue;
                     };
-                    if pair.power(
-                        ctx.config.experimental_pressure_plates,
-                        ctx.config.experimental_weighted_plates,
-                        ctx.config.experimental_repeaters,
-                        read,
-                    ) != Some(true)
-                    {
+                    if self.piston_power(ctx, pair) != Some(true) {
                         self.retire_piston(stroke);
                         continue;
                     }
@@ -3707,13 +3722,7 @@ impl Region {
                         self.retire_piston(stroke);
                         continue;
                     };
-                    if pair.power(
-                        ctx.config.experimental_pressure_plates,
-                        ctx.config.experimental_weighted_plates,
-                        ctx.config.experimental_repeaters,
-                        read,
-                    ) != Some(false)
-                    {
+                    if self.piston_power(ctx, pair) != Some(false) {
                         stroke.phase = Phase::Extended { due: None };
                     } else {
                         let deadline = due.unwrap_or_else(|| ctx.tick.saturating_add(1));
@@ -4025,6 +4034,10 @@ impl Region {
                 };
                 if ctx.config.experimental_direct_hopper_lock && state.block().name == "hopper" {
                     self.refresh_direct_hopper_at(ctx, pos, state);
+                } else if ctx.config.experimental_empty_pistons
+                    && matches!(state.block().name, "piston" | "sticky_piston")
+                {
+                    self.try_arm_empty_piston(ctx, pos);
                 } else if Self::direct_bell_enabled(ctx, state) {
                     self.refresh_direct_mounted_bell(ctx, pos, state);
                 } else if block::toggle_use::is_copper_bulb(state) {
@@ -8878,7 +8891,7 @@ impl Region {
         }
         let p = &mut self.players[i];
         if p.rejected_inventory_action.is_some() {
-            p.inventory.cancel_plain_right_drag();
+            p.inventory.cancel_plain_drag();
             Self::send_plain_inventory_snapshot(p);
             return;
         }
@@ -8894,7 +8907,7 @@ impl Region {
             && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
             && click.state_id.is_none_or(|id| id == p.inventory.state_id());
         if !eligible || click.mode != 5 {
-            p.inventory.cancel_plain_right_drag();
+            p.inventory.cancel_plain_drag();
         }
         let outside = click.slot == -999 && click.mode == 0 && matches!(click.button, 0 | 1);
         let throwing = click.mode == 4 && matches!(click.button, 0 | 1);
@@ -8936,9 +8949,9 @@ impl Region {
                             click.action.is_none() && click.state_id.is_some()
                         };
                         if !wire_ok {
-                            p.inventory.cancel_plain_right_drag();
+                            p.inventory.cancel_plain_drag();
                         }
-                        wire_ok && p.inventory.click_plain_right_drag(click.slot, click.button)
+                        wire_ok && p.inventory.click_plain_drag(click.slot, click.button)
                     }
                     (6, 0 | 1) => p.inventory.click_plain_collect(click.slot, click.button),
                     _ => false,

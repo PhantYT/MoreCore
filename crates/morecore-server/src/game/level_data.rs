@@ -403,6 +403,36 @@ impl LevelData {
         Ok(())
     }
 
+    /// Reuse only the supported fields of a validated current Overworld spawn.
+    /// Keep vanilla's position representation and exact rotation tags when relocating it.
+    pub(super) fn copy_imported_overworld_spawn(
+        &mut self,
+        source: &Self,
+        position: BlockPos,
+    ) -> Result<(), LevelDataError> {
+        if self.data_version() != Some(DATA_VERSION_1_21_11)
+            || source.data_version() != Some(DATA_VERSION_1_21_11)
+            || source
+                .spawn()
+                .is_none_or(|spawn| spawn.dimension.as_str() != "minecraft:overworld")
+        {
+            return Err(LevelDataError::Field("imported Overworld spawn"));
+        }
+        let raw = source
+            .data()
+            .get_compound("spawn")
+            .ok_or(LevelDataError::Field("spawn"))?;
+        let mut stored = Compound::new();
+        for field in ["dimension", "pos", "yaw", "pitch"] {
+            stored.insert(
+                field,
+                raw.get(field).ok_or(LevelDataError::Field("spawn"))?.clone(),
+            );
+        }
+        self.data_mut().insert("spawn", stored);
+        self.set_checkpoint_spawn_position(position)
+    }
+
     /// Replace only spawn fields; keep other data and the source version.
     /// Old versions cannot represent dimension-specific or pitched world spawn.
     pub fn set_spawn(&mut self, spawn: LevelSpawn) -> Result<(), LevelDataError> {
@@ -617,6 +647,32 @@ mod tests {
         world.set_game_mode(GameMode::Creative);
         world.write_atomic(&path).unwrap();
         run("verify");
+
+        let source = LevelData::from_root(
+            String::new(),
+            Compound::new().with(
+                "Data",
+                Compound::new().with("DataVersion", DATA_VERSION_1_21_11).with(
+                    "spawn",
+                    Compound::new()
+                        .with("dimension", "minecraft:overworld")
+                        .with("pos", Tag::List(List::Int(vec![0, 64, 0])))
+                        .with("yaw", 27.125f64)
+                        .with("pitch", -0.0f32)
+                        .with("SourceOnly", 91i32),
+                ),
+            ),
+        )
+        .unwrap();
+        let mut imported = modern();
+        imported
+            .copy_imported_overworld_spawn(&source, BlockPos::new(-8, 63, 24))
+            .unwrap();
+        imported.write_atomic(&path).unwrap();
+        assert_eq!(source.spawn().unwrap().position, BlockPos::new(0, 64, 0));
+        let reopened = LevelData::read(&path).unwrap();
+        assert_eq!(reopened.spawn().unwrap().pitch.to_bits(), (-0.0f32).to_bits());
+        run("verify-imported-overworld-spawn");
     }
 
     #[test]

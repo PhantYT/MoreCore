@@ -1151,21 +1151,16 @@ fn publish_pregen_identity(
     let mut managed = LevelData::from_root(String::new(), Compound::new().with("Data", data))?;
     managed.set_time(metadata.age, metadata.day_time);
     managed.copy_native_environment_from(original);
-    let spawn = if dimension == Dimension::Overworld {
-        let mut spawn = original
-            .spawn()
-            .ok_or(PersistentLevelError::Metadata("world spawn"))?;
-        spawn.position = metadata.spawn;
-        spawn
+    if dimension == Dimension::Overworld {
+        managed.copy_imported_overworld_spawn(original, metadata.spawn)?;
     } else {
-        LevelSpawn {
+        managed.set_spawn(LevelSpawn {
             dimension: Identifier::parse(dimension.key()).expect("built-in dimension id"),
             position: metadata.spawn,
             yaw: 0.0,
             pitch: 0.0,
-        }
-    };
-    managed.set_spawn(spawn)?;
+        })?;
+    }
     managed.write_atomic(&root.join(LEVEL_FILE))?;
     create_owned_file(&root.join(OWNER_FILE), uid.as_bytes())?;
     sync_dir(root);
@@ -1978,8 +1973,10 @@ fn import_selected(
             let mut managed =
                 PersistentLevel::open(&destination, &flat, name, metadata.game_mode).map_err(|e| fmt(&e))?;
             managed.save(metadata).map_err(|e| fmt(&e))?;
-            let spawn = original.spawn().ok_or("missing vanilla spawn")?;
-            managed.level.set_spawn(spawn).map_err(|e| fmt(&e))?;
+            managed
+                .level
+                .copy_imported_overworld_spawn(original, metadata.spawn)
+                .map_err(|e| fmt(&e))?;
             managed
                 .level
                 .set_imported_generation_seed(source_seed)

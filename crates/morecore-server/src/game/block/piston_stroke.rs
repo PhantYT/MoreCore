@@ -20,6 +20,15 @@ pub(in crate::game) struct Pair {
     pub head_state: BlockState,
 }
 
+/// Positive evidence from either exact input keeps the stroke live.
+pub(in crate::game) fn combine_sampled_power(direct: Option<bool>, analog: Option<bool>) -> Option<bool> {
+    match (direct, analog) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
 impl Pair {
     pub(in crate::game) fn new(
         base: BlockPos,
@@ -311,6 +320,22 @@ impl<P> Strokes<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_piston_sample_preserves_positive_handoff_and_unknown_analog() {
+        let cases = [
+            (Some(false), Some(false), Some(false)),
+            (Some(false), Some(true), Some(true)),
+            (Some(false), None, None),
+            (Some(true), None, Some(true)),
+            (None, Some(true), Some(true)),
+            (None, Some(false), None),
+            (None, None, None),
+        ];
+        for (direct, comparator, expected) in cases {
+            assert_eq!(combine_sampled_power(direct, comparator), expected);
+        }
+    }
 
     #[test]
     fn exact_delayed_repeater_output_powers_only_a_nonfront_piston_cell() {

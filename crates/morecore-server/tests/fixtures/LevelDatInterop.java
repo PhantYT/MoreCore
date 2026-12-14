@@ -93,6 +93,20 @@ class LevelDatInterop {
                     throw new AssertionError("Expected Mojang to use age for an absent day clock");
                 }
             }
+            case "verify-imported-overworld-spawn" -> {
+                var root = NbtIo.readCompressed(path, NbtAccounter.create(1L << 20));
+                var encoded = root.getCompoundOrEmpty("Data").getCompoundOrEmpty("spawn");
+                var spawn = RespawnData.CODEC.parse(NbtOps.INSTANCE, encoded).getOrThrow();
+                // This Mojang NBT reader normalizes signed zero while constructing FloatTag.
+                var expected = RespawnData.of(Level.OVERWORLD, new BlockPos(-8, 63, 24), 27.125f, 0.0f);
+                if (!spawn.equals(expected)
+                    || !(encoded.get("pos") instanceof net.minecraft.nbt.ListTag)
+                    || !(encoded.get("yaw") instanceof net.minecraft.nbt.DoubleTag)
+                    || !(encoded.get("pitch") instanceof net.minecraft.nbt.FloatTag)
+                    || encoded.contains("SourceOnly")) {
+                    throw new AssertionError("Mojang rejected imported Overworld spawn or fields differed");
+                }
+            }
             default -> throw new IllegalArgumentException("Expected write or verify");
         }
     }

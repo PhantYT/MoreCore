@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const comparatorPistonFixture = process.env.MC_PLAIN_COMPARATOR_PISTON === '1'
 const comparatorBellFixture = process.env.MC_PLAIN_COMPARATOR_BELL === '1'
 const comparatorBulbFixture = process.env.MC_PLAIN_COMPARATOR_COPPER_BULB === '1'
 const hopperFixture = process.env.MC_PLAIN_COMPARATOR_HOPPER_LOCK === '1'
@@ -81,8 +82,9 @@ async function launch (label, experimental) {
     (bulbPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (bulbWeightedPlateFixture ? 'experimental-weighted-plates = true\n' : '') +
     (hopperFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
+    (comparatorPistonFixture && experimental ? 'experimental-empty-pistons = true\n' : '') +
     (comparatorBellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
-    (experimental || composterSignalFixture || hopperFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
+    (experimental || composterSignalFixture || hopperFixture || comparatorPistonFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
     ((endFrameSignalFixture || anchorFixture || cauldronFixture || composterSignalFixture || honeySignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (bulbRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
@@ -255,6 +257,36 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (comparatorPistonFixture) {
+    const head = output.offset(0, 0, 1)
+    const sideHead = side.offset(0, 0, 1)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const sideUntouched = () => prop(side, 'extended', false) && have(sideHead, 'air')
+    const rests = () => prop(output, 'extended', false) && have(head, 'air') && sideUntouched()
+    const isExtended = () => prop(output, 'extended', true) && have(head, 'piston_head') &&
+      prop(head, 'facing', 'south') && prop(head, 'type', 'normal') && sideUntouched()
+    actor.bot._client.write('look', { yaw: 180, pitch: 0, ...ground })
+    await place('piston', 1, output)
+    await place('piston', 2, side)
+    assert.ok(rests() && prop(output, 'facing', 'south') && prop(side, 'facing', 'south'))
+    const changes = states.map(() => [])
+    for (const [i, state] of states.entries()) state.bot.on('blockUpdate', (_prev, next) => {
+      if (next?.position.equals(output) && next.name === 'piston') changes[i].push(String(next.getProperties().extended))
+    })
+    for (const count of [1, 2]) {
+      await place('cake', 3, input)
+      await wait(() => powered(true), 'actual rear cake did not commit comparator level')
+      console.log(`CONTROL ${actor.version}: actual cake-backed comparator points at a clear piston (flag ${enabled}, edge ${count}).`)
+      await wait(() => enabled ? isExtended() : rests(), 'committed comparator output did not supply the exact opted-in stroke')
+      select(4)
+      await dig(input)
+      await wait(() => powered(false) && rests(), 'zero sampled comparator output did not release its piston')
+      await sendFence()
+    }
+    for (const transition of changes) assert.deepEqual(transition, enabled ? ['true', 'false', 'true', 'false'] : [])
+    console.log(`PASS ${actor.version}: committed sampled comparator drives only aimed piston stroke (flag ${enabled}).`)
+    return
+  }
   if (comparatorBellFixture) {
     const sounds = states.map(() => [])
     const actions = states.map(() => [])

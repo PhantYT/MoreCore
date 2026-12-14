@@ -20,6 +20,7 @@ const binary = process.env.MC_PLAIN_INVENTORY_BINARY
 const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
 const testCollect = process.env.MC_PLAIN_DOUBLE_CLICK === '1'
+const testLeftDrag = process.env.MC_PLAIN_INVENTORY_LEFT_DRAG === '1'
 const testRightDrag = process.env.MC_PLAIN_INVENTORY_RIGHT_DRAG === '1'
 const testOffhand = process.env.MC_PLAIN_OFFHAND_SWAP === '1'
 const testOffhandShift = process.env.MC_PLAIN_OFFHAND_SHIFT === '1'
@@ -453,6 +454,28 @@ async function check (server, state, index, enabled) {
     assert.equal(count(state.slots[37]), 5)
     assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 2, 'collection spawned a ghost ground stack')
     console.log(`PASS ${state.version}: double click caps at 64; leaves the excess, restores the reserved slot on close, and ignores forged slot/cursor data.`)
+    return
+  }
+
+  if (testLeftDrag) {
+    await perform(36, {}, true, [0, 0, 5], 'pick up trusted source')
+    const drag = (slot, mouseButton, accepted, expected, message) =>
+      perform(slot, { mode: 5, mouseButton, forged: true }, accepted, expected, message)
+    await drag(-999, 0, true, [0, 0, 5], 'start left drag')
+    await drag(9, 1, true, [0, 0, 5], 'queue first slot')
+    await drag(-999, 6, false, [0, 0, 5], 'reject mixed right-drag finish')
+    await drag(-999, 2, false, [0, 0, 5], 'mixed sequence cannot be replayed')
+    await drag(-999, 0, true, [0, 0, 5], 'restart left drag')
+    for (const slot of [9, 9, 10]) {
+      await drag(slot, 1, true, [0, 0, 5], 'queue unique destinations without writes')
+    }
+    await drag(-999, 2, true, [0, 2, 1], 'finish deposits two in both slots, leaving the excess')
+    assert.equal(count(state.slots[10]), 2)
+    state.bot._client.write('close_window', { windowId: 0 })
+    await wait(() => count(state.slots[36]) === 1 && count(state.cursor) === 0,
+      'odd remainder must return to the exact source')
+    assert.equal(state.drops.length, 1, 'left drag must not emit ground items')
+    console.log(`PASS ${state.version}: left drag splits evenly; denies mixed phases; preserves the odd remainder.`)
     return
   }
 
