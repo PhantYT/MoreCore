@@ -1135,6 +1135,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "egg",
     "white_wool",
     "snowball",
+    "honeycomb",
     "bone",
     "bone_block",
     "melon_slice",

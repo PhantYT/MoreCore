@@ -160,6 +160,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
         0b1111 if materials == [Some("magma_cream"); 4] => ("magma_block", 1),
+        0b1111 if materials == [Some("honeycomb"); 4] => ("honeycomb_block", 1),
         0b1111 if materials == [Some("clay_ball"); 4] => ("clay", 1),
         0b1111 if materials == [Some("iron_ingot"); 4] => ("iron_trapdoor", 1),
         0b1111 if materials == [Some("copper_ingot"); 4] => ("copper_trapdoor", 1),
@@ -656,6 +657,19 @@ mod tests {
         assert_eq!(crafted.remaining, [None, cream, None, None]);
         assert_eq!(plan([cream, cream, cream, None]), None);
         assert_eq!(plan([cream, cream, cream, Some(item("slime_ball", 1))]), None);
+    }
+
+    #[test]
+    fn exact_honeycomb_block_personal_grid_is_one_way_and_debits_one_per_cell() {
+        let comb = Some(item("honeycomb", 1));
+        let extra = Some(item("honeycomb", 2));
+        let block = item("honeycomb_block", 1);
+        let crafted = plan([comb, extra, comb, comb]).unwrap();
+        assert_eq!(crafted.output, block);
+        assert_eq!(crafted.remaining, [None, comb, None, None]);
+        assert_eq!(plan([comb, comb, comb, None]), None);
+        assert_eq!(plan([comb, comb, comb, Some(item("honey_bottle", 1))]), None);
+        assert_eq!(plan([None, Some(block), None, None]), None);
     }
 
     #[test]

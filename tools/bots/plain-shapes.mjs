@@ -1768,6 +1768,18 @@ async function check (server, actor, viewer, enabled) {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false
   }, message)
   await wall('none', true, 'isolated wall should have only a post')
+  const planks = actor.version === '1.16.5' ? 'crimson_planks' : 'pale_oak_planks'
+  await place(planks, 1, west)
+  await place(planks, 1, east)
+  await wall(enabled ? 'low' : 'none', !enabled, 'registered planks on either side should connect')
+  await place(planks, 2, cap)
+  await wall(enabled ? 'tall' : 'none', !enabled, 'registered plank cap should raise both arms')
+  await dig(cap)
+  await wall(enabled ? 'low' : 'none', !enabled, 'removing plank cap should recover both low arms')
+  await dig(west)
+  await dig(east)
+  await wall('none', true, 'removing side planks should recover isolated wall')
+  console.log(`PASS ${actor.version}: ${planks} beside and above masonry wall (neighbor flag ${enabled}).`)
   await place('cobblestone_wall', 1, west)
   await place('cobblestone_wall', 1, east)
   await wall(enabled ? 'low' : 'none', !enabled, 'straight wall should have two low arms and no post')

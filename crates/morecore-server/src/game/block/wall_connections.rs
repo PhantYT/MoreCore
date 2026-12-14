@@ -52,24 +52,12 @@ pub(in crate::game) fn connected_gate(
     }
 }
 
-fn full_cube(name: &str) -> bool {
-    matches!(
-        name,
-        "stone"
-            | "cobblestone"
-            | "granite"
-            | "diorite"
-            | "andesite"
-            | "grass_block"
-            | "dirt"
-            | "bedrock"
-            | "oak_planks"
-            | "spruce_planks"
-            | "birch_planks"
-            | "jungle_planks"
-            | "acacia_planks"
-            | "dark_oak_planks"
-    )
+fn full_cube(state: BlockState) -> bool {
+    block_has_tag(state.block_id(), "planks")
+        || matches!(
+            state.block().name,
+            "stone" | "cobblestone" | "granite" | "diorite" | "andesite" | "grass_block" | "dirt" | "bedrock"
+        )
 }
 
 /// A full lower-face slice covers every wall arm test; an empty slice
@@ -79,7 +67,7 @@ fn full_underside(above: BlockState) -> Option<bool> {
         return None;
     }
     let name = above.block().name;
-    if full_cube(name) {
+    if full_cube(above) {
         Some(true)
     } else if above.is_air() {
         Some(false)
@@ -112,10 +100,9 @@ pub(in crate::game) fn connected_wall(
         let Some(neighbor) = neighbor.filter(|block| block.is_valid()) else {
             return Some(state);
         };
-        let name = neighbor.block().name;
         *arm = block_has_tag(neighbor.block_id(), "walls")
             || is_pane_or_bars(neighbor)
-            || full_cube(name)
+            || full_cube(neighbor)
             || fence_gate_axis(neighbor).is_some_and(|axis| side.axis() != axis);
     }
     // Vanilla raises a post for no arms or an asymmetric outline.
@@ -190,6 +177,39 @@ mod tests {
             assert_eq!(shaped.get("waterlogged"), Some("true"));
             assert_eq!(shaped.block_id(), initial.block_id());
         }
+    }
+
+    #[test]
+    fn registered_planks_connect_wall_arms_and_cover_their_underside() {
+        let wall = block("cobblestone_wall").with("waterlogged", "true").unwrap();
+        let other_wall = Some(block("brick_wall"));
+        for name in [
+            "oak_planks",
+            "spruce_planks",
+            "birch_planks",
+            "jungle_planks",
+            "acacia_planks",
+            "dark_oak_planks",
+            "crimson_planks",
+            "warped_planks",
+            "mangrove_planks",
+            "cherry_planks",
+            "bamboo_planks",
+            "pale_oak_planks",
+        ] {
+            let planks = Some(block(name));
+            let neighbors = [AIR, planks, AIR, other_wall];
+            let flat = connected_wall(wall, neighbors, AIR).unwrap();
+            assert_eq!(shape(flat), ["none", "low", "none", "low", "false"], "{name}");
+            let capped = connected_wall(flat, neighbors, planks).unwrap();
+            assert_eq!(shape(capped), ["none", "tall", "none", "tall", "false"], "{name}");
+            assert_eq!(capped.get("waterlogged"), Some("true"));
+            assert_eq!(connected_wall(capped, neighbors, AIR), Some(flat));
+        }
+
+        let slab = Some(BlockState::parse("bamboo_slab[type=top]").unwrap());
+        let slab_beside = connected_wall(wall, [AIR, slab, AIR, other_wall], AIR).unwrap();
+        assert_eq!(shape(slab_beside), ["none", "none", "none", "low", "true"]);
     }
 
     #[test]

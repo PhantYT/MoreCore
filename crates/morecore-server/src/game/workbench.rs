@@ -319,6 +319,7 @@ enum Ingredient {
     StoneSlab,
     CarvableSlab,
     MagmaCream,
+    Honeycomb,
     Snowball,
     SnowBlock,
     Brick,
@@ -421,6 +422,7 @@ impl Ingredient {
             "stone_slab" => Some(Self::StoneSlab),
             name if chiseled_masonry(name).is_some() => Some(Self::CarvableSlab),
             "magma_cream" => Some(Self::MagmaCream),
+            "honeycomb" => Some(Self::Honeycomb),
             "snowball" => Some(Self::Snowball),
             "snow_block" => Some(Self::SnowBlock),
             "brick" => Some(Self::Brick),
@@ -1249,6 +1251,11 @@ impl Workbench {
                 if uniform(Ingredient::Brick) =>
             {
                 ("bricks", 1)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::Honeycomb) =>
+            {
+                ("honeycomb_block", 1)
             }
             BUCKET_UPPER | BUCKET_LOWER if uniform(Ingredient::Glass) => ("glass_bottle", 3),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
@@ -2819,6 +2826,48 @@ mod tests {
                 let plan = plan.unwrap();
                 assert_eq!(plan.backpack[27], Some(item("magma_cream", 1)));
                 assert_eq!(plan.backpack[35], Some(item("magma_block", 1)));
+            } else {
+                assert!(plan.is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
+    }
+
+    #[test]
+    fn exact_honeycomb_block_workbench_accepts_square_offsets_and_rejects_mixed_inputs() {
+        for (cells, replacement, valid) in [
+            (&[1, 2, 4, 5][..], None, true),
+            (&[2, 3, 5, 6][..], None, true),
+            (&[4, 5, 7, 8][..], None, true),
+            (&[5, 6, 8, 9][..], None, true),
+            (&[1, 2, 3, 4][..], None, false),
+            (&[1, 2, 4][..], None, false),
+            (&[1, 2, 4][..], Some((5, "snowball")), false),
+            (&[1, 2, 4][..], Some((5, "honey_bottle")), false),
+            (&[][..], Some((5, "honeycomb_block")), false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("honeycomb", 5));
+            backpack[28] = replacement.map(|(_, name)| item(name, 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            if let Some((cell, name)) = replacement {
+                let allowed = name == "snowball";
+                assert_eq!(bench.pickup(38, 0), allowed);
+                if allowed {
+                    assert!(bench.pickup(cell, 1));
+                }
+            }
+            assert_eq!(bench.result(), valid.then(|| item("honeycomb_block", 1)));
+            let plan = bench.craft_plan(false);
+            if valid {
+                let plan = plan.unwrap();
+                assert_eq!(plan.backpack[27], Some(item("honeycomb", 1)));
+                assert_eq!(plan.backpack[35], Some(item("honeycomb_block", 1)));
             } else {
                 assert!(plan.is_none());
             }

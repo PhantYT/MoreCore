@@ -374,6 +374,43 @@ try {
   assert.match(run(['world-inspect', '--deep', westWorld], 0).stdout, /external sidecars: 1 present, 1 decoded, 0 missing/)
   console.log('Native negative Anvil coordinates: external chunk -33,-1 resolved to slot 1023 in region -2,-1; origin region also preserved.')
 
+  // An imported FULL sidecar and an unfinished inline chunk share the same region.
+  const mixed = Buffer.alloc(4 * sector)
+  external.copy(mixed)
+  mixed.writeUInt32BE((3 << 8) | 1, 4)
+  mixed.writeUInt32BE(0x12345678, sector)
+  mixed.writeUInt32BE(0x23456789, sector + 4)
+  const proto = nbt.writeUncompressed(nbt.comp({
+    DataVersion: nbt.int(dataVersion),
+    xPos: nbt.int(1),
+    zPos: nbt.int(0),
+    yPos: nbt.int(-4),
+    Status: nbt.string('minecraft:features')
+  }))
+  mixed.writeUInt32BE(proto.length + 1, 3 * sector)
+  mixed[3 * sector + 4] = 3
+  proto.copy(mixed, 3 * sector + 5)
+  await writeFile(sourceMca, mixed)
+  await writeFile(sourceMcc, payload)
+  assert.match(run(['world-inspect', '--deep', source], 0).stdout, /canonical FULL 1, known proto 1/)
+  assert.match(spawnCheck('overworld', 80, 0).stdout, /Spawn 3, 80, 3/)
+  const mixedTarget = join(root, 'sidecar-with-proto-neighbor')
+  assert.match(run(at(3, 80, 3, mixedTarget), 0).stdout, /Imported 1.*omitted 1 known incomplete protochunks/)
+  const mixedWorld = join(mixedTarget, 'morecore-world')
+  const filtered = Buffer.from(mixed)
+  filtered.fill(0, 4, 8)
+  filtered.fill(0, sector + 4, sector + 8)
+  assert.deepEqual(await readFile(join(mixedWorld, 'region', 'r.0.0.mca')), filtered)
+  assert.deepEqual(await readFile(join(mixedWorld, 'region', 'c.0.0.mcc')), payload)
+  const filteredReport = run(['world-inspect', '--deep', mixedWorld], 0).stdout
+  assert.match(filteredReport, /canonical FULL 1, known proto 0/)
+  assert.match(filteredReport, /external sidecars: 1 present, 1 decoded, 0 missing/)
+  assert.deepEqual(await readFile(sourceMca), mixed)
+  assert.deepEqual(await readFile(sourceMcc), payload)
+  await rm(sourceMcc)
+  await writeFile(sourceMca, region)
+  console.log('Native proto filtering: clears only the unfinished neighbor location and timestamp; FULL external source and copy stay readable.')
+
   const alternate = syntheticRegion(0, 'minecraft:stone')
   for (const dir of ['DIM-1', 'DIM1']) {
     await mkdir(join(source, dir, 'region'), { recursive: true })
