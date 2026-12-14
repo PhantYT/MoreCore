@@ -467,7 +467,18 @@ fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
         |state| (vec![state], Vec::new()),
     );
     let states = states.into_iter().map(write_state).collect::<Result<Vec<_>>>()?;
+    update_palette(tag, "block_states", List::Compound(states), state_data);
     let cells = section.biomes();
+    // A block checkpoint does not need to rebuild an unchanged Java biome
+    // palette. Keep its exact ordering, unused entries and packed padding.
+    if read_section_biomes(tag)?.is_some_and(|original| {
+        original
+            .into_iter()
+            .enumerate()
+            .all(|(i, value)| cells.get(i) == value)
+    }) {
+        return Ok(());
+    }
     let (biomes, biome_data) = cells.single().map_or_else(
         || pack_palette((0..SECTION_BIOMES).map(|i| cells.get(i)), 1),
         |biome| (vec![biome], Vec::new()),
@@ -481,7 +492,6 @@ fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
                 .ok_or(ChunkNbtError::Invalid("biome ID"))
         })
         .collect::<Result<Vec<_>>>()?;
-    update_palette(tag, "block_states", List::Compound(states), state_data);
     update_palette(tag, "biomes", List::String(biomes), biome_data);
     Ok(())
 }
@@ -1658,6 +1668,61 @@ mod tests {
         for kind in HeightmapKind::ALL {
             assert!(matches!(maps.get(kind.key()), Some(Tag::LongArray(words)) if words.len() == 37));
         }
+    }
+
+    #[test]
+    fn block_checkpoint_preserves_exact_unmodified_biome_palette() {
+        let pos = BlockPos::new(-33 * 16 + 5, 80, 31 * 16 + 14);
+        let stone = BlockState::default_of("stone").unwrap();
+        let cherry = biome_by_name("cherry_grove").unwrap();
+        let stored = Compound::new()
+            .with(
+                "palette",
+                List::String(vec![
+                    "minecraft:desert".into(),
+                    "minecraft:plains".into(),
+                    "minecraft:forest".into(),
+                ]),
+            )
+            // All cells are plains (index 1); desert and forest are legal but unused.
+            .with(
+                "data",
+                Tag::LongArray(vec![0x5555_5555_5555_5555, 0x5555_5555_5555_5555]),
+            )
+            .with("foreign", i64::MAX);
+        let root = header().with(
+            "sections",
+            List::Compound(vec![
+                Compound::new().with("Y", 5_i8).with("biomes", stored.clone()),
+            ]),
+        );
+        let original = serialized(&root);
+        let mut document = decode(&original).unwrap();
+        assert_eq!(document.encode().unwrap(), original);
+        assert!(document.edit_block(pos, stone, true).is_some());
+        let edited = document.encode().unwrap();
+        let edited_biomes = |bytes: &[u8]| {
+            let root = parsed(bytes);
+            section_entries(&root)
+                .unwrap()
+                .iter()
+                .find(|section| section_y(section).unwrap() == 5)
+                .unwrap()
+                .get_compound("biomes")
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(edited_biomes(&edited), stored);
+        let mut reopened = decode(&edited).unwrap();
+        assert_eq!(reopened.chunk().block(pos.x, pos.y, pos.z), stone);
+        reopened.chunk_mut().set_biome(pos.x, pos.y, pos.z, cherry);
+        let changed = reopened.encode().unwrap();
+        assert_ne!(edited_biomes(&changed), stored);
+        assert_eq!(edited_biomes(&changed).get_i64("foreign"), Some(i64::MAX));
+        assert_eq!(
+            decode(&changed).unwrap().chunk().biome(pos.x, pos.y, pos.z),
+            cherry
+        );
     }
 
     fn block_tick_fixture() -> (Compound, Compound, BlockPos) {
