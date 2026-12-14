@@ -1,0 +1,150 @@
+//! Owned, nonblocking coordinator state for the future PluginLock adapter.
+//! It issues no OS or Java calls and never changes game or thread state.
+use std::collections::BTreeSet;
+
+use crate::plugin_gate::{Actor, Admission, PluginGate};
+use crate::plugin_parking::{PluginParking, RegionId, Ticket};
+
+#[derive(Default)]
+pub struct PluginCoordination {
+    gate: PluginGate,
+    parking: PluginParking,
+    active: Option<(Actor, Ticket)>,
+    resuming: Option<Resume>,
+}
+
+struct Resume {
+    owner: Actor,
+    ticket: Ticket,
+    pending: BTreeSet<RegionId>,
+}
+
+impl PluginCoordination {
+    /// None means the current owner is releasing parked peers and cannot reenter.
+    pub fn enter(&mut self, actor: Actor) -> Option<Admission> {
+        if self.resuming.as_ref().is_some_and(|resume| resume.owner == actor) {
+            return None;
+        }
+        Some(self.gate.enter(actor))
+    }
+
+    pub fn cancel_waiter(&mut self, actor: Actor) -> bool {
+        self.gate.cancel(actor)
+    }
+
+    pub fn leave(&mut self, actor: Actor) -> bool {
+        if self.active.is_some() || self.resuming.is_some() {
+            return false;
+        }
+        self.gate.leave(actor)
+    }
+
+    pub fn park(&mut self, actor: Actor, own_region: RegionId, peers: &[(RegionId, bool)]) -> Option<Ticket> {
+        if self.resuming.is_some() {
+            return None;
+        }
+        let ticket = self.parking.begin(&self.gate, actor, own_region, peers)?;
+        self.active = Some((actor, ticket));
+        Some(ticket)
+    }
+
+    pub fn parked(&mut self, ticket: Ticket, region: RegionId) -> bool {
+        self.parking.acknowledge(&self.gate, ticket, region)
+    }
+
+    pub fn may_call(&self, actor: Actor, ticket: Ticket) -> bool {
+        self.parking.ready(&self.gate, actor, ticket)
+    }
+
+    /// Begin normal release or abort. The returned peers must confirm their
+    /// resumes before another owner is allowed to acquire the gate.
+    pub fn release(&mut self, actor: Actor, ticket: Ticket) -> Option<Vec<RegionId>> {
+        if self.active != Some((actor, ticket)) {
+            return None;
+        }
+        let regions = self.parking.finish(actor, ticket)?;
+        self.active = None;
+        self.resuming = Some(Resume {
+            owner: actor,
+            ticket,
+            pending: regions.iter().copied().collect(),
+        });
+        Some(regions)
+    }
+
+    pub fn resumed(&mut self, ticket: Ticket, region: RegionId) -> bool {
+        self.resuming
+            .as_mut()
+            .is_some_and(|r| r.ticket == ticket && r.pending.remove(&region))
+    }
+
+    pub fn finish_release(&mut self, actor: Actor, ticket: Ticket) -> bool {
+        if !self
+            .resuming
+            .as_ref()
+            .is_some_and(|r| r.owner == actor && r.ticket == ticket && r.pending.is_empty())
+        {
+            return false;
+        }
+        if !self.gate.leave(actor) {
+            return false;
+        }
+        self.resuming = None;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin_gate::Admission::{Acquired, Queued};
+
+    #[test]
+    fn caller_holds_gate_until_every_parked_region_has_resumed() {
+        let [a, b] = [Actor(1), Actor(2)];
+        let [mine, first, second, already_waiting] = [RegionId(1), RegionId(2), RegionId(3), RegionId(4)];
+        let mut coordinator = PluginCoordination::default();
+        assert_eq!(coordinator.enter(a), Some(Acquired));
+        assert_eq!(coordinator.enter(b), Some(Queued));
+        let ticket = coordinator
+            .park(
+                a,
+                mine,
+                &[(first, false), (second, false), (already_waiting, true)],
+            )
+            .unwrap();
+        assert!(coordinator.parked(ticket, first));
+        assert!(!coordinator.may_call(a, ticket));
+        assert!(!coordinator.leave(a));
+        assert!(coordinator.parked(ticket, second));
+        assert!(coordinator.may_call(a, ticket));
+        assert_eq!(coordinator.release(a, ticket), Some(vec![first, second]));
+        assert!(!coordinator.may_call(a, ticket));
+        assert_eq!(coordinator.enter(a), None);
+        assert!(coordinator.resumed(ticket, first));
+        assert!(!coordinator.resumed(ticket, already_waiting));
+        assert!(!coordinator.finish_release(a, ticket));
+        assert_eq!(coordinator.enter(b), Some(Queued));
+        assert!(coordinator.resumed(ticket, second));
+        assert!(coordinator.finish_release(a, ticket));
+        assert_eq!(coordinator.enter(b), Some(Acquired));
+    }
+
+    #[test]
+    fn abort_preserves_outer_reentry_and_rejects_stale_resume() {
+        let a = Actor(1);
+        let mut coordinator = PluginCoordination::default();
+        assert_eq!(coordinator.enter(a), Some(Acquired));
+        assert_eq!(coordinator.enter(a), Some(Acquired));
+        let first = coordinator.park(a, RegionId(1), &[(RegionId(2), false)]).unwrap();
+        assert_eq!(coordinator.release(a, first), Some(vec![]));
+        assert!(coordinator.finish_release(a, first));
+        let next = coordinator.park(a, RegionId(1), &[(RegionId(2), false)]).unwrap();
+        assert!(!coordinator.parked(first, RegionId(2)));
+        assert!(coordinator.parked(next, RegionId(2)));
+        assert_eq!(coordinator.release(a, next), Some(vec![RegionId(2)]));
+        assert!(!coordinator.resumed(first, RegionId(2)));
+        assert!(coordinator.resumed(next, RegionId(2)));
+        assert!(coordinator.finish_release(a, next));
+    }
+}
