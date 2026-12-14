@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, ffi::OsString, fmt::Write};
 
 use morecore_types::ChunkPos;
 use morecore_world::worldgen_density::{
-    SeededDryNether, stage_base_nether_chunk, stage_bedrock_nether_chunk,
+    NetherDrySurfaceBiome, NetherForestSurface, SeededDryNether, stage_base_nether_chunk,
+    stage_bedrock_nether_chunk,
 };
 
 pub(crate) const USAGE: &str =
@@ -66,12 +67,28 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     } else {
         stage_base_nether_chunk
     };
-    let chunk = if surface {
-        SeededDryNether::from_seed(seed)
-            .and_then(|preview| preview.stage_uniform_wastes_surface(pos))
-            .ok_or("Surface preview requires a naturally uniform Nether Wastes chunk and its biome margin.")?
+    let (chunk, description) = if surface {
+        let (kind, chunk) = SeededDryNether::from_seed(seed)
+            .and_then(|preview| preview.stage_supported_uniform_surface(pos))
+            .ok_or(
+                "Surface preview requires a naturally uniform supported Nether biome and its biome margin.",
+            )?;
+        let description = match kind {
+            NetherDrySurfaceBiome::Wastes => "uniform Nether Wastes surface",
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson) => "uniform Crimson Forest surface",
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped) => "uniform Warped Forest surface",
+            _ => return Err("unsupported surface biome".into()),
+        };
+        (chunk, description)
     } else {
-        stage(seed, pos).ok_or("Preview unavailable: ambiguous climate or unsupported coordinates.")?
+        (
+            stage(seed, pos).ok_or("Preview unavailable: ambiguous climate or unsupported coordinates.")?,
+            if bedrock {
+                "base + bedrock mask"
+            } else {
+                "base only"
+            },
+        )
     };
     let mut blocks = BTreeMap::new();
     for y in 0..128 {
@@ -84,15 +101,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let palettes = chunk.sections().len() * 64;
     let mut report = format!(
         "Offline Nether chunk ({}, {})\nStage: {}\nNo world was read or written; not playable terrain.\nBiome quart cells: {palettes}\n",
-        pos.x,
-        pos.z,
-        if surface {
-            "uniform Nether Wastes surface"
-        } else if bedrock {
-            "base + bedrock mask"
-        } else {
-            "base only"
-        },
+        pos.x, pos.z, description,
     );
     for (name, count) in blocks {
         writeln!(report, "{name}: {count}").expect("String formatting never fails");
@@ -141,7 +150,18 @@ mod tests {
         assert!(output.contains("\nbedrock: 1549\n"));
         assert!(output.contains("\nsoul_sand: 8\n"));
         let refusal = run("--surface 0 0 -16").unwrap_err();
-        assert!(refusal.contains("requires a naturally uniform Nether Wastes chunk"));
+        assert!(refusal.contains("requires a naturally uniform supported Nether biome"));
         assert!(run("--surface --coverage 0 -32 -32").is_err());
+    }
+
+    #[test]
+    fn surface_mode_reports_natural_crimson_and_warped_forests() {
+        let run = |s: &str| run(s.split_ascii_whitespace().map(OsString::from));
+        let crimson = run("--surface 0 -32 -12").unwrap();
+        assert!(crimson.contains("Stage: uniform Crimson Forest surface"));
+        assert!(crimson.contains("\ncrimson_nylium: 58\n"));
+        let warped = run("--surface 0 31 7").unwrap();
+        assert!(warped.contains("Stage: uniform Warped Forest surface"));
+        assert!(warped.contains("\nwarped_nylium: 258\n"));
     }
 }

@@ -934,6 +934,23 @@ impl SeededDryNether {
         self.stage_uniform_surface(pos, NetherDrySurfaceBiome::Forest(forest))
     }
 
+    /// Select only one of the naturally uniform biomes with a verified surface
+    /// adapter. Mixed or unsupported biome palettes are still refused.
+    pub fn stage_supported_uniform_surface(
+        &self,
+        pos: morecore_types::ChunkPos,
+    ) -> Option<(NetherDrySurfaceBiome, crate::Chunk)> {
+        let q = [pos.x.checked_mul(4)?, 0, pos.z.checked_mul(4)?];
+        let kind = self.biome_at(q)?;
+        if !matches!(
+            kind,
+            NetherDrySurfaceBiome::Wastes | NetherDrySurfaceBiome::Forest(_)
+        ) {
+            return None;
+        }
+        Some((kind, self.stage_uniform_surface(pos, kind)?))
+    }
+
     fn stage_uniform_surface(
         &self,
         pos: morecore_types::ChunkPos,
