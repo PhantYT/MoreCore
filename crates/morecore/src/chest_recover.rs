@@ -114,16 +114,28 @@ pub(super) fn run(command: Command) -> Result<String, String> {
         morecore_data::biome_by_name("plains").ok_or("the canonical plains biome is missing")?;
     let mut world = WorldDisk::open_in_dimension(lease.root(), lease.dimension())
         .map_err(|error| format!("cannot open the managed dimension: {error}"))?;
-    replay_pending_chest_transfer(&mut world, expected_marker, default_biome).map_err(
-        |error| match error {
+    under_verified_offline_lease(&lease, || {
+        replay_pending_chest_transfer(&mut world, expected_marker, default_biome).map_err(|error| match error
+        {
             ReplayError::Backend(error) => error.to_string(),
             ReplayError::Conflict => "participant revisions conflict; recovery refused".to_owned(),
             ReplayError::UnexpectedProgress(_) => {
                 "participant update did not match the journal; recovery stopped".to_owned()
             }
-        },
-    )?;
+        })
+    })?;
     Ok("Chest transfer recovery completed.\n".to_owned())
+}
+
+/// Keep the final offline lease check adjacent to the call entering replay.
+fn under_verified_offline_lease<T>(
+    lease: &OfflineWorldLease,
+    action: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    lease
+        .verify()
+        .map_err(|error| format!("offline world lease lost before chest recovery: {error}"))?;
+    action()
 }
 
 #[cfg(test)]

@@ -2119,9 +2119,12 @@ impl Region {
                         && self.may_build_at(ctx, player, pos)
                     {
                         changes.push((pos, BlockState::AIR));
-                    } else if let Some(water) =
+                    } else if let Some(replacement) =
                         block::wet_amethyst_after_full_face_loss(attachment, before, face)
                             .or_else(|| block::wet_floor_candle_after_support_loss(attachment, before, face))
+                            .or_else(|| {
+                                block::coral_decay::floor_coral_after_support_loss(attachment, before, face)
+                            })
                             .or_else(|| {
                                 block::wet_stalagmite_after_floor_loss(
                                     attachment,
@@ -2136,7 +2139,7 @@ impl Region {
                         && !changes.iter().any(|&(changed, _)| changed == pos)
                         && self.may_build_at(ctx, player, pos)
                     {
-                        changes.push((pos, water));
+                        changes.push((pos, replacement));
                     }
                 }
             }
@@ -5510,32 +5513,31 @@ impl Region {
         } else {
             click.action.is_none() && click.state_id == Some(view.state_id)
         };
-        let drop = match (click.mode, click.slot, click.button) {
-            (4, 2, 0 | 1) => Some(false),
-            (0, -999, 0 | 1) => Some(true),
-            _ => None,
-        };
-        let prepared = if wire_ok && view.legacy_rejection.is_none() && ctx.config.experimental_ground_drops {
-            drop.and_then(|from_cursor| view.drop_output_plan(from_cursor))
-                .and_then(|(stack, backpack)| {
-                    self.plain_drop_entity(ctx, i, stack)
-                        .map(|entity| (entity, backpack))
-                })
-        } else {
-            None
-        };
+        let drop = super::furnace::Furnace::is_drop_click(click.mode, click.slot, click.button);
+        let prepared =
+            if drop && wire_ok && view.legacy_rejection.is_none() && ctx.config.experimental_ground_drops {
+                view.drop_click_plan(click.mode, click.slot, click.button)
+                    .and_then(|(stack, edit)| {
+                        self.plain_drop_entity(ctx, i, stack).map(|entity| (entity, edit))
+                    })
+            } else {
+                None
+            };
         let mut spawned = None;
         let p = &mut self.players[i];
         let Some(view) = p.open_furnace.as_mut() else {
             return;
         };
         let accepted = wire_ok && view.legacy_rejection.is_none() && {
-            if drop.is_some() {
-                prepared.is_some_and(|(entity, backpack)| {
-                    if !p.inventory.apply_workbench_backpack(&view.backpack, &backpack) {
+            if drop {
+                prepared.is_some_and(|(entity, edit)| {
+                    if !p
+                        .inventory
+                        .apply_workbench_backpack(&view.backpack, &edit.backpack)
+                    {
                         return false;
                     }
-                    view.adopt_output_placement(backpack);
+                    view.adopt_drop_click(edit);
                     let _ = p.inventory.take_changes();
                     spawned = Some(entity);
                     true

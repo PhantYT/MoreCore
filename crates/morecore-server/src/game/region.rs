@@ -1534,11 +1534,9 @@ impl Region {
                 if config.experimental_ground_drops
                     && p.open_furnace.as_ref().is_some_and(|view| {
                         click.window == i32::from(view.window_id)
-                            && match (click.mode, click.slot, click.button) {
-                                (4, 2, 0 | 1) => view.drop_output_plan(false).is_some(),
-                                (0, -999, 0 | 1) => view.drop_output_plan(true).is_some(),
-                                _ => false,
-                            }
+                            && view
+                                .drop_click_plan(click.mode, click.slot, click.button)
+                                .is_some()
                     }) =>
             {
                 1

@@ -132,6 +132,11 @@ impl OfflineWorldLease {
         })
     }
 
+    /// Recheck the acquired session immediately before offline mutations.
+    pub fn verify(&self) -> Result<(), PersistentLevelError> {
+        self._session.verify()
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -4434,6 +4439,27 @@ mod tests {
         assert!(matches!(lease.verify(), Err(PersistentLevelError::LostSession)));
         drop(lease);
         assert_eq!(fs::read(&lock).unwrap(), token);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn offline_recovery_lease_rejects_replaced_session_without_touching_level() {
+        let f = Fixture::new();
+        let world = f.open().unwrap();
+        let root = world.world_root().to_owned();
+        drop(world);
+        let lease = OfflineWorldLease::acquire(&root, Dimension::Overworld).unwrap();
+        lease.verify().unwrap();
+        let lock = root.join(SESSION_FILE);
+        let token = fs::read(&lock).unwrap();
+        let replacement = root.join("new.lock");
+        fs::write(&replacement, &token).unwrap();
+        fs::rename(replacement, &lock).unwrap();
+        let before = fs::read(root.join(LEVEL_FILE)).unwrap();
+        assert!(matches!(lease.verify(), Err(PersistentLevelError::LostSession)));
+        drop(lease);
+        assert_eq!(fs::read(lock).unwrap(), token);
+        assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), before);
     }
 
     #[test]

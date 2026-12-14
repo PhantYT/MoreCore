@@ -117,8 +117,9 @@ const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
 const testWorkbenchShiftRemainder = process.env.MC_PLAIN_WORKBENCH_SHIFT_REMAINDER === '1'
 const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
+const testFurnaceIngredientThrow = process.env.MC_PLAIN_FURNACE_INGREDIENT_THROW === '1'
 const testFurnaceOutputDrop = process.env.MC_PLAIN_FURNACE_OUTPUT_DROP === '1'
-const testFurnaceOutput = testFurnaceOutputDrop || process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
+const testFurnaceOutput = testFurnaceIngredientThrow || testFurnaceOutputDrop || process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceNetherrack = process.env.MC_PLAIN_FURNACE_NETHERRACK === '1'
 const testFurnaceCactus = process.env.MC_PLAIN_FURNACE_CACTUS === '1'
 const testFurnaceSponge = process.env.MC_PLAIN_FURNACE_WET_SPONGE === '1'
@@ -254,7 +255,7 @@ async function launch (label, experimental, stems) {
     ((testWorkbenchRabbitStew || testWorkbenchGoldenCarrot) && experimental ? 'experimental-vitals = true\nexperimental-food = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     ((testFurnaceRetainHeat || testFurnaceRetainNeighbors || testFurnaceStaleTerrain) && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
-    (testOutputThrow || testInputThrow || testWorkbenchPaidDrop || testWorkbenchResultThrow || testWorkbenchGridThrow || testWorkbenchBackpackThrow || testWorkbenchIngredientDrop || testFurnaceOutputDrop ? 'experimental-ground-drops = true\n' : '') +
+    (testOutputThrow || testInputThrow || testWorkbenchPaidDrop || testWorkbenchResultThrow || testWorkbenchGridThrow || testWorkbenchBackpackThrow || testWorkbenchIngredientDrop || testFurnaceOutputDrop || testFurnaceIngredientThrow ? 'experimental-ground-drops = true\n' : '') +
     (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
     (stems ? 'experimental-survival-stem-planting = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -1554,6 +1555,37 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(state.slots[44]), `${smelted}:1`)
         assertFurnaceGround()
         console.log(`PASS ${state.version}: beef then ${ingredient} on one coal, non-recipe dirt refused, exact cooked cursor and ${smelted} Shift output.`)
+        return
+      }
+
+      if (testFurnaceIngredientThrow) {
+        let live = await open()
+        live = await action(live, 30, 0, 0)
+        live = await action(live, 0, 0, 0)
+        live = await action(live, 31, 1, 0)
+        assert.equal(itemName(live.items[0]), 'beef:3')
+        const look = yaw => {
+          const flags = state.legacy ? { onGround: true }
+            : { flags: { onGround: true, hasHorizontalCollision: false } }
+          state.bot._client.write('look', { yaw, pitch: 0, ...flags })
+        }
+        const before = state.drops.length
+        look(0)
+        live = await action(live, 0, 4, 0)
+        assert.equal(itemName(live.items[0]), 'beef:2')
+        look(180)
+        live = await action(live, 0, 4, 1)
+        assert.equal(itemName(live.items[0]), null)
+        live = await action(live, 1, 4, 1)
+        assert.equal(itemName(live.items[1]), null)
+        assert.equal(itemName(live.items[31]), 'coal:1')
+        live = await action(live, 1, 4, 0, false)
+        const drops = () => state.drops.slice(before).map(drop => itemName(state.dropItems.get(drop.entityId))).filter(Boolean)
+        await wait(() => drops().length === 3, 'missing exact staged furnace throws')
+        assert.deepEqual(drops().sort(), ['beef:1', 'beef:2', 'coal:1'])
+        await close(live)
+        assert.deepEqual(liveState(), { 37: 'coal:1' })
+        console.log(`PASS ${state.version}: furnace grid Q releases one/all staged input and only its single staged fuel.`)
         return
       }
 
