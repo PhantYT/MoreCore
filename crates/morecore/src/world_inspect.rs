@@ -12,7 +12,7 @@ use libdeflater::{DecompressionError, Decompressor};
 use morecore_nbt::{ReadLimits, Tag, read_named_with_duplicates};
 use morecore_server::game::{
     level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData},
-    persistent_level::{check_flat_source_level, check_pregen_source_level},
+    persistent_level::{check_flat_source_level, check_pregen_source_level, check_terrain_import_layout},
     playerdata::{Error as PlayerError, PlayerData},
     world_border_data::{MAX_BORDER_FILE, decode_vanilla_border},
     world_disk::{MAX_COMPRESSED as MAX_SIDECAR_BYTES, WorldDiskError, decode_java_lz4},
@@ -458,13 +458,22 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
         .unwrap();
     }
 
-    let custom = root.join("dimensions");
-    if checked_directory(&custom).map_err(|error| format!("{custom:?}: {error}"))? {
-        writeln!(
-            &mut report,
-            "Blocker: custom dimension directory exists; not traversed."
-        )
-        .unwrap();
+    match check_terrain_import_layout(&root) {
+        Ok(false) => {}
+        Ok(true) => {
+            writeln!(
+                &mut report,
+                "Terrain-only import layout: source dimensions/ is empty."
+            )
+            .unwrap();
+        }
+        Err(error) => {
+            writeln!(
+                &mut report,
+                "Terrain-only import layout blocker: {error}. Custom payloads were not read."
+            )
+            .unwrap();
+        }
     }
     if deep {
         let kind = match total_versions.len() {

@@ -1588,6 +1588,10 @@ fn publish_verified_pregen_group(
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     verify_group_import_sources(source_terrain).map_err(|e| fmt(&e))?;
     before.verify(source_level)?;
+    let source = source_level
+        .parent()
+        .ok_or("source level.dat has no world directory")?;
+    check_terrain_import_layout(source).map_err(|error| fmt(&error))?;
     let manifest = pregen_group_manifest(group).map_err(|e| fmt(&e))?;
     publish_pregen_group_marker(group, manifest.as_bytes()).map_err(|e| fmt(&e))?;
     publish_import_config(&destination.join("morecore.toml"),
@@ -1880,9 +1884,44 @@ fn checked_import_source(source: &Path) -> Result<PathBuf, String> {
     requested.canonicalize().map_err(|e| fmt(&e))
 }
 
+/// Check the Java data directory reserved for custom dimensions without traversing it.
+/// Returns true only for an ordinary, verified empty directory. A leftover
+/// world with actual custom data must not receive a runnable terrain-only copy
+/// that silently leaves that data behind. Inspect stopped sources only.
+pub fn check_terrain_import_layout(source: &Path) -> io::Result<bool> {
+    const ROOT: &str = "source dimensions/";
+    let path = source.join("dimensions");
+    let contextual = |error: io::Error| io::Error::new(error.kind(), format!("{ROOT}: {error}"));
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(contextual(error)),
+    };
+    if !metadata.file_type().is_dir() || import_path_is_reparse_point(&metadata) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "source dimensions/ is not a real directory; terrain-only import refuses links and non-directory entries",
+        ));
+    }
+    if fs::read_dir(&path)
+        .map_err(contextual)?
+        .next()
+        .transpose()
+        .map_err(contextual)?
+        .is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "source dimensions/ is not empty; terrain-only import cannot copy custom dimension data",
+        ));
+    }
+    Ok(true)
+}
+
 fn checked_import_paths(source: &Path, destination: &Path) -> Result<(PathBuf, PathBuf), String> {
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     let source = checked_import_source(source)?;
+    check_terrain_import_layout(&source).map_err(|error| fmt(&error))?;
     let name = destination
         .file_name()
         .ok_or("destination must name a new directory")?;
@@ -2396,6 +2435,7 @@ fn import_selected(
         .map_err(|e| fmt(&e))?;
         ImportBorder::verify(&source_terrain, source_border.as_ref()).map_err(|e| fmt(&e))?;
         source_level.verify_standalone(&level_path)?;
+        check_terrain_import_layout(&source).map_err(|error| fmt(&error))?;
         publish_import_config(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
         sync_dir(&destination);
         Ok(format!(
@@ -3376,6 +3416,10 @@ mod tests {
         assert!(LevelData::read(&source_level).unwrap().same_nbt(&before));
         assert!(recheck(&[], &snapshot).contains("source level.dat changed"));
         let (snapshot, _) = ImportLevelSnapshot::capture(&source_level).unwrap();
+        assert!(!check_terrain_import_layout(&source.0).unwrap());
+        fs::create_dir_all(source.0.join("dimensions/example/moon/region")).unwrap();
+        assert!(recheck(&[], &snapshot).contains("source dimensions/ is not empty"));
+        fs::remove_dir_all(source.0.join("dimensions")).unwrap();
         before.set_level_name("changed after copy".into());
         before.write_atomic(&source_level).unwrap();
         assert!(recheck(&[], &snapshot).contains("source level.dat changed"));
@@ -3761,6 +3805,20 @@ mod tests {
         let placeholder = "region/r.-1.-1.mca";
         fs::write(source.0.join(placeholder), []).unwrap();
         let destination = server.0.join("imported");
+        let custom = source.0.join("dimensions");
+        let sentinel = custom.join("example/persisted/region/r.0.0.mca");
+        fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+        fs::write(&sentinel, b"uncopied custom terrain").unwrap();
+        assert!(
+            import_flat_overworld(&source.0, &destination)
+                .unwrap_err()
+                .contains("cannot copy custom dimension data")
+        );
+        assert!(!destination.exists());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"uncopied custom terrain");
+        fs::remove_dir_all(&custom).unwrap();
+        fs::create_dir(&custom).unwrap();
+        assert!(check_terrain_import_layout(&source.0).unwrap());
         assert!(
             import_flat_overworld(&source.0, &destination)
                 .unwrap()

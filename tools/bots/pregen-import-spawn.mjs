@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -460,6 +460,47 @@ try {
   await absent(join(malformedEndBorder, 'morecore-multiworld', '.morecore-pregen-group-v1'))
   await writeFile(borderPath(source, 'DIM1'), borders.get('DIM1'))
 
+  // Built-in level metadata and all three spawns are valid, but an orphaned custom
+  // dimension cannot be silently excluded. Neither import form creates an output.
+  const customRoot = join(source, 'dimensions')
+  const customRegion = join(customRoot, 'example', 'orphaned', 'region')
+  await mkdir(customRegion, { recursive: true })
+  const customChunk = join(customRegion, 'r.0.0.mca')
+  const opaqueTerrain = Buffer.from('owned custom terrain need not be opened')
+  await writeFile(customChunk, opaqueTerrain)
+  const orphanSolo = join(root, 'reject-custom-dimension-solo')
+  const orphanGroup = join(root, 'reject-custom-dimension-group')
+  assert.match(run(['world-inspect', '--deep', source], 0).stdout,
+    /Terrain-only import layout blocker: source dimensions\/ is not empty.*Custom payloads were not read/)
+  assert.match(run(at(4, 80, 3, orphanSolo), 1).stderr, /cannot copy custom dimension data/)
+  assert.match(run(groupAt([4, 80, 3], 80, orphanGroup), 1).stderr, /cannot copy custom dimension data/)
+  for (const path of [orphanSolo, orphanGroup]) {
+    await assert.rejects(readdir(path), { code: 'ENOENT' })
+  }
+  assert.deepEqual(await readFile(customChunk), opaqueTerrain)
+  await rm(customRoot, { recursive: true })
+  if (process.platform !== 'win32') {
+    const target = join(root, 'never-follow-custom-dimensions')
+    await mkdir(target)
+    await symlink(target, customRoot, 'dir')
+    assert.match(run(['world-inspect', source], 0).stdout,
+      /Terrain-only import layout blocker: source dimensions\/ is not a real directory/)
+    assert.match(run(at(4, 80, 3, orphanSolo), 1).stderr, /terrain-only import refuses links/)
+    await assert.rejects(readdir(orphanSolo), { code: 'ENOENT' })
+    assert.deepEqual(await readdir(target), [])
+    await rm(customRoot)
+  }
+  await writeFile(customRoot, 'not a directory')
+  assert.match(run(['world-inspect', '--deep', source], 0).stdout,
+    /Terrain-only import layout blocker: source dimensions\/ is not a real directory/)
+  assert.match(run(groupAt([4, 80, 3], 80, orphanGroup), 1).stderr, /non-directory entries/)
+  await assert.rejects(readdir(orphanGroup), { code: 'ENOENT' })
+  assert.equal(await readFile(customRoot, 'utf8'), 'not a directory')
+  await rm(customRoot)
+  await mkdir(customRoot)
+  assert.match(run(['world-inspect', '--deep', source], 0).stdout,
+    /Terrain-only import layout: source dimensions\/ is empty/)
+
   const grouped = join(root, 'grouped')
   assert.match(run(groupAt([4, 80, 3], 80, grouped), 0).stdout, /Imported grouped pregen terrain/)
   assert.match(await readFile(join(grouped, 'morecore.toml'), 'utf8'), /multiworld = true/)
@@ -488,6 +529,8 @@ try {
   }
   assert.deepEqual(await readFile(join(source, 'level.dat')), level)
   console.log('Native grouped import: checked three spawns; blocked End stopped before staging; exact source and terrain bytes preserved.')
+  const linkFixture = process.platform === 'win32' ? '' : ', linked'
+  console.log(`Custom dimension layout: nonempty${linkFixture} and non-directory roots refused without output; empty root allowed with exact terrain copy.`)
 
   // Every dimension owns c.0.0.mcc locally. Distinct markers make any cross-copy visible.
   const groupExternalCases = [
