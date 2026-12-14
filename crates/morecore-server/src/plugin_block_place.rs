@@ -76,6 +76,22 @@ pub enum TerminalPlacement {
     CancelReleaseUnavailable,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum CommitRelease {
+    /// The supplied owner or ticket was not admitted. No release was attempted.
+    NotAdmitted,
+    /// Release started. Acknowledge these peers and finish, even when empty.
+    Started(Vec<RegionId>),
+    /// Do not assume the ownership ended. Consult the separate commit result.
+    Unavailable,
+}
+
+#[must_use]
+pub struct TerminalCommit {
+    pub commit: Result<(), PlacementError>,
+    pub release: CommitRelease,
+}
+
 fn local_coords(chunk: &Chunk, stamp: ViewStamp, pos: BlockPos) -> Option<(i32, i32, i32)> {
     let offset = pos
         .y
@@ -225,6 +241,27 @@ impl PreparedBlockPlace {
 }
 
 impl ApprovedBlockPlace {
+    /// Complete an owned terminal write attempt and start releasing its scope.
+    /// Even failed snapshot revalidation ends a valid owner's attempt; a stale
+    /// ticket or different owner can neither write nor release another scope.
+    pub fn compare_and_commit_then_release(
+        self,
+        coordinator: &mut PluginCoordination,
+        owner: PlacementOwner,
+        stamp: &mut ViewStamp,
+        chunk: &mut Chunk,
+    ) -> TerminalCommit {
+        let commit = self.compare_and_commit(coordinator, owner, stamp, chunk);
+        let release = if commit == Err(PlacementError::NotAdmitted) {
+            CommitRelease::NotAdmitted
+        } else {
+            coordinator
+                .release(owner.actor, owner.ticket)
+                .map_or(CommitRelease::Unavailable, CommitRelease::Started)
+        };
+        TerminalCommit { commit, release }
+    }
+
     /// Consume the permit, compare the owner, snapshot revision and old block,
     /// then replace exactly one block and advance the host revision.
     /// The caller must present the actual owner and current revision together
@@ -495,5 +532,84 @@ mod tests {
             .unwrap();
         assert_eq!(chunk.block(0, 0, 0), stone);
         assert_eq!(stamp.revision, 2);
+    }
+
+    #[test]
+    fn terminal_commit_starts_release_but_never_releases_the_wrong_owner() {
+        let mut coordinator = PluginCoordination::default();
+        let [actor, next] = [Actor(18), Actor(19)];
+        let [region, peer] = [RegionId(4), RegionId(5)];
+        assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+        let ticket = coordinator.park(actor, region, &[(peer, false)]).unwrap();
+        assert!(coordinator.parked(ticket, peer));
+        assert_eq!(coordinator.enter(next), Some(Admission::Queued));
+        let owner = PlacementOwner {
+            actor,
+            ticket,
+            region,
+        };
+        let pos = BlockPos::new(0, 1, 0);
+        let mut stamp = ViewStamp {
+            dimension: Dimension::Overworld,
+            chunk: pos.chunk(),
+            revision: 1,
+        };
+        let mut chunk = Chunk::new(stamp.chunk, -64, 384, 0);
+        let stone = BlockState::default_of("stone").unwrap();
+        let interest = EventInterest::default();
+        let approve = |coordinator: &mut PluginCoordination, who, chunk: &Chunk, stamp| {
+            let prepared = PreparedBlockPlace::prepare(coordinator, who, chunk, stamp, pos, stone).unwrap();
+            let TerminalPlacement::Approved(permit) = prepared
+                .dispatch_terminal_scoped(
+                    coordinator,
+                    chunk,
+                    stamp,
+                    &interest,
+                    |_| -> Result<BlockPlaceDecision, ()> { panic!("no listener is registered") },
+                )
+                .unwrap()
+            else {
+                panic!("expected permit");
+            };
+            permit
+        };
+
+        let attempt = approve(&mut coordinator, owner, &chunk, stamp).compare_and_commit_then_release(
+            &mut coordinator,
+            PlacementOwner { actor: next, ..owner },
+            &mut stamp,
+            &mut chunk,
+        );
+        assert_eq!(attempt.commit, Err(PlacementError::NotAdmitted));
+        assert_eq!(attempt.release, CommitRelease::NotAdmitted);
+        assert!(coordinator.may_read_region(actor, ticket, region));
+
+        let stale = approve(&mut coordinator, owner, &chunk, stamp);
+        stamp.revision = 2;
+        let attempt = stale.compare_and_commit_then_release(&mut coordinator, owner, &mut stamp, &mut chunk);
+        assert_eq!(attempt.commit, Err(PlacementError::StaleSnapshot));
+        assert_eq!(attempt.release, CommitRelease::Started(vec![peer]));
+        assert_eq!(chunk.block(0, 1, 0), BlockState::AIR);
+        assert_eq!(stamp.revision, 2);
+        assert_eq!(coordinator.enter(next), Some(Admission::Queued));
+        assert!(!coordinator.finish_release(actor, ticket));
+        assert!(coordinator.resumed(ticket, peer));
+        assert!(coordinator.finish_release(actor, ticket));
+
+        assert_eq!(coordinator.enter(next), Some(Admission::Acquired));
+        let ticket = coordinator.park(next, region, &[]).unwrap();
+        let owner = PlacementOwner {
+            actor: next,
+            ticket,
+            region,
+        };
+        let permit = approve(&mut coordinator, owner, &chunk, stamp);
+        let attempt = permit.compare_and_commit_then_release(&mut coordinator, owner, &mut stamp, &mut chunk);
+        assert_eq!(attempt.commit, Ok(()));
+        assert_eq!(attempt.release, CommitRelease::Started(vec![]));
+        assert_eq!(chunk.block(0, 1, 0), stone);
+        assert_eq!(stamp.revision, 3);
+        assert!(!coordinator.may_read_region(next, ticket, region));
+        assert!(coordinator.finish_release(next, ticket));
     }
 }
