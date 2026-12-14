@@ -689,8 +689,18 @@ fn assemble_base_nether_chunk(
     Some(chunk)
 }
 
+/// Counts supported and unsupported input geometry for one natural base chunk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetherSurfaceCoverage {
+    pub air: u16,
+    pub dry: u16,
+    pub lava_platform: u16,
+    pub unsupported: u16,
+}
+
 /// Reusable offline interpolation inputs tied to one world seed.
 pub struct SeededDryNether {
+    seed: i64,
     surface: LegacyNetherSurfaceSignals,
     climate: crate::worldgen_climate::LegacyNetherClimate,
     zoom_seed: i64,
@@ -699,10 +709,77 @@ pub struct SeededDryNether {
 impl SeededDryNether {
     pub fn from_seed(seed: i64) -> Option<Self> {
         Some(Self {
+            seed,
             surface: LegacyNetherSurfaceSignals::from_seed(seed)?,
             climate: crate::worldgen_climate::LegacyNetherClimate::from_seed(seed)?,
             zoom_seed: biome_zoom_seed(seed),
         })
+    }
+
+    /// Reuse the attested terrain and climate to locate the next unsupported
+    /// cases. This builds no playable chunk, and reports counts, not block edits.
+    pub fn coverage(&self, pos: morecore_types::ChunkPos) -> Option<NetherSurfaceCoverage> {
+        use morecore_data::BlockState;
+        use std::collections::BTreeMap;
+
+        let x0 = pos.x.checked_mul(16)?;
+        let z0 = pos.z.checked_mul(16)?;
+        x0.checked_add(15)?;
+        z0.checked_add(15)?;
+        let base = LegacyNetherDensity::from_seed(self.seed)?.base_slab(pos)?;
+        let lava = BlockState::parse("lava[level=0]")?;
+        let mut counts = NetherSurfaceCoverage::default();
+        let mut cache = BTreeMap::new();
+        for z in 0..16 {
+            for x in 0..16 {
+                let col: [BlockState; 128] = std::array::from_fn(|y| base[y * 256 + z * 16 + x]);
+                let Some(first) = col.iter().position(|&b| b != BlockState::AIR) else {
+                    counts.air += 1;
+                    continue;
+                };
+                let absolute_x = x0 + x as i32;
+                let absolute_z = z0 + z as i32;
+                let labels = std::array::from_fn(|y| {
+                    if col[y] == BlockState::AIR {
+                        return None;
+                    }
+                    let q = nearest_biome_quart(self.zoom_seed, [absolute_x, y as i32, absolute_z]);
+                    *cache.entry(q).or_insert_with(|| self.biome_at(q))
+                });
+                if col.contains(&lava) {
+                    let end = col.iter().rposition(|&b| b != BlockState::AIR)?;
+                    let first_lava = col.iter().position(|&b| b == lava)?;
+                    if first == 18
+                        && labels[first..=end]
+                            .iter()
+                            .all(|&b| b == Some(NetherDrySurfaceBiome::Wastes))
+                        && self
+                            .surface
+                            .wastes_lava_platform(
+                                absolute_x,
+                                absolute_z,
+                                first_lava as i32 - 1,
+                                end as i32,
+                                &col[first..=end],
+                            )
+                            .is_some()
+                    {
+                        counts.lava_platform += 1;
+                    } else {
+                        counts.unsupported += 1;
+                    }
+                } else if self
+                    .surface
+                    .classify_dry_column(absolute_x, absolute_z, &col, &labels)
+                    .is_some()
+                {
+                    counts.dry += 1;
+                } else {
+                    counts.unsupported += 1;
+                }
+            }
+        }
+        Some(counts)
     }
 
     /// Build the supported dry snapshot for externally supplied pre-surface blocks.
@@ -713,19 +790,20 @@ impl SeededDryNether {
         pos: morecore_types::ChunkPos,
         base: &[morecore_data::BlockState],
     ) -> Option<crate::Chunk> {
-        use crate::worldgen_climate::nether_biome;
         self.surface
-            .classify_dry_chunk_with_biomes(pos, base, self.zoom_seed, |quart| {
-                let biome = match nether_biome(self.climate.sample(quart)?)? {
-                    "minecraft:nether_wastes" => NetherDrySurfaceBiome::Wastes,
-                    "minecraft:soul_sand_valley" => NetherDrySurfaceBiome::SoulSandValley,
-                    "minecraft:crimson_forest" => NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson),
-                    "minecraft:warped_forest" => NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped),
-                    "minecraft:basalt_deltas" => NetherDrySurfaceBiome::BasaltDeltas,
-                    _ => return None,
-                };
-                Some(biome)
-            })
+            .classify_dry_chunk_with_biomes(pos, base, self.zoom_seed, |quart| self.biome_at(quart))
+    }
+
+    fn biome_at(&self, quart: [i32; 3]) -> Option<NetherDrySurfaceBiome> {
+        use crate::worldgen_climate::nether_biome;
+        Some(match nether_biome(self.climate.sample(quart)?)? {
+            "minecraft:nether_wastes" => NetherDrySurfaceBiome::Wastes,
+            "minecraft:soul_sand_valley" => NetherDrySurfaceBiome::SoulSandValley,
+            "minecraft:crimson_forest" => NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson),
+            "minecraft:warped_forest" => NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped),
+            "minecraft:basalt_deltas" => NetherDrySurfaceBiome::BasaltDeltas,
+            _ => return None,
+        })
     }
 }
 
@@ -2181,6 +2259,23 @@ mod tests {
         base[31 * 256 + 255] = lava;
         assert!(surface.classify_wastes_lava_snapshot(pos, &base).is_none());
         assert_eq!(base[30 * 256], rock);
+    }
+
+    #[test]
+    fn seeded_surface_coverage_accounts_for_every_column_without_claiming_generation() {
+        use morecore_types::ChunkPos;
+
+        for (seed, pos) in [(0, ChunkPos::new(0, -16)), (-1, ChunkPos::new(-1, -16))] {
+            let pipeline = SeededDryNether::from_seed(seed).unwrap();
+            let counts = pipeline.coverage(pos).unwrap();
+            assert_eq!(
+                counts.air + counts.dry + counts.lava_platform + counts.unsupported,
+                256
+            );
+            assert!(counts.unsupported > 0);
+            assert_eq!(pipeline.coverage(pos), Some(counts));
+            assert!(pipeline.coverage(ChunkPos::new(i32::MAX, 0)).is_none());
+        }
     }
 
     #[test]
