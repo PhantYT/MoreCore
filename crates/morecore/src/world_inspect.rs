@@ -513,7 +513,7 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
             )
             .unwrap();
         }
-        writeln!(&mut report, "Limits: at most {MAX_DEEP_RECORDS} records, 64 MiB input and 256 MiB decoded per dimension, 16 MiB decoded per payload. Validates inline and bounded external terrain gzip/zlib/raw/Java LZ4 NBT and chunk coordinates, not terrain palettes, entity/POI payloads, player data or datapacks.").unwrap();
+        writeln!(&mut report, "Limits: at most {MAX_DEEP_RECORDS} records, 64 MiB input and 256 MiB decoded per dimension, 16 MiB decoded per payload. Validates inline and bounded external terrain gzip/zlib/raw/Java LZ4 NBT and chunk coordinates, and biome palettes in sampled canonical FULL records. Does not validate block palettes, entity/POI payloads, player data or datapacks.").unwrap();
     } else {
         writeln!(&mut report, "Limits: counts are header records only; no chunk payloads, external chunk files, entities, POI, player data or datapacks were validated.").unwrap();
     }
@@ -676,6 +676,8 @@ fn write_readiness(
         "FULL records retain below_zero_retrogen; import refuses"
     } else if deep.external_proto != 0 {
         "unfinished external chunks; import refuses"
+    } else if deep.invalid_biome_sections != 0 {
+        "incompatible biome section data; import refuses"
     } else if deep.examined != region.records || region.scan_limit.is_some() || deep.skipped != 0 {
         "partial sample; readiness unknown"
     } else if deep.noncanonical != 0 || deep.matching_geometry != deep.examined {
@@ -740,6 +742,7 @@ struct DeepStats {
     noncanonical: usize,
     duplicate_nbt: usize,
     full_retrogen: usize,
+    invalid_biome_sections: usize,
     matching_geometry: usize,
     read_only: BTreeMap<&'static str, usize>,
     without_edit_blocker: usize,
@@ -812,6 +815,13 @@ impl fmt::Display for RegionStats {
             }
             if deep.external_proto != 0 {
                 write!(out, "; known unfinished external chunks: {}", deep.external_proto)?;
+            }
+            if deep.invalid_biome_sections != 0 {
+                write!(
+                    out,
+                    "; FULL records with incompatible biome section data: {}",
+                    deep.invalid_biome_sections
+                )?;
             }
             if deep.full_retrogen != 0 {
                 write!(
@@ -1197,6 +1207,7 @@ fn count_records_with_placeholders(
                     matching_geometry,
                     duplicate_nbt,
                     full_retrogen,
+                    invalid_biome_sections,
                     edit,
                     external,
                 } => {
@@ -1218,6 +1229,7 @@ fn count_records_with_placeholders(
                     deep.matching_geometry += usize::from(matching_geometry);
                     deep.duplicate_nbt += usize::from(duplicate_nbt);
                     deep.full_retrogen += usize::from(full_retrogen);
+                    deep.invalid_biome_sections += usize::from(invalid_biome_sections);
                     if external {
                         deep.external += 1;
                         deep.sidecars_present += 1;
@@ -1267,6 +1279,7 @@ enum Payload {
         matching_geometry: bool,
         duplicate_nbt: bool,
         full_retrogen: bool,
+        invalid_biome_sections: bool,
         edit: EditEstimate,
         external: bool,
     },
@@ -1513,6 +1526,16 @@ impl DeepReader {
                 ChunkStatus::Noncanonical | ChunkStatus::Full => EditEstimate::Unknown,
             }
         };
+        // The reader only covers the three built-in dimension layouts.
+        let height = if self.expected_y_pos == -4 {
+            Dimension::Overworld.height()
+        } else {
+            Dimension::Nether.height()
+        };
+        let invalid_biome_sections = matches!(status, ChunkStatus::Full)
+            && matching_geometry
+            && morecore_world::chunk_nbt::validate_chunk_biome_data(chunk, self.expected_y_pos * 16, height)
+                .is_err();
         Ok(Payload::Valid {
             compression,
             version: *version,
@@ -1521,6 +1544,7 @@ impl DeepReader {
             status,
             matching_geometry,
             duplicate_nbt: duplicate_keys,
+            invalid_biome_sections,
             full_retrogen: matches!(status, ChunkStatus::Full) && chunk.get("below_zero_retrogen").is_some(),
             edit,
             external,
@@ -2540,6 +2564,15 @@ mod tests {
         assert!(report(&stats).contains("readiness: unfinished external chunks; import refuses"));
         assert!(stats.to_string().contains("known unfinished external chunks: 1"));
         assert!(stats.to_string().contains("1 not sampled"));
+        let deep = stats.deep.as_mut().unwrap();
+        deep.external_proto = 0;
+        deep.invalid_biome_sections = 1;
+        assert!(report(&stats).contains("readiness: incompatible biome section data; import refuses"));
+        assert!(
+            stats
+                .to_string()
+                .contains("FULL records with incompatible biome section data: 1")
+        );
     }
 
     #[test]
@@ -2843,7 +2876,8 @@ mod tests {
                     .with("xPos", x)
                     .with("zPos", 0i32)
                     .with("yPos", y)
-                    .with("Status", status),
+                    .with("Status", status)
+                    .with("sections", morecore_nbt::List::End),
             )
             .unwrap();
             out

@@ -90,11 +90,11 @@ function syntheticRegion (bottom, floor, chunkX = 0, chunkZ = 0, slot = 0, extra
     zPos: nbt.int(chunkZ),
     yPos: nbt.int(bottom),
     Status: nbt.string('minecraft:full'),
-    ...extraFields,
     sections: nbt.list(nbt.comp([{
       Y: nbt.byte(4),
       block_states: nbt.comp({ palette: nbt.list(nbt.comp([{ Name: nbt.string(floor) }])) })
-    }]))
+    }])),
+    ...extraFields
   }))
   assert.ok(payload.length + 5 <= sector)
   const region = Buffer.alloc(3 * sector)
@@ -202,6 +202,24 @@ try {
   await rm(externalRetrogenPath)
   await writeFile(sourceAnvil, region)
   console.log('Contradictory FULL below-zero retrogen reported and rejected for inline and external records; source bytes unchanged.')
+
+  const unknownBiome = syntheticRegion(-4, 'minecraft:deepslate', 0, 0, 0, {
+    sections: nbt.list(nbt.comp([{
+      Y: nbt.byte(4),
+      block_states: nbt.comp({ palette: nbt.list(nbt.comp([{ Name: nbt.string('minecraft:deepslate') }])) }),
+      biomes: nbt.comp({ palette: nbt.list(nbt.string(['fixture:unknown'])) })
+    }]))
+  })
+  await writeFile(sourceAnvil, unknownBiome)
+  const badBiomeReport = run(['world-inspect', '--deep', source], 0).stdout
+  assert.match(badBiomeReport, /readiness: incompatible biome section data; import refuses/)
+  assert.match(badBiomeReport, /FULL records with incompatible biome section data: 1/)
+  const badBiomeDestination = join(root, 'unknown-biome-destination')
+  assert.match(run(at(3, 80, 3, badBiomeDestination), 1).stderr, /unknown biome: fixture:unknown/)
+  await assert.rejects(readdir(badBiomeDestination), { code: 'ENOENT' })
+  assert.deepEqual(await readFile(sourceAnvil), unknownBiome)
+  await writeFile(sourceAnvil, region)
+  console.log('Unknown biome palette: read-only inspection and pregen refusal agree; source unchanged.')
 
   const spawnCheck = (dimension, y, code) => run(['world-check-spawn', dimension, '3', String(y), '3', source], code)
   assert.match(spawnCheck('overworld', 80, 0).stdout, /Spawn 3, 80, 3 in minecraft:overworld.*No files written/)

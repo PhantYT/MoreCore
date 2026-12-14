@@ -168,19 +168,7 @@ fn read_section(tag: &Compound, default_biome: u16) -> Result<Section> {
             result.set_block(i & 15, i >> 8, (i >> 4) & 15, state);
         }
     }
-    if let Some(biome_tag) = tag.get("biomes") {
-        let biome_tag = biome_tag.as_compound().ok_or(ChunkNbtError::Invalid("biomes"))?;
-        let Some(Tag::List(List::String(entries))) = biome_tag.get("palette") else {
-            return Err(ChunkNbtError::Invalid("biomes.palette"));
-        };
-        if entries.len() > SECTION_BIOMES {
-            return Err(ChunkNbtError::Invalid("biomes.palette"));
-        }
-        let palette = entries
-            .iter()
-            .map(|name| biome_by_name(name).ok_or_else(|| ChunkNbtError::UnknownBiome(name.clone())))
-            .collect::<Result<Vec<_>>>()?;
-        let cells = decode_palette(biome_tag, &palette, SECTION_BIOMES, 1, "biomes.data")?;
+    if let Some(cells) = read_section_biomes(tag)? {
         result.fill_biome(cells[0]);
         for (i, biome) in cells.iter().copied().enumerate().filter(|&(_, b)| b != cells[0]) {
             let i = i as u32;
@@ -189,6 +177,43 @@ fn read_section(tag: &Compound, default_biome: u16) -> Result<Section> {
     }
     result.compact();
     Ok(result)
+}
+
+fn read_section_biomes(tag: &Compound) -> Result<Option<Vec<u16>>> {
+    let Some(biome_tag) = tag.get("biomes") else {
+        return Ok(None);
+    };
+    let biome_tag = biome_tag.as_compound().ok_or(ChunkNbtError::Invalid("biomes"))?;
+    let Some(Tag::List(List::String(entries))) = biome_tag.get("palette") else {
+        return Err(ChunkNbtError::Invalid("biomes.palette"));
+    };
+    if entries.len() > SECTION_BIOMES {
+        return Err(ChunkNbtError::Invalid("biomes.palette"));
+    }
+    let palette = entries
+        .iter()
+        .map(|name| biome_by_name(name).ok_or_else(|| ChunkNbtError::UnknownBiome(name.clone())))
+        .collect::<Result<Vec<_>>>()?;
+    decode_palette(biome_tag, &palette, SECTION_BIOMES, 1, "biomes.data").map(Some)
+}
+
+/// Screen the bounded biome data using the same decoder as a loaded full chunk.
+/// This does not decode block palettes or determine overall import eligibility.
+pub fn validate_chunk_biome_data(document: &Compound, min_y: i32, height: u32) -> Result<()> {
+    let (bottom, top) = section_bounds(min_y, height)?;
+    let entries = section_entries(document).map_err(ChunkNbtError::Invalid)?;
+    if entries.len() > (height / 16 + 2) as usize {
+        return Err(ChunkNbtError::Invalid("sections"));
+    }
+    for entry in entries {
+        let y = section_y(entry)?;
+        if (bottom..top).contains(&y) {
+            read_section_biomes(entry)?;
+        } else if entry.get("biomes").is_some() {
+            return Err(ChunkNbtError::Invalid("biomes outside dimension"));
+        }
+    }
+    Ok(())
 }
 
 fn write_state(state: u16) -> Result<Compound> {
