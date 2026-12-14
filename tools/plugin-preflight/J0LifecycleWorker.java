@@ -174,6 +174,12 @@ public final class J0LifecycleWorker {
                 yield hooks.chatTrace();
             }
             // Test-only fixed placement decisions; the JVM cannot touch a chunk.
+            // Closed handoff fixture: no general BlockData codec or arbitrary opcode.
+            case "BLOCKDATA unavailable", "BLOCKDATA exhausted",
+                 "BLOCKDATA minecraft:oak_log[axis=x]", "BLOCKDATA minecraft:air" -> {
+                if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
+                yield "OK CONSUMED " + command.substring("BLOCKDATA ".length());
+            }
             case "BLOCKPLACE allow", "BLOCKPLACE cancel" -> {
                 if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
                 yield command.equals("BLOCKPLACE cancel") ? "OK BLOCKPLACE cancelled" : "OK BLOCKPLACE proceed";

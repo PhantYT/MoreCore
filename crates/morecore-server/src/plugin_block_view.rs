@@ -71,15 +71,35 @@ pub struct ScopedBlockReader<'a, 'scope> {
     lease: &'a mut HostLease<'scope>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScopedBlockReadError {
+    Unavailable,
+    BudgetExhausted,
+}
+
 impl ScopedBlockReader<'_, '_> {
     pub fn read(&mut self, stamp: ViewStamp, position: BlockPos) -> Option<BlockViewValue> {
-        let state = self.snapshot.view.read_state(stamp, position)?;
+        self.read_result(stamp, position).ok()
+    }
+
+    /// Distinguish successful air from unavailable data. Invalid requests do
+    /// not spend the budget; no failure triggers world lookup or loading.
+    pub fn read_result(
+        &mut self,
+        stamp: ViewStamp,
+        position: BlockPos,
+    ) -> Result<BlockViewValue, ScopedBlockReadError> {
+        let state = self
+            .snapshot
+            .view
+            .read_state(stamp, position)
+            .ok_or(ScopedBlockReadError::Unavailable)?;
         if !self.lease.consume() {
-            return None;
+            return Err(ScopedBlockReadError::BudgetExhausted);
         }
-        Some(BlockViewValue {
+        Ok(BlockViewValue {
             position,
-            block_data: crate::plugin_block_data::encode(state)?,
+            block_data: crate::plugin_block_data::encode(state).ok_or(ScopedBlockReadError::Unavailable)?,
         })
     }
 }

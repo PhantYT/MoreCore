@@ -292,7 +292,7 @@ fn owned_jdk_callback_runs_inside_one_scoped_host_budget() {
 fn owned_jdk_listener_has_only_budgeted_block_data_from_its_admitted_snapshot() {
     use morecore_data::BlockState;
     use morecore_server::{
-        plugin_block_view::{RegionBlockLease, ViewStamp},
+        plugin_block_view::{BlockViewValue, RegionBlockLease, ScopedBlockReadError, ViewStamp},
         plugin_coordination::ScopedBlockPlaceError,
     };
     use morecore_types::{BlockPos, Dimension};
@@ -340,18 +340,71 @@ fn owned_jdk_listener_has_only_budgeted_block_data_from_its_admitted_snapshot() 
     );
 
     for _ in 0..2 {
-        assert_eq!(coordinator.before_block_place_with_reader(actor, ticket, &snapshot, &interest, |reader| {
-            assert!(reader.read(ViewStamp {revision: 10, ..stamp}, pos).is_none());
-            assert!(reader.read(ViewStamp {dimension: Dimension::End, ..stamp}, pos).is_none());
-            assert!(reader.read(stamp, BlockPos::new(-16, 10, -16)).is_none());
-            assert!(reader.read(stamp, BlockPos::new(-17, 256, -16)).is_none());
-            assert_eq!(reader.read(stamp, pos).unwrap().block_data, "minecraft:oak_log[axis=x]");
-            let transcript = run_owned_worker("HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKPLACE cancel\nDISABLE\nSTOP\n");
-            assert_eq!(transcript, "OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\nOK BLOCKPLACE cancelled\nOK DISABLE\nOK STOP\n");
-            assert_eq!(reader.read(stamp, BlockPos::new(-17, 11, -16)).unwrap().block_data, "minecraft:air");
-            assert!(reader.read(stamp, pos).is_none());
-            Ok::<_, ()>(BlockPlaceDecision::Cancelled)
-        }), Ok(BlockPlaceDecision::Cancelled));
+        assert_eq!(
+            coordinator.before_block_place_with_reader(actor, ticket, &snapshot, &interest, |reader| {
+                assert!(
+                    reader
+                        .read(
+                            ViewStamp {
+                                revision: 10,
+                                ..stamp
+                            },
+                            pos
+                        )
+                        .is_none()
+                );
+                assert!(
+                    reader
+                        .read(
+                            ViewStamp {
+                                dimension: Dimension::End,
+                                ..stamp
+                            },
+                            pos
+                        )
+                        .is_none()
+                );
+                assert!(reader.read(stamp, BlockPos::new(-16, 10, -16)).is_none());
+                assert!(reader.read(stamp, BlockPos::new(-17, 256, -16)).is_none());
+                let encode_fixture = |result: Result<BlockViewValue, ScopedBlockReadError>| match result {
+                    Ok(value) => value.block_data,
+                    Err(ScopedBlockReadError::Unavailable) => "unavailable".to_owned(),
+                    Err(ScopedBlockReadError::BudgetExhausted) => "exhausted".to_owned(),
+                };
+                let values = [
+                    encode_fixture(reader.read_result(stamp, BlockPos::new(-16, 10, -16))),
+                    encode_fixture(reader.read_result(stamp, pos)),
+                    encode_fixture(reader.read_result(stamp, BlockPos::new(-17, 11, -16))),
+                    encode_fixture(reader.read_result(stamp, pos)),
+                ];
+                assert_eq!(
+                    values,
+                    [
+                        "unavailable",
+                        "minecraft:oak_log[axis=x]",
+                        "minecraft:air",
+                        "exhausted"
+                    ]
+                );
+                let mut frames = String::from("HELLO J0-1\nLOAD\nENABLE\nEVENT join\n");
+                for value in &values {
+                    frames.push_str(&format!("BLOCKDATA {value}\n"));
+                }
+                frames.push_str("BLOCKPLACE cancel\nDISABLE\nSTOP\n");
+                let transcript = run_owned_worker(&frames);
+                assert_eq!(
+                    transcript,
+                    concat!(
+                        "OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\n",
+                        "OK CONSUMED unavailable\nOK CONSUMED minecraft:oak_log[axis=x]\n",
+                        "OK CONSUMED minecraft:air\nOK CONSUMED exhausted\n",
+                        "OK BLOCKPLACE cancelled\nOK DISABLE\nOK STOP\n"
+                    )
+                );
+                Ok::<_, ()>(BlockPlaceDecision::Cancelled)
+            }),
+            Ok(BlockPlaceDecision::Cancelled)
+        );
     }
     assert_eq!(coordinator.release(actor, ticket), Some(vec![peer]));
     assert_eq!(
