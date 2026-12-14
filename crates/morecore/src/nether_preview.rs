@@ -6,7 +6,7 @@ use morecore_world::worldgen_density::{
     stage_bedrock_nether_chunk,
 };
 
-pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv] <seed> <chunk-x> <chunk-z>";
+pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -20,7 +20,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let surface = first == "--surface";
     let lit = first == "--lit";
     let tsv = first == "--carved-lit-tsv";
-    let glowstone = first == "--glowstone-tsv";
+    let glowstone_lit = first == "--glowstone-lit-tsv";
+    let glowstone = first == "--glowstone-tsv" || glowstone_lit;
     let carved_lit = first == "--carved-lit" || tsv;
     let seed: i64 = (if bedrock || coverage || surface || lit || carved_lit || glowstone {
         args.next().ok_or(USAGE)?
@@ -45,7 +46,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         return Err(USAGE.into());
     }
     if glowstone {
-        return glowstone_report(seed, pos);
+        return glowstone_report(seed, pos, glowstone_lit);
     }
     if coverage {
         let c = SeededDryNether::from_seed(seed)
@@ -175,14 +176,42 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     Ok(report)
 }
 
-fn glowstone_report(seed: i64, center: ChunkPos) -> Result<String, String> {
+fn glowstone_report(seed: i64, center: ChunkPos, lit: bool) -> Result<String, String> {
     use morecore_world::worldgen_features::NetherGlowstonePlacement;
-    let variants = morecore_server::offline_nether_batch::stage_nether_glowstone_preview(seed, center, 2)
-        .map_err(|error| format!("Glowstone preview unavailable for this 3x3 neighborhood: {error:?}"))?;
+    let unavailable = |error| format!("Glowstone preview unavailable for this 3x3 neighborhood: {error:?}");
+    let (snapshot, variants) = if lit {
+        let result =
+            morecore_server::offline_nether_batch::stage_lit_nether_glowstone_preview(seed, center, 2)
+                .map_err(unavailable)?;
+        (Some(result.center), result.variants)
+    } else {
+        (
+            None,
+            morecore_server::offline_nether_batch::stage_nether_glowstone_preview(seed, center, 2)
+                .map_err(unavailable)?,
+        )
+    };
+    let stage = if lit {
+        "carved_then_glowstone_pair_lit_offline"
+    } else {
+        "carved_then_glowstone_pair_offline"
+    };
     let mut report = format!(
-        "schema\tmorecore.nether-glowstone-preview.v1\nstage\tcarved_then_glowstone_pair_offline\nseed\t{seed}\nchunk_x\t{}\nchunk_z\t{}\n",
+        "schema\tmorecore.nether-glowstone-preview.v1\nstage\t{stage}\nseed\t{seed}\nchunk_x\t{}\nchunk_z\t{}\n",
         center.x, center.z,
     );
+    if let Some(snapshot) = snapshot {
+        let mut histogram = [0usize; 16];
+        for layer in snapshot.block_light() {
+            for index in 0..4096 {
+                histogram[usize::from(layer.get(index))] += 1;
+            }
+        }
+        writeln!(report, "light_layer_count\t{}", snapshot.block_light().len()).unwrap();
+        for (level, count) in histogram.into_iter().enumerate() {
+            writeln!(report, "light\t{level}\t{count}").unwrap();
+        }
+    }
     report.push_str("columns\tvariant\tattempts\tbiome_passes\tgrowth_origins\twrites\tcross_chunk_writes\tmin_xyz\tmax_xyz\n");
     for variant in variants {
         let name = match variant.kind {

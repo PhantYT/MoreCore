@@ -127,13 +127,53 @@ pub fn stage_nether_glowstone_preview(
     center: ChunkPos,
     workers: usize,
 ) -> Result<[morecore_world::worldgen_features::GlowstoneVariantResult; 2], BatchError> {
+    Ok(stage_nether_glowstone_neighborhood(seed, center, workers)?.1)
+}
+
+type GlowstonePair = [morecore_world::worldgen_features::GlowstoneVariantResult; 2];
+
+fn stage_nether_glowstone_neighborhood(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<([Chunk; 9], GlowstonePair), BatchError> {
     let positions = neighborhood(center)?;
     let snapshots = stage_nether_batch(seed, &positions, workers, true)?;
     let mut chunks: [Chunk; 9] = snapshots
         .try_into()
         .map_err(|_| BatchError::GlowstoneUnavailable(center))?;
-    morecore_world::worldgen_features::place_seeded_offline_nether_glowstone_pair(&mut chunks, seed)
-        .ok_or(BatchError::GlowstoneUnavailable(center))
+    let variants =
+        morecore_world::worldgen_features::place_seeded_offline_nether_glowstone_pair(&mut chunks, seed)
+            .ok_or(BatchError::GlowstoneUnavailable(center))?;
+    Ok((chunks, variants))
+}
+
+/// The relit center of the owned post-pair neighborhood and its two feature traces.
+pub struct GlowstoneLightPreview {
+    pub center: Chunk,
+    pub variants: GlowstonePair,
+}
+
+/// Relight once, after both glowstone variants finish on the full neighborhood.
+pub fn stage_lit_nether_glowstone_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<GlowstoneLightPreview, BatchError> {
+    let (chunks, variants) = stage_nether_glowstone_neighborhood(seed, center, workers)?;
+    let chunks = chunks
+        .into_iter()
+        .map(|chunk| {
+            let pos = chunk.pos();
+            chunk
+                .into_unlit_nether_envelope()
+                .ok_or(BatchError::EnvelopeUnavailable(pos))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(GlowstoneLightPreview {
+        center: light_center(chunks),
+        variants,
+    })
 }
 
 // Only called with the exact row-major 3×3 neighborhood above.
