@@ -1,0 +1,6 @@
+minecraft:stone minecraft:stone
+minecraft:oak_door[half=upper,hinge=right,open=true,facing=west] minecraft:oak_door[facing=west,half=upper,hinge=right,open=true,powered=false]
+minecraft:ladder[waterlogged=true,facing=east] minecraft:ladder[facing=east,waterlogged=true]
+minecraft:waxed_weathered_cut_copper_stairs[shape=inner_left,half=top,facing=south] minecraft:waxed_weathered_cut_copper_stairs[facing=south,half=top,shape=inner_left,waterlogged=false]
+minecraft:oak_sign[waterlogged=true,rotation=14] minecraft:oak_sign[rotation=14,waterlogged=true]
+minecraft:water[level=7] minecraft:water[level=7]
