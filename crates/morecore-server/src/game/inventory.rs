@@ -137,10 +137,16 @@ pub(super) struct HoeWearPlan {
     generation: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PlainCursor {
     stack: ItemStack,
     source: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PlainRightDrag {
+    cursor: PlainCursor,
+    slots: u64,
 }
 
 pub(super) struct PlainChestReceipt {
@@ -153,6 +159,7 @@ pub struct Inventory {
     slots: [Option<ItemStack>; SLOTS],
     /// Session-only one-stack cursor, with its temporarily reserved return slot.
     plain_cursor: Option<PlainCursor>,
+    plain_right_drag: Option<PlainRightDrag>,
     /// Selected hotbar slot, 0–8.
     selected: u8,
     /// Slots known to contain only plain items (bit per slot). Generic writes and
@@ -178,6 +185,7 @@ impl Default for Inventory {
         Self {
             slots: [None; SLOTS],
             plain_cursor: None,
+            plain_right_drag: None,
             selected: 0,
             plain: 0,
             trusted_pickaxes: 0,
@@ -197,6 +205,7 @@ impl Clone for Inventory {
         let mut copy = Self {
             slots: self.slots,
             plain_cursor: self.plain_cursor,
+            plain_right_drag: None,
             selected: self.selected,
             plain: self.plain,
             trusted_pickaxes: self.trusted_pickaxes,
@@ -223,6 +232,7 @@ impl Inventory {
 
     /// Sets a slot to what the client already shows (its creative inventory, predicted use).
     pub fn set_known(&mut self, slot: usize, item: Option<ItemStack>) {
+        self.cancel_plain_right_drag();
         if slot == CRAFT_RESULT {
             return;
         }
@@ -243,6 +253,7 @@ impl Inventory {
     /// Sets a slot and queues it for the client. A generic write cannot attest components
     /// and revokes an outstanding selected-slot token even if visible fields match.
     pub fn set(&mut self, slot: usize, item: Option<ItemStack>) {
+        self.cancel_plain_right_drag();
         if slot == CRAFT_RESULT {
             return;
         }
@@ -1366,6 +1377,7 @@ impl Inventory {
     /// The disposable projection may split across attested matching stacks and empty slots.
     /// If either the cursor or any ingredient cannot be returned, publish no changes.
     pub(super) fn close_plain_crafting(&mut self) -> bool {
+        self.cancel_plain_right_drag();
         let Some(grid) = self.crafting_grid() else {
             return false;
         };
@@ -1485,6 +1497,78 @@ impl Inventory {
             source: slot,
         });
         true
+    }
+
+    pub(super) fn cancel_plain_right_drag(&mut self) {
+        self.plain_right_drag = None;
+    }
+
+    /// Right drag in window zero: record destinations, then place one per
+    /// distinct attested ordinary slot in a single authoritative transition.
+    /// No inventory slot is debited or credited before the exact finish packet.
+    pub(super) fn click_plain_right_drag(&mut self, slot: i16, button: i8) -> bool {
+        let previous = self.plain_right_drag.take();
+        let Some(cursor) = self.plain_cursor else {
+            return false;
+        };
+        let Some(limit) = Self::window_stack_limit(cursor.stack) else {
+            return false;
+        };
+        match (slot, button) {
+            (-999, 4) => {
+                self.plain_right_drag = Some(PlainRightDrag { cursor, slots: 0 });
+                true
+            }
+            (_, 5) => {
+                let Some(mut drag) = previous.filter(|drag| drag.cursor == cursor) else {
+                    return false;
+                };
+                let Some(slot) = Self::window_click_slot(slot) else {
+                    return false;
+                };
+                if slot == cursor.source
+                    || self
+                        .same_window_count(slot, cursor.stack.item)
+                        .is_none_or(|count| count >= limit)
+                {
+                    return false;
+                }
+                drag.slots |= 1 << slot;
+                if drag.slots.count_ones() > cursor.stack.count as u32 {
+                    return false;
+                }
+                self.plain_right_drag = Some(drag);
+                true
+            }
+            (-999, 6) => {
+                let Some(drag) = previous.filter(|drag| drag.cursor == cursor && drag.slots != 0) else {
+                    return false;
+                };
+                let mut edits = Vec::new();
+                for slot in MAIN_START..OFFHAND {
+                    if drag.slots & (1 << slot) == 0 {
+                        continue;
+                    }
+                    let Some(count) = self.same_window_count(slot, cursor.stack.item) else {
+                        return false;
+                    };
+                    if count >= limit {
+                        return false;
+                    }
+                    edits.push((slot, ItemStack::new(cursor.stack.item, count + 1)));
+                }
+                let remaining = cursor.stack.count - edits.len() as i32;
+                for (slot, stack) in edits {
+                    self.set_plain(slot, stack);
+                }
+                self.plain_cursor = (remaining != 0).then_some(PlainCursor {
+                    stack: ItemStack::new(cursor.stack.item, remaining),
+                    source: cursor.source,
+                });
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Window 0 double click: fill a held plain stack from attested ordinary
@@ -1701,6 +1785,7 @@ impl Inventory {
     /// when the whole cursor fits. Otherwise use a free ordinary slot, or leave it held.
     /// True means no item is held on the cursor on return.
     pub(super) fn close_plain_cursor(&mut self) -> bool {
+        self.cancel_plain_right_drag();
         let Some(cursor) = self.plain_cursor else {
             return true;
         };
@@ -2521,6 +2606,35 @@ mod tests {
         assert!(inv.commit_plain_consumption(inv.plan_plain_food(Hand::Off).unwrap(), None));
         assert_eq!(inv.off_hand(), None);
         assert!(inv.plan_plain_food(Hand::Off).is_none());
+    }
+
+    #[test]
+    fn exact_plain_right_drag_is_atomic_and_refunds_unfinished_gestures() {
+        let mut inv = Inventory::default();
+        inv.set_plain(36, named("stone", 5));
+        assert!(inv.click_plain_left(36));
+        assert!(!inv.click_plain_right_drag(-999, 6));
+        assert!(inv.click_plain_right_drag(-999, 4));
+        for slot in [9, 9, 10] {
+            assert!(inv.click_plain_right_drag(slot, 5));
+        }
+        assert_eq!(inv.get(9), None);
+        assert_eq!(inv.cursor(), Some(named("stone", 5)));
+        assert!(inv.click_plain_right_drag(-999, 6));
+        assert_eq!(inv.get(9), Some(named("stone", 1)));
+        assert_eq!(inv.get(10), Some(named("stone", 1)));
+        assert_eq!(inv.cursor(), Some(named("stone", 3)));
+        assert!(inv.click_plain_right_drag(-999, 4));
+        assert!(inv.click_plain_right_drag(11, 5));
+        inv.set(11, Some(named("dirt", 1)));
+        assert!(!inv.click_plain_right_drag(-999, 6));
+        assert_eq!(inv.get(11), Some(named("dirt", 1)));
+        assert!(inv.click_plain_right_drag(-999, 4));
+        assert!(inv.click_plain_right_drag(12, 5));
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.get(12), None);
+        assert_eq!(inv.get(36), Some(named("stone", 3)));
+        assert!(!inv.click_plain_right_drag(-999, 6));
     }
 
     #[test]

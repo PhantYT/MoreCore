@@ -1469,7 +1469,10 @@ pub fn import_pregen_group_at_spawns(
                 true,
                 dim,
                 spawn,
-                Some(&mut source_terrain),
+                Some(GroupImportMember {
+                    level: &level,
+                    terrain: &mut source_terrain,
+                }),
             )?);
             members.push((dim, child));
         }
@@ -1552,6 +1555,36 @@ impl ImportLevelSnapshot {
             Ok(())
         } else {
             Err(CHANGED.into())
+        }
+    }
+}
+
+enum ImportMemberLevel<'a> {
+    Standalone(ImportLevelSnapshot, LevelData),
+    Grouped(&'a LevelData),
+}
+
+impl<'a> ImportMemberLevel<'a> {
+    fn open(path: &Path, grouped: Option<&'a LevelData>) -> Result<Self, String> {
+        match grouped {
+            Some(level) => Ok(Self::Grouped(level)),
+            None => {
+                ImportLevelSnapshot::capture(path).map(|(snapshot, level)| Self::Standalone(snapshot, level))
+            }
+        }
+    }
+
+    fn data(&self) -> &LevelData {
+        match self {
+            Self::Standalone(_, level) => level,
+            Self::Grouped(level) => level,
+        }
+    }
+
+    fn verify_standalone(&self, path: &Path) -> Result<(), String> {
+        match self {
+            Self::Standalone(snapshot, _) => snapshot.verify(path),
+            Self::Grouped(_) => Err("grouped member cannot publish a standalone configuration".into()),
         }
     }
 }
@@ -1780,13 +1813,18 @@ fn checked_import_spawn_metadata(
     Ok(metadata)
 }
 
+struct GroupImportMember<'a> {
+    level: &'a LevelData,
+    terrain: &'a mut Vec<ImportedSourceTerrain>,
+}
+
 fn import_selected(
     source: &Path,
     destination: &Path,
     pregen_only: bool,
     dimension: Dimension,
     requested_spawn: Option<BlockPos>,
-    group_source: Option<&mut Vec<ImportedSourceTerrain>>,
+    group_source: Option<GroupImportMember<'_>>,
 ) -> Result<String, String> {
     use morecore_types::ChunkPos;
     use morecore_world::{
@@ -1799,12 +1837,13 @@ fn import_selected(
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     let (source, destination) = checked_import_paths(source, destination)?;
     let level_path = source.join(LEVEL_FILE);
-    let (snapshot, original) = ImportLevelSnapshot::capture(&level_path)?;
+    let source_level = ImportMemberLevel::open(&level_path, group_source.as_ref().map(|group| group.level))?;
+    let original = source_level.data();
     let (flat, mut metadata, worldgen) = if pregen_only {
-        let (worldgen, metadata) = pregen_source_level(&original)?;
+        let (worldgen, metadata) = pregen_source_level(original)?;
         (FlatSettings::default(), metadata, Some(worldgen))
     } else {
-        let (flat, metadata) = vanilla_flat_profile(&original)?;
+        let (flat, metadata) = vanilla_flat_profile(original)?;
         (flat, metadata, None)
     };
     let source_seed = original
@@ -1945,7 +1984,7 @@ fn import_selected(
                 .level
                 .set_imported_generation_seed(source_seed)
                 .map_err(|e| fmt(&e))?;
-            managed.level.copy_native_environment_from(&original);
+            managed.level.copy_native_environment_from(original);
             managed
                 .level
                 .write_atomic(&managed.world_root().join(LEVEL_FILE))
@@ -2078,7 +2117,7 @@ fn import_selected(
                     "spawn is not in a fully generated chunk; pregen-only cannot generate a spawn".into(),
                 );
             }
-            publish_pregen_identity(&root, &original, worldgen, metadata, dimension).map_err(|e| fmt(&e))?;
+            publish_pregen_identity(&root, original, worldgen, metadata, dimension).map_err(|e| fmt(&e))?;
             format!(
                 "[world]\ndimension = \"{}\"\npersistent = true\ngenerator = \"pregen-only\"\n",
                 dimension.key()
@@ -2099,21 +2138,9 @@ fn import_selected(
         drop(managed_flat);
         drop(pregen_session);
         finish_imported_terrain(&root, dimension, sync_import_directory).map_err(|e| fmt(&e))?;
-        verify_import_region_set(
-            &source_region_dir,
-            regions
-                .iter()
-                .map(|(_, path, revision)| (path.as_path(), revision))
-                .chain(
-                    sidecars
-                        .values()
-                        .map(|(path, revision)| (path.as_path(), revision)),
-                ),
-        )
-        .map_err(|e| fmt(&e))?;
-        snapshot.verify(&level_path)?;
         if let Some(group) = group_source {
-            group.push(ImportedSourceTerrain {
+            // No runnable configuration is published until the group verifies every member.
+            group.terrain.push(ImportedSourceTerrain {
                 dir: source_region_dir,
                 regions: regions
                     .into_iter()
@@ -2127,6 +2154,20 @@ fn import_selected(
                 dimension.key()
             ));
         }
+        // Standalone publication has its own source fence; grouped members defer theirs.
+        verify_import_region_set(
+            &source_region_dir,
+            regions
+                .iter()
+                .map(|(_, path, revision)| (path.as_path(), revision))
+                .chain(
+                    sidecars
+                        .values()
+                        .map(|(path, revision)| (path.as_path(), revision)),
+                ),
+        )
+        .map_err(|e| fmt(&e))?;
+        source_level.verify_standalone(&level_path)?;
         publish_import_config(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
         sync_dir(&destination);
         Ok(format!(

@@ -3600,6 +3600,7 @@ impl Region {
             if pair.power(
                 ctx.config.experimental_pressure_plates,
                 ctx.config.experimental_weighted_plates,
+                ctx.config.experimental_repeaters,
                 read,
             ) != Some(true)
             {
@@ -3670,6 +3671,7 @@ impl Region {
                     if pair.power(
                         ctx.config.experimental_pressure_plates,
                         ctx.config.experimental_weighted_plates,
+                        ctx.config.experimental_repeaters,
                         read,
                     ) != Some(true)
                     {
@@ -3708,6 +3710,7 @@ impl Region {
                     if pair.power(
                         ctx.config.experimental_pressure_plates,
                         ctx.config.experimental_weighted_plates,
+                        ctx.config.experimental_repeaters,
                         read,
                     ) != Some(false)
                     {
@@ -8875,6 +8878,7 @@ impl Region {
         }
         let p = &mut self.players[i];
         if p.rejected_inventory_action.is_some() {
+            p.inventory.cancel_plain_right_drag();
             Self::send_plain_inventory_snapshot(p);
             return;
         }
@@ -8889,6 +8893,9 @@ impl Region {
             && !p.dimension_switch_pending
             && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
             && click.state_id.is_none_or(|id| id == p.inventory.state_id());
+        if !eligible || click.mode != 5 {
+            p.inventory.cancel_plain_right_drag();
+        }
         let outside = click.slot == -999 && click.mode == 0 && matches!(click.button, 0 | 1);
         let throwing = click.mode == 4 && matches!(click.button, 0 | 1);
         let accepted = eligible
@@ -8922,6 +8929,17 @@ impl Region {
                     }
                     (2, 0..=8) => p.inventory.click_plain_hotbar_swap(click.slot, click.button),
                     (2, 40) => p.inventory.click_plain_offhand_swap(click.slot),
+                    (5, _) => {
+                        let wire_ok = if p.version == ProtocolVersion::V1_16_5 {
+                            click.action.is_some() && click.state_id.is_none()
+                        } else {
+                            click.action.is_none() && click.state_id.is_some()
+                        };
+                        if !wire_ok {
+                            p.inventory.cancel_plain_right_drag();
+                        }
+                        wire_ok && p.inventory.click_plain_right_drag(click.slot, click.button)
+                    }
                     (6, 0 | 1) => p.inventory.click_plain_collect(click.slot, click.button),
                     _ => false,
                 }

@@ -20,6 +20,7 @@ const binary = process.env.MC_PLAIN_INVENTORY_BINARY
 const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
 const testCollect = process.env.MC_PLAIN_DOUBLE_CLICK === '1'
+const testRightDrag = process.env.MC_PLAIN_INVENTORY_RIGHT_DRAG === '1'
 const testOffhand = process.env.MC_PLAIN_OFFHAND_SWAP === '1'
 const testOffhandShift = process.env.MC_PLAIN_OFFHAND_SHIFT === '1'
 const testOffhandThrow = process.env.MC_PLAIN_OFFHAND_THROW === '1'
@@ -452,6 +453,31 @@ async function check (server, state, index, enabled) {
     assert.equal(count(state.slots[37]), 5)
     assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 2, 'collection spawned a ghost ground stack')
     console.log(`PASS ${state.version}: double click caps at 64; leaves the excess, restores the reserved slot on close, and ignores forged slot/cursor data.`)
+    return
+  }
+
+  if (testRightDrag) {
+    await perform(36, {}, true, [0, 0, 5], 'pick up trusted source')
+    const drag = (slot, mouseButton, accepted, expected, message) =>
+      perform(slot, { mode: 5, mouseButton, forged: true }, accepted, expected, message)
+    await drag(-999, 6, false, [0, 0, 5], 'end without start')
+    await drag(-999, 4, true, [0, 0, 5], 'start right drag')
+    await drag(9, 5, true, [0, 0, 5], 'mark first ordinary slot')
+    await drag(9, 5, true, [0, 0, 5], 'marking the same slot twice does not add another unit')
+    await drag(10, 5, true, [0, 0, 5], 'mark second ordinary slot')
+    await drag(-999, 6, true, [0, 1, 3], 'finish deposits one in each unique slot')
+    assert.equal(count(state.slots[10]), 1)
+    await drag(-999, 4, true, [0, 1, 3], 'start a second gesture')
+    await drag(11, 5, true, [0, 1, 3], 'mark a slot without committing')
+    state.bot._client.write('close_window', { windowId: 0 })
+    await wait(() => count(state.slots[36]) === 3 && count(state.cursor) === 0,
+      'incomplete drag must refund exactly what remained on the cursor')
+    inventory(3, 1, 0, 'unfinished gesture refunded')
+    assert.equal(count(state.slots[10]), 1)
+    assert.equal(count(state.slots[11]), 0)
+    await drag(-999, 6, false, [3, 1, 0], 'late finish after close is ignored')
+    assert.equal(state.drops.length, 1, 'right drag must not emit ground items')
+    console.log(`PASS ${state.version}: right drag commits only unique validated slots and an unfinished drag refunds the cursor.`)
     return
   }
 

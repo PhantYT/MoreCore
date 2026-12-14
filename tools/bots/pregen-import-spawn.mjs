@@ -257,13 +257,16 @@ try {
   await absent(join(grouped, 'eula.txt'))
   const groupRoot = join(grouped, 'morecore-multiworld')
   await readFile(join(groupRoot, '.morecore-pregen-group-v1'))
+  const sourceSettings = nbt.simplify(nbt.parseUncompressed(gunzipSync(level))).Data.WorldGenSettings
   for (const [member, folder, dim, x, sourceRegion] of [
     ['morecore-world', '', 'minecraft:overworld', 4, region],
     ['morecore-world-nether', 'DIM-1', 'minecraft:the_nether', 5, alternate],
     ['morecore-world-end', 'DIM1', 'minecraft:the_end', 6, alternate]
   ]) {
     const bytes = await readFile(join(groupRoot, member, 'level.dat'))
-    const spawn = nbt.simplify(nbt.parseUncompressed(gunzipSync(bytes))).Data.spawn
+    const savedData = nbt.simplify(nbt.parseUncompressed(gunzipSync(bytes))).Data
+    const spawn = savedData.spawn
+    assert.deepEqual(savedData.WorldGenSettings, sourceSettings)
     const angles = folder ? { yaw: 0, pitch: 0 } : { yaw, pitch }
     assert.deepEqual(spawn, { dimension: dim, pos: [x, 80, 3], ...angles })
     const rel = join(folder, 'region', 'r.0.0.mca')

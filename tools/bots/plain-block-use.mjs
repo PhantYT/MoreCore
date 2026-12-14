@@ -152,12 +152,13 @@ const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
 const stickyEmptyPistonFixture = process.env.MC_PLAIN_STICKY_EMPTY_PISTON === '1'
+const pistonRepeaterFixture = process.env.MC_PLAIN_PISTON_SIDE_REPEATER === '1'
 const pistonWeightedPlateFixture = process.env.MC_PLAIN_PISTON_SIDE_WEIGHTED_PLATE === '1'
 const pistonPlateFixture = process.env.MC_PLAIN_PISTON_SIDE_PLATE === '1'
 const pistonLeverFixture = process.env.MC_PLAIN_PISTON_SIDE_LEVER === '1'
 const pistonWoodButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_WOOD_BUTTON === '1'
 const pistonButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_BUTTON === '1' || pistonWoodButtonFixture
-const emptyPistonFixture = pistonWeightedPlateFixture || pistonPlateFixture || verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
+const emptyPistonFixture = pistonRepeaterFixture || pistonWeightedPlateFixture || pistonPlateFixture || verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorLeverFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_LEVER === '1'
 const trapdoorPowerFixture = trapdoorLeverFixture || process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -341,9 +342,9 @@ async function launch (label, experimental) {
       (poweredLeverSupportFixture && experimental ? 'experimental-powered-lever-support = true\n' : '') +
       (poweredButtonSupportFixture && experimental ? 'experimental-powered-button-support = true\n' : '') +
       (woodTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
-      (noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture || diodeFloorFixture ? 'experimental-flat-wire = true\n' : '') +
+      (noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
-      ((noteRepeaterFixture && experimental) || gateRepeaterFixture || diodeFloorFixture ? 'experimental-repeaters = true\n' : '') +
+      ((noteRepeaterFixture && experimental) || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture ? 'experimental-repeaters = true\n' : '') +
       (diodeFloorFixture ? 'experimental-comparators = true\n' : '') +
       ((pistonPlateFixture || pistonWeightedPlateFixture) ? 'experimental-pressure-plates = true\n' : '') +
       (pistonWeightedPlateFixture ? 'experimental-weighted-plates = true\n' : '') +
@@ -4234,6 +4235,54 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
     await place(pistonName, 0, piston)
     assert.ok(resting() && prop(piston, 'facing', 'north'), 'wrong piston fixture facing')
+    if (pistonRepeaterFixture) {
+      // The first powered repeater is perpendicular; its direct source is diagonal to the piston.
+      const wrongInput = side.offset(0, 0, -1)
+      await place('repeater', 2, side)
+      assert.ok(prop(side, 'facing', 'north') && prop(side, 'powered', false))
+      await place('redstone_block', 1, wrongInput)
+      await wait(() => prop(side, 'powered', true), 'wrong-facing physical repeater did not power')
+      await sendFence()
+      assert.ok(resting() && have(head, 'air'), 'perpendicular repeater wrongly drove piston')
+      await clear(wrongInput)
+      await wait(() => prop(side, 'powered', false), 'wrong-facing repeater did not release')
+      await clear(side)
+
+      actor.bot._client.write('look', { yaw: 90, pitch: 0, ...ground })
+      await place('repeater', 2, side)
+      assert.ok(prop(side, 'facing', 'east') && prop(side, 'powered', false))
+      for (const delay of [2, 3, 4]) {
+        select(4)
+        use(side, 1, [0.5, 1, 0.5])
+        await wait(() => prop(side, 'delay', delay), 'aimed repeater delay was not set')
+      }
+      const input = side.offset(1, 0, 0)
+      await place('lever', 3, input)
+      const toggle = () => { select(4); use(input, 1, [0.5, 1, 0.5]) }
+      const transitions = states.map(() => [])
+      for (const [i, state] of states.entries()) state.bot.on('blockUpdate', (_prev, next) => {
+        if (next?.position.equals(piston) && next.name === 'piston') {
+          transitions[i].push(String(next.getProperties().extended))
+        }
+      })
+      for (const count of [1, 2]) {
+        toggle()
+        await wait(() => prop(input, 'powered', true), 'actual lever did not activate')
+        assert.ok(prop(side, 'powered', false) && resting() && have(head, 'air'),
+          'piston stroked before the committed repeater output')
+        await wait(() => prop(side, 'powered', true), 'aimed repeater did not commit delayed rise')
+        console.log(`CONTROL ${actor.version}: actual delayed aimed output near free piston head (flag ${enabled}, edge ${count}).`)
+        await wait(() => enabled ? extended() : resting() && have(head, 'air'),
+          'aimed delayed repeater did not cause protected empty stroke')
+        toggle()
+        await wait(() => prop(side, 'powered', false) && resting() && have(head, 'air'),
+          'committed repeater fall did not retract the whole piston pair')
+      }
+      await sendFence()
+      for (const changes of transitions) assert.deepEqual(changes, enabled ? ['true', 'false', 'true', 'false'] : [])
+      console.log(`PASS ${actor.version}: delayed repeater edges drive only the aimed protected stroke (flag ${enabled}).`)
+      return
+    }
     if (pistonWeightedPlateFixture) {
       await place('light_weighted_pressure_plate', 1, side)
       assert.ok(prop(side, 'power', 0) && resting() && have(head, 'air'))
