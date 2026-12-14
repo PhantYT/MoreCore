@@ -61,6 +61,36 @@ pub fn stage_nether_surface_batch(
     .collect()
 }
 
+/// Stage a complete 3×3 base-surface neighborhood off-tick and rebuild
+/// center block light from the actual emitting states at and across its
+/// edges. No sky light, saved data, or runtime generation is involved.
+pub fn stage_lit_nether_center(seed: i64, center: ChunkPos, workers: usize) -> Result<Chunk, BatchError> {
+    let mut positions = Vec::with_capacity(9);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let x = center.x.checked_add(dx).ok_or(BatchError::OutOfBounds(center))?;
+            let z = center.z.checked_add(dz).ok_or(BatchError::OutOfBounds(center))?;
+            positions.push(ChunkPos::new(x, z));
+        }
+    }
+    let chunks = stage_nether_surface_batch(seed, &positions, workers)?;
+    Ok(light_center(chunks))
+}
+
+// Only called with the exact row-major 3×3 neighborhood above.
+fn light_center(chunks: Vec<Chunk>) -> Chunk {
+    use std::sync::Arc;
+    let mut neighbors = std::array::from_fn(|_| None);
+    for (slot, chunk) in neighbors.iter_mut().zip(chunks) {
+        *slot = Some(Arc::new(chunk));
+    }
+    let center = neighbors[4].take().expect("internal 3x3 center");
+    let light = morecore_world::block_light::calculate(&center, &neighbors);
+    let mut center = Arc::unwrap_or_clone(center);
+    center.replace_block_light(light);
+    center
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +129,34 @@ mod tests {
             stage_nether_surface_batch(0, &[a], 0).err(),
             Some(BatchError::Limits)
         );
+    }
+
+    #[test]
+    fn offline_nether_lighting_collects_emitters_across_the_center_boundary() {
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::Dimension;
+        let biome = biome_by_name("minecraft:nether_wastes").unwrap();
+        let mut chunks = Vec::new();
+        for z in -1..=1 {
+            for x in -1..=1 {
+                chunks.push(Chunk::new_in_dimension(
+                    ChunkPos::new(x, z),
+                    0,
+                    128,
+                    biome,
+                    Dimension::Nether,
+                ));
+            }
+        }
+        chunks[3]
+            .set_block_deferred_light(15, 64, 7, BlockState::parse("lava[level=0]").unwrap())
+            .unwrap();
+        assert_eq!(chunks[4].block_light_at(0, 64, 7), 0);
+        let center = light_center(chunks);
+        assert_eq!(center.pos(), ChunkPos::new(0, 0));
+        assert_eq!(center.block_light_at(0, 64, 7), 14);
+        assert_eq!(center.block_light_at(1, 64, 7), 13);
+        assert_eq!(center.sky_light_at(0, 64, 7), 0);
+        assert!(stage_lit_nether_center(0, ChunkPos::new(i32::MAX, 0), 2).is_err());
     }
 }
