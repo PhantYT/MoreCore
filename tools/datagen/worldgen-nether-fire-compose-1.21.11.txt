@@ -1,0 +1,12 @@
+candidate -8 21 28
+write -7 21 29
+write -14 21 28
+write -5 21 31
+write -11 21 25
+write -7 21 27
+result true
+candidate -8 6 29
+result false
+candidate -1 30 28
+result false
+end 9bca1dc23b5da939

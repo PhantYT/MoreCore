@@ -102,7 +102,7 @@ fn place_glowstone<R: Clone>(
     if origin[0].div_euclid(16) != center.x || origin[2].div_euclid(16) != center.z {
         return None;
     }
-    validate_glowstone_chunks(chunks)?;
+    validate_unlit_nether_neighborhood(chunks)?;
     let slot = |x: i32, z: i32| {
         let dx = x.div_euclid(16) - center.x + 1;
         let dz = z.div_euclid(16) - center.z + 1;
@@ -123,7 +123,7 @@ fn place_glowstone<R: Clone>(
     Some(changes)
 }
 
-fn validate_glowstone_chunks(chunks: &[crate::Chunk; 9]) -> Option<()> {
+fn validate_unlit_nether_neighborhood(chunks: &[crate::Chunk; 9]) -> Option<()> {
     let center = chunks[4].pos();
     for (i, chunk) in chunks.iter().enumerate() {
         if chunk.pos().x != center.x.checked_add((i % 3) as i32 - 1)?
@@ -285,7 +285,7 @@ pub fn place_seeded_offline_nether_glowstone_variant(
     seed: i64,
     kind: NetherGlowstonePlacement,
 ) -> Option<(Vec<GlowstoneInvocation>, DecorationRandom)> {
-    validate_glowstone_chunks(chunks)?;
+    validate_unlit_nether_neighborhood(chunks)?;
     let index = match kind {
         NetherGlowstonePlacement::Glowstone => 7,
         NetherGlowstonePlacement::GlowstoneExtra => 6,
@@ -369,6 +369,15 @@ pub fn plan_nether_fire_patch(
     random: &mut LegacyRandom,
     mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
 ) -> Option<Vec<[i32; 3]>> {
+    plan_fire_patch(origin, random, &mut read, LegacyRandom::next_bounded)
+}
+
+fn plan_fire_patch<R: Clone>(
+    origin: [i32; 3],
+    random: &mut R,
+    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+    draw: impl Fn(&mut R, i32) -> Option<i32>,
+) -> Option<Vec<[i32; 3]>> {
     let [x, y, z] = origin;
     for coordinate in [x, z] {
         coordinate.checked_sub(7)?;
@@ -381,9 +390,9 @@ pub fn plan_nether_fire_patch(
     let mut occupied = HashSet::new();
     let mut result = Vec::new();
     for _ in 0..96 {
-        let px = x + (rng.next_bounded(8)? - rng.next_bounded(8)?);
-        let py = y + rng.next_bounded(4)? - rng.next_bounded(4)?;
-        let pz = z + (rng.next_bounded(8)? - rng.next_bounded(8)?);
+        let px = x + (draw(&mut rng, 8)? - draw(&mut rng, 8)?);
+        let py = y + draw(&mut rng, 4)? - draw(&mut rng, 4)?;
+        let pz = z + (draw(&mut rng, 8)? - draw(&mut rng, 8)?);
         let pos = [px, py, pz];
         // The real placement filter tests the exact air block, not BlockState::isAir.
         if !occupied.contains(&pos)
@@ -419,6 +428,67 @@ pub fn seeded_nether_fire_origins(
         visit([px, py, pz], &mut random);
     }
     Some((decoration, random))
+}
+
+/// Candidate and normal-fire cells produced from the default Nether placed patch.
+pub struct NetherFireInvocation {
+    pub origin: [i32; 3],
+    pub placements: Vec<[i32; 3]>,
+}
+
+/// Run only normal Nether fire (step 7, index 4) on a checked owned 3×3 snapshot.
+/// The 1.21.11 default placed feature belongs to each of the five Nether biomes.
+/// Each successful gate runs the configured patch on the same lazy feature stream.
+/// No live updates or ticks are scheduled. A failed stage leaves the input untouched.
+pub fn place_seeded_offline_nether_fire(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<(Vec<NetherFireInvocation>, DecorationRandom)> {
+    use crate::{
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+    };
+    validate_unlit_nether_neighborhood(chunks)?;
+    let center = chunks[4].pos();
+    if !(-1_874_998..=1_874_998).contains(&center.x) || !(-1_874_998..=1_874_998).contains(&center.z) {
+        return None;
+    }
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let zoom = biome_zoom_seed(seed);
+    let fire = BlockState::default_of("fire")?;
+    let mut staged = chunks.clone();
+    let mut trace = Some(Vec::new());
+    let slot = |x: i32, z: i32| {
+        let x = x.div_euclid(16) - center.x + 1;
+        let z = z.div_euclid(16) - center.z + 1;
+        ((0..3).contains(&x) && (0..3).contains(&z)).then_some((z * 3 + x) as usize)
+    };
+    let (_, random) = seeded_nether_fire_origins(seed, center, |origin, rng| {
+        if let Some(mut visits) = trace.take() {
+            let mut attempt = || {
+                // A genuine position-zoomed default Nether biome is required, even
+                // though all five known outputs permit this placed feature.
+                nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?)?;
+                let placements = plan_fire_patch(
+                    origin,
+                    rng,
+                    |[x, y, z]| Some(staged[slot(x, z)?].block(x, y, z)),
+                    DecorationRandom::next_bounded,
+                )?;
+                for &[x, y, z] in &placements {
+                    staged[slot(x, z)?].set_block_deferred_light(x, y, z, fire)?;
+                }
+                Some(NetherFireInvocation { origin, placements })
+            };
+            if let Some(invocation) = attempt() {
+                visits.push(invocation);
+                trace = Some(visits);
+            }
+        }
+    })?;
+    let trace = trace?;
+    *chunks = staged;
+    Some((trace, random))
 }
 
 #[cfg(test)]
@@ -902,5 +972,62 @@ mod tests {
             assert!(fields.next().is_none());
         }
         assert_eq!(count, 11);
+    }
+    #[test]
+    fn normal_nether_fire_composition_matches_native_placed_feature() {
+        use morecore_types::{ChunkPos, Dimension};
+        let mut chunks = std::array::from_fn(|i| {
+            crate::Chunk::new_in_dimension(
+                ChunkPos::new((i % 3) as i32 - 2, (i / 3) as i32),
+                0,
+                128,
+                0,
+                Dimension::Nether,
+            )
+        });
+        for chunk in &mut chunks {
+            let pos = chunk.pos();
+            for z in 0..16 {
+                for x in 0..16 {
+                    let pattern = ((pos.x * 16 + x) * 7 + (pos.z * 16 + z) * 11).rem_euclid(6);
+                    let floor = if pattern % 2 == 0 {
+                        "netherrack"
+                    } else {
+                        "soul_soil"
+                    };
+                    chunk
+                        .set_block_deferred_light(x, 20, z, BlockState::default_of(floor).unwrap())
+                        .unwrap();
+                    if pattern == 4 {
+                        chunk
+                            .set_block_deferred_light(x, 21, z, BlockState::default_of("cave_air").unwrap())
+                            .unwrap();
+                    }
+                }
+            }
+        }
+        let original = chunks.clone();
+        let (trace, mut rng) = place_seeded_offline_nether_fire(&mut chunks, 0).unwrap();
+        let mut actual = String::new();
+        let mut writes = 0;
+        for visit in trace {
+            let [x, y, z] = visit.origin;
+            writeln!(actual, "candidate {x} {y} {z}").unwrap();
+            let grew = !visit.placements.is_empty();
+            for [x, y, z] in visit.placements {
+                writeln!(actual, "write {x} {y} {z}").unwrap();
+                let i = ((z.div_euclid(16)) * 3 + x.div_euclid(16) + 2) as usize;
+                assert_eq!(original[i].block(x, y, z).block().name, "air");
+                assert_eq!(chunks[i].block(x, y, z), BlockState::default_of("fire").unwrap());
+                writes += 1;
+            }
+            writeln!(actual, "result {grew}").unwrap();
+        }
+        assert!(writes > 0);
+        writeln!(actual, "end {:016x}", rng.next_u64()).unwrap();
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-fire-compose-1.21.11.txt")
+        );
     }
 }
