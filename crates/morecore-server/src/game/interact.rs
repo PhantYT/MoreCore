@@ -5269,7 +5269,7 @@ impl Region {
             } else if throw_backpack {
                 view.throw_backpack_plan(click.slot, click.button == 1)
             } else {
-                view.drop_output_plan(click.button == 0)
+                view.drop_cursor_plan(click.button == 0)
             };
             plan.and_then(|(stack, edit)| self.plain_drop_entity(ctx, i, stack).map(|entity| (entity, edit)))
         } else {

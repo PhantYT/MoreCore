@@ -48,7 +48,8 @@ const scaffoldArmRiseFixture = process.env.MC_PLAIN_SCAFFOLDING_ARM_RISE === '1'
 const scaffoldCantileverFixture = scaffoldArmRiseFixture || process.env.MC_PLAIN_SCAFFOLDING_STONE_CANTILEVER === '1'
 const scaffoldGroundingFixture = process.env.MC_PLAIN_SCAFFOLDING_GROUNDING === '1'
 const coralPlantFixture = process.env.MC_PLAIN_DRY_CORAL_PLANT_DECAY === '1'
-const coralFanFixture = process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
+const coralTopSlabFixture = process.env.MC_PLAIN_DRY_CORAL_TOP_SLAB === '1'
+const coralFanFixture = coralTopSlabFixture || process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
 const coralWallFanFixture = process.env.MC_PLAIN_DRY_WALL_CORAL_FAN_DECAY === '1'
 const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture || coralWallFanFixture || coralPlantFixture
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
@@ -3182,7 +3183,7 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (coralDecayFixture) {
-    const dry = at(0, 2)
+    const dry = at(0, 2).offset(0, Number(coralTopSlabFixture), 0)
     const wet = at(0, -2).offset(0, -1, 0)
     const replaced = at(-2, 0)
     const fullControl = at(2, 0)
@@ -3193,7 +3194,21 @@ async function check (server, actor, viewer, enabled) {
     const replacedName = `horn_coral${suffix}`
     const under = p => p.offset(0, -1, 0)
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
-    await place('stone', 0, under(dry))
+    if (coralTopSlabFixture) {
+      const floor = under(dry)
+      const scaffold = floor.offset(1, 0, 0)
+      await place('stone', 0, under(scaffold))
+      await place('stone', 0, scaffold)
+      const slab = new Item(actor.bot.registry.itemsByName.stone_slab.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(slab) })
+      select(0)
+      use(scaffold, 4, [0, 0.75, 0.5])
+      await wait(() => have(floor, 'stone_slab') && both(state =>
+        property(state, floor, 'type') === 'top' && property(state, floor, 'waterlogged') === 'false'),
+      'actual top-mounted dry stone slab not replicated')
+    } else {
+      await place('stone', 0, under(dry))
+    }
     await place('stone', 0, under(replaced))
     if (mounted) {
       await place('stone', 0, under(fullControl))
@@ -3208,7 +3223,7 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('block_dig', { status: 0, location: replaced, face: 1, sequence: ++actor.sequence })
     await wait(() => have(replaced, 'air'), 'scheduled coral fixture replacement did not break')
     await place('stone', 0, replaced)
-    if (coralPlantFixture) console.log(`CONTROL ${actor.version}: actual dry upright coral and a separate waterlogged plant established (flag ${enabled}).`)
+    if (coralPlantFixture || coralTopSlabFixture) console.log(`CONTROL ${actor.version}: actual dry coral on exact floor and a separate waterlogged control established (flag ${enabled}).`)
     await sleep(900)
     assert.ok(have(dry, dryName), 'dry coral changed before the scheduled window')
     if (enabled) {

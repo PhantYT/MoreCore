@@ -501,6 +501,7 @@ pub(super) struct WorkbenchEdit {
     output_home: Option<(usize, i32)>,
     crafts_paid: i32,
     grid_drop: Option<(usize, i32)>,
+    ingredient_cursor: Option<(usize, i32)>,
 }
 
 pub(super) struct Workbench {
@@ -1603,6 +1604,7 @@ impl Workbench {
                 output_home: Some((home, result.count)),
                 crafts_paid: 1,
                 grid_drop: None,
+                ingredient_cursor: None,
             });
         }
 
@@ -1631,6 +1633,7 @@ impl Workbench {
             output_home: None,
             crafts_paid: crafted,
             grid_drop: None,
+            ingredient_cursor: None,
         })
     }
 
@@ -1657,6 +1660,7 @@ impl Workbench {
             output_home: None,
             crafts_paid: 1,
             grid_drop: None,
+            ingredient_cursor: None,
         })
     }
 
@@ -1699,6 +1703,7 @@ impl Workbench {
                         output_home: Some((home, stack.count)),
                         crafts_paid: 0,
                         grid_drop: None,
+                        ingredient_cursor: None,
                     });
                 }
                 Some(_) => return None,
@@ -1712,6 +1717,7 @@ impl Workbench {
             output_home: (count < held).then_some((home, held - count)),
             crafts_paid: 0,
             grid_drop: None,
+            ingredient_cursor: None,
         })
     }
 
@@ -1734,6 +1740,7 @@ impl Workbench {
                 output_home: None,
                 crafts_paid: 0,
                 grid_drop: None,
+                ingredient_cursor: None,
             },
         ))
     }
@@ -1761,6 +1768,7 @@ impl Workbench {
                 output_home: None,
                 crafts_paid: 0,
                 grid_drop: Some((index, count)),
+                ingredient_cursor: None,
             },
         ))
     }
@@ -1785,13 +1793,45 @@ impl Workbench {
                 output_home: None,
                 crafts_paid: 1,
                 grid_drop: None,
+                ingredient_cursor: None,
+            },
+        ))
+    }
+
+    pub(super) fn drop_cursor_plan(&self, all: bool) -> Option<(ItemStack, WorkbenchEdit)> {
+        if self.output_home.is_some() {
+            return self.drop_output_plan(all);
+        }
+        let (home, held) = self.cursor?;
+        let source = self.backpack[home]?;
+        let staged = self
+            .grid
+            .iter()
+            .flatten()
+            .filter(|cell| cell.source == home)
+            .map(|cell| cell.count)
+            .sum::<i32>();
+        if !(1..=source.count - staged).contains(&held) {
+            return None;
+        }
+        let count = if all { held } else { 1 };
+        let mut next = self.backpack;
+        next[home] = (source.count > count).then_some(ItemStack::new(source.item, source.count - count));
+        Some((
+            ItemStack::new(source.item, count),
+            WorkbenchEdit {
+                backpack: next,
+                output_home: None,
+                crafts_paid: 0,
+                grid_drop: None,
+                ingredient_cursor: (count < held).then_some((home, held - count)),
             },
         ))
     }
 
     /// Turn only already-backed cursor units into an exact debit plan.
     /// No ingredient gets charged again and a shared home keeps its visible units.
-    pub(super) fn drop_output_plan(&self, all: bool) -> Option<(ItemStack, WorkbenchEdit)> {
+    fn drop_output_plan(&self, all: bool) -> Option<(ItemStack, WorkbenchEdit)> {
         let (home, held) = self.output_home?;
         let source = self.backpack[home]?;
         if !(1..=source.count).contains(&held) {
@@ -1807,6 +1847,7 @@ impl Workbench {
                 output_home: (count < held).then_some((home, held - count)),
                 crafts_paid: 0,
                 grid_drop: None,
+                ingredient_cursor: None,
             },
         ))
     }
@@ -1832,7 +1873,7 @@ impl Workbench {
                 })
             });
         }
-        self.cursor = None;
+        self.cursor = edit.ingredient_cursor;
     }
 }
 
@@ -2175,6 +2216,28 @@ mod tests {
         assert_eq!(bench.contents().1, None);
         assert_eq!(bench.backpack[35], Some(item("dirt", 2)));
         assert_eq!(bench.backpack[27], Some(item("cobblestone", 1)));
+    }
+
+    #[test]
+    fn exact_ingredient_cursor_throw_leaves_grid_reservations_in_place() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("stick", 5));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(1, 1));
+        assert!(bench.pickup(2, 1));
+        let (one, edit) = bench.drop_cursor_plan(false).unwrap();
+        assert_eq!(one, item("stick", 1));
+        bench.adopt(edit);
+        assert_eq!(bench.contents().1, Some(item("stick", 2)));
+        let (rest, edit) = bench.drop_cursor_plan(true).unwrap();
+        assert_eq!(rest, item("stick", 2));
+        bench.adopt(edit);
+        assert_eq!(bench.contents().0[1], Some(item("stick", 1)));
+        assert_eq!(bench.contents().0[2], Some(item("stick", 1)));
+        assert_eq!(bench.contents().0[37], None);
+        assert_eq!(bench.backpack[27], Some(item("stick", 2)));
+        assert!(bench.drop_cursor_plan(true).is_none());
     }
 
     #[test]

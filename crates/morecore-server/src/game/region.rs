@@ -1545,7 +1545,7 @@ impl Region {
                                 || (click.slot == -999
                                     && click.mode == 0
                                     && matches!(click.button, 0 | 1)
-                                    && view.has_output_cursor()))
+                                    && view.drop_cursor_plan(click.button == 0).is_some()))
                     }) =>
             {
                 1

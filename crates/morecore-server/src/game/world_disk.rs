@@ -700,19 +700,82 @@ fn region_file_exists(path: &Path) -> Result<bool, WorldDiskError> {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct SidecarRevision {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity_and_change_time: (u64, u64, i64, i64),
+}
+
+impl SidecarRevision {
+    fn of(meta: fs::Metadata) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Anvil sidecar is a reparse point",
+                ));
+            }
+        }
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Anvil sidecar is not a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(Self {
+            len: meta.len(),
+            modified: meta.modified()?,
+            #[cfg(unix)]
+            identity_and_change_time: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+
+    fn verify(&self, meta: fs::Metadata) -> io::Result<()> {
+        if *self == Self::of(meta)? {
+            Ok(())
+        } else {
+            Err(changed_sidecar())
+        }
+    }
+}
+
+fn changed_sidecar() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "external Anvil sidecar changed while reading",
+    )
+}
+
 fn read_sidecar(path: &Path) -> Result<Vec<u8>, WorldDiskError> {
-    if !path.symlink_metadata()?.file_type().is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Anvil sidecar is not a regular file").into());
+    read_sidecar_with(path, |file, len| {
+        let mut bytes = Vec::new();
+        file.take(len + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+fn read_sidecar_with(
+    path: &Path,
+    read: impl FnOnce(&File, u64) -> io::Result<Vec<u8>>,
+) -> Result<Vec<u8>, WorldDiskError> {
+    let source = SidecarRevision::of(path.symlink_metadata()?)?;
+    if source.len > MAX_COMPRESSED as u64 {
+        return Err(WorldDiskError::CompressedLimit);
     }
     let file = File::open(path)?;
-    if file.metadata()?.len() > MAX_COMPRESSED as u64 {
-        return Err(WorldDiskError::CompressedLimit);
+    source.verify(file.metadata()?)?;
+    let bytes = read(&file, source.len)?;
+    if bytes.len() as u64 != source.len {
+        return Err(changed_sidecar().into());
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_COMPRESSED as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_COMPRESSED {
-        return Err(WorldDiskError::CompressedLimit);
-    }
+    source.verify(file.metadata()?)?;
+    source.verify(path.symlink_metadata()?)?;
     Ok(bytes)
 }
 
@@ -1951,6 +2014,36 @@ mod tests {
             Err(WorldDiskError::ExternalWrite(POS))
         ));
         assert_eq!(fs::read(sidecar).unwrap(), &encoded[..size]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_sidecar_read_refuses_replaced_or_changed_input() {
+        let f = Fixture::new();
+        let (_, region) = f.region(POS);
+        let sidecar = region.with_file_name("test.mcc");
+        let replacement = region.with_file_name("test.replacement");
+        fs::write(&sidecar, b"record").unwrap();
+        assert_eq!(read_sidecar(&sidecar).unwrap(), b"record");
+        let short = read_sidecar_with(&sidecar, |_, _| Ok(b"short".to_vec())).unwrap_err();
+        assert!(matches!(short, WorldDiskError::Io(e) if e.kind() == io::ErrorKind::InvalidData));
+        fs::write(&replacement, b"record").unwrap();
+        let changed = read_sidecar_with(&sidecar, |file, len| {
+            let mut observed = Vec::new();
+            file.take(len + 1).read_to_end(&mut observed)?;
+            fs::rename(&replacement, &sidecar)?;
+            Ok(observed)
+        })
+        .unwrap_err();
+        assert!(matches!(changed, WorldDiskError::Io(e) if e.to_string().contains("changed while reading")));
+        assert_eq!(fs::read(&sidecar).unwrap(), b"record");
+
+        let too_large = File::options().write(true).open(&sidecar).unwrap();
+        too_large.set_len(MAX_COMPRESSED as u64 + 1).unwrap();
+        assert!(matches!(
+            read_sidecar_with(&sidecar, |_, _| panic!("over-limit sidecar must not be read")),
+            Err(WorldDiskError::CompressedLimit)
+        ));
     }
 
     #[test]

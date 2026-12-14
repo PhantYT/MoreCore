@@ -62,7 +62,11 @@ pub fn dry_replacement(
             return None;
         }
         let state = loaded(p).filter(|s| s.is_valid())?;
-        if (mounting == Some(side) && state.block().name != "stone")
+        let known_mount = state.block().name == "stone"
+            || (side == Direction::Down
+                && state.block().name == "stone_slab"
+                && matches!(state.get("type"), Some("top" | "double")));
+        if (mounting == Some(side) && !known_mount)
             || state.block().name == "water"
             || super::holds_water(state)
         {
@@ -94,6 +98,42 @@ mod tests {
         loaded: impl FnMut(BlockPos) -> Option<BlockState>,
     ) -> Option<BlockState> {
         dry_replacement(pos, coral, full_blocks, floor_fans, wall_fans, false, loaded)
+    }
+
+    #[test]
+    fn exact_dry_stone_slab_top_supports_floor_corals_but_not_wall_mounts() {
+        let p = BlockPos::new(4, 10, 4);
+        let floor = p.relative(Direction::Down);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let top = parse("stone_slab[type=top,waterlogged=false]");
+        let bottom = parse("stone_slab[type=bottom,waterlogged=false]");
+        let double = parse("stone_slab[type=double,waterlogged=false]");
+        let wet_top = parse("stone_slab[type=top,waterlogged=true]");
+        for (name, fan) in [("tube_coral", false), ("tube_coral_fan", true)] {
+            let coral = parse(&format!("{name}[waterlogged=false]"));
+            let dead = BlockState::parse(&format!("dead_{name}[waterlogged=false]"));
+            let plan = |stone| {
+                dry_replacement(p, coral, false, fan, false, !fan, |at| {
+                    Some(if at == floor { stone } else { BlockState::AIR })
+                })
+            };
+            assert_eq!(plan(top), dead);
+            assert_eq!(plan(double), dead);
+            assert_eq!(plan(bottom), None);
+            assert_eq!(plan(wet_top), None);
+            assert_eq!(plan(parse("oak_slab[type=top,waterlogged=false]")), None);
+        }
+        let wall = parse("tube_coral_wall_fan[facing=north,waterlogged=false]");
+        assert_eq!(
+            dry_replacement(p, wall, false, false, true, false, |at| {
+                Some(if at == p.relative(Direction::South) {
+                    double
+                } else {
+                    BlockState::AIR
+                })
+            }),
+            None
+        );
     }
 
     #[test]

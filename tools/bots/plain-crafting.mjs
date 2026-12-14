@@ -107,11 +107,12 @@ const testCauldronWater = testCauldronLava || testCauldronRefill || process.env.
 const testWorkbenchHotbarResult = process.env.MC_PLAIN_WORKBENCH_HOTBAR_RESULT === '1'
 const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
 const testWorkbenchCappedOutput = process.env.MC_PLAIN_WORKBENCH_CAPPED_OUTPUT === '1'
+const testWorkbenchIngredientDrop = process.env.MC_PLAIN_WORKBENCH_INGREDIENT_DROP === '1'
 const testWorkbenchBackpackThrow = process.env.MC_PLAIN_WORKBENCH_BACKPACK_THROW === '1'
 const testWorkbenchGridThrow = process.env.MC_PLAIN_WORKBENCH_GRID_THROW === '1'
 const testWorkbenchResultThrow = process.env.MC_PLAIN_WORKBENCH_RESULT_THROW === '1'
 const testWorkbenchPaidDrop = process.env.MC_PLAIN_WORKBENCH_PAID_DROP === '1'
-const testWorkbenchLadder = testWorkbenchBackpackThrow || testWorkbenchGridThrow || testWorkbenchResultThrow || testWorkbenchPaidDrop || testWorkbenchCappedOutput || process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
+const testWorkbenchLadder = testWorkbenchIngredientDrop || testWorkbenchBackpackThrow || testWorkbenchGridThrow || testWorkbenchResultThrow || testWorkbenchPaidDrop || testWorkbenchCappedOutput || process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
 const testWorkbenchShiftRemainder = process.env.MC_PLAIN_WORKBENCH_SHIFT_REMAINDER === '1'
@@ -252,7 +253,7 @@ async function launch (label, experimental, stems) {
     ((testWorkbenchRabbitStew || testWorkbenchGoldenCarrot) && experimental ? 'experimental-vitals = true\nexperimental-food = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     ((testFurnaceRetainHeat || testFurnaceRetainNeighbors || testFurnaceStaleTerrain) && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
-    (testOutputThrow || testInputThrow || testWorkbenchPaidDrop || testWorkbenchResultThrow || testWorkbenchGridThrow || testWorkbenchBackpackThrow ? 'experimental-ground-drops = true\n' : '') +
+    (testOutputThrow || testInputThrow || testWorkbenchPaidDrop || testWorkbenchResultThrow || testWorkbenchGridThrow || testWorkbenchBackpackThrow || testWorkbenchIngredientDrop ? 'experimental-ground-drops = true\n' : '') +
     (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
     (stems ? 'experimental-survival-stem-planting = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -4016,6 +4017,34 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.slots[44]), 'furnace:1')
       assert.equal(state.drops.length, 1, 'staged surplus became a ground item')
       console.log(`PASS ${state.version}: grid whole placement, rounded-up split, same-source merge, abort restores 17; craft debits eight and returns nine.`)
+      return
+    }
+
+    if (testWorkbenchIngredientDrop) {
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      for (const cell of [1, 3, 4, 5, 6, 7, 9]) live = await action(live, cell, 0, 1)
+      await verifyCursor(live, 'stick:8')
+      const look = yaw => {
+        const flags = state.legacy ? { onGround: true }
+          : { flags: { onGround: true, hasHorizontalCollision: false } }
+        state.bot._client.write('look', { yaw, pitch: 0, ...flags })
+      }
+      const before = state.drops.length
+      look(0)
+      live = await action(live, -999, 0, 1)
+      await verifyCursor(live, 'stick:7')
+      look(180)
+      live = await action(live, -999, 0, 0)
+      await verifyCursor(live, null)
+      assert.equal(itemName(live.items[0]), 'ladder:3')
+      live = await action(live, -999, 0, 0, false)
+      const drops = () => state.drops.slice(before).map(drop => itemName(state.dropItems.get(drop.entityId))).filter(Boolean)
+      await wait(() => drops().length === 2, 'missing exact ingredient cursor throws')
+      assert.deepEqual(drops().sort(), ['stick:1', 'stick:7'])
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'stick:7' })
+      console.log(`PASS ${state.version}: ingredient cursor drops one/all without dropping reserved grid items.`)
       return
     }
 
