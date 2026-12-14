@@ -204,6 +204,20 @@ pub(in crate::game) fn bamboo_sapling_loses_floor(
         && dry_air(new_floor)
 }
 
+/// A flower directly on a cactus loses that attachment only on a known break.
+pub(in crate::game) fn cactus_flower_loses_cactus(
+    flower: BlockState,
+    before: BlockState,
+    after: BlockState,
+) -> bool {
+    flower.is_valid()
+        && flower.block().name == "cactus_flower"
+        && before.is_valid()
+        && before.block().name == "cactus"
+        && after.is_valid()
+        && after.is_air()
+}
+
 /// The exact first stalk produced by the bounded fertilizer feature.
 pub(in crate::game) fn first_bamboo_stalk_loses_floor(
     base: Option<BlockState>,
@@ -484,6 +498,23 @@ mod tests {
             block("sand")
         ));
     }
+    #[test]
+    fn exact_cactus_flower_retires_only_on_known_underlying_cactus_break() {
+        let flower = block("cactus_flower");
+        let cactus = block("cactus");
+        let air = BlockState::AIR;
+        assert!(cactus_flower_loses_cactus(flower, cactus, air));
+        assert!(cactus_flower_loses_cactus(
+            flower,
+            cactus.with("age", "12").unwrap(),
+            air
+        ));
+        assert!(!cactus_flower_loses_cactus(flower, block("stone"), air));
+        assert!(!cactus_flower_loses_cactus(flower, cactus, block("stone")));
+        assert!(!cactus_flower_loses_cactus(flower, cactus, BlockState(u16::MAX)));
+        assert!(!cactus_flower_loses_cactus(block("poppy"), cactus, air));
+    }
+
     #[test]
     fn exact_first_bamboo_stalk_loses_only_known_floor_with_a_clear_crown() {
         let base = BlockState::default_of("bamboo");

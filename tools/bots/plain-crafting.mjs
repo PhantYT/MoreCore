@@ -185,7 +185,8 @@ const testWorkbenchObserver = process.env.MC_PLAIN_WORKBENCH_OBSERVER === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
 const testWorkbenchNoteBlock = process.env.MC_PLAIN_WORKBENCH_NOTE_BLOCK === '1'
-const testWorkbenchHotbarGrid = process.env.MC_PLAIN_WORKBENCH_HOTBAR_GRID === '1'
+const testWorkbenchHotbarSplit = process.env.MC_PLAIN_WORKBENCH_HOTBAR_SPLIT === '1'
+const testWorkbenchHotbarGrid = testWorkbenchHotbarSplit || process.env.MC_PLAIN_WORKBENCH_HOTBAR_GRID === '1'
 const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT === '1'
 const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN === '1'
 const testWorkbenchShiftOrigin = process.env.MC_PLAIN_WORKBENCH_SHIFT_ORIGIN === '1'
@@ -3575,6 +3576,27 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: native workbench backpack right-click halves visible trusted input, returns one to exact origin, and close preserves all items.`)
+      return
+    }
+
+    if (testWorkbenchHotbarSplit) {
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      live = await action(live, 1, 0, 1)
+      live = await action(live, 37, 0, 0)
+      assert.equal(itemName(live.items[1]), 'cobblestone:1')
+      assert.equal(itemName(live.items[37]), 'cobblestone:8')
+      live = await action(live, 1, 2, 1, false)
+      live = await action(live, 1, 2, 0)
+      assert.equal(itemName(live.items[1]), 'cobblestone:8')
+      assert.equal(itemName(live.items[37]), 'cobblestone:1')
+      live = await action(live, 1, 2, 0)
+      assert.equal(itemName(live.items[1]), 'cobblestone:1')
+      assert.equal(itemName(live.items[37]), 'cobblestone:8')
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9' })
+      assert.equal(state.drops.length, 1, 'swapping backed portions created a ground item')
+      console.log(`PASS ${state.version}: number keys swap portions only in their exact origin; no item is spent on close.`)
       return
     }
 

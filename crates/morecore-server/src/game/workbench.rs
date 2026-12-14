@@ -1509,8 +1509,8 @@ impl Workbench {
         true
     }
 
-    /// Native number-key movement between a grid cell and an empty endpoint.
-    /// Returned ingredients go only to their own original numbered slot.
+    /// Native number-key movement between a grid cell and its numbered
+    /// origin. Two visible portions can swap only when they share that origin.
     pub(super) fn hotbar_grid(&mut self, slot: i16, key: i8) -> bool {
         if self.cursor.is_some()
             || self.output_home.is_some()
@@ -1530,6 +1530,12 @@ impl Workbench {
                 });
             }
             (Some(cell), None) if cell.source == source => self.grid[grid] = None,
+            (Some(cell), Some(stack)) if cell.source == source => {
+                self.grid[grid] = Some(IngredientCell {
+                    source,
+                    count: stack.count,
+                });
+            }
             _ => return false,
         }
         true
@@ -4728,6 +4734,26 @@ mod tests {
         assert_eq!(bench.contents().0[37], Some(item("cobblestone", 1)));
         assert!(bench.shift_return_grid(9));
         assert_eq!(bench.contents().0[38], Some(item("cobblestone", 2)));
+    }
+
+    #[test]
+    fn numbered_grid_swaps_only_portions_of_its_exact_origin() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 9));
+        backpack[28] = Some(item("cobblestone", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(1, 1));
+        assert!(bench.pickup(37, 0));
+        assert!(!bench.hotbar_grid(1, 1));
+        assert!(bench.hotbar_grid(1, 0));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 8)));
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 1)));
+        assert!(bench.hotbar_grid(1, 0));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 1)));
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 8)));
+        assert_eq!(bench.contents().0[38], Some(item("cobblestone", 2)));
+        assert_eq!(bench.backpack, backpack);
     }
 
     #[test]

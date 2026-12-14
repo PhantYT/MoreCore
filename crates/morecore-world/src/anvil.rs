@@ -229,6 +229,18 @@ impl RegionFile {
         })
     }
 
+    /// Find a populated location-table slot at or after `first` (0..1024, X varies fastest).
+    /// The table was validated on open; payload contents still require `read_chunk`.
+    pub fn next_occupied_slot(&self, first: usize) -> io::Result<Option<usize>> {
+        self.check_handle()?;
+        Ok(self.slots.get(first..).and_then(|remaining| {
+            remaining
+                .iter()
+                .position(|location| location.count != 0)
+                .map(|offset| first + offset)
+        }))
+    }
+
     /// Read the encoded bytes, or the .mcc sidecar reference for an external chunk. Validates
     /// the size against both the allocation and the actual file length before allocating memory.
     pub fn read_chunk(&mut self, pos: ChunkPos) -> io::Result<Option<ChunkRecord>> {

@@ -449,3 +449,36 @@ fn linked_file_refuses_header_initialization_and_open_handle_writes() {
         .unwrap();
     assert_ne!(std::fs::read(&path).unwrap(), prior);
 }
+
+#[test]
+fn occupied_slot_cursor_visits_only_existing_records_in_anvil_order() {
+    let dir = Temp::new();
+    let region_pos = RegionPos { x: -1, z: -2 };
+    let path = dir.file(region_pos);
+    let mut region = RegionFile::open_or_create(&path, region_pos).unwrap();
+    let fixtures: [(usize, ChunkPos, &[u8]); 3] = [
+        (31, ChunkPos::new(-1, -64), b"row end"),
+        (32, ChunkPos::new(-32, -63), b"next row"),
+        (1023, ChunkPos::new(-1, -33), b"last"),
+    ];
+    assert_eq!(region.next_occupied_slot(0).unwrap(), None);
+    for (_, pos, bytes) in fixtures.iter().rev() {
+        region
+            .write_chunk(*pos, Compression::Uncompressed, 42, bytes)
+            .unwrap();
+    }
+    drop(region);
+    let before = std::fs::read(&path).unwrap();
+    let mut region = RegionFile::open(&path, region_pos).unwrap();
+    let mut first = 0;
+    for (slot, pos, bytes) in fixtures {
+        assert_eq!(region.next_occupied_slot(first).unwrap(), Some(slot));
+        let record = region.read_chunk(pos).unwrap().unwrap();
+        assert_eq!(record.payload, ChunkPayload::Inline(bytes.to_vec()));
+        assert_eq!(record.timestamp, 42);
+        first = slot + 1;
+    }
+    assert_eq!(region.next_occupied_slot(first).unwrap(), None);
+    assert_eq!(region.next_occupied_slot(usize::MAX).unwrap(), None);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}

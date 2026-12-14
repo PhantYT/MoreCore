@@ -2193,89 +2193,91 @@ fn import_selected(
             let mut region = RegionFile::open_or_create(&path, region_pos)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             let mut proto_slots = Vec::new();
-            for z in 0..32 {
-                for x in 0..32 {
-                    let pos = ChunkPos::new(region_pos.x * 32 + x, region_pos.z * 32 + z);
-                    let Some(record) = region
-                        .read_chunk(pos)
-                        .map_err(|e| format!("{}: {e}", path.display()))?
-                    else {
-                        continue;
-                    };
-                    if !terrain_import_chunk_in_bounds(i64::from(pos.x), i64::from(pos.z)) {
-                        return Err(format!("chunk {}, {} is outside the world border", pos.x, pos.z));
-                    }
-                    let at_chunk = |e: &dyn std::fmt::Display| format!("chunk {}, {}: {e}", pos.x, pos.z);
-                    let (encoded, external) = match record.payload {
-                        ChunkPayload::Inline(encoded) => (encoded, false),
-                        ChunkPayload::External { file_name } if pregen_only => {
-                            let (from, revision) = sidecars.get(&pos).ok_or_else(|| {
-                                format!("missing referenced external terrain sidecar {file_name}")
-                            })?;
-                            let copied = region_dir.join(file_name);
-                            copy_import_file(from, &copied, revision).map_err(|e| at_chunk(&e))?;
-                            used_sidecars.insert(pos);
-                            let mut data = Vec::new();
-                            File::open(copied)
-                                .map_err(|e| at_chunk(&e))?
-                                .take(revision.len + 1)
-                                .read_to_end(&mut data)
-                                .map_err(|e| at_chunk(&e))?;
-                            if data.len() as u64 != revision.len {
-                                return Err(format!(
-                                    "copied external terrain size differs at {}, {}",
-                                    pos.x, pos.z
-                                ));
-                            }
-                            (data, true)
-                        }
-                        ChunkPayload::External { file_name } => {
-                            return Err(format!(
-                                "external terrain sidecar {file_name} requires pregen-only import"
-                            ));
-                        }
-                    };
-                    let raw = inflate(record.compression, encoded).map_err(|e| at_chunk(&e))?;
-                    let Some(terrain) =
-                        canonical_import_record_in_dimension(&raw, pos, !pregen_only, dimension)
+            let mut first = 0;
+            while let Some(slot) = region
+                .next_occupied_slot(first)
+                .map_err(|e| format!("{}: {e}", path.display()))?
+            {
+                first = slot + 1;
+                let x = (slot % 32) as i32;
+                let z = (slot / 32) as i32;
+                let pos = ChunkPos::new(region_pos.x * 32 + x, region_pos.z * 32 + z);
+                let record = region
+                    .read_chunk(pos)
+                    .map_err(|e| format!("{}: {e}", path.display()))?
+                    .ok_or("occupied Anvil slot no longer has a record")?;
+                if !terrain_import_chunk_in_bounds(i64::from(pos.x), i64::from(pos.z)) {
+                    return Err(format!("chunk {}, {} is outside the world border", pos.x, pos.z));
+                }
+                let at_chunk = |e: &dyn std::fmt::Display| format!("chunk {}, {}: {e}", pos.x, pos.z);
+                let (encoded, external) = match record.payload {
+                    ChunkPayload::Inline(encoded) => (encoded, false),
+                    ChunkPayload::External { file_name } if pregen_only => {
+                        let (from, revision) = sidecars.get(&pos).ok_or_else(|| {
+                            format!("missing referenced external terrain sidecar {file_name}")
+                        })?;
+                        let copied = region_dir.join(file_name);
+                        copy_import_file(from, &copied, revision).map_err(|e| at_chunk(&e))?;
+                        used_sidecars.insert(pos);
+                        let mut data = Vec::new();
+                        File::open(copied)
                             .map_err(|e| at_chunk(&e))?
-                    else {
-                        if external {
+                            .take(revision.len + 1)
+                            .read_to_end(&mut data)
+                            .map_err(|e| at_chunk(&e))?;
+                        if data.len() as u64 != revision.len {
                             return Err(format!(
-                                "external terrain chunk {}, {} is not fully generated",
+                                "copied external terrain size differs at {}, {}",
                                 pos.x, pos.z
                             ));
                         }
-                        proto_slots.push((z * 32 + x) as u64);
-                        continue;
-                    };
-                    let verified = ChunkNbt::decode_in_dimension(
-                        &terrain,
-                        pos,
-                        dimension.min_y(),
-                        dimension.height(),
-                        default_biome,
-                        dimension,
-                    )
-                    .map_err(|e| at_chunk(&e))?;
-                    if metadata.spawn.chunk() == pos {
-                        if requested_spawn.is_some() {
-                            check_requested_import_spawn(verified.chunk(), metadata.spawn, dimension)?;
-                        }
-                        have_spawn_chunk = true;
+                        (data, true)
                     }
-                    if let Cow::Owned(terrain) = terrain {
-                        if external {
-                            return Err("external terrain normalization is unsupported".into());
-                        }
-                        let encoded = deflate(pos, &terrain).map_err(|e| at_chunk(&e))?;
-                        region
-                            .write_chunk(pos, Compression::Zlib, record.timestamp, &encoded)
-                            .map_err(|e| at_chunk(&e))?;
-                        normalized += 1;
+                    ChunkPayload::External { file_name } => {
+                        return Err(format!(
+                            "external terrain sidecar {file_name} requires pregen-only import"
+                        ));
                     }
-                    chunks += 1;
+                };
+                let raw = inflate(record.compression, encoded).map_err(|e| at_chunk(&e))?;
+                let Some(terrain) = canonical_import_record_in_dimension(&raw, pos, !pregen_only, dimension)
+                    .map_err(|e| at_chunk(&e))?
+                else {
+                    if external {
+                        return Err(format!(
+                            "external terrain chunk {}, {} is not fully generated",
+                            pos.x, pos.z
+                        ));
+                    }
+                    proto_slots.push(slot as u64);
+                    continue;
+                };
+                let verified = ChunkNbt::decode_in_dimension(
+                    &terrain,
+                    pos,
+                    dimension.min_y(),
+                    dimension.height(),
+                    default_biome,
+                    dimension,
+                )
+                .map_err(|e| at_chunk(&e))?;
+                if metadata.spawn.chunk() == pos {
+                    if requested_spawn.is_some() {
+                        check_requested_import_spawn(verified.chunk(), metadata.spawn, dimension)?;
+                    }
+                    have_spawn_chunk = true;
                 }
+                if let Cow::Owned(terrain) = terrain {
+                    if external {
+                        return Err("external terrain normalization is unsupported".into());
+                    }
+                    let encoded = deflate(pos, &terrain).map_err(|e| at_chunk(&e))?;
+                    region
+                        .write_chunk(pos, Compression::Zlib, record.timestamp, &encoded)
+                        .map_err(|e| at_chunk(&e))?;
+                    normalized += 1;
+                }
+                chunks += 1;
             }
             drop(region);
             if !proto_slots.is_empty() {

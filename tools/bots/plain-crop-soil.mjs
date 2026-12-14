@@ -27,12 +27,13 @@ const caneSupport = process.env.MC_PLAIN_CANE_SUPPORT_LOSS === '1'
 const canePlanting = process.env.MC_PLAIN_SURVIVAL_CANE_PLANTING === '1'
 const caneLateral = process.env.MC_PLAIN_CANE_LAST_SOURCE === '1'
 const cane = canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const cactusFlowerLoss = process.env.MC_PLAIN_CACTUS_FLOWER_SUPPORT_LOSS === '1'
 const cactusPlanting = process.env.MC_PLAIN_SURVIVAL_CACTUS_PLANTING === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
 const growth = caneGrowth || cactusGrowth
 const cactusLateralSlab = process.env.MC_PLAIN_CACTUS_LATERAL_SLAB === '1'
 const cactusLateral = cactusLateralSlab || process.env.MC_PLAIN_CACTUS_LATERAL_STONE === '1'
-const cactus = cactusPlanting || cactusGrowth || cactusLateral || process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
+const cactus = cactusFlowerLoss || cactusPlanting || cactusGrowth || cactusLateral || process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
 assert.ok(!(cane && cactus) && !(caneGrowth && caneHarvest), 'choose only one special soil fixture')
 const servers = []
 const clients = new Set()
@@ -333,6 +334,47 @@ async function check (server, actor, viewer, enabled) {
     return
   }
 
+  if (cactusFlowerLoss) {
+    const floor = corner.offset(-2, 0, 0)
+    const controlFloor = floor.offset(0, 0, 2)
+    const stem = up(floor)
+    const bloom = up(stem)
+    const control = up(up(controlFloor))
+    const neighbor = floor.offset(1, 0, 0)
+    for (const soil of [floor, controlFloor]) {
+      await prepareSoil(soil, 'sand')
+      place('cactus', 1, soil)
+      await wait(() => has(up(soil), 'cactus'), 'actual cactus did not place on sand')
+    }
+    const dig = async location => {
+      actor.bot._client.write('held_item_slot', { slotId: 7 })
+      actor.bot._client.write('block_dig', { status: 0, location, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(location, 'air'), 'actual support dig was not replicated')
+    }
+    if (!actor.bot.registry.itemsByName.cactus_flower) {
+      await dig(stem)
+      assert.ok(has(bloom, 'air') && has(up(controlFloor), 'cactus'))
+      console.log(`PASS ${actor.version}: ordinary cactus breaks normally; later cactus flower unavailable.`)
+      return
+    }
+    for (const mount of [stem, up(controlFloor)]) {
+      place('cactus_flower', 2, mount)
+      await wait(() => has(up(mount), 'cactus_flower'), 'actual flower did not place above cactus')
+    }
+    await prepareSoil(neighbor, 'stone')
+    await dig(neighbor)
+    await sendFence()
+    assert.ok(has(bloom, 'cactus_flower') && has(control, 'cactus_flower'),
+      'side terrain edit disturbed the native cactus flower')
+    console.log(`CONTROL ${actor.version}: actual cactus flower above known directly breakable cactus (flag ${enabled}).`)
+    await dig(stem)
+    await sendFence()
+    await wait(() => has(bloom, enabled ? 'air' : 'cactus_flower'),
+      'direct cactus break did not remove only its known cactus flower')
+    assert.ok(has(floor, 'sand') && has(control, 'cactus_flower'))
+    console.log(`PASS ${actor.version}: direct cactus support loss affects only its exact flower (flag ${enabled}).`)
+    return
+  }
   if (cactusLateral) {
     const base = corner.offset(-2, 0, 0)
     const independent = base.offset(0, 0, 2)
