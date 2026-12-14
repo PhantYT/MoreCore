@@ -877,6 +877,36 @@ impl LegacyNetherSurfaceSignals {
         )
     }
 
+    /// One verified Nether Wastes run: netherrack from Y18 to Y27–31,
+    /// immediately under a contiguous layer of source lava ending by Y33.
+    /// This is a local surface classification, not liquid spreading.
+    pub fn wastes_lava_platform(
+        &self,
+        x: i32,
+        z: i32,
+        rock_top: i32,
+        lava_top: i32,
+        input: &[morecore_data::BlockState],
+    ) -> Option<Vec<morecore_data::BlockState>> {
+        use morecore_data::BlockState;
+
+        if !(27..=31).contains(&rock_top)
+            || !(rock_top + 1..=33).contains(&lava_top)
+            || input.len() != (lava_top - 17) as usize
+        {
+            return None;
+        }
+        let rock = BlockState::default_of("netherrack")?;
+        let lava = BlockState::parse("lava[level=0]")?;
+        let (floor, fluid) = input.split_at((rock_top - 17) as usize);
+        if floor.iter().any(|&b| b != rock) || fluid.iter().any(|&b| b != lava) {
+            return None;
+        }
+        let mut output = self.wastes_run(x, z, 18, rock_top, floor)?;
+        output.extend_from_slice(fluid);
+        Some(output)
+    }
+
     /// One in-memory dry Y0–127 column at an already resolved horizontal position.
     ///
     /// The caller supplies the resolved biome at each solid block, after biome zoom.
@@ -2020,6 +2050,58 @@ mod tests {
         }
         base[24 * 256] = BlockState::parse("lava[level=0]").unwrap();
         assert!(surface.classify(pos, &base).is_none());
+    }
+
+    #[test]
+    fn offline_wastes_lava_platform_matches_java_and_preserves_input_lava() {
+        use morecore_data::BlockState;
+
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let lava = BlockState::parse("lava[level=0]").unwrap();
+        let flowing = BlockState::parse("lava[level=1]").unwrap();
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-wastes-lava-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 140);
+        for row in vectors.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let seed = f[0].parse().unwrap();
+            let x = f[1].parse().unwrap();
+            let z = f[2].parse().unwrap();
+            let rock_top: i32 = f[6].parse().unwrap();
+            let lava_top: i32 = f[7].parse().unwrap();
+            let surface = LegacyNetherSurfaceSignals::from_seed(seed).unwrap();
+            let mut input = vec![rock; (rock_top - 17) as usize];
+            input.resize((lava_top - 17) as usize, lava);
+            let out = surface
+                .wastes_lava_platform(x, z, rock_top, lava_top, &input)
+                .unwrap();
+            let mut actual = String::new();
+            for y in 17..=34 {
+                let b = if (18..=lava_top).contains(&y) {
+                    out[(y - 18) as usize]
+                } else {
+                    BlockState::AIR
+                };
+                actual.push(match b.block().name {
+                    "netherrack" => 'n',
+                    "lava" => 'l',
+                    "soul_sand" => 's',
+                    "gravel" => 'g',
+                    "air" => 'a',
+                    _ => panic!("unexpected local surface result"),
+                });
+            }
+            assert_eq!(actual, f[8], "{row}");
+            for y in rock_top + 1..=lava_top {
+                assert_eq!(out[(y - 18) as usize], lava);
+                assert_eq!(input[(y - 18) as usize], lava);
+            }
+            *input.last_mut().unwrap() = flowing;
+            assert!(
+                surface
+                    .wastes_lava_platform(x, z, rock_top, lava_top, &input)
+                    .is_none()
+            );
+        }
     }
 
     #[test]
