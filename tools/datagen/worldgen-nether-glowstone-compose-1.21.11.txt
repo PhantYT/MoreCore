@@ -1,0 +1,58 @@
+candidate -7 38 29
+write -7 38 29
+write -6 38 29
+write -5 38 29
+write -8 38 29
+write -5 35 29
+write -9 38 29
+write -5 34 29
+write -5 38 30
+write -6 35 29
+write -5 33 29
+write -5 35 30
+write -4 35 30
+write -5 33 30
+write -5 32 29
+write -6 35 28
+write -9 38 30
+write -7 38 28
+write -5 33 31
+write -8 37 29
+write -5 34 31
+write -9 37 30
+write -5 31 29
+write -4 34 31
+write -5 31 28
+write -4 31 28
+write -4 30 28
+write -8 36 29
+write -5 31 30
+write -4 34 32
+write -9 36 29
+write -5 33 32
+write -5 33 28
+write -6 33 28
+write -7 38 27
+write -8 36 30
+write -5 30 30
+write -9 36 28
+result true
+candidate -5 0 18
+result false
+candidate -12 4 28
+result false
+candidate -13 115 29
+result false
+candidate -11 32 30
+result false
+candidate -16 56 23
+result false
+candidate -5 8 31
+result false
+candidate -12 37 23
+result false
+candidate -9 98 18
+result false
+candidate -1 59 30
+result false
+end 6bced538fb4b570d
