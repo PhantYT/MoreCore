@@ -391,11 +391,14 @@ fn known_terrain_edit_blocker(
                 .is_some()
                 .then_some("below_zero_retrogen")
         })
-        .or_else(|| {
-            document
-                .get("Heightmaps")
-                .is_some_and(|tag| !matches!(tag, Tag::Compound(_)))
-                .then_some("Heightmaps")
+        .or_else(|| match document.get("Heightmaps") {
+            None => None,
+            Some(Tag::Compound(maps)) => HeightmapKind::ALL.into_iter().find_map(|kind| {
+                maps.get(kind.key())
+                    .is_some_and(|tag| !matches!(tag, Tag::LongArray(_)))
+                    .then_some(kind.key())
+            }),
+            Some(_) => Some("Heightmaps"),
         })
         .or_else(|| {
             sections
@@ -1620,6 +1623,41 @@ mod tests {
             decode(&changed).unwrap().chunk().block(pos.x, pos.y, pos.z),
             stone
         );
+    }
+
+    #[test]
+    fn recognized_heightmap_members_never_overwrite_an_opaque_value() {
+        let source = parsed(&ChunkNbt::from_chunk(flat()).encode().unwrap());
+        let pos = BlockPos::new(-33 * 16 + 5, 80, 31 * 16 + 14);
+        let stone = BlockState::default_of("stone").unwrap();
+        for kind in HeightmapKind::ALL {
+            let mut maps = source.get_compound("Heightmaps").unwrap().clone();
+            maps.insert(kind.key(), Compound::new().with("opaque", i64::MAX));
+            let root = source.clone().with("Heightmaps", maps);
+            let original = serialized(&root);
+            let mut guarded = decode(&original).unwrap();
+            assert_eq!(terrain_edit_blocker(&root), Ok(Some(kind.key())));
+            assert_eq!(guarded.edit_block(pos, stone, true), None);
+            assert_eq!(guarded.encode().unwrap(), original);
+            guarded.chunk_mut().set_block(pos.x, pos.y, pos.z, stone).unwrap();
+            assert!(matches!(guarded.encode(), Err(ChunkNbtError::UnsafeEdit(key)) if key == kind.key()));
+        }
+
+        // Heightmaps are cached. Missing or stale but correctly typed vanilla
+        // maps may be rebuilt, and opaque unmodeled names remain untouched.
+        let mut maps = Compound::new();
+        maps.insert(HeightmapKind::ALL[0].key(), Tag::LongArray(Vec::new()));
+        maps.insert("foreign_map", 17_i64);
+        let root = source.with("Heightmaps", maps);
+        assert_eq!(terrain_edit_blocker(&root), Ok(None));
+        let mut allowed = decode(&serialized(&root)).unwrap();
+        assert!(allowed.edit_block(pos, stone, true).is_some());
+        let edited = parsed(&allowed.encode().unwrap());
+        let maps = edited.get_compound("Heightmaps").unwrap();
+        assert_eq!(maps.get_i64("foreign_map"), Some(17));
+        for kind in HeightmapKind::ALL {
+            assert!(matches!(maps.get(kind.key()), Some(Tag::LongArray(words)) if words.len() == 37));
+        }
     }
 
     fn block_tick_fixture() -> (Compound, Compound, BlockPos) {
