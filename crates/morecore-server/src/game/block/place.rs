@@ -1470,7 +1470,15 @@ pub(in crate::game) fn dry_standing_sign_uses_support(
         && known_full_attachment_face(support, face)
 }
 
-/// Retain the contained source when an ordinary wet sign loses its exact stone backing.
+/// Known partial-block family for an ordinary standing sign's rigid dry floor.
+pub(in crate::game) fn known_wet_sign_slab_floor(support: BlockState) -> bool {
+    support.is_valid()
+        && support.block().name == "stone_slab"
+        && matches!(support.get("type"), Some("top" | "double"))
+        && support.get("waterlogged") == Some("false")
+}
+
+/// Retain the contained source when an ordinary wet sign loses its exact stone support.
 pub(in crate::game) fn wet_sign_after_stone_loss(
     sign: BlockState,
     support: BlockState,
@@ -1478,10 +1486,12 @@ pub(in crate::game) fn wet_sign_after_stone_loss(
 ) -> Option<BlockState> {
     (sign.is_valid()
         && support.is_valid()
-        && support.block().name == "stone"
         && sign.get("waterlogged") == Some("true")
         && sign.with("waterlogged", "false").is_some_and(|dry| {
-            dry_standing_sign_uses_support(dry, support, face) || dry_wall_sign_uses_face(dry, face)
+            let stone = support.block().name == "stone";
+            ((stone || known_wet_sign_slab_floor(support))
+                && dry_standing_sign_uses_support(dry, support, face))
+                || (stone && dry_wall_sign_uses_face(dry, face))
         }))
     .then(|| BlockState::parse("water[level=0]"))
     .flatten()
@@ -4519,7 +4529,7 @@ mod soil_tests {
     }
 
     #[test]
-    fn wet_standing_sign_only_restores_source_from_stone_below() {
+    fn wet_standing_sign_restores_source_only_from_known_dry_stone_floor() {
         let block = |s| BlockState::parse(s).unwrap();
         let stone = block("stone");
         let wet = block("oak_sign[waterlogged=true,rotation=7]");
@@ -4527,6 +4537,20 @@ mod soil_tests {
             wet_sign_after_stone_loss(wet, stone, Up),
             Some(block("water[level=0]"))
         );
+        for support in ["stone_slab[type=top]", "stone_slab[type=double]"] {
+            assert_eq!(
+                wet_sign_after_stone_loss(wet, block(support), Up),
+                Some(block("water[level=0]"))
+            );
+            assert_eq!(wet_sign_after_stone_loss(wet, block(support), East), None);
+        }
+        for support in [
+            "stone_slab[type=bottom]",
+            "stone_slab[type=top,waterlogged=true]",
+            "oak_slab[type=top]",
+        ] {
+            assert_eq!(wet_sign_after_stone_loss(wet, block(support), Up), None);
+        }
         assert_eq!(wet_sign_after_stone_loss(wet, stone, East), None);
         assert_eq!(wet_sign_after_stone_loss(wet, block("dirt"), Up), None);
         assert_eq!(

@@ -67,6 +67,8 @@ const RECIPES: &[(&str, &str)] = &[
     ("kelp", "dried_kelp"),
     ("wet_sponge", "sponge"),
     ("cactus", "green_dye"),
+    ("sea_pickle", "lime_dye"),
+    ("chorus_fruit", "popped_chorus_fruit"),
     ("netherrack", "nether_brick"),
 ];
 
@@ -1682,6 +1684,32 @@ mod tests {
         assert_eq!(f.contents().1, None);
         assert_eq!(f.contents().0[30], Some(item("beef", 4)));
         assert_eq!(f.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_chorus_and_sea_pickle_smelt_to_crafting_materials() {
+        for (raw, cooked) in [
+            ("chorus_fruit", "popped_chorus_fruit"),
+            ("sea_pickle", "lime_dye"),
+        ] {
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item(raw, 2));
+            backpack[28] = Some(item("coal", 2));
+            backpack[29] = Some(item(cooked, 1));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(!f.click(32, 1, 0));
+            stage(&mut f);
+            for tick in 10..210 {
+                assert!(f.tick(tick).is_none());
+            }
+            assert_eq!(f.backpack, backpack);
+            let cooked_plan = f.tick(210).unwrap();
+            f.adopt(cooked_plan);
+            assert_eq!(f.backpack[27], Some(item(raw, 1)));
+            assert_eq!(f.backpack[28], Some(item("coal", 1)));
+            assert_eq!(f.contents().0[2], Some(item(cooked, 1)));
+        }
+        assert_eq!(recipe_output(item_by_name("chorus_flower").unwrap()), None);
     }
 
     #[test]

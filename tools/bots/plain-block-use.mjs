@@ -38,7 +38,8 @@ const wetCopperLanternFixture = process.env.MC_PLAIN_WET_COPPER_LANTERN_SUPPORT 
 const wetLanternFixture = wetCopperLanternFixture || process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
 const wetWallHangingSignFixture = process.env.MC_PLAIN_WET_WALL_HANGING_SIGN_SUPPORT === '1'
-const wetStandingSignFixture = wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
+const wetStandingSignSlab = process.env.MC_PLAIN_WET_STANDING_SIGN_SLAB === '1'
+const wetStandingSignFixture = wetStandingSignSlab || wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
 const wetLadderSlab = process.env.MC_PLAIN_WET_LADDER_DOUBLE_SLAB === '1'
 const wetLadderFixture = wetLadderSlab || process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const wetAmethystSlab = process.env.MC_PLAIN_WET_AMETHYST_SLAB_SUPPORT === '1'
@@ -3657,7 +3658,14 @@ async function check (server, actor, viewer, enabled) {
       await wait(() => have(pos, 'air'), 'standing sign fixture support did not break')
     }
     await mine(floor)
-    await place('stone', 0, floor)
+    if (wetStandingSignSlab) {
+      await place('stone_slab', 0, floor)
+      use(floor, 1, [0.5, 1, 0.5])
+      await wait(() => have(floor, 'stone_slab') && prop(floor, 'type', 'double') &&
+        prop(floor, 'waterlogged', false), 'actual dry double slab floor did not form')
+    } else {
+      await place('stone', 0, floor)
+    }
     await place('stone', 0, beside)
     await place('oak_sign', 1, wet)
     await wait(() => have(wet, 'oak_sign') && prop(wet, 'waterlogged', true),
@@ -3674,7 +3682,9 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(wet, 'oak_sign') && prop(wet, 'waterlogged', true) && prop(wet, 'rotation', rotation),
       'unrelated lateral break changed the exact standing sign')
     await mine(floor)
-    await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) : have(wet, 'oak_sign'),
+    console.log(`CONTROL ${actor.version}: actual ${wetStandingSignSlab ? 'double slab' : 'stone'} floor broken after dry/lateral controls (flag ${enabled}).`)
+    await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) :
+      have(wet, 'oak_sign') && prop(wet, 'waterlogged', true) && prop(wet, 'rotation', rotation),
       'waterlogged standing sign did not restore its source after the exact floor broke')
     console.log(`PASS ${actor.version}: ${enabled ? 'wet sign restores its exact source after stone floor loss' : 'wet standing sign support remains disabled'}.`)
     return

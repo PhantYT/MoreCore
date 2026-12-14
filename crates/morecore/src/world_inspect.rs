@@ -642,6 +642,8 @@ fn write_readiness(
     let Some(deep) = &region.deep else { return };
     let status = if deep.noncanonical_sidecars != 0 {
         "invalid external sidecar filenames; import refuses"
+    } else if deep.unsupported_terrain_entries != 0 {
+        "unsupported entries in terrain directory; import refuses"
     } else if deep.unreferenced_sidecars != 0 {
         "unreferenced external sidecars; import refuses"
     } else if deep.sidecars_missing != 0 {
@@ -705,6 +707,7 @@ struct DeepStats {
     sidecars_invalid: usize,
     unreferenced_sidecars: usize,
     noncanonical_sidecars: usize,
+    unsupported_terrain_entries: usize,
 }
 
 impl fmt::Display for RegionStats {
@@ -746,6 +749,13 @@ impl fmt::Display for RegionStats {
                     deep.noncanonical_sidecars
                 )?;
             }
+            if deep.unsupported_terrain_entries != 0 {
+                write!(
+                    out,
+                    "; {} unsupported terrain directory entries",
+                    deep.unsupported_terrain_entries
+                )?;
+            }
             if deep.unreferenced_sidecars != 0 {
                 write!(
                     out,
@@ -784,11 +794,10 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
             break;
         }
         let path = entry?.path();
-        if let (Some(deep), true) = (
-            stats.deep.as_mut(),
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("mcc")),
-        ) {
+        let is_sidecar_name = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mcc"));
+        if let (Some(deep), true) = (stats.deep.as_mut(), is_sidecar_name) {
             let sidecar = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -814,6 +823,9 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
             }
         }
         let Some(coords) = parsed else {
+            if let (Some(deep), false) = (stats.deep.as_mut(), is_sidecar_name) {
+                deep.unsupported_terrain_entries += 1;
+            }
             continue;
         };
         if stats.files + stats.empty_placeholders >= MAX_REGIONS_PER_DIMENSION {
@@ -1733,6 +1745,42 @@ mod tests {
         region[start..start + 4].copy_from_slice(&(data.len() as u32 + 1).to_be_bytes());
         region[start + 4] = marker;
         region[start + 5..start + 5 + data.len()].copy_from_slice(data);
+    }
+
+    #[test]
+    fn deep_inspection_reports_extra_terrain_entries_separately_from_sidecars() {
+        let root = Temp::new();
+        let hidden = root.0.join(".DS_Store");
+        let archive = root.0.join("r.0.0.mca.backup");
+        let directory = root.0.join("nested");
+        fs::write(&hidden, b"not terrain").unwrap();
+        fs::write(&archive, b"keep backup").unwrap();
+        fs::create_dir(&directory).unwrap();
+        fs::write(root.0.join("c.0.0.mcc"), b"orphan").unwrap();
+        let shallow = scan_regions(&root.0, false, -4).unwrap().unwrap();
+        assert!(!shallow.to_string().contains("unsupported"));
+        let deep = scan_regions(&root.0, true, -4).unwrap().unwrap();
+        let diagnostics = deep.deep.as_ref().unwrap();
+        assert_eq!(diagnostics.unsupported_terrain_entries, 3);
+        assert_eq!(diagnostics.unreferenced_sidecars, 1);
+        assert_eq!(diagnostics.noncanonical_sidecars, 0);
+        assert!(
+            deep.to_string()
+                .contains("3 unsupported terrain directory entries")
+        );
+        let mut report = String::new();
+        write_readiness(
+            &mut report,
+            "minecraft:overworld",
+            Some(DATA_VERSION_1_21_11),
+            true,
+            &deep,
+            -4,
+        );
+        assert!(report.contains("unsupported entries in terrain directory; import refuses"));
+        assert_eq!(fs::read(hidden).unwrap(), b"not terrain");
+        assert_eq!(fs::read(archive).unwrap(), b"keep backup");
+        assert!(directory.is_dir());
     }
 
     #[test]

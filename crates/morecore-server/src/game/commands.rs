@@ -1038,6 +1038,8 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "pale_oak_wood",
     "stripped_pale_oak_log",
     "stripped_pale_oak_wood",
+    "sea_pickle",
+    "chorus_fruit",
     "nether_gold_ore",
     "deepslate_gold_ore",
     "raw_gold",

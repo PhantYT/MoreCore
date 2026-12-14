@@ -1678,7 +1678,7 @@ impl Region {
         }
         if ctx.config.experimental_wet_standing_sign_support
             && changes[0].1.is_air()
-            && state.block().name == "stone"
+            && (state.block().name == "stone" || block::known_wet_sign_slab_floor(state))
             && self.may_use(pos.chunk())
         {
             let (_, max_y) = self.build_limits(ctx, &self.players[i]);
