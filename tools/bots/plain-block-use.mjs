@@ -39,7 +39,8 @@ const wetLanternFixture = wetCopperLanternFixture || process.env.MC_PLAIN_WET_LA
 const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
 const wetWallHangingSignFixture = process.env.MC_PLAIN_WET_WALL_HANGING_SIGN_SUPPORT === '1'
 const wetStandingSignFixture = wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
-const wetLadderFixture = process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
+const wetLadderSlab = process.env.MC_PLAIN_WET_LADDER_DOUBLE_SLAB === '1'
+const wetLadderFixture = wetLadderSlab || process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const wetAmethystSlab = process.env.MC_PLAIN_WET_AMETHYST_SLAB_SUPPORT === '1'
 const wetAmethystBoundary = process.env.MC_PLAIN_WET_AMETHYST_BOUNDARY === '1'
 const wetAmethystFixture = wetAmethystBoundary || wetAmethystSlab || process.env.MC_PLAIN_WET_AMETHYST_SUPPORT === '1'
@@ -3520,7 +3521,15 @@ async function check (server, actor, viewer, enabled) {
       await wait(() => have(target, 'ladder') && prop(target, 'facing', 'east') &&
         prop(target, 'waterlogged', waterlogged), 'native ladder facing/water state was not replicated')
     }
-    await place('stone', 0, west(wet))
+    if (wetLadderSlab) {
+      const wall = west(wet)
+      await place('stone_slab', 0, wall)
+      use(wall, 1, [0.5, 1, 0.5])
+      await wait(() => have(wall, 'stone_slab') && prop(wall, 'type', 'double') &&
+        prop(wall, 'waterlogged', false), 'actual dry double slab backing did not form')
+    } else {
+      await place('stone', 0, west(wet))
+    }
     await place('stone', 0, east)
     await attach(wet, true)
     actor.bot.chat(`/setblock ${west(dry).x} ${west(dry).y} ${west(dry).z} stone`)
@@ -3533,7 +3542,9 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(wet, 'ladder') && prop(wet, 'waterlogged', true) &&
       prop(wet, 'facing', 'east'), 'opposite adjacent stone incorrectly released wet ladder')
     await mine(west(wet))
-    await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) : have(wet, 'ladder'),
+    console.log(`CONTROL ${actor.version}: actual ${wetLadderSlab ? 'double slab' : 'stone'} backing broken after opposite-face and dry-ladder controls (flag ${enabled}).`)
+    await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) :
+      have(wet, 'ladder') && prop(wet, 'waterlogged', true) && prop(wet, 'facing', 'east'),
       'waterlogged ladder did not restore its source after the exact backing broke')
     console.log(`PASS ${actor.version}: ${enabled ? 'wet east-facing ladder restores source only on western backing break' : 'wet ladder support changes remain disabled'}.`)
     return

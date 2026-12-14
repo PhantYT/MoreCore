@@ -1133,12 +1133,23 @@ impl DeepReader {
                 let cap = remaining.min(MAX_CHUNK_NBT);
                 self.plain.resize(self.plain.len().max(4096).min(cap), 0);
                 let size = loop {
-                    let result = if compression == 1 {
-                        self.inflater.gzip_decompress(&self.compressed, &mut self.plain)
+                    type Decode =
+                        fn(&mut Decompressor, &[u8], &mut [u8]) -> Result<usize, DecompressionError>;
+                    let decode: Decode = if compression == 1 {
+                        Decompressor::gzip_decompress
                     } else {
-                        self.inflater.zlib_decompress(&self.compressed, &mut self.plain)
+                        Decompressor::zlib_decompress
                     };
-                    match result {
+                    if decode(
+                        &mut self.inflater,
+                        &self.compressed[..self.compressed.len() - 1],
+                        &mut self.plain,
+                    )
+                    .is_ok()
+                    {
+                        return Err(invalid("unexpected bytes after the Anvil compressed stream"));
+                    }
+                    match decode(&mut self.inflater, &self.compressed, &mut self.plain) {
                         Ok(size) => break size,
                         Err(DecompressionError::BadData) => {
                             return Err(invalid("invalid Anvil compressed stream"));

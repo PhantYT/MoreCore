@@ -133,6 +133,10 @@ const testFurnaceRedSand = process.env.MC_PLAIN_FURNACE_RED_SAND === '1'
 const testFurnaceGlass = testFurnaceRedSand || process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceSmoothStone = process.env.MC_PLAIN_FURNACE_SMOOTH_STONE === '1'
+const crackedMasonry = process.env.MC_PLAIN_FURNACE_CRACKED ?? null
+assert.ok(crackedMasonry === null ||
+  ['stone_bricks', 'nether_bricks', 'deepslate_bricks', 'deepslate_tiles'].includes(crackedMasonry),
+'choose a plain brick or tile furnace source')
 const testFurnaceSmoothQuartz = process.env.MC_PLAIN_FURNACE_SMOOTH_QUARTZ === '1'
 const testFurnaceGlazed = process.env.MC_PLAIN_FURNACE_GLAZED === '1'
 const testFurnaceIron = process.env.MC_PLAIN_FURNACE_IRON === '1'
@@ -185,7 +189,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
-const testFurnace = testFurnaceStaleTerrain || testFurnaceRetainNeighbors || testFurnaceGold || testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
+const testFurnace = crackedMasonry !== null || testFurnaceStaleTerrain || testFurnaceRetainNeighbors || testFurnaceGold || testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchIronConversion = process.env.MC_PLAIN_WORKBENCH_IRON_CONVERSION === '1'
 const testWorkbenchMetalConversion = testWorkbenchIronConversion ||
@@ -1557,6 +1561,30 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(state.slots[44]), `${smelted}:1`)
         assertFurnaceGround()
         console.log(`PASS ${state.version}: beef then ${ingredient} on one coal, non-recipe dirt refused, exact cooked cursor and ${smelted} Shift output.`)
+        return
+      }
+
+      if (crackedMasonry !== null) {
+        const cooked = `cracked_${crackedMasonry}`
+        if (!state.bot.registry.itemsByName[crackedMasonry] || !state.bot.registry.itemsByName[cooked]) {
+          assert.equal(state.version, '1.16.5')
+          return
+        }
+        await receiveFurnaceMaterial(crackedMasonry, 2, 38, true)
+        let live = await open()
+        live = await action(live, 32, 1, 0)
+        assert.equal(itemName(live.items[0]), `${crackedMasonry}:1`)
+        const first = state.packets.length
+        const started = performance.now()
+        live = await action(live, 31, 1, 0)
+        const output = () => state.packets.slice(first).find(p => p.name === 'window_items' &&
+          p.windowId === live.windowId && itemName(p.items[2]) === `${cooked}:1`)
+        await wait(output, 'masonry did not finish its exact cooking cycle')
+        assert.ok(performance.now() - started > 9000, 'masonry cooked before the 200 tick slice')
+        await close(output())
+        assert.deepEqual(liveState(), { 36: 'beef:2', 37: 'coal:1', 38: `${crackedMasonry}:1`, 44: `${cooked}:1` })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: one ${crackedMasonry} smelts to ${cooked} in the native furnace.`)
         return
       }
 

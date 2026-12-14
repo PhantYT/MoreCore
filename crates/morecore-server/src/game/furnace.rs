@@ -19,6 +19,10 @@ const RECIPES: &[(&str, &str)] = &[
     ("beef", "cooked_beef"),
     ("cobblestone", "stone"),
     ("stone", "smooth_stone"),
+    ("stone_bricks", "cracked_stone_bricks"),
+    ("nether_bricks", "cracked_nether_bricks"),
+    ("deepslate_bricks", "cracked_deepslate_bricks"),
+    ("deepslate_tiles", "cracked_deepslate_tiles"),
     ("quartz_block", "smooth_quartz"),
     ("iron_ore", "iron_ingot"),
     ("deepslate_iron_ore", "iron_ingot"),
@@ -1661,6 +1665,34 @@ mod tests {
         assert_eq!(f.contents().1, None);
         assert_eq!(f.contents().0[30], Some(item("beef", 4)));
         assert_eq!(f.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_cracked_masonry_smelt_uses_one_block_and_one_initial_fuel() {
+        for (raw, cooked) in [
+            ("stone_bricks", "cracked_stone_bricks"),
+            ("nether_bricks", "cracked_nether_bricks"),
+            ("deepslate_bricks", "cracked_deepslate_bricks"),
+            ("deepslate_tiles", "cracked_deepslate_tiles"),
+        ] {
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item(raw, 2));
+            backpack[28] = Some(item("coal", 2));
+            backpack[29] = Some(item(cooked, 1));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(!f.click(32, 1, 0));
+            stage(&mut f);
+            for tick in 10..210 {
+                assert!(f.tick(tick).is_none());
+            }
+            assert_eq!(f.backpack, backpack);
+            let done = f.tick(210).unwrap();
+            f.adopt(done);
+            assert_eq!(f.backpack[27], Some(item(raw, 1)));
+            assert_eq!(f.backpack[28], Some(item("coal", 1)));
+            assert_eq!(f.contents().0[2], Some(item(cooked, 1)));
+            assert_eq!(f.paid_heat, 1400);
+        }
     }
 
     #[test]

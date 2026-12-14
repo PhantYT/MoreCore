@@ -960,6 +960,14 @@ pub(in crate::game) fn dry_ladder_uses_face(ladder: BlockState, face: Direction)
         && ladder.get("waterlogged") == Some("false")
 }
 
+pub(in crate::game) fn known_wet_ladder_support(support: BlockState) -> bool {
+    support.is_valid()
+        && (support.block().name == "stone"
+            || (support.block().name == "stone_slab"
+                && support.get("type") == Some("double")
+                && support.get("waterlogged") == Some("false")))
+}
+
 /// A waterlogged ladder on a known stone face leaves its contained
 /// source behind. Facing must match the direction from the broken stone.
 pub(in crate::game) fn wet_ladder_after_support_loss(
@@ -969,8 +977,7 @@ pub(in crate::game) fn wet_ladder_after_support_loss(
 ) -> Option<BlockState> {
     if !ladder.is_valid()
         || ladder.get("waterlogged") != Some("true")
-        || !support.is_valid()
-        || support.block().name != "stone"
+        || !known_wet_ladder_support(support)
         || !dry_ladder_uses_face(ladder.with("waterlogged", "false")?, out)
     {
         return None;
@@ -2521,6 +2528,20 @@ mod soil_tests {
         );
         for face in [North, South, West, Up, Down] {
             assert_eq!(wet_ladder_after_support_loss(wet, stone, face), None);
+        }
+        assert_eq!(
+            wet_ladder_after_support_loss(wet, BlockState::parse("stone_slab[type=double]").unwrap(), East),
+            BlockState::default_of("water")
+        );
+        for backing in [
+            "stone_slab[type=top]",
+            "stone_slab[type=bottom]",
+            "oak_slab[type=double]",
+        ] {
+            assert_eq!(
+                wet_ladder_after_support_loss(wet, BlockState::parse(backing).unwrap(), East),
+                None
+            );
         }
         assert_eq!(wet_ladder_after_support_loss(dry, stone, East), None);
         assert_eq!(wet_ladder_after_support_loss(wet, BlockState::AIR, East), None);

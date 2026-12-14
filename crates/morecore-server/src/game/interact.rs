@@ -1654,7 +1654,7 @@ impl Region {
         }
         if ctx.config.experimental_wet_ladder_support
             && changes[0].1.is_air()
-            && state.block().name == "stone"
+            && block::known_wet_ladder_support(state)
             && self.may_use(pos.chunk())
         {
             for face in [

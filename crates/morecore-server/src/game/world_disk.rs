@@ -49,6 +49,8 @@ pub enum WorldDiskError {
     UnsupportedCompression(Compression),
     #[error("corrupt {0:?} chunk stream")]
     CorruptCompression(Compression),
+    #[error("unexpected bytes after the {0:?} Anvil chunk stream")]
+    TrailingCompression(Compression),
     #[error("could not compress the chunk")]
     CompressionFailed,
     #[error("compressed chunk exceeds {MAX_COMPRESSED} bytes")]
@@ -788,6 +790,20 @@ fn inflate_with_limit(
     encoded: Vec<u8>,
     limit: usize,
 ) -> Result<Vec<u8>, WorldDiskError> {
+    inflate_chunk(format, encoded, limit, false)
+}
+
+/// The offline importer must validate the exact encoded record it will retain.
+pub(super) fn inflate_import(format: Compression, encoded: Vec<u8>) -> Result<Vec<u8>, WorldDiskError> {
+    inflate_chunk(format, encoded, MAX_INFLATED, true)
+}
+
+fn inflate_chunk(
+    format: Compression,
+    encoded: Vec<u8>,
+    limit: usize,
+    exact: bool,
+) -> Result<Vec<u8>, WorldDiskError> {
     if encoded.len() > MAX_COMPRESSED {
         return Err(WorldDiskError::CompressedLimit);
     }
@@ -805,8 +821,14 @@ fn inflate_with_limit(
         Compression::Custom => return Err(WorldDiskError::UnsupportedCompression(format)),
     };
     let mut decompressor = Decompressor::new();
-    let mut bytes = vec![0; (encoded.len() * 2).clamp(4096, limit)];
+    let mut bytes = vec![0; (encoded.len() * 2).max(4096).min(limit)];
     loop {
+        if exact
+            && !encoded.is_empty()
+            && decode(&mut decompressor, &encoded[..encoded.len() - 1], &mut bytes).is_ok()
+        {
+            return Err(WorldDiskError::TrailingCompression(format));
+        }
         match decode(&mut decompressor, &encoded, &mut bytes) {
             Ok(size) => {
                 bytes.truncate(size);
@@ -2044,6 +2066,47 @@ mod tests {
             read_sidecar_with(&sidecar, |_, _| panic!("over-limit sidecar must not be read")),
             Err(WorldDiskError::CompressedLimit)
         ));
+    }
+
+    #[test]
+    fn offline_anvil_inflate_requires_full_gzip_and_zlib_streams() {
+        let contents = vec![7; 65_000];
+        let mut compressor = Compressor::new(CompressionLvl::default());
+        for format in [Compression::Gzip, Compression::Zlib] {
+            type Encode =
+                fn(&mut Compressor, &[u8], &mut [u8]) -> Result<usize, libdeflater::CompressionError>;
+            let (bound, encode): (_, Encode) = match format {
+                Compression::Gzip => (
+                    compressor.gzip_compress_bound(contents.len()),
+                    Compressor::gzip_compress,
+                ),
+                Compression::Zlib => (
+                    compressor.zlib_compress_bound(contents.len()),
+                    Compressor::zlib_compress,
+                ),
+                _ => unreachable!(),
+            };
+            let mut canonical = vec![0; bound];
+            let encoded_size = encode(&mut compressor, &contents, &mut canonical).unwrap();
+            canonical.truncate(encoded_size);
+            assert!(canonical.len() < 4096);
+            assert_eq!(inflate_import(format, canonical.clone()).unwrap(), contents);
+            assert!(inflate_import(format, canonical[..encoded_size - 1].to_vec()).is_err());
+            assert!(matches!(
+                inflate_chunk(format, canonical.clone(), 32, true),
+                Err(WorldDiskError::InflatedLimit)
+            ));
+            for additional in [
+                [canonical.as_slice(), b"extra"].concat(),
+                [canonical.as_slice(), canonical.as_slice()].concat(),
+            ] {
+                assert!(matches!(
+                    inflate_import(format, additional.clone()),
+                    Err(WorldDiskError::TrailingCompression(found)) if found == format
+                ));
+                assert_eq!(inflate(format, additional).unwrap(), contents);
+            }
+        }
     }
 
     #[test]

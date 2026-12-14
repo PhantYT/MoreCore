@@ -1955,14 +1955,14 @@ fn decode_source_spawn_payload(
     spawn: BlockPos,
     default_biome: u16,
 ) -> Result<morecore_world::chunk_nbt::ChunkNbt, String> {
-    use super::world_disk::inflate;
+    use super::world_disk::inflate_import;
     use morecore_world::chunk_nbt::ChunkNbt;
 
     let chunk = spawn.chunk();
     let at_spawn = |e: &dyn std::fmt::Display| {
         format!("spawn chunk {}, {} in {}: {e}", chunk.x, chunk.z, dimension.key())
     };
-    let raw = inflate(compression, encoded).map_err(|e| at_spawn(&e))?;
+    let raw = inflate_import(compression, encoded).map_err(|e| at_spawn(&e))?;
     let terrain = canonical_import_record_in_dimension(&raw, chunk, false, dimension)
         .map_err(|e| at_spawn(&e))?
         .ok_or("spawn is not in a fully generated chunk; pregen-only cannot generate a spawn")?;
@@ -2037,7 +2037,7 @@ fn import_selected(
         chunk_nbt::ChunkNbt,
     };
 
-    use super::world_disk::{deflate, inflate};
+    use super::world_disk::{deflate, inflate_import};
 
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     let (source, destination) = checked_import_paths(source, destination)?;
@@ -2281,7 +2281,7 @@ fn import_selected(
                         ));
                     }
                 };
-                let raw = inflate(record.compression, encoded).map_err(|e| at_chunk(&e))?;
+                let raw = inflate_import(record.compression, encoded).map_err(|e| at_chunk(&e))?;
                 let Some(terrain) = canonical_import_record_in_dimension(&raw, pos, !pregen_only, dimension)
                     .map_err(|e| at_chunk(&e))?
                 else {
