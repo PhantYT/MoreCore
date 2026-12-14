@@ -472,4 +472,145 @@ mod tests {
         }
         assert_eq!(reader.u64().unwrap(), 0b111);
     }
+
+    #[test]
+    fn staged_nether_envelope_preserves_upper_biomes_on_all_wire_versions() {
+        use crate::worldgen_density::SeededDryNether;
+        let pos = ChunkPos::new(1, -16);
+        let chunk = SeededDryNether::from_seed(-123456789012345)
+            .unwrap()
+            .stage_mixed_supported_surface(pos)
+            .unwrap()
+            .into_unlit_nether_envelope()
+            .unwrap();
+        let quart = |x: i32, y: i32, z: i32| chunk.biome(x * 4, y * 4, z * 4);
+        let bottom = (0..16).map(|i| quart(i % 4, 0, i / 4)).collect::<Vec<_>>();
+        assert!(
+            bottom.iter().any(|id| *id != bottom[0]),
+            "fixture must exercise a biome seam"
+        );
+
+        for version in [
+            ProtocolVersion::V1_16_5,
+            ProtocolVersion::V1_21_4,
+            ProtocolVersion::V1_21_11,
+        ] {
+            let packets = chunk_packets(&chunk, version);
+            let (kind, bytes) = packets.last().unwrap();
+            assert_eq!(*kind, PlayS2C::MapChunk);
+            let mut reader = Reader::new(bytes);
+            assert_eq!(reader.i32().unwrap(), pos.x);
+            assert_eq!(reader.i32().unwrap(), pos.z);
+            let legacy = matches!(version, ProtocolVersion::V1_16_5);
+            let mask = if legacy {
+                assert_eq!(packets.len(), 2);
+                assert_eq!(packets[0].0, PlayS2C::UpdateLight);
+                assert!(reader.bool().unwrap());
+                let mask = reader.varint().unwrap();
+                assert_eq!(mask, 0xfb); // Section y=32..47 and the upper envelope are air.
+                mask
+            } else {
+                assert_eq!(packets.len(), 1);
+                0
+            };
+            if version.heightmaps_as_nbt() {
+                assert!(reader.nbt(version).unwrap().is_some());
+            } else {
+                assert_eq!(reader.varint().unwrap(), 3);
+                for id in [1, 4, 5] {
+                    assert_eq!(reader.varint().unwrap(), id);
+                    let longs = reader.len_prefix(64).unwrap();
+                    assert_eq!(longs, 37);
+                    reader.bytes(longs * 8).unwrap();
+                }
+            }
+            if legacy {
+                assert_eq!(reader.varint().unwrap(), 1024);
+                for y in 0..64 {
+                    for z in 0..4 {
+                        for x in 0..4 {
+                            assert_eq!(
+                                reader.varint().unwrap(),
+                                i32::from(remap::biome(version, quart(x, y, z)))
+                            );
+                        }
+                    }
+                }
+            }
+            let mut sections = Reader::new(reader.byte_array(1024 * 1024).unwrap());
+            let prefix = version.paletted_length_prefix();
+            for section in 0..16 {
+                if legacy && mask & (1 << section) == 0 {
+                    continue;
+                }
+                let non_air = sections.i16().unwrap();
+                assert_eq!(non_air, chunk.sections()[section as usize].non_air() as i16);
+                let blocks = fixture_container(&mut sections, 4096, 8, prefix);
+                if section >= 8 {
+                    assert_eq!(non_air, 0);
+                    assert!(
+                        blocks
+                            .iter()
+                            .all(|v| *v == i32::from(remap::block_state(version, 0)))
+                    );
+                }
+                if !legacy {
+                    let biomes = fixture_container(&mut sections, 64, 3, prefix);
+                    for (i, encoded) in biomes.iter().enumerate() {
+                        let i = i as i32;
+                        let exp = quart(i & 3, section * 4 + (i >> 4), (i >> 2) & 3);
+                        assert_eq!(*encoded, i32::from(remap::biome(version, exp)));
+                    }
+                }
+            }
+            sections.finish().unwrap();
+            assert_eq!(reader.varint().unwrap(), 0); // block entities
+            if !legacy {
+                for n in [0, 0, 0, 1] {
+                    // sky/block masks, empty sky, one empty-block long
+                    assert_eq!(reader.varint().unwrap(), n);
+                }
+                assert_eq!(reader.u64().unwrap(), (1 << 18) - 1);
+                assert_eq!(reader.varint().unwrap(), 0); // no sky arrays
+                assert_eq!(reader.varint().unwrap(), 0); // no block arrays
+            }
+            reader.finish().unwrap();
+        }
+    }
+
+    fn fixture_container(
+        reader: &mut Reader<'_>,
+        count: usize,
+        max_indirect_bits: u32,
+        prefix: bool,
+    ) -> Vec<i32> {
+        let bits = u32::from(reader.u8().unwrap());
+        if bits == 0 {
+            let v = reader.varint().unwrap();
+            if prefix {
+                assert_eq!(reader.varint().unwrap(), 0);
+            }
+            return vec![v; count];
+        }
+        let palette = if bits <= max_indirect_bits {
+            let len = reader.len_prefix(1 << bits).unwrap();
+            (0..len).map(|_| reader.varint().unwrap()).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let per_word = 64 / bits as usize;
+        let expected = count.div_ceil(per_word);
+        if prefix {
+            assert_eq!(reader.len_prefix(expected).unwrap(), expected);
+        }
+        let data: Vec<_> = (0..expected).map(|_| reader.u64().unwrap()).collect();
+        let mask = (1_u64 << bits) - 1;
+        (0..count)
+            .map(|i| {
+                let shift = (i % per_word) * bits as usize;
+                let v = ((data[i / per_word] >> shift) & mask) as usize;
+                if palette.is_empty() { v as i32 } else { palette[v] }
+            })
+            .collect()
+    }
 }
