@@ -387,6 +387,58 @@ pub fn carve_offline_nether_ellipsoid(
     Some(changed)
 }
 
+/// One fresh offline Nether snapshot after the default carver, before extra generation stages.
+#[derive(Debug)]
+pub struct OfflineCarvedNether {
+    pub chunk: crate::Chunk,
+    pub source_starts: usize,
+    pub visited_cells: u32,
+}
+
+/// Produce one seeded Nether snapshot through surfaces and the default native carver order.
+/// The result has no computed lighting, structures, features, or disk/runtime integration.
+/// Any unsupported surface or out-of-bounds origin rejects the entire staged chunk.
+pub fn stage_carved_nether_chunk(seed: i64, target: ChunkPos) -> Option<OfflineCarvedNether> {
+    let mut chunk =
+        crate::worldgen_density::SeededDryNether::from_seed(seed)?.stage_mixed_supported_surface(target)?;
+    let starts = nether_cave_starts(seed, target)?;
+    let source_starts = starts.len();
+    let mut mask = NetherCarveMask::new(target);
+    for start in starts {
+        for primitive in nether_cave_primitives(start)? {
+            match primitive {
+                NetherCavePrimitive::Room { origin, width } => {
+                    let mut center = origin.map(f64::from);
+                    center[0] += 1.0;
+                    let horizontal_radius =
+                        1.5 + f64::from(mth_trig(std::f32::consts::FRAC_PI_2, 0.0) * width);
+                    carve_offline_nether_ellipsoid(
+                        &mut chunk,
+                        &mut mask,
+                        NetherTunnelEllipsoid {
+                            center,
+                            horizontal_radius,
+                            vertical_radius: horizontal_radius * 0.5,
+                        },
+                    )?;
+                }
+                NetherCavePrimitive::Tunnel { .. } => {
+                    for ellipsoid in nether_tunnel_ellipsoids(target, primitive)? {
+                        carve_offline_nether_ellipsoid(&mut chunk, &mut mask, ellipsoid)?;
+                    }
+                }
+            }
+        }
+    }
+    chunk.compact();
+    let visited_cells = mask.words.iter().map(|word| word.count_ones()).sum();
+    Some(OfflineCarvedNether {
+        chunk,
+        source_starts,
+        visited_cells,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -723,5 +775,93 @@ mod tests {
         report_mask(&mut output, &mask);
         report_terrain(&mut output, &chunk);
         assert_eq!(output, vectors);
+    }
+
+    #[test]
+    fn staged_seeded_nether_post_carver_matches_native_java() {
+        use crate::HeightmapKind;
+        use morecore_data::biome_by_name;
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-carved-surface-1.21.11.txt");
+        let ids = [
+            "nether_wastes",
+            "crimson_forest",
+            "warped_forest",
+            "basalt_deltas",
+            "soul_sand_valley",
+        ]
+        .map(|name| biome_by_name(name).unwrap());
+        let kinds = [
+            "air",
+            "netherrack",
+            "lava",
+            "bedrock",
+            "soul_sand",
+            "gravel",
+            "crimson_nylium",
+            "warped_nylium",
+            "nether_wart_block",
+            "warped_wart_block",
+            "basalt",
+            "blackstone",
+            "soul_soil",
+            "cave_air",
+        ];
+        let hash = |h: u64, v: usize| (h ^ v as u64).wrapping_mul(0x0100_0000_01b3);
+        let mut caves = 0;
+        assert_eq!(vectors.lines().count(), 3);
+        for row in vectors.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let pos = ChunkPos::new(f[1].parse().unwrap(), f[2].parse().unwrap());
+            let result = stage_carved_nether_chunk(f[0].parse().unwrap(), pos).unwrap();
+            assert_eq!(result.source_starts, f[6].parse::<usize>().unwrap());
+            assert_eq!(result.visited_cells, f[7].parse::<u32>().unwrap());
+            let chunk = result.chunk.into_unlit_nether_envelope().unwrap();
+            let mut digests = [0xcbf2_9ce4_8422_2325_u64; 3];
+            let mut counts = [0; 14];
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in 0..256 {
+                        let id = kinds
+                            .iter()
+                            .position(|&kind| kind == chunk.block(x, y, z).block().name)
+                            .unwrap();
+                        counts[id] += 1;
+                        digests[0] = hash(digests[0], id);
+                    }
+                    for kind in [
+                        HeightmapKind::WorldSurface,
+                        HeightmapKind::OceanFloor,
+                        HeightmapKind::MotionBlocking,
+                    ] {
+                        digests[1] = hash(digests[1], chunk.height_at(kind, x, z) as usize);
+                    }
+                }
+            }
+            for y in 0..64 {
+                for z in 0..4 {
+                    for x in 0..4 {
+                        let id = ids
+                            .iter()
+                            .position(|&id| id == chunk.biome(x * 4, y * 4, z * 4))
+                            .unwrap();
+                        digests[2] = hash(digests[2], id);
+                    }
+                }
+            }
+            caves += counts[13];
+            assert_eq!(
+                digests,
+                std::array::from_fn(|i| u64::from_str_radix(f[i + 3], 16).unwrap()),
+                "{row}"
+            );
+            assert_eq!(
+                counts.as_slice(),
+                f[8..]
+                    .iter()
+                    .map(|n| n.parse::<usize>().unwrap())
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert!(caves > 0);
     }
 }
