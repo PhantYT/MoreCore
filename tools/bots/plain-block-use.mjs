@@ -110,9 +110,10 @@ const campfireDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_CAMPFIRE === '1'
 const campfireWetFixture = campfireDrainFixture || wetCampfireHayFixture || process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const doorLeverFixture = process.env.MC_PLAIN_DOOR_LEVER
+const doorRepeaterFixture = process.env.MC_PLAIN_DOOR_REPEATER
 const doorButtonFixture = process.env.MC_PLAIN_DOOR_BUTTON
-const ironDoorPowerFixture = doorButtonFixture === 'iron' || doorLeverFixture === 'iron' || process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
-const woodenDoorPowerFixture = doorButtonFixture === 'wood' || doorLeverFixture === 'wood' || process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
+const ironDoorPowerFixture = doorRepeaterFixture === 'iron' || doorButtonFixture === 'iron' || doorLeverFixture === 'iron' || process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
+const woodenDoorPowerFixture = doorRepeaterFixture === 'wood' || doorButtonFixture === 'wood' || doorLeverFixture === 'wood' || process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
 const copperDoorFloorFixture = process.env.MC_PLAIN_COPPER_DOOR_FLOOR_LOSS === '1'
 const doorSlabFloorFixture = process.env.MC_PLAIN_DOOR_SLAB_FLOOR_LOSS === '1'
 const doorFloorFixture = doorSlabFloorFixture || copperDoorFloorFixture || process.env.MC_PLAIN_DOOR_FLOOR_LOSS === '1'
@@ -345,9 +346,9 @@ async function launch (label, experimental) {
       (poweredLeverSupportFixture && experimental ? 'experimental-powered-lever-support = true\n' : '') +
       (poweredButtonSupportFixture && experimental ? 'experimental-powered-button-support = true\n' : '') +
       (woodTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
-      (noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
+      (noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture || doorRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
-      ((noteRepeaterFixture && experimental) || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture ? 'experimental-repeaters = true\n' : '') +
+      ((noteRepeaterFixture && experimental) || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture || doorRepeaterFixture ? 'experimental-repeaters = true\n' : '') +
       (diodeFloorFixture ? 'experimental-comparators = true\n' : '') +
       ((pistonPlateFixture || pistonWeightedPlateFixture) ? 'experimental-pressure-plates = true\n' : '') +
       (pistonWeightedPlateFixture ? 'experimental-weighted-plates = true\n' : '') +
@@ -1503,6 +1504,56 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: ${enabled ? 'known vine face peels independently, last face disappears, overhead control survives' : 'vine support edits remain disabled'}.`)
     return
   }
+  const checkDoorRepeater = async (target, sideX, stable, manualClose = null) => {
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    const look = yaw => actor.bot._client.write('look', { yaw, pitch: 0, ...ground })
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const clear = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => both(state => block(state, pos)?.name === 'air'), 'repeater fixture source not removed')
+    }
+    const wrongInput = target.offset(0, 0, -1)
+    await place('stone', 1, wrongInput.offset(0, -1, 0))
+    look(0)
+    await place('repeater', 2, target)
+    await place('redstone_block', 3, wrongInput)
+    await wait(() => prop(target, 'facing', 'north') && prop(target, 'powered', true),
+      'perpendicular repeater not powered')
+    await sendFence()
+    assert.ok(stable(false, false), 'perpendicular repeater opened either door half')
+    await clear(wrongInput)
+    await wait(() => prop(target, 'powered', false), 'perpendicular repeater did not release')
+    await clear(target)
+
+    look(sideX > 0 ? 90 : 270)
+    await place('repeater', 2, target)
+    assert.ok(prop(target, 'facing', sideX > 0 ? 'east' : 'west'))
+    for (const delay of [2, 3, 4]) {
+      select(4)
+      use(target, 1, [0.5, 1, 0.5])
+      await wait(() => prop(target, 'delay', delay), 'aimed repeater delay was not set')
+    }
+    const input = target.offset(sideX, 0, 0)
+    await place('stone', 1, input.offset(0, -1, 0))
+    await place('lever', 3, input)
+    const flip = () => { select(4); use(input, 1, [0.5, 1, 0.5]) }
+    for (const count of [1, 2]) {
+      flip()
+      await wait(() => prop(input, 'powered', true), 'actual upper lever did not activate')
+      assert.ok(prop(target, 'powered', false) && stable(false, false), 'door reacted before delayed output')
+      await wait(() => prop(target, 'powered', true), 'aimed repeater did not commit delayed rise')
+      console.log(`CONTROL ${actor.version}: actual delayed aimed output near paired ${doorRepeaterFixture} door (flag ${enabled}, edge ${count}).`)
+      await wait(() => stable(enabled, enabled), 'aimed repeater did not open both exact opted-in door halves')
+      if (enabled && count === 1 && manualClose) {
+        manualClose()
+        await wait(() => stable(false, true), 'manual close did not survive steady aimed input')
+      }
+      flip()
+      await wait(() => prop(target, 'powered', false) && stable(false, false), 'delayed falling edge did not clear both door halves')
+    }
+  }
   if (woodenDoorPowerFixture) {
     const low = at(0, 1)
     const high = low.offset(0, 1, 0)
@@ -1541,6 +1592,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(exact(enabled, enabled), 'redundant lower source did not hold both wooden halves')
     await remove(redundant)
     await wait(() => exact(false, false), 'last direct source loss did not close the wooden door')
+    if (doorRepeaterFixture === 'wood') await checkDoorRepeater(first, 1, exact, toggle)
     if (doorButtonFixture === 'wood') {
       await place('stone_button', 2, first)
       assert.ok(prop(first, 'face', 'floor') && prop(first, 'powered', false))
@@ -1608,6 +1660,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(pair(enabled), 'remaining lower source failed to hold the door')
     await clear(lowSource)
     await wait(() => pair(false), 'last direct source removal failed to close both halves')
+    if (doorRepeaterFixture === 'iron') await checkDoorRepeater(highSource, -1, (open, powered) => open === powered && pair(open))
     if (doorButtonFixture === 'iron') {
       await place('stone_button', 2, highSource)
       assert.ok(prop(highSource, 'face', 'floor') && prop(highSource, 'powered', false))

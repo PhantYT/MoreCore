@@ -157,10 +157,11 @@ const animalMeal = rawAnimal === null ? null : {
 }[rawAnimal]
 assert.ok(rawAnimal === null || Array.isArray(animalMeal), 'choose chicken, mutton or rabbit')
 const testFurnaceMeal = animalMeal !== null || testFurnacePork || testFurnaceCod || testFurnaceSalmon || testFurnaceKelp
+const testFurnaceInputSplitClock = process.env.MC_PLAIN_FURNACE_INPUT_SPLIT_CLOCK === '1'
 const testFurnaceShiftTopUpClock = process.env.MC_PLAIN_FURNACE_SHIFT_TOP_UP_CLOCK === '1'
 const testFurnaceShiftTopUp = testFurnaceShiftTopUpClock || process.env.MC_PLAIN_FURNACE_SHIFT_TOP_UP === '1'
 const testFurnaceRightSplit = testFurnaceShiftTopUp || process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
-const testFurnaceShiftWhole = testFurnaceShiftTopUp || process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
+const testFurnaceShiftWhole = testFurnaceInputSplitClock || testFurnaceShiftTopUp || process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
 const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
 const furnacePlankWood = process.env.MC_PLAIN_FURNACE_PLANKS_WOOD ??
   (process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1' ? 'oak' : null)
@@ -1068,6 +1069,33 @@ async function check (server, state, index, enabled, stems) {
           live = await action(live, 0, 0, 1)
           await verifyCursor(live, null)
           assert.equal(itemName(live.items[0]), `${input}:1`)
+        }
+        if (testFurnaceInputSplitClock && server.label === 'opt-in') {
+          const id = live.windowId
+          live = await action(live, 30, 1, 0)
+          live = await action(live, 31, 1, 0)
+          const progress = (after, match) => state.packets.slice(after).some(p => p.name === 'craft_progress_bar' &&
+            p.windowId === id && p.property === 2 && match(p.value))
+          await wait(() => progress(0, value => value >= 20), 'initial furnace clock did not advance')
+          const after = state.packets.length
+          live = await action(live, 0, 0, 1)
+          await verifyCursor(live, `${input}:2`)
+          assert.equal(itemName(live.items[0]), `${input}:1`)
+          await wait(() => progress(after, value => value === 200), 'split cook did not retain its clock')
+          assert.ok(!progress(after, value => value < 20), 'split reset exact input progress')
+          const output = start => state.packets.slice(start).find(p => p.name === 'window_items' &&
+            p.windowId === id && itemName(p.items[2]) === `${cooked}:1`)
+          assert.equal(output(after), undefined, 'held ingredients must block payment')
+          const returned = state.packets.length
+          live = await action(live, 30, 0, 0)
+          await wait(() => output(returned), 'returning the exact cursor did not allow payment')
+          assert.ok(!progress(returned, value => value > 0 && value < 200), 'return restarted an already complete cook')
+          live = await action(output(returned), 2, 1, 0)
+          await close(live)
+          assert.deepEqual(liveState(), { 36: `${input}:2`, 37: 'coal:1', 44: `${cooked}:1` })
+          assertFurnaceGround()
+          console.log(`PASS ${state.version}: partial input split keeps progress, with payment deferred until exact cursor return.`)
+          return
         }
         if (testFurnaceShiftTopUpClock && server.label === 'opt-in') {
           const id = live.windowId

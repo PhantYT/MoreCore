@@ -1475,17 +1475,7 @@ pub fn import_pregen_group_at_spawns(
         if !create_root(&group).map_err(|e| fmt(&e))? {
             return Err("destination group already exists".into());
         }
-        for (dim, child) in members {
-            let name = managed_directory(dim);
-            let final_path = group.join(name);
-            if final_path.symlink_metadata().is_ok() {
-                return Err("destination member already exists".into());
-            }
-            fs::rename(child.join(name), &final_path).map_err(|e| fmt(&e))?;
-            sync_dir(&child);
-            fs::remove_dir(child).map_err(|e| fmt(&e))?;
-        }
-        fs::remove_dir(&staging).map_err(|e| fmt(&e))?;
+        relocate_pregen_members(&staging, &group, members, sync_import_directory).map_err(|e| fmt(&e))?;
         publish_verified_pregen_group(&destination, &group, &source_level, &before, &source_terrain)?;
         Ok(format!(
             "{report}Imported grouped pregen terrain into {}. Start MoreCore there after manually accepting the EULA. Players, entities and POI were not imported.\n",
@@ -1498,6 +1488,39 @@ pub fn import_pregen_group_at_spawns(
             destination.display()
         )
     })
+}
+
+/// Make all renamed member-directory entries durable before the group can be published.
+fn relocate_pregen_members(
+    staging: &Path,
+    group: &Path,
+    members: Vec<(Dimension, PathBuf)>,
+    mut sync: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    for (dim, child) in &members {
+        let name = managed_directory(*dim);
+        let final_path = group.join(name);
+        match final_path.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "destination member already exists",
+                ));
+            }
+        }
+        fs::rename(child.join(name), &final_path)?;
+    }
+    // Flush the new entries before deleting the old namespace. A sync failure must stop
+    // publication, rather than producing a runnable config over a potentially partial group.
+    sync(group)?;
+    for (_, child) in members {
+        sync(&child)?;
+        fs::remove_dir(child)?;
+    }
+    sync(staging)?;
+    fs::remove_dir(staging)
 }
 
 /// Revalidate the stopped source before making copied members recognizable as a ready group.
@@ -2886,6 +2909,52 @@ mod tests {
         fs::create_dir(&data).unwrap();
         symlink(target.join("missing"), data.join("world_border.dat")).unwrap();
         assert!(ImportBorder::capture(&fixture.0).is_err());
+    }
+
+    #[test]
+    fn pregen_group_relocation_checks_durability_before_pruning_staging() {
+        for failure in [Some(0), Some(1), Some(3), None] {
+            let fixture = Fixture::new();
+            let staging = fixture.0.join("staging");
+            let group = fixture.0.join("group");
+            fs::create_dir(&group).unwrap();
+            let members: Vec<_> = [Dimension::Overworld, Dimension::Nether]
+                .into_iter()
+                .map(|dim| {
+                    let child = staging.join(managed_directory(dim));
+                    let nested = child.join(managed_directory(dim));
+                    fs::create_dir_all(&nested).unwrap();
+                    fs::write(nested.join("level.dat"), dim.key()).unwrap();
+                    (dim, child)
+                })
+                .collect();
+            let expected = [
+                group.clone(),
+                members[0].1.clone(),
+                members[1].1.clone(),
+                staging.clone(),
+            ];
+            let mut observed = Vec::new();
+            let result = relocate_pregen_members(&staging, &group, members, |path| {
+                observed.push(path.to_owned());
+                if failure == Some(observed.len() - 1) {
+                    return Err(io::Error::other("injected sync failure"));
+                }
+                sync_import_directory(path)
+            });
+            assert_eq!(observed, expected[..failure.map_or(expected.len(), |i| i + 1)]);
+            assert_eq!(result.is_err(), failure.is_some());
+            assert_eq!(staging.exists(), failure.is_some());
+            if failure == Some(0) || failure == Some(1) {
+                assert!(expected[1].is_dir() && expected[2].is_dir());
+            }
+            for dim in [Dimension::Overworld, Dimension::Nether] {
+                assert_eq!(
+                    fs::read_to_string(group.join(managed_directory(dim)).join("level.dat")).unwrap(),
+                    dim.key(),
+                );
+            }
+        }
     }
 
     #[test]

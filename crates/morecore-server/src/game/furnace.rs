@@ -287,14 +287,15 @@ impl Furnace {
         // Paid heat belongs to the furnace clock, not the next staged
         // fuel item. Replacing the input or an unpaid fuel source still
         // discards the old cook attempt.
-        // A whole-stack Shift top-up adds identical units from the same
-        // attested origin; the input already being cooked has not changed.
-        let same_input_top_up = self.shift_whole_input
-            && mode == 1
+        // An opt-in projected split/rejoin or Shift top-up can change the
+        // quantity while the very same attested input keeps cooking. A held
+        // ingredient still prevents the ordinary cook plan from committing.
+        let same_staged_input = self.shift_whole_input
+            && ((mode == 0 && slot == 0) || mode == 1)
             && input.0.is_some()
             && input.0 == self.sources[0]
-            && self.input_count > input.1;
-        if (!same_input_top_up && input != (self.sources[0], self.input_count))
+            && self.input_count > 0;
+        if (!same_staged_input && input != (self.sources[0], self.input_count))
             || (fuel != self.sources[1] && !matches!(self.timing, Some((_, Heat::Paid))))
         {
             self.timing = None;
@@ -853,6 +854,36 @@ mod tests {
         assert_eq!(f.backpack[27], Some(item("beef", 2)));
         assert_eq!(f.backpack[28], Some(item("coal", 1)));
         assert_eq!(f.contents().0[0], Some(item("beef", 2)));
+        assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
+    }
+
+    #[test]
+    fn exact_furnace_input_split_keeps_clock_but_blocks_payment_until_return() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 3));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        f.shift_whole_input = true;
+        assert!(f.click(30, 1, 0));
+        assert!(f.click(31, 1, 0));
+        for tick in 10..110 {
+            assert!(f.tick(tick).is_none());
+        }
+        let timing = f.timing;
+        assert!(f.click(0, 0, 1));
+        assert!(f.timing == timing);
+        assert_eq!(f.contents().0[0], Some(item("beef", 1)));
+        assert_eq!(f.contents().1, Some(item("beef", 2)));
+        for tick in 110..211 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert_eq!(f.backpack, backpack);
+        assert!(f.click(30, 0, 0));
+        let done = f.tick(211).unwrap();
+        f.adopt(done);
+        assert_eq!(f.backpack[27], Some(item("beef", 2)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.contents().0[0], None);
         assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
     }
 
