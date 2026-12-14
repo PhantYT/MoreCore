@@ -18,6 +18,7 @@ morecore-nbt.workspace = true
 morecore-server.workspace = true
 morecore-text.workspace = true
 morecore-types.workspace = true
+morecore-world.workspace = true
 crossbeam-channel.workspace = true
 mimalloc.workspace = true
 tokio.workspace = true

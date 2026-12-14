@@ -731,6 +731,7 @@ dependencies = [
  "morecore-server",
  "morecore-text",
  "morecore-types",
+ "morecore-world",
  "tokio",
  "tracing",
  "tracing-subscriber",

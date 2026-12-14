@@ -14,6 +14,7 @@ use tokio::sync::watch;
 
 mod bridge_doctor;
 mod chest_recover;
+mod nether_preview;
 mod paper_plan;
 mod plugin_plan;
 mod world_import;
@@ -87,6 +88,7 @@ fn main() {
             }
             return;
         }
+        Some("nether-preview") => Some(nether_preview::run(args)),
         Some("world-inspect") => {
             let first = args.next();
             let deep = first.as_deref() == Some(std::ffi::OsStr::new("--deep"));
