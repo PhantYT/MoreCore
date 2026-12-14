@@ -422,3 +422,136 @@ fn owned_jdk_listener_has_only_budgeted_block_data_from_its_admitted_snapshot() 
         BlockState::parse("oak_log[axis=x]").unwrap()
     );
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OwnedReplyError {
+    Framing,
+    WrongRequest,
+    InvalidReply,
+}
+
+/// Only for the fixed test worker's one-decision lifetime. This is
+/// correlation against a trusted subprocess, not transport authentication.
+fn correlated_owned_reply(wire: &str, request: u32) -> Result<BlockPlaceDecision, OwnedReplyError> {
+    let mut lines = wire.split_terminator('\n');
+    for expected in ["OK READY", "OK LOAD", "OK ENABLE", "OK EVENT join"] {
+        if lines.next() != Some(expected) {
+            return Err(OwnedReplyError::Framing);
+        }
+    }
+    let frame = lines.next().ok_or(OwnedReplyError::Framing)?;
+    if lines.next() != Some("OK DISABLE")
+        || lines.next() != Some("OK STOP")
+        || lines.next().is_some()
+        || !wire.ends_with('\n')
+    {
+        return Err(OwnedReplyError::Framing);
+    }
+    let mut parts = frame
+        .strip_prefix("OK BLOCKPLACE ")
+        .ok_or(OwnedReplyError::InvalidReply)?
+        .split(' ');
+    let tag = parts.next().ok_or(OwnedReplyError::InvalidReply)?;
+    if tag != request.to_string() {
+        return Err(OwnedReplyError::WrongRequest);
+    }
+    let decision = match parts.next() {
+        Some("proceed") => BlockPlaceDecision::Proceed,
+        Some("cancelled") => BlockPlaceDecision::Cancelled,
+        _ => return Err(OwnedReplyError::InvalidReply),
+    };
+    if parts.next().is_some() {
+        return Err(OwnedReplyError::InvalidReply);
+    }
+    Ok(decision)
+}
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn owned_jdk_correlated_decision_refuses_replay_duplicate_and_misframing_before_write() {
+    use morecore_data::BlockState;
+    use morecore_server::{
+        plugin_block_place::{PlacementOwner, PreparedBlockPlace},
+        plugin_block_view::ViewStamp,
+    };
+    use morecore_types::{BlockPos, Dimension};
+    use morecore_world::Chunk;
+
+    let worker = |command| {
+        run_owned_worker(&format!(
+            "HELLO J0-1\nLOAD\nENABLE\nEVENT join\n{command}\nDISABLE\nSTOP\n"
+        ))
+    };
+    let oldest = worker("BLOCKPLACE 41 allow");
+    assert_eq!(
+        correlated_owned_reply(&oldest, 41),
+        Ok(BlockPlaceDecision::Proceed)
+    );
+    let rejected = worker("BLOCKPLACE 42 cancel");
+    let current = worker("BLOCKPLACE 43 allow");
+    let duplicate = current.replace("OK DISABLE\n", "OK BLOCKPLACE 43 proceed\nOK DISABLE\n");
+    let malformed = current.replace("43 proceed", "43 proceed extra");
+    let out_of_order = current.replace(
+        "OK BLOCKPLACE 43 proceed\nOK DISABLE\n",
+        "OK DISABLE\nOK BLOCKPLACE 43 proceed\n",
+    );
+    let truncated = current.trim_end_matches('\n');
+
+    let mut coordinator = PluginCoordination::default();
+    let actor = Actor(66);
+    let region = RegionId(8);
+    assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+    let ticket = coordinator.park(actor, region, &[]).unwrap();
+    let owner = PlacementOwner {
+        actor,
+        ticket,
+        region,
+    };
+    let interest = EventInterest::default();
+    interest.publish(&[EventKind::BlockPlace]);
+    let pos = BlockPos::new(-1, 10, -1);
+    let mut stamp = ViewStamp {
+        dimension: Dimension::Nether,
+        chunk: pos.chunk(),
+        revision: 6,
+    };
+    let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
+    let stone = BlockState::default_of("stone").unwrap();
+    use OwnedReplyError::{Framing, InvalidReply, WrongRequest};
+    for (wire, request, expected) in [
+        (oldest.as_str(), 43, Err(WrongRequest)),
+        (duplicate.as_str(), 43, Err(Framing)),
+        (malformed.as_str(), 43, Err(InvalidReply)),
+        (out_of_order.as_str(), 43, Err(Framing)),
+        (truncated, 43, Err(Framing)),
+        (rejected.as_str(), 42, Ok(BlockPlaceDecision::Cancelled)),
+        (current.as_str(), 43, Ok(BlockPlaceDecision::Proceed)),
+    ] {
+        let approval = PreparedBlockPlace::prepare(&coordinator, owner, &chunk, stamp, pos, stone)
+            .unwrap()
+            .dispatch(&coordinator, &interest, || {
+                let reply = correlated_owned_reply(wire, request);
+                assert_eq!(reply, expected);
+                reply
+            });
+        match expected {
+            Ok(BlockPlaceDecision::Proceed) => {
+                approval
+                    .unwrap()
+                    .unwrap()
+                    .compare_and_commit(&coordinator, owner, &mut stamp, &mut chunk)
+                    .unwrap();
+                assert_eq!(chunk.block(15, 10, 15), stone);
+                assert_eq!(stamp.revision, 7);
+            }
+            Ok(BlockPlaceDecision::Cancelled) => assert!(approval.unwrap().is_none()),
+            Err(expected) => assert!(
+                matches!(approval, Err(BlockPlaceDispatchError::Listener(actual)) if expected == actual)
+            ),
+        }
+        if expected != Ok(BlockPlaceDecision::Proceed) {
+            assert_eq!(chunk.block(15, 10, 15), BlockState::AIR);
+            assert_eq!(stamp.revision, 6);
+        }
+    }
+}

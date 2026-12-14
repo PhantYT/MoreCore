@@ -180,6 +180,11 @@ public final class J0LifecycleWorker {
                 if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
                 yield "OK CONSUMED " + command.substring("BLOCKDATA ".length());
             }
+            case "BLOCKPLACE 41 allow", "BLOCKPLACE 42 cancel", "BLOCKPLACE 43 allow" -> {
+                if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
+                String tag = command.substring("BLOCKPLACE ".length(), "BLOCKPLACE ".length() + 2);
+                yield "OK BLOCKPLACE " + tag + (command.endsWith("allow") ? " proceed" : " cancelled");
+            }
             case "BLOCKPLACE allow", "BLOCKPLACE cancel" -> {
                 if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
                 yield command.equals("BLOCKPLACE cancel") ? "OK BLOCKPLACE cancelled" : "OK BLOCKPLACE proceed";
