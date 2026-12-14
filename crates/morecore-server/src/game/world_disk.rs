@@ -2077,6 +2077,83 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
+    fn java_post_processing_is_exact_and_read_only_after_neighbor_checkpoint() {
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../morecore-world/tests/fixtures/PostProcessingInterop.java");
+        let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+        let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+        let image = f.0.join("terrain.nbt");
+        let run_java = |operation: &str| {
+            let output = std::process::Command::new(&java)
+                .current_dir(&f.0)
+                .arg("-XX:ActiveProcessorCount=2")
+                .arg("--class-path")
+                .arg(&cp)
+                .arg(&fixture)
+                .arg(operation)
+                .arg(&path)
+                .arg(POS.x.to_string())
+                .arg(POS.z.to_string())
+                .arg(&image)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "Java {operation}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let pos = |x, z| BlockPos::new(POS.x * 16 + x, 68, POS.z * 16 + z);
+        let pending = pos(2, 6);
+        let other = pos(15, 15);
+        let water = BlockState::parse("water[level=0]").unwrap();
+        let mut source = fresh();
+        assert_eq!(source.edit_block(pending, water), Some(BlockState::AIR));
+        fs::write(&image, source.document.encode().unwrap()).unwrap();
+        run_java("write");
+        let original = fs::read(&path).unwrap();
+        let original_slot = || {
+            let record = RegionFile::open(&path, region)
+                .unwrap()
+                .read_chunk(POS)
+                .unwrap()
+                .unwrap();
+            (record.compression, record.payload, record.timestamp)
+        };
+        let expected = original_slot();
+        let mut disk = f.open();
+        let mut chunk = load(&mut disk).unwrap().unwrap();
+        assert_eq!(chunk.chunk().block(pending.x, pending.y, pending.z), water);
+        assert!(!chunk.permits_terrain_edit());
+        for cell in [pending, other] {
+            assert!(!chunk.can_edit_block(cell));
+            assert_eq!(chunk.edit_block(cell, stone()), None);
+        }
+        disk.save_chunk(&mut chunk).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let next = ChunkPos::new(POS.x, POS.z + 1);
+        assert_eq!(RegionPos::from_chunk(next), region);
+        let mut neighbor = StoredChunk::new(Chunk::new(next, -64, 384, biome()));
+        let new_cell = BlockPos::new(next.x * 16 + 4, 68, next.z * 16 + 4);
+        assert_eq!(neighbor.edit_block(new_cell, stone()), Some(BlockState::AIR));
+        disk.save_chunk(&mut neighbor).unwrap();
+        let reopened = disk.load_chunk(next, -64, 384, biome()).unwrap().unwrap();
+        assert_eq!(
+            reopened.chunk().block(new_cell.x, new_cell.y, new_cell.z),
+            stone()
+        );
+        assert_ne!(fs::read(&path).unwrap(), original);
+        assert_eq!(original_slot(), expected);
+        drop(disk);
+        run_java("verify");
+    }
+
+    #[test]
     #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
     fn vanilla_lz4_chunk_loads_and_reopens_as_modified_zlib() {
         vanilla_chunk_recompression("write-lz4", Compression::Lz4);

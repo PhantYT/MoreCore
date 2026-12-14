@@ -255,6 +255,23 @@ fn has_opaque_block_palette_metadata(section: &Compound) -> bool {
         })
 }
 
+// SerializableChunkData writes one Short-list per section, including empty
+// placeholder lists. Pending Java shape/fluid work can invalidate a terrain
+// edit when vanilla later processes the chunk; do not treat it as bookkeeping.
+fn active_or_malformed_post_processing(document: &Compound) -> bool {
+    match document.get("PostProcessing") {
+        None | Some(Tag::List(List::End)) => false,
+        Some(Tag::List(List::List(sections))) => {
+            sections.len() > 256
+                || sections.iter().any(|section| {
+                    !matches!(section, List::End)
+                        && !matches!(section, List::Short(offsets) if offsets.is_empty())
+                })
+        }
+        Some(_) => true,
+    }
+}
+
 fn known_terrain_edit_blocker(
     document: &Compound,
     sections: &[Compound],
@@ -272,6 +289,7 @@ fn known_terrain_edit_blocker(
                 .get(key)
                 .is_some_and(|tag| !matches!(tag, Tag::List(items) if items.is_empty()))
         })
+        .or_else(|| active_or_malformed_post_processing(document).then_some("PostProcessing"))
         .or_else(|| {
             sections
                 .iter()
@@ -1708,6 +1726,48 @@ mod tests {
             document.encode(),
             Err(ChunkNbtError::UnsafeEdit("block palette metadata"))
         ));
+    }
+
+    #[test]
+    fn retained_post_processing_blocks_edits_but_empty_native_placeholders_do_not() {
+        let source = parsed(&ChunkNbt::from_chunk(flat()).encode().unwrap());
+        let position = BlockPos::new(-33 * 16 + 5, 80, 31 * 16 + 14);
+        let stone = BlockState::default_of("stone").unwrap();
+        let empty = List::List(vec![List::End, List::Short(vec![]), List::End]);
+        let root = source.clone().with("PostProcessing", empty.clone());
+        let mut allowed = decode(&serialized(&root)).unwrap();
+        assert_eq!(terrain_edit_blocker(&root), Ok(None));
+        assert!(allowed.permits_terrain_edit());
+        assert!(allowed.edit_block(position, stone, true).is_some());
+        assert_eq!(
+            parsed(&allowed.encode().unwrap()).get("PostProcessing"),
+            Some(&Tag::List(empty))
+        );
+
+        for queue in [
+            Tag::List(List::List(vec![List::End, List::Short(vec![0x321])])),
+            Tag::List(List::List(vec![List::Int(vec![0x321])])),
+            Tag::List(List::List(vec![List::Int(vec![])])),
+            Tag::List(List::List(vec![List::End; 257])),
+            Tag::List(List::Short(vec![0x321])),
+            Tag::Int(0),
+        ] {
+            let root = source.clone().with("PostProcessing", queue);
+            let bytes = serialized(&root);
+            let mut guarded = decode(&bytes).unwrap();
+            assert_eq!(terrain_edit_blocker(&root), Ok(Some("PostProcessing")));
+            assert!(!guarded.can_edit_block(position));
+            assert_eq!(guarded.edit_block(position, stone, true), None);
+            assert_eq!(guarded.encode().unwrap(), bytes);
+            guarded
+                .chunk_mut()
+                .set_block(position.x, position.y, position.z, stone)
+                .unwrap();
+            assert!(matches!(
+                guarded.encode(),
+                Err(ChunkNbtError::UnsafeEdit("PostProcessing"))
+            ));
+        }
     }
 
     #[test]
