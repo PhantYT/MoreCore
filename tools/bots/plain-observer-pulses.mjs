@@ -16,6 +16,7 @@ import { versions } from './local-client.mjs'
 
 const lampHandoffFixture = process.env.MC_PLAIN_OBSERVER_LAMP_HANDOFF === '1'
 const lampFixture = process.env.MC_PLAIN_OBSERVER_LAMP === '1'
+const hopperFixture = process.env.MC_PLAIN_OBSERVER_HOPPER === '1'
 const bellFixture = process.env.MC_PLAIN_OBSERVER_BELL === '1'
 const bulbFixture = process.env.MC_PLAIN_OBSERVER_COPPER_BULB === '1'
 const noteFixture = process.env.MC_PLAIN_OBSERVER_NOTE === '1'
@@ -60,7 +61,8 @@ async function launch (label, experimental, persistent) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
-    ((experimental || bellFixture) ? 'experimental-observer-pulses = true\n' : '') +
+    ((experimental || bellFixture || hopperFixture) ? 'experimental-observer-pulses = true\n' : '') +
+    (experimental && hopperFixture ? 'experimental-direct-hopper-lock = true\n' : '') +
     (experimental && bellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
     (lampFixture || lampHandoffFixture ? 'experimental-observer-lamps = true\n' : '') +
     (persistent ? 'persistent = true\n' : ''))
@@ -280,6 +282,49 @@ async function check (server, actor, viewer, enabled, persistent) {
     await wait(() => prop(back, 'lit', false), 'lamp did not release after final source removal')
     for (const events of seen) assert.deepEqual(events.slice(4), first, 'lamp emitted duplicate transitions')
     console.log(`PASS ${actor.version}: rear observer lamp delays darkness; continued direct source cancels off until removed.`)
+    return
+  }
+  if (hopperFixture) {
+    await place('hopper', back)
+    await place('hopper', side)
+    await place('observer', observer)
+    assert.ok(prop(observer, 'facing', 'south') && prop(observer, 'powered', false))
+    const events = states.map(() => [])
+    for (const [i, state] of states.entries()) state.bot.on('blockUpdate', (_old, next) => {
+      if (!next) return
+      const part = next.position.equals(observer) && next.name === 'observer' ? 'observer'
+        : next.position.equals(back) && next.name === 'hopper' ? 'rear'
+        : next.position.equals(side) && next.name === 'hopper' ? 'side' : undefined
+      if (part) {
+        const { powered, enabled, facing } = next.getProperties()
+        events[i].push(part === 'observer' ? [part, powered] : [part, enabled, facing])
+      }
+    })
+    await place('stone', unrelated)
+    await sleep(350)
+    assert.ok(events.every(e => e.length === 0), 'side edit armed observer')
+    await place('stone', front)
+    if (persistent) {
+      await sleep(400)
+      assert.ok(events.every(e => e.length === 0), 'persistent observer reached the hopper')
+      return
+    }
+    const observerEdges = n => events.every(e => e.filter(([part]) => part === 'observer').length >= n)
+    await wait(() => observerEdges(2), 'native observer did not finish its first pulse')
+    await fence()
+    await sleep(120)
+    console.log(`CONTROL ${actor.version}: actual observer finished both edges beside a rear and side hopper (lock flag ${enabled}).`)
+    const pair = enabled
+      ? [['observer', true], ['rear', false, 'down'], ['observer', false], ['rear', true, 'down']]
+      : [['observer', true], ['observer', false]]
+    for (const applied of events) assert.deepEqual(applied, pair, 'incorrect exact rear hopper lock/unlock')
+    dig(front)
+    await wait(() => observerEdges(4), 'native observer did not finish its second pulse')
+    await fence()
+    await sleep(120)
+    for (const applied of events) assert.deepEqual(applied, [...pair, ...pair])
+    assert.ok(prop(back, 'enabled', true) && prop(side, 'enabled', true))
+    console.log(`PASS ${actor.version}: only rear hopper locks during exact active observer pulse (lock flag ${enabled}).`)
     return
   }
   if (bellFixture) {

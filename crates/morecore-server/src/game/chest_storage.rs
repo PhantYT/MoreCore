@@ -3,9 +3,26 @@
 
 use morecore_data::{AIR_ITEM, ITEMS};
 use morecore_protocol::packets::play::ItemStack;
+use morecore_types::BlockPos;
 
 pub(super) const CHEST_SLOTS: usize = 27;
 pub(super) const MAX_REGION_CHESTS: usize = 64;
+
+/// Resolve an already validated chest view's canonical left/right order to
+/// exactly one backing store. Window backpack slots never address storage.
+pub(super) fn hotbar_swap_cell(
+    pos: BlockPos,
+    pair: Option<[BlockPos; 2]>,
+    slot: usize,
+) -> Option<(BlockPos, usize)> {
+    match pair {
+        Some(halves) if halves[0] != halves[1] && halves.contains(&pos) => {
+            Some((*halves.get(slot / CHEST_SLOTS)?, slot % CHEST_SLOTS))
+        }
+        None if slot < CHEST_SLOTS => Some((pos, slot)),
+        _ => None,
+    }
+}
 
 type Slots = [Option<ItemStack>; CHEST_SLOTS];
 
@@ -108,6 +125,24 @@ mod tests {
 
     fn item(name: &str, count: i32) -> ItemStack {
         ItemStack::new(item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn exact_paired_hotbar_cells_never_alias_halves_or_backpack() {
+        let left = BlockPos::new(0, 4, 0);
+        let right = BlockPos::new(1, 4, 0);
+        let unrelated = BlockPos::new(2, 4, 0);
+        let pair = Some([left, right]);
+        for opened_at in [left, right] {
+            assert_eq!(hotbar_swap_cell(opened_at, pair, 26), Some((left, 26)));
+            assert_eq!(hotbar_swap_cell(opened_at, pair, 27), Some((right, 0)));
+            assert_eq!(hotbar_swap_cell(opened_at, pair, 53), Some((right, 26)));
+            assert_eq!(hotbar_swap_cell(opened_at, pair, 54), None);
+        }
+        assert_eq!(hotbar_swap_cell(left, None, 26), Some((left, 26)));
+        assert_eq!(hotbar_swap_cell(left, None, 27), None);
+        assert_eq!(hotbar_swap_cell(unrelated, pair, 0), None);
+        assert_eq!(hotbar_swap_cell(left, Some([left, left]), 0), None);
     }
 
     #[test]

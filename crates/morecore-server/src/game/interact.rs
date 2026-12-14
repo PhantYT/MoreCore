@@ -2735,7 +2735,7 @@ impl Region {
     }
 
     fn refresh_direct_hopper_at(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
-        let observers = Direction::ALL.map(|side| {
+        let mut neighbors = Direction::ALL.map(|side| {
             let neighbor = pos.relative(side);
             if neighbor.chunk() != pos.chunk() {
                 return None;
@@ -2745,11 +2745,13 @@ impl Region {
             }
             self.chunks.loaded_terrain_block(neighbor)
         });
-        let analog = self.direct_comparator_power(ctx, pos, observers);
+        let observers = self.admit_direct_observer_inputs(ctx, pos, &mut neighbors);
+        let analog = self.direct_comparator_power(ctx, pos, neighbors);
         if let Some(replacement) = block::toggle_use::direct_hopper_lock(
             state,
-            observers,
+            neighbors,
             block::toggle_use::HopperPowerSources {
+                observers,
                 ordinary_plates: ctx.config.experimental_pressure_plates,
                 weighted_plates: ctx.config.experimental_weighted_plates,
                 torches: ctx.config.experimental_redstone_torches,
@@ -4690,6 +4692,10 @@ impl Region {
                 self.refresh_direct_mounted_bell(ctx, pos, state);
                 continue;
             }
+            if ctx.config.experimental_direct_hopper_lock && state.block().name == "hopper" {
+                self.refresh_direct_hopper_at(ctx, pos, state);
+                continue;
+            }
             if state.block().name == "redstone_lamp" {
                 self.try_hold_observer_lamp(ctx, pos, state);
                 continue;
@@ -5660,13 +5666,13 @@ impl Region {
                     1 if matches!(click.button, 0 | 1) && click.state_id.is_none_or(|id| id == state_id) => {
                         self.transfer_chest_stack(i, pos, pair, slot)
                     }
-                    2 if pair.is_none() && (0..=8).contains(&click.button) => {
+                    2 if (0..=8).contains(&click.button) => {
                         let wire_ok = if self.players[i].version == ProtocolVersion::V1_16_5 {
                             click.action.is_some() && click.state_id.is_none()
                         } else {
                             click.action.is_none() && click.state_id == Some(state_id)
                         };
-                        wire_ok && self.swap_plain_chest_hotbar(i, pos, slot, click.button as usize)
+                        wire_ok && self.swap_plain_chest_hotbar(i, pos, pair, slot, click.button as usize)
                     }
                     _ => false,
                 });
@@ -5723,11 +5729,21 @@ impl Region {
         }
     }
 
-    fn swap_plain_chest_hotbar(&mut self, i: usize, pos: BlockPos, slot: usize, hotbar: usize) -> bool {
-        use super::chest_storage::{CHEST_SLOTS, MAX_REGION_CHESTS};
-        if slot >= CHEST_SLOTS || hotbar >= 9 {
+    fn swap_plain_chest_hotbar(
+        &mut self,
+        i: usize,
+        pos: BlockPos,
+        pair: Option<[BlockPos; 2]>,
+        slot: usize,
+        hotbar: usize,
+    ) -> bool {
+        use super::chest_storage::{MAX_REGION_CHESTS, hotbar_swap_cell};
+        if hotbar >= 9 {
             return false;
         }
+        let Some((pos, slot)) = hotbar_swap_cell(pos, pair, slot) else {
+            return false;
+        };
         let player = &mut self.players[i];
         let Some(before) = player.inventory.prepared_chest_snapshot() else {
             return false;

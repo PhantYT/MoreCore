@@ -27,6 +27,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-double-chest-'))
 const binary = process.env.MC_PLAIN_DOUBLE_CHEST_BINARY
   ? resolve(process.env.MC_PLAIN_DOUBLE_CHEST_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testPairHotbar = process.env.MC_PLAIN_DOUBLE_CHEST_HOTBAR === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -218,6 +219,10 @@ async function check (server, actor, viewer, enabled) {
     [chest, partner].every(pos => state.bot.blockAt(pos)?.getProperties()?.facing === 'north') &&
     [type(state, chest), type(state, partner)].sort().join(',') === (enabled ? 'left,right' : 'single,single')),
   'chest half states did not join/split as expected')
+  if (testPairHotbar) {
+    actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(null) })
+    await sendFence()
+  }
   select(4)
   const mode = async (state, name) => {
     state.bot.chat('/gamemode ' + name)
@@ -381,9 +386,9 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: ${enabled ? 'both joined lids' : 'single lid'} recognize ${coverName || (stainedCoverFixture ? 'plain and stained glass' : 'plain glass')}, refuse stone and reopen after clearing.`)
     return
   }
-  const shift = (state, window, slot) => {
+  const shift = (state, window, slot, mode = 1, mouseButton = 0) => {
     const action = ++state.action
-    const base = { windowId: window.windowId, slot, mouseButton: 0, mode: 1 }
+    const base = { windowId: window.windowId, slot, mouseButton, mode }
     if (state.legacy) {
       state.bot._client.write('window_click', { ...base, action, item: { present: false } })
     } else {
@@ -408,6 +413,49 @@ async function check (server, actor, viewer, enabled) {
   snapshot(receive, 0, 0, 'initial receiver')
   const hotbar = enabled ? 81 : 54
   assert.equal(send.items[hotbar]?.itemCount, 5, 'fixture stone must occupy the chest-view hotbar slot')
+  if (testPairHotbar) {
+    const depositMark = actor.packets.length
+    const observedMark = viewer.packets.length
+    const deposit = shift(actor, send, 53, 2, 0)
+    await legacyAck(actor, depositMark, send.windowId, deposit, enabled)
+    await wait(() => contents(actor, depositMark, send.windowId), 'last backing chest slot not reconciled')
+    if (!enabled) {
+      await sendFence(actor)
+      snapshot(contents(actor, depositMark, send.windowId), 0, 5, 'independent single chest')
+      assert.equal(contents(viewer, observedMark, receive.windowId), undefined, 'single-window backpack write leaked to neighbor')
+      return
+    }
+    await wait(() => contents(viewer, observedMark, receive.windowId), 'last right-half slot not broadcast')
+    const afterDeposit = contents(viewer, observedMark, receive.windowId)
+    assert.equal(afterDeposit.items[53]?.itemId, stone)
+    assert.equal(afterDeposit.items[53]?.itemCount, 5)
+    assert.ok(afterDeposit.items.slice(0, 53).every(item => !item?.itemCount))
+    assert.ok(!contents(actor, depositMark, send.windowId).items[81]?.itemCount)
+
+    const rejectedMark = viewer.packets.length
+    const invalid = shift(viewer, viewer.legacy ? afterDeposit : receive, viewer.legacy ? 54 : 53, 2, 8)
+    await legacyAck(viewer, rejectedMark, receive.windowId, invalid, false)
+    await wait(() => contents(viewer, rejectedMark, receive.windowId), 'invalid or stale Number key was not reconciled')
+    const current = contents(viewer, rejectedMark, receive.windowId)
+    assert.equal(current.items[53]?.itemCount, 5)
+    assert.ok(!current.items[89]?.itemCount)
+
+    const tookMark = viewer.packets.length
+    const sawMark = actor.packets.length
+    const retrieve = shift(viewer, current, 53, 2, 8)
+    await legacyAck(viewer, tookMark, receive.windowId, retrieve, true)
+    await wait(() => contents(viewer, tookMark, receive.windowId) && contents(actor, sawMark, send.windowId),
+      'partner withdrawal did not reach both open windows')
+    const final = contents(viewer, tookMark, receive.windowId)
+    assert.ok(final.items.slice(0, 54).every(item => !item?.itemCount))
+    assert.ok(contents(actor, sawMark, send.windowId).items.slice(0, 54).every(item => !item?.itemCount))
+    assert.equal(final.items[89]?.itemId, stone)
+    assert.equal(final.items[89]?.itemCount, 5)
+    assert.ok(!final.carriedItem?.itemCount)
+    assert.equal(actor.drops.length, 1, 'swapping must not spawn extra ground items')
+    console.log(`PASS ${actor.version}: Number keys target the last right-half storage slot from either lid, and never reach backpack slots by container index.`)
+    return
+  }
   const sentMark = actor.packets.length
   const seenMark = viewer.packets.length
   const deposit = shift(actor, send, hotbar)

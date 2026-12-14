@@ -501,6 +501,7 @@ pub(in crate::game) fn direct_powered_rail(
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::game) struct HopperPowerSources {
+    pub observers: bool,
     pub ordinary_plates: bool,
     pub weighted_plates: bool,
     pub torches: bool,
@@ -531,6 +532,7 @@ pub(in crate::game) fn direct_hopper_lock(
                 || (sources.weighted_plates
                     && super::plate_state::weighted_power(source).is_some_and(|level| level > 0))
                 || (sources.torches && super::torch_state::emits_towards(source, side.opposite()))
+                || (sources.observers && super::observer_state::output(source) == Some(side.opposite()))
                 || (sources.repeaters && super::repeater_state::powers_toward(source, side.opposite()))
         })
     });
@@ -858,6 +860,7 @@ mod tests {
     use super::*;
 
     const HOPPER_BASIC: HopperPowerSources = HopperPowerSources {
+        observers: false,
         ordinary_plates: false,
         weighted_plates: false,
         torches: false,
@@ -875,6 +878,35 @@ mod tests {
         repeaters: true,
         ..HOPPER_BASIC
     };
+
+    #[test]
+    fn exact_admitted_observer_locks_only_its_rear_hopper() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let ready = parse("hopper[facing=north,enabled=true]");
+        let locked = ready.with("enabled", "false").unwrap();
+        let mut cells = [Some(BlockState::AIR); 6];
+        let east = Direction::East.id() as usize;
+        let sources = HopperPowerSources {
+            observers: true,
+            ..HOPPER_BASIC
+        };
+        let aimed = parse("observer[facing=east,powered=true]");
+        cells[east] = Some(aimed);
+        assert_eq!(direct_hopper_lock(ready, cells, HOPPER_BASIC, Some(false)), None);
+        assert_eq!(
+            direct_hopper_lock(ready, cells, sources, Some(false)),
+            Some(locked)
+        );
+        assert_eq!(direct_hopper_lock(locked, cells, sources, Some(false)), None);
+        cells[east] = aimed.with("facing", "north");
+        assert_eq!(direct_hopper_lock(ready, cells, sources, Some(false)), None);
+        cells[east] = aimed.with("powered", "false");
+        assert_eq!(
+            direct_hopper_lock(locked, cells, sources, Some(false)),
+            Some(ready)
+        );
+        assert_eq!(direct_hopper_lock(locked, cells, sources, None), None);
+    }
 
     #[test]
     fn exact_weighted_plate_locks_hopper_until_zero_without_reorienting() {

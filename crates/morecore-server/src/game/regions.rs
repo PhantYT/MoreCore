@@ -116,21 +116,48 @@ pub struct Sections {
     wanted: Vec<SectionPos>,
     /// Owned sections nothing needs any more.
     dead: usize,
+    /// XOR of coordinates of the dead sections. If the count is one, this is its exact key.
+    dead_xor: (i32, i32),
     /// Tick of the last removal of dead sections.
     checked: u64,
     check_connectivity: bool,
 }
 
 impl Sections {
+    fn set_dead(&mut self, pos: SectionPos, was_dead: bool, is_dead: bool) {
+        if was_dead != is_dead {
+            self.dead += usize::from(is_dead);
+            self.dead -= usize::from(was_dead);
+            self.dead_xor.0 ^= pos.x;
+            self.dead_xor.1 ^= pos.z;
+        }
+    }
+
+    fn remove_single_dead(&mut self) -> Option<SectionPos> {
+        if self.dead != 1 {
+            return None;
+        }
+        let pos = SectionPos::new(self.dead_xor.0, self.dead_xor.1);
+        // Keep the established full scan as a conservative fallback, never remove a live key.
+        let Entry::Occupied(entry) = self.map.entry(pos) else {
+            return None;
+        };
+        if !entry.get().is_dead() {
+            return None;
+        }
+        entry.remove();
+        self.set_dead(pos, true, false);
+        Some(pos)
+    }
+
     /// Something in the region needs `s`.
     pub fn add_ref(&mut self, s: SectionPos) {
         match self.map.entry(s) {
             Entry::Occupied(e) => {
                 let sec = e.into_mut();
-                if sec.owned && sec.refs == 0 {
-                    self.dead -= 1;
-                }
+                let was_dead = sec.is_dead();
                 sec.refs += 1;
+                self.set_dead(s, was_dead, false);
             }
             Entry::Vacant(e) => {
                 e.insert(Section {
@@ -155,7 +182,7 @@ impl Sections {
         sec.refs -= 1;
         if sec.refs == 0 {
             if sec.owned {
-                self.dead += 1;
+                self.set_dead(s, false, true);
             } else {
                 // Never assigned: forget it (its `wanted` entry is skipped).
                 self.map.remove(&s);
@@ -176,12 +203,12 @@ impl Sections {
                 let was_dead = current.is_dead();
                 current.refs += incoming.refs;
                 current.owned |= incoming.owned;
-                self.dead += usize::from(current.is_dead());
-                self.dead -= usize::from(was_dead);
+                let is_dead = current.is_dead();
+                self.set_dead(pos, was_dead, is_dead);
             }
             Entry::Vacant(entry) => {
-                self.dead += usize::from(incoming.is_dead());
                 entry.insert(incoming);
+                self.set_dead(pos, false, incoming.is_dead());
             }
         }
     }
@@ -494,7 +521,10 @@ impl<T: RegionData> Regionizer<T> {
         sections.check_connectivity = false;
         // A far teleport can request connectivity checking while every old section
         // is alive. Avoid the retain-all pass; component discovery stays identical.
-        if sections.dead != 0 {
+        if let Some(pos) = sections.remove_single_dead() {
+            owner.remove(&pos);
+            removed = local_check.then_some(pos);
+        } else if sections.dead != 0 {
             sections.map.retain(|s, sec| {
                 let dead = sec.is_dead();
                 if dead {
@@ -506,6 +536,7 @@ impl<T: RegionData> Regionizer<T> {
                 !dead
             });
             sections.dead = 0;
+            sections.dead_xor = (0, 0);
         }
         if sections.map.is_empty() {
             // Nothing needs the region: whatever it holds needs no section (nothing, by design).
@@ -574,6 +605,7 @@ impl<T: RegionData> Regionizer<T> {
                 sections.dead,
                 sections.map.values().filter(|s| s.owned && s.refs == 0).count()
             );
+            assert_eq!(sections.dead_xor, dead_section_xor(&sections.map));
         }
         assert_eq!(seen, self.owner.len(), "owned sections");
         // Different regions never come within the merge radius of each other.
@@ -587,6 +619,14 @@ impl<T: RegionData> Regionizer<T> {
             }
         }
     }
+}
+
+#[cfg(test)]
+fn dead_section_xor(sections: &FxHashMap<SectionPos, Section>) -> (i32, i32) {
+    sections
+        .iter()
+        .filter(|(_, s)| s.is_dead())
+        .fold((0, 0), |(x, z), (p, _)| (x ^ p.x, z ^ p.z))
 }
 
 /// A sufficient shortcut for deleting one vertex in a previously connected region:
@@ -718,6 +758,7 @@ mod tests {
                     sections.map.insert(pos, before);
                 }
                 sections.dead = sections.map.values().filter(|sec| sec.is_dead()).count();
+                sections.dead_xor = dead_section_xor(&sections.map);
                 sections.merge_section(pos, incoming);
                 assert_eq!(
                     sections.map.get(&pos),
@@ -730,8 +771,38 @@ mod tests {
                     sections.dead,
                     sections.map.values().filter(|sec| sec.is_dead()).count()
                 );
+                assert_eq!(sections.dead_xor, dead_section_xor(&sections.map));
             }
         }
+    }
+
+    #[test]
+    fn singleton_dead_key_survives_revives_merges_and_signed_coordinates() {
+        let mut sections = Sections::default();
+        let a = s(-31, 99);
+        let b = s(0, 0);
+        let c = s(17, -100);
+        for pos in [a, b, c] {
+            sections.merge_section(pos, Section { refs: 1, owned: true });
+            sections.remove_ref(pos);
+        }
+        assert_eq!(sections.dead, 3);
+        assert!(sections.remove_single_dead().is_none());
+        sections.add_ref(a);
+        sections.merge_section(
+            c,
+            Section {
+                refs: 8,
+                owned: false,
+            },
+        );
+        assert_eq!(sections.dead, 1);
+        assert_eq!(sections.remove_single_dead(), Some(b)); // zero XOR is a valid key
+        assert!(sections.owns(a) && sections.owns(c));
+        assert_eq!(sections.dead, 0);
+        sections.remove_ref(a);
+        assert_eq!(sections.remove_single_dead(), Some(a));
+        assert_eq!(sections.dead_xor, (0, 0));
     }
 
     #[test]
