@@ -13,8 +13,8 @@ use morecore_nbt::{ReadLimits, Tag, read_named_with_duplicates};
 use morecore_server::game::{
     level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData},
     persistent_level::{
-        check_flat_source_level, check_pregen_source_level, check_terrain_import_layout,
-        inspect_terrain_import_border,
+        check_flat_source_level, check_pregen_saved_spawn, check_pregen_source_level,
+        check_terrain_import_layout, inspect_terrain_import_border,
     },
     playerdata::{Error as PlayerError, PlayerData},
     world_disk::{MAX_COMPRESSED as MAX_SIDECAR_BYTES, WorldDiskError, decode_java_lz4},
@@ -414,6 +414,21 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
                 false
             }
         };
+    if pregen_level_ready {
+        // This targeted check has its own single-record limit. Do not make it a
+        // dimension-wide verdict: explicit spawn imports can use different terrain.
+        match check_pregen_saved_spawn(&root) {
+            Ok(detail) => write!(
+                &mut report,
+                "Implicit Overworld spawn prerequisite passed: {detail}"
+            ),
+            Err(error) => writeln!(
+                &mut report,
+                "Implicit Overworld spawn prerequisite blocked: {error}."
+            ),
+        }
+        .unwrap();
+    }
     let mut total_versions = BTreeMap::new();
     let mut incomplete = false;
     for (name, subdir) in DIMENSIONS {
