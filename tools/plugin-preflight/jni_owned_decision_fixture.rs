@@ -37,6 +37,34 @@ extern "C" fn morecore_fixture_classify_decision(status: i32, value: i32) -> i32
     }
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn morecore_fixture_placement_scope(
+    x: i32,
+    y: i32,
+    z: i32,
+    dimension: i32,
+    chunk_x: i32,
+    chunk_z: i32,
+) -> i32 {
+    let slice = match dimension {
+        0 => -64..320,
+        1 | 2 => 0..256,
+        _ => return 1,
+    };
+    if !slice.contains(&y) {
+        return 2;
+    }
+    let allowed = -29_999_999..=29_999_999;
+    if !allowed.contains(&x) || !allowed.contains(&z) {
+        return 4;
+    }
+    if (x.div_euclid(16), z.div_euclid(16)) == (chunk_x, chunk_z) {
+        0
+    } else {
+        3
+    }
+}
+
 unsafe extern "C" {
     fn morecore_owned_probe_main(argc: i32, argv: *mut *mut c_char) -> i32;
 }

@@ -55,23 +55,25 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
     absent = run(probe, java_home / "lib/server/libjvm.so", "--fixture")
     assert absent.returncode == 1 and not absent.stdout and "isolated JVM shut down" in absent.stderr
 
+    def embed_fixture(source_name, classes, array_name, header_name):
+        classes.mkdir()
+        java_fixture = Path(__file__).with_name(source_name + ".java").resolve()
+        compiled = run(java_home / "bin/javac", "-proc:none", "--release", "17",
+                       "-d", classes, java_fixture)
+        assert compiled.returncode == 0, compiled.stderr
+        relative = "morecore/bridgefixture/" + source_name + ".class"
+        assert [str(p.relative_to(classes)) for p in classes.rglob("*.class")] == [relative]
+        class_bytes = (classes / relative).read_bytes()
+        assert class_bytes.startswith(bytes.fromhex("cafebabe")) and 1 <= len(class_bytes) <= 8192
+        signed = [str(n if n < 128 else n - 256) for n in class_bytes]
+        (root / header_name).write_text(
+            f"static const jbyte {array_name}[] = {{\n" +
+            "".join("    " + ", ".join(signed[i:i+16]) + ",\n" for i in range(0, len(signed), 16)) +
+            "};\n"
+        )
+
     classes = root / "classes"
-    classes.mkdir()
-    java_fixture = Path(__file__).with_name("FixedJniCallback.java").resolve()
-    compiled = run(java_home / "bin/javac", "-proc:none", "--release", "17",
-                   "-d", classes, java_fixture)
-    assert compiled.returncode == 0, compiled.stderr
-    assert [str(p.relative_to(classes)) for p in classes.rglob("*.class")] == [
-        "morecore/bridgefixture/FixedJniCallback.class"
-    ]
-    class_bytes = (classes / "morecore/bridgefixture/FixedJniCallback.class").read_bytes()
-    assert class_bytes.startswith(bytes.fromhex("cafebabe")) and 1 <= len(class_bytes) <= 8192
-    signed = [str(n if n < 128 else n - 256) for n in class_bytes]
-    (root / "fixed_jni_fixture_bytes.h").write_text(
-        "static const jbyte owned_fixture[] = {\n" +
-        "".join("    " + ", ".join(signed[i:i+16]) + ",\n" for i in range(0, len(signed), 16)) +
-        "};\n"
-    )
+    embed_fixture("FixedJniCallback", classes, "owned_fixture", "fixed_jni_fixture_bytes.h")
     callback_probe = root / "callback-probe"
     built = run(cc, "-std=c17", "-Wall", "-Wextra", "-Werror", "-pedantic",
                 "-DMC_JNI_CALLBACK_FIXTURE=1", "-I", root,
@@ -90,6 +92,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
     print(lines[3])
 
     if args.rustc is not None:
+        embed_fixture("FixedPlacementRequest", root / "placement", "owned_placement", "fixed_jni_placement_bytes.h")
         typed_object = root / "typed-probe.o"
         built = run(cc, "-std=c17", "-Wall", "-Wextra", "-Werror", "-pedantic",
                     "-DMC_JNI_CALLBACK_FIXTURE=1", "-DMC_JNI_RUST_DECISION_FIXTURE=1",
@@ -106,8 +109,10 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         decision = run(typed_binary, java_home / "lib/server/libjvm.so")
         extra = "JNI Rust decision: allow, cancel, invalid, exception, allow after clear"
         assert decision.returncode == 0 and not decision.stderr, decision.stderr
-        assert decision.stdout.splitlines() == [*lines, extra], decision.stdout
+        scope = "JNI Rust request: 12 exact immutable coordinate objects and scope decisions"
+        assert decision.stdout.splitlines() == [*lines, extra, scope], decision.stdout
         print(extra)
+        print(scope)
 
     isolated_source = Path(__file__).with_name("J0ClassIsolationFixture.java").resolve()
     isolation = root / "isolation"

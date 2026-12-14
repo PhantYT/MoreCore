@@ -196,6 +196,67 @@ static int fixed_thread(JavaVM *vm, JNIEnv *env, jclass fixture, jmethodID advan
 #ifdef MC_JNI_RUST_DECISION_FIXTURE
 /* Linked only into the Rust-driven offline fixture. No production bridge ABI. */
 extern int32_t morecore_fixture_classify_decision(int32_t status, int32_t value);
+extern int32_t morecore_fixture_placement_scope(int32_t x, int32_t y, int32_t z,
+                                                 int32_t dimension, int32_t chunk_x, int32_t chunk_z);
+#include "fixed_jni_placement_bytes.h"
+
+static int fixed_rust_placement(JNIEnv *env) {
+    jclass type = (*env)->DefineClass(env, "morecore/bridgefixture/FixedPlacementRequest",
+                                      NULL, owned_placement, (jsize)sizeof owned_placement);
+    if (type == NULL) {
+        return 0;
+    }
+    jmethodID construct = (*env)->GetMethodID(env, type, "<init>", "(IIII)V");
+    if (construct == NULL) goto reject;
+    jmethodID decide = (*env)->GetMethodID(env, type, "scopeDecision", "(II)I");
+    if (decide == NULL) goto reject;
+    const char *names[] = {"x", "y", "z", "dimension"};
+    jmethodID getters[4];
+    for (size_t field = 0; field < 4; ++field) {
+        getters[field] = (*env)->GetMethodID(env, type, names[field], "()I");
+        if (getters[field] == NULL) goto reject;
+    }
+    // Pos, dimension, owning chunk, expected policy result; no game state.
+    const jint cases[][7] = {
+        {-17, -64, -16, 0, -2, -1, 0},
+        {-16, -64, -16, 0, -2, -1, 3},
+        {-1, 319, 15, 0, -1, 0, 0},
+        {-1, 320, 15, 0, -1, 0, 2},
+        {-1, -65, 15, 0, -1, 0, 2},
+        {15, 255, 15, 1, 0, 0, 0},
+        {15, 256, 15, 1, 0, 0, 2},
+        {16, 64, 15, 2, 0, 0, 3},
+        {16, -1, 15, 2, 1, 0, 2},
+        {16, 64, 15, -1, 1, 0, 1},
+        {29999999, 64, -29999999, 2, 1874999, -1875000, 0},
+        {INT32_MIN, 64, 15, 2, 1, 0, 4},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const jint *row = cases[i];
+        jvalue fields[] = {{.i = row[0]}, {.i = row[1]}, {.i = row[2]}, {.i = row[3]}};
+        jobject request = (*env)->NewObjectA(env, type, construct, fields);
+        if (request == NULL) goto reject;
+        jvalue target[] = {{.i = row[4]}, {.i = row[5]}};
+        jint from_java = (*env)->CallIntMethodA(env, request, decide, target);
+        int valid = !(*env)->ExceptionCheck(env);
+        jint read[4] = {0};
+        for (size_t field = 0; valid && field < 4; ++field) {
+            read[field] = (*env)->CallIntMethodA(env, request, getters[field], NULL);
+            valid = !(*env)->ExceptionCheck(env) && read[field] == row[field];
+        }
+        (*env)->DeleteLocalRef(env, request);
+        if (!valid || from_java != row[6] ||
+            morecore_fixture_placement_scope(read[0], read[1], read[2], read[3], row[4], row[5]) != from_java) {
+            goto reject;
+        }
+    }
+    (*env)->DeleteLocalRef(env, type);
+    return 1;
+reject:
+    (*env)->DeleteLocalRef(env, type);
+    return 0;
+}
+
 
 static int fixed_rust_decision(JNIEnv *env, jclass fixture) {
     jmethodID callback = (*env)->GetStaticMethodID(env, fixture, "placementDecision", "(I)I");
@@ -270,7 +331,7 @@ static int fixed_callback(JavaVM *vm, JNIEnv *env) {
     jint finished = (*env)->CallStaticIntMethod(env, fixture, advance, (jint)3, (jint)8);
     int ok = !(*env)->ExceptionCheck(env) && finished == 8 && fixed_upcall(env, fixture) && fixed_thread(vm, env, fixture, advance);
 #ifdef MC_JNI_RUST_DECISION_FIXTURE
-    ok = ok && fixed_rust_decision(env, fixture);
+    ok = ok && fixed_rust_decision(env, fixture) && fixed_rust_placement(env);
 #endif
     (*env)->DeleteLocalRef(env, fixture);
     return ok;
@@ -367,6 +428,7 @@ int main(int argc, char **argv) {
         puts("JNI worker attachment: detached -> attached -> detached; exception cleared before phase 8 -> 13 -> 21");
 #ifdef MC_JNI_RUST_DECISION_FIXTURE
         puts("JNI Rust decision: allow, cancel, invalid, exception, allow after clear");
+        puts("JNI Rust request: 12 exact immutable coordinate objects and scope decisions");
 #endif
     }
     return 0;
