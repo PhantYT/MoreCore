@@ -115,7 +115,8 @@ const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
 const powderSnowyGroundFixture = process.env.MC_PLAIN_POWDER_SNOWY_GROUND === '1'
 const snowyGroundFixture = powderSnowyGroundFixture || process.env.MC_PLAIN_SNOWY_GROUND === '1'
 const dirtSoilCoverFixture = process.env.MC_PLAIN_SOIL_DIRT_COVER === '1'
-const plankSoilCoverFixture = process.env.MC_PLAIN_SOIL_PLANK_COVER === '1'
+const allPlankSoilCoverFixture = process.env.MC_PLAIN_SOIL_ALL_PLANK_COVERS === '1'
+const plankSoilCoverFixture = allPlankSoilCoverFixture || process.env.MC_PLAIN_SOIL_PLANK_COVER === '1'
 const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
 const farmlandCoverFixture = process.env.MC_PLAIN_FARMLAND_STONE_COVER === '1'
 const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
@@ -1883,7 +1884,8 @@ async function check (server, actor, viewer, enabled) {
       have(gated, 'oak_fence_gate'),
     'lateral stone or gate incorrectly converted farmland')
     if (dirtSoilCoverFixture || plankSoilCoverFixture) {
-      const cap = plankSoilCoverFixture ? 'oak_planks' : 'dirt'
+      const cap = allPlankSoilCoverFixture
+        ? (actor.legacy ? 'crimson_planks' : 'bamboo_planks') : plankSoilCoverFixture ? 'oak_planks' : 'dirt'
       actor.bot._client.write('block_dig', { status: 0, location: gated, face: 1, sequence: ++actor.sequence })
       await wait(() => have(gated, 'air'), 'farmland gate did not clear')
       await place(cap, 1, gated)
@@ -1891,6 +1893,7 @@ async function check (server, actor, viewer, enabled) {
       console.log(`CONTROL ${actor.version}: actual ${cap} now above prepared dry farmland after normal stone/gate checks.`)
       await wait(() => enabled ? have(under(gated), 'dirt') : farmland(under(gated)),
         'selected direct cover did not replace the exact farmland')
+      assert.ok(have(gated, cap), 'soil conversion incorrectly changed its direct cover')
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'stone directly above converts farmland; gate and same-level side control remain' : 'farmland cover remains disabled'}.`)
     return
@@ -1923,7 +1926,8 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => have(above(target), 'air'), 'cover removal did not clear exact top stone')
     assert.ok(have(target, enabled ? 'dirt' : path), 'cover removal rewrote a completed or disabled path state')
     if (dirtSoilCoverFixture || plankSoilCoverFixture) {
-      const cap = plankSoilCoverFixture ? 'oak_planks' : 'dirt'
+      const cap = allPlankSoilCoverFixture
+        ? (actor.legacy ? 'crimson_planks' : 'bamboo_planks') : plankSoilCoverFixture ? 'oak_planks' : 'dirt'
       actor.bot._client.write('block_dig', { status: 0, location: above(gate), face: 1, sequence: ++actor.sequence })
       await wait(() => have(above(gate), 'air'), 'path gate did not clear')
       await place(cap, 3, above(gate))

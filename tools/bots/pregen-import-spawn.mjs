@@ -1,6 +1,7 @@
 // Exercise the native offline import CLI on an owned synthetic Anvil fixture.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -104,12 +105,24 @@ function syntheticRegion (bottom, floor) {
 }
 const region = syntheticRegion(-4, 'minecraft:deepslate')
 
+// Generated from this fixture's raw NBT using LZ4BlockOutputStream from lz4-java 1.8.1.
+// The pinned raw digest prevents a fixture change from silently testing a different chunk.
+const javaLz4RawHash = '10ae9a01aba60478f6926fe0e7f4cebc90d164ee65ecef3abd11cc09ddf001ff'
+const javaLz4 = Buffer.from('TFo0QmxvY2smlAAAAKIAAADZPKIN8A8KAAADAAtEYXRhVmVyc2lvbgAAEj8DAAR4UG9zAAAdACYEegsA8UB5UG9z/////AgABlN0YXR1cwAObWluZWNyYWZ0OmZ1bGwJAAhzZWN0aW9ucwoAAAABAQABWQQKAAxibG9ja19zdGF0ZXMJAAdwYWxldHRlIwCWCAAETmFtZQATSgDQZGVlcHNsYXRlAAAAAExaNEJsb2NrFgAAAAAAAAAAAAAAAA==', 'base64')
+
 // Preserve normal Anvil slot and allocation metadata; only the declared record bytes change.
 function encodeSingleRegionRecord (uncompressed, format, extra = Buffer.alloc(0)) {
   const offset = 2 * sector
   const stop = offset + 4 + uncompressed.readUInt32BE(offset)
   const raw = uncompressed.subarray(offset + 5, stop)
-  const canonical = format === 1 ? gzipSync(raw) : deflateSync(raw)
+  let canonical
+  if (format === 4) {
+    assert.equal(createHash('sha256').update(raw).digest('hex'), javaLz4RawHash)
+    canonical = javaLz4
+  } else {
+    assert.ok(format === 1 || format === 2)
+    canonical = format === 1 ? gzipSync(raw) : deflateSync(raw)
+  }
   const encoded = Buffer.concat([canonical, extra])
   assert.ok(encoded.length + 5 <= sector)
   const result = Buffer.from(uncompressed)
@@ -220,8 +233,36 @@ try {
     await absent(malformed)
     assert.deepEqual(await readFile(savedBadRegion), wrong)
   }
+  const marker4 = encodeSingleRegionRecord(region, 4)
+  const sidecarLz4 = join(source, 'region', 'c.0.0.mcc')
+  for (const external of [false, true]) {
+    const encodedRegion = Buffer.from(marker4)
+    if (external) {
+      encodedRegion.fill(0, 2 * sector)
+      encodedRegion.writeUInt32BE(1, 2 * sector)
+      encodedRegion[2 * sector + 4] = 0x84
+      await writeFile(sidecarLz4, javaLz4)
+    }
+    await writeFile(savedBadRegion, encodedRegion)
+    const inspected = run(['world-inspect', '--deep', source], 0).stdout
+    assert.match(inspected, /decoded codecs: gzip 0, zlib 0, raw 0, Java LZ4 1/)
+    if (external) assert.match(inspected, /external sidecars: 1 present, 1 decoded, 0 missing/)
+    assert.match(spawnCheck('overworld', 80, 0).stdout, /Spawn 3, 80, 3/)
+    const target = join(root, external ? 'lz4-external' : 'lz4-inline')
+    assert.match(run(at(3, 80, 3, target), 0).stdout, /Imported 1/)
+    const copied = join(target, 'morecore-world', 'region')
+    assert.deepEqual(await readFile(join(copied, 'r.0.0.mca')), encodedRegion)
+    assert.deepEqual(await readFile(savedBadRegion), encodedRegion)
+    if (external) {
+      assert.deepEqual(await readFile(join(copied, 'c.0.0.mcc')), javaLz4)
+      assert.deepEqual(await readFile(sidecarLz4), javaLz4)
+      await rm(sidecarLz4)
+    } else {
+      await absent(join(copied, 'c.0.0.mcc'))
+    }
+  }
   await writeFile(savedBadRegion, region)
-  console.log('Native Anvil framing: exact gzip/zlib records copied byte-for-byte; trailing data refused before staging.')
+  console.log('Native Anvil framing: exact gzip/zlib and genuine Java LZ4 inline/external records copied byte-for-byte.')
 
   const safe = join(root, 'safe')
   assert.match(run(at(3, 80, 3, safe), 0).stdout, /Imported 1/)

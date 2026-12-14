@@ -22,10 +22,7 @@ pub fn farmland_replacement(farm: BlockState, cover: Option<BlockState>) -> Opti
 
 // Do not treat generic collision (e.g. fences or slabs) as a full soil cover.
 fn solid_cover(cover: BlockState) -> bool {
-    matches!(
-        cover.block().name,
-        "stone" | "dirt" | "oak_planks" | "spruce_planks"
-    )
+    matches!(cover.block().name, "stone" | "dirt") || morecore_data::block_has_tag(cover.block_id(), "planks")
 }
 
 #[cfg(test)]
@@ -35,17 +32,27 @@ mod tests {
     use morecore_types::BlockPos;
 
     #[test]
-    fn exact_oak_and_spruce_full_planks_cover_both_soils_but_partial_wood_does_not() {
+    fn all_registered_full_planks_cover_both_soils_but_partial_wood_does_not() {
         let path = BlockState::default_of("dirt_path");
         let dirt = BlockState::default_of("dirt");
         let farmland = BlockState::parse("farmland[moisture=7]").unwrap();
-        for name in ["oak_planks", "spruce_planks"] {
-            let cover = BlockState::default_of(name);
-            assert!(cover.is_some());
-            assert_eq!(replacement(path, cover), dirt);
-            assert_eq!(farmland_replacement(farmland, cover), dirt);
+        let mut tested = 0;
+        for (index, block) in morecore_data::BLOCKS.iter().enumerate() {
+            if morecore_data::block_has_tag(u16::try_from(index).unwrap(), "planks") {
+                let cover = Some(BlockState(block.default_state));
+                assert_eq!(replacement(path, cover), dirt, "{}", block.name);
+                assert_eq!(farmland_replacement(farmland, cover), dirt, "{}", block.name);
+                tested += 1;
+            }
         }
-        for name in ["oak_slab", "oak_stairs", "spruce_fence_gate"] {
+        assert!(tested >= 10);
+        for name in [
+            "oak_slab",
+            "oak_stairs",
+            "spruce_fence_gate",
+            "bamboo_mosaic_slab",
+            "crimson_trapdoor",
+        ] {
             let cover = BlockState::default_of(name);
             assert!(cover.is_some());
             assert_eq!(replacement(path, cover), None);

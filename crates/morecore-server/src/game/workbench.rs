@@ -969,6 +969,8 @@ impl Workbench {
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::RedNetherBricks) => {
                 ("red_nether_brick_stairs", 4)
             }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Sandstone) => ("sandstone_stairs", 4),
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::RedSandstone) => ("red_sandstone_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::BrickBlock) => ("brick_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::StoneBricks) => ("stone_brick_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Stone) => ("stone_stairs", 4),
@@ -1081,6 +1083,10 @@ impl Workbench {
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::RedNetherBricks) => {
                 ("red_nether_brick_slab", 6)
+            }
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::Sandstone) => ("sandstone_wall", 6),
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::RedSandstone) => {
+                ("red_sandstone_wall", 6)
             }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::BrickBlock) => ("brick_wall", 6),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::StoneBricks) => ("stone_brick_wall", 6),
@@ -2649,6 +2655,48 @@ mod tests {
         assert_eq!(bench.backpack[29], Some(item("iron_ingot", 1)));
         assert_eq!(bench.backpack[35], Some(item("clock", 1)));
         assert!(bench.craft_plan(false).is_none());
+    }
+
+    #[test]
+    fn exact_plain_sandstone_masonry_preserves_color_and_source_remainder() {
+        for (stone, other) in [("sandstone", "red_sandstone"), ("red_sandstone", "sandstone")] {
+            for (cells, other_cell, expected) in [
+                ([1, 4, 5, 7, 8, 9], None, Some(("stairs", 4))),
+                ([3, 5, 6, 7, 8, 9], None, Some(("stairs", 4))),
+                ([1, 2, 3, 4, 5, 6], None, Some(("wall", 6))),
+                ([4, 5, 6, 7, 8, 9], None, Some(("wall", 6))),
+                ([1, 2, 3, 4, 5, 7], None, None),
+                ([1, 2, 3, 4, 5, 6], Some(6), None),
+                ([3, 5, 6, 7, 8, 9], Some(9), None),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(stone, 7));
+                backpack[28] = Some(item(other, 2));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for cell in cells.into_iter().filter(|cell| Some(*cell) != other_cell) {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                if let Some(cell) = other_cell {
+                    assert!(bench.pickup(38, 0));
+                    assert!(bench.pickup(cell, 1));
+                    assert!(bench.pickup(38, 0));
+                }
+                let output = expected.map(|(shape, count)| item(&format!("{stone}_{shape}"), count));
+                assert_eq!(bench.result(), output);
+                let plan = bench.craft_plan(false);
+                if let Some(stack) = output {
+                    let plan = plan.unwrap();
+                    assert_eq!(plan.backpack[27], Some(item(stone, 1)));
+                    assert_eq!(plan.backpack[28], Some(item(other, 2)));
+                    assert_eq!(plan.backpack[35], Some(stack));
+                } else {
+                    assert!(plan.is_none());
+                }
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
     }
 
     #[test]
