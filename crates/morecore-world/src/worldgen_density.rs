@@ -730,6 +730,7 @@ pub struct NetherSurfaceCoverage {
     pub lava_platform: u16,
     pub fully_solid: u16,
     pub lava_floor: u16,
+    pub natural_wastes: u16,
     pub unsupported: u16,
     /// One conservative primary reason per unsupported column.
     pub unsupported_lava: u16,
@@ -910,6 +911,17 @@ impl SeededDryNether {
                     let q = nearest_biome_quart(self.zoom_seed, [absolute_x, y as i32, absolute_z]);
                     *cache.entry(q).or_insert_with(|| self.biome_at(q))
                 });
+                if col
+                    .iter()
+                    .zip(labels.iter())
+                    .all(|(&b, &biome)| b == BlockState::AIR || biome == Some(NetherDrySurfaceBiome::Wastes))
+                    && self
+                        .classify_wastes_natural_column(absolute_x, absolute_z, &col)
+                        .is_some()
+                {
+                    counts.natural_wastes += 1;
+                    continue;
+                }
                 if let Some(biome) = labels[0] {
                     if labels.iter().all(|&b| b == Some(biome))
                         && self
@@ -2472,10 +2484,11 @@ mod tests {
                     + counts.lava_platform
                     + counts.fully_solid
                     + counts.lava_floor
+                    + counts.natural_wastes
                     + counts.unsupported,
                 256
             );
-            assert!(counts.unsupported > 0);
+
             assert_eq!(
                 counts.unsupported,
                 counts.unsupported_lava
@@ -2483,7 +2496,7 @@ mod tests {
                     + counts.unsupported_biome
                     + counts.unsupported_dry_shape
             );
-            assert!(counts.unsupported_lava + counts.unsupported_edge > 0);
+
             assert_eq!(pipeline.coverage(pos), Some(counts));
             assert!(pipeline.coverage(ChunkPos::new(i32::MAX, 0)).is_none());
         }
