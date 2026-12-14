@@ -58,12 +58,6 @@ const RECIPES: &[(&str, &str)] = &[
     ("red_terracotta", "red_glazed_terracotta"),
     ("black_terracotta", "black_glazed_terracotta"),
     ("potato", "baked_potato"),
-    ("oak_log", "charcoal"),
-    ("spruce_log", "charcoal"),
-    ("birch_log", "charcoal"),
-    ("jungle_log", "charcoal"),
-    ("acacia_log", "charcoal"),
-    ("dark_oak_log", "charcoal"),
     ("porkchop", "cooked_porkchop"),
     ("chicken", "cooked_chicken"),
     ("mutton", "cooked_mutton"),
@@ -78,6 +72,26 @@ const RECIPES: &[(&str, &str)] = &[
 
 fn recipe_output(item: u16) -> Option<u16> {
     let name = ITEMS.get(usize::from(item))?.name;
+    let log = name.strip_prefix("stripped_").unwrap_or(name);
+    let wood = log.strip_suffix("_log").or_else(|| log.strip_suffix("_wood"));
+    if matches!(
+        wood,
+        Some(
+            "oak"
+                | "spruce"
+                | "birch"
+                | "jungle"
+                | "acacia"
+                | "dark_oak"
+                | "mangrove"
+                | "cherry"
+                | "pale_oak"
+        )
+    ) {
+        // Vanilla logs_that_burn consists of these nine families, each with
+        // raw and stripped log/wood variants; nether stems and bamboo aren't logs.
+        return item_by_name("charcoal");
+    }
     let (_, output) = RECIPES.iter().find(|&&(input, _)| input == name)?;
     item_by_name(output)
 }
@@ -2008,6 +2022,42 @@ mod tests {
         expired.restore_heat(saved, 200);
         assert_eq!(expired.properties(200)[0], 0);
         assert!(expired.cooling_heat(200).is_none());
+    }
+
+    #[test]
+    fn exact_charcoal_uses_all_burnable_log_shapes_but_no_other_wood_items() {
+        for wood in [
+            "oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak",
+        ] {
+            for form in [
+                format!("{wood}_log"),
+                format!("{wood}_wood"),
+                format!("stripped_{wood}_log"),
+                format!("stripped_{wood}_wood"),
+            ] {
+                let mut backpack = [None; 36];
+                backpack[27] = Some(item(&form, 2));
+                backpack[28] = Some(item("coal", 2));
+                let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+                stage(&mut f);
+                for tick in 10..210 {
+                    assert!(f.tick(tick).is_none());
+                }
+                let done = f.tick(210).unwrap();
+                f.adopt(done);
+                assert_eq!(f.backpack[27], Some(item(&form, 1)));
+                assert_eq!(f.backpack[28], Some(item("coal", 1)));
+                assert_eq!(f.contents().0[2], Some(item("charcoal", 1)));
+            }
+        }
+        for unrelated in [
+            "crimson_stem",
+            "stripped_warped_hyphae",
+            "bamboo_block",
+            "oak_planks",
+        ] {
+            assert_eq!(recipe_output(item_by_name(unrelated).unwrap()), None);
+        }
     }
 
     #[test]

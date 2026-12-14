@@ -640,7 +640,9 @@ fn write_readiness(
     expected_y_pos: i32,
 ) {
     let Some(deep) = &region.deep else { return };
-    let status = if deep.unreferenced_sidecars != 0 {
+    let status = if deep.noncanonical_sidecars != 0 {
+        "invalid external sidecar filenames; import refuses"
+    } else if deep.unreferenced_sidecars != 0 {
         "unreferenced external sidecars; import refuses"
     } else if deep.sidecars_missing != 0 {
         "missing referenced external sidecars; import refuses"
@@ -702,6 +704,7 @@ struct DeepStats {
     sidecars_missing: usize,
     sidecars_invalid: usize,
     unreferenced_sidecars: usize,
+    noncanonical_sidecars: usize,
 }
 
 impl fmt::Display for RegionStats {
@@ -734,6 +737,13 @@ impl fmt::Display for RegionStats {
                     deep.sidecars_decoded,
                     deep.sidecars_missing,
                     deep.sidecars_invalid,
+                )?;
+            }
+            if deep.noncanonical_sidecars != 0 {
+                write!(
+                    out,
+                    "; {} invalid external sidecar filenames",
+                    deep.noncanonical_sidecars
                 )?;
             }
             if deep.unreferenced_sidecars != 0 {
@@ -774,7 +784,11 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
             break;
         }
         let path = entry?.path();
-        if deep {
+        if let (Some(deep), true) = (
+            stats.deep.as_mut(),
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mcc")),
+        ) {
             let sidecar = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -783,6 +797,8 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
                 let key = (sidecar.x.div_euclid(32), sidecar.z.div_euclid(32));
                 let slot = (sidecar.z.rem_euclid(32) * 32 + sidecar.x.rem_euclid(32)) as usize;
                 sidecar_slots.entry(key).or_default().push(slot);
+            } else {
+                deep.noncanonical_sidecars += 1;
             }
         }
         let parsed = region_coords(&path);
@@ -1717,6 +1733,43 @@ mod tests {
         region[start..start + 4].copy_from_slice(&(data.len() as u32 + 1).to_be_bytes());
         region[start + 4] = marker;
         region[start + 5..start + 5 + data.len()].copy_from_slice(data);
+    }
+
+    #[test]
+    fn deep_inspection_reports_invalid_external_sidecar_names_without_opening_them() {
+        let root = Temp::new();
+        let bad = [
+            "c.+0.0.mcc",
+            "c.01.0.mcc",
+            "c.-0.0.mcc",
+            "c.0.1875000.mcc",
+            "c.0.0.MCC",
+            "bad.mcc",
+        ];
+        for name in bad {
+            fs::write(root.0.join(name), b"preserve me").unwrap();
+        }
+        let canonical = root.0.join("c.-1875000.0.mcc");
+        fs::write(&canonical, b"canonical edge").unwrap();
+        let stats = scan_regions(&root.0, true, -4).unwrap().unwrap();
+        let deep = stats.deep.as_ref().unwrap();
+        assert_eq!(deep.noncanonical_sidecars, bad.len());
+        assert_eq!(deep.unreferenced_sidecars, 1);
+        assert!(stats.to_string().contains("6 invalid external sidecar filenames"));
+        let mut report = String::new();
+        write_readiness(
+            &mut report,
+            "minecraft:overworld",
+            Some(DATA_VERSION_1_21_11),
+            true,
+            &stats,
+            -4,
+        );
+        assert!(report.contains("invalid external sidecar filenames; import refuses"));
+        for name in bad {
+            assert_eq!(fs::read(root.0.join(name)).unwrap(), b"preserve me");
+        }
+        assert_eq!(fs::read(canonical).unwrap(), b"canonical edge");
     }
 
     #[test]
