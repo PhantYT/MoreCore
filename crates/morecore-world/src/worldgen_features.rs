@@ -329,6 +329,38 @@ pub fn place_seeded_offline_nether_glowstone_variant(
     Some((trace, rng))
 }
 
+/// The trace and remaining independent feature stream for one variant.
+pub struct GlowstoneVariantResult {
+    pub kind: NetherGlowstonePlacement,
+    pub invocations: Vec<GlowstoneInvocation>,
+    pub random: DecorationRandom,
+}
+
+/// Execute only the two supported step-7 glowstone indexes in their native relative
+/// order (extra index 6, then ordinary index 7). Each variant is reseeded independently;
+/// ordinary glowstone sees the writes from extra. No intervening or other decoration
+/// features are run. If either variant fails, the caller's snapshots remain unchanged.
+pub fn place_seeded_offline_nether_glowstone_pair(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<[GlowstoneVariantResult; 2]> {
+    let mut staged = chunks.clone();
+    let mut place = |kind| {
+        let (invocations, random) = place_seeded_offline_nether_glowstone_variant(&mut staged, seed, kind)?;
+        Some(GlowstoneVariantResult {
+            kind,
+            invocations,
+            random,
+        })
+    };
+    let results = [
+        place(NetherGlowstonePlacement::GlowstoneExtra)?,
+        place(NetherGlowstonePlacement::Glowstone)?,
+    ];
+    *chunks = staged;
+    Some(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +695,86 @@ mod tests {
         assert_eq!(
             report,
             include_str!("../../../tools/datagen/worldgen-nether-glowstone-extra-compose-1.21.11.txt")
+        );
+    }
+    #[test]
+    fn both_glowstone_variants_share_terrain_but_reseed_in_native_order() {
+        use morecore_types::{ChunkPos, Dimension};
+        const SEED: i64 = i64::MIN;
+        let mut base = std::array::from_fn(|i| {
+            crate::Chunk::new_in_dimension(
+                ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 2),
+                0,
+                128,
+                0,
+                Dimension::Nether,
+            )
+        });
+        for (x, y, z, name) in [
+            (4, 54, -2, "netherrack"),
+            (4, 52, -2, "blackstone"),
+            (6, 51, -2, "glowstone"),
+            (7, 53, -1, "basalt"),
+        ] {
+            base[4]
+                .set_block_deferred_light(x, y, z, BlockState::default_of(name).unwrap())
+                .unwrap();
+        }
+        let mut report = String::new();
+        let mut final_paths = Vec::new();
+        for reversed in [false, true] {
+            let mut chunks = base.clone();
+            writeln!(report, "order {}", if reversed { "reverse" } else { "native" }).unwrap();
+            let runs = if reversed {
+                [
+                    NetherGlowstonePlacement::Glowstone,
+                    NetherGlowstonePlacement::GlowstoneExtra,
+                ]
+                .map(|kind| {
+                    let (invocations, random) =
+                        place_seeded_offline_nether_glowstone_variant(&mut chunks, SEED, kind).unwrap();
+                    GlowstoneVariantResult {
+                        kind,
+                        invocations,
+                        random,
+                    }
+                })
+            } else {
+                place_seeded_offline_nether_glowstone_pair(&mut chunks, SEED).unwrap()
+            };
+            let mut changed = HashSet::new();
+            for mut run in runs {
+                let name = match run.kind {
+                    NetherGlowstonePlacement::Glowstone => "glowstone",
+                    NetherGlowstonePlacement::GlowstoneExtra => "glowstone_extra",
+                };
+                writeln!(report, "variant {name}").unwrap();
+                let before = changed.len();
+                for invocation in run.invocations {
+                    assert!(invocation.accepted_biome);
+                    let [x, y, z] = invocation.origin;
+                    writeln!(report, "candidate {x} {y} {z}").unwrap();
+                    let grew = !invocation.placements.is_empty();
+                    for [x, y, z] in invocation.placements {
+                        assert!(changed.insert([x, y, z]));
+                        writeln!(report, "write {x} {y} {z}").unwrap();
+                        let i = ((z.div_euclid(16) + 2) * 3 + x.div_euclid(16) + 1) as usize;
+                        assert_eq!(chunks[i].block(x, y, z).block().name, "glowstone");
+                    }
+                    writeln!(report, "result {grew}").unwrap();
+                }
+                assert!(changed.len() > before, "both variant invocations must write");
+                writeln!(report, "end {:016x}", run.random.next_u64()).unwrap();
+            }
+            final_paths.push(changed);
+        }
+        assert_eq!(
+            report,
+            include_str!("../../../tools/datagen/worldgen-nether-glowstone-pair-1.21.11.txt")
+        );
+        assert_ne!(
+            final_paths[0], final_paths[1],
+            "native witness must depend on relative feature order"
         );
     }
 }

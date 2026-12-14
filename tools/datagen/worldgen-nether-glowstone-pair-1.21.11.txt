@@ -1,0 +1,308 @@
+order native
+variant glowstone_extra
+candidate 4 53 -2
+write 4 53 -2
+write 4 53 -3
+write 5 51 -2
+write 4 51 -2
+write 5 50 -2
+write 5 53 -2
+write 4 51 -1
+write 5 51 -3
+write 5 50 -1
+write 5 51 -4
+write 4 53 -4
+write 3 53 -2
+write 4 53 -1
+write 3 53 -4
+write 3 53 -5
+write 5 52 -4
+write 3 52 -5
+write 5 51 -5
+write 6 51 -5
+write 4 51 0
+write 2 52 -5
+write 4 51 -4
+write 6 52 -5
+write 4 51 1
+write 5 51 0
+write 4 53 0
+write 3 51 -4
+write 3 51 0
+write 2 53 -4
+result true
+candidate 13 57 -3
+result false
+candidate 12 120 -10
+result false
+end 034c32b3ca9be010
+variant glowstone
+candidate 8 121 -13
+result false
+candidate 11 37 -12
+result false
+candidate 7 52 -1
+write 7 52 -1
+write 8 52 -1
+write 9 52 -1
+write 2 51 -5
+write 3 50 0
+write 7 51 -2
+write 3 50 -1
+write 7 50 -2
+write 7 51 -3
+write 8 51 -2
+write 4 52 -3
+write 5 49 -1
+write 7 52 0
+write 4 50 -4
+write 2 50 -5
+write 6 49 -1
+write 3 52 -2
+write 2 50 -4
+write 5 48 -1
+write 5 48 -2
+write 6 49 0
+write 4 51 2
+write 6 51 -1
+write 6 50 0
+write 5 47 -1
+write 6 52 -6
+write 9 51 -2
+write 4 47 -1
+write 6 48 -2
+write 4 52 1
+write 10 52 -1
+write 2 51 0
+write 9 50 -2
+write 9 52 0
+write 7 49 -1
+write 5 46 -1
+write 8 49 -1
+write 3 47 -1
+write 5 46 0
+write 6 47 -1
+write 3 47 0
+write 10 51 -1
+write 4 49 -1
+write 5 46 1
+write 3 46 0
+write 10 50 -1
+write 3 51 -3
+write 5 46 -2
+write 7 51 0
+write 4 50 1
+write 10 52 -2
+write 7 47 -1
+result true
+candidate 6 105 -6
+result false
+candidate 6 121 -3
+result false
+candidate 12 76 -11
+result false
+candidate 4 117 -11
+result false
+candidate 3 121 -11
+result false
+candidate 3 119 -4
+result false
+candidate 6 42 -15
+result false
+end b87bfede2d6b336c
+order reverse
+variant glowstone
+candidate 8 121 -13
+result false
+candidate 11 37 -12
+result false
+candidate 7 52 -1
+write 7 52 -1
+write 8 52 -1
+write 9 52 -1
+write 5 51 -2
+write 5 50 -2
+write 7 51 -2
+write 5 51 -1
+write 5 52 -2
+write 7 50 -2
+write 7 51 -3
+write 8 51 -2
+write 7 52 0
+write 5 51 0
+write 4 51 0
+write 5 49 -2
+write 5 50 0
+write 6 50 0
+write 6 50 -1
+write 5 48 -2
+write 5 48 -1
+write 6 49 0
+write 5 47 -1
+write 9 51 -2
+write 4 47 -1
+write 6 48 -2
+write 10 52 -1
+write 9 50 -2
+write 9 52 0
+write 5 46 -1
+write 5 49 -3
+write 7 49 0
+write 3 47 -1
+write 5 46 0
+write 6 47 -1
+write 3 47 0
+write 10 51 -1
+write 5 46 1
+write 5 49 -4
+write 3 46 0
+write 10 50 -1
+write 5 46 -2
+write 7 51 0
+write 10 52 -2
+write 7 47 -1
+result true
+candidate 6 105 -6
+result false
+candidate 6 121 -3
+result false
+candidate 12 76 -11
+result false
+candidate 4 117 -11
+result false
+candidate 3 121 -11
+result false
+candidate 3 119 -4
+result false
+candidate 6 42 -15
+result false
+end b87bfede2d6b336c
+variant glowstone_extra
+candidate 4 53 -2
+write 4 53 -2
+write 3 47 1
+write 11 51 -1
+write 6 46 0
+write 4 46 1
+write 5 50 1
+write 6 49 -4
+write 8 53 -1
+write 4 48 -2
+write 5 49 -5
+write 4 53 -3
+write 4 45 1
+write 7 51 1
+write 9 50 -3
+write 5 45 -2
+write 9 50 -4
+write 6 52 0
+write 4 51 -2
+write 8 53 -2
+write 6 46 -2
+write 2 47 1
+write 4 49 -3
+write 9 51 0
+write 3 48 -2
+write 3 49 -2
+write 7 47 -2
+write 5 48 0
+write 3 49 -1
+write 5 49 1
+write 3 51 0
+write 3 47 2
+write 3 50 -1
+write 2 48 -2
+write 4 50 1
+write 4 49 -1
+write 3 49 0
+write 5 48 -5
+write 7 53 -2
+write 4 52 0
+write 1 48 -2
+write 4 48 0
+write 5 47 -5
+write 8 47 -1
+write 8 51 1
+write 9 49 -3
+write 2 49 0
+write 9 51 -4
+write 4 50 2
+write 5 45 0
+write 7 51 2
+write 10 53 -2
+write 5 51 -3
+write 2 50 -1
+write 5 44 0
+write 10 50 -4
+write 3 45 1
+write 5 51 -4
+write 4 53 -4
+write 8 50 -4
+write 4 48 1
+write 3 53 -2
+write 4 53 -1
+write 3 48 2
+write 8 52 1
+write 3 53 -4
+write 9 47 -1
+write 7 47 -3
+write 5 46 -3
+write 5 48 -6
+write 5 44 1
+write 2 45 1
+write 2 50 -2
+write 7 53 0
+write 6 50 -4
+write 6 51 2
+write 1 50 -1
+write 2 49 1
+write 3 53 -5
+write 5 52 -4
+write 10 49 -4
+write 5 51 2
+write 2 48 -3
+write 2 47 -1
+write 3 52 -5
+write 5 51 -5
+write 6 51 -5
+write 7 48 -1
+write 6 47 -3
+write 0 48 -2
+write 4 52 1
+write 5 52 2
+write 6 47 -4
+write 3 49 2
+write 5 44 -2
+write 7 53 1
+write 2 50 -3
+write 5 43 0
+write 2 52 -5
+write 1 47 -2
+write 8 49 -3
+write 7 53 -3
+write 4 51 -4
+write 4 46 -2
+write 2 45 0
+write 6 52 -5
+write 1 47 -3
+write 5 53 -1
+write 2 48 2
+write 6 44 -2
+write 3 47 3
+write 7 48 -3
+write 5 53 2
+write 2 45 2
+write 9 53 0
+write 6 50 2
+write 3 51 -4
+write 4 47 -5
+write 3 50 1
+write 2 48 -4
+write 2 53 -4
+write 6 44 1
+result true
+candidate 13 57 -3
+result false
+candidate 12 120 -10
+result false
+end 034c32b3ca9be010
