@@ -2,6 +2,7 @@
 //! It issues no OS or Java calls and never changes game or thread state.
 use std::collections::BTreeSet;
 
+use crate::plugin_block_view::{RegionBlockLease, ScopedBlockReader};
 use crate::plugin_event_interest::{EventInterest, EventKind};
 use crate::plugin_gate::{Actor, Admission, PluginGate};
 use crate::plugin_host_scope::{HostLease, HostScope};
@@ -127,6 +128,20 @@ impl PluginCoordination {
             .with_lease(owner, listener)
             .ok_or(ScopedBlockPlaceError::HostUnavailable)?
             .map_err(ScopedBlockPlaceError::Listener)
+    }
+
+    /// Expose only a borrowed read capability for the admitted host snapshot.
+    pub fn before_block_place_with_reader<E>(
+        &mut self,
+        actor: Actor,
+        ticket: Ticket,
+        snapshot: &RegionBlockLease<'_>,
+        interest: &EventInterest,
+        listener: impl FnOnce(&mut ScopedBlockReader<'_, '_>) -> Result<BlockPlaceDecision, E>,
+    ) -> Result<BlockPlaceDecision, ScopedBlockPlaceError<E>> {
+        self.before_scoped_block_place(actor, ticket, snapshot.region(), interest, |lease| {
+            listener(&mut snapshot.scoped(lease))
+        })
     }
 
     /// Begin normal release or abort. The returned peers must confirm their

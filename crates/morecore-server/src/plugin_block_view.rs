@@ -1,5 +1,7 @@
 //! Read-only view for the future plugin coordinator. A caller supplies an
 //! already-owned, immutable chunk; this never performs lookup or I/O.
+use crate::plugin_host_scope::HostLease;
+use morecore_data::BlockState;
 use morecore_types::{BlockPos, ChunkPos, Dimension};
 use morecore_world::Chunk;
 
@@ -30,6 +32,14 @@ impl<'a> BlockView<'a> {
     /// Reject mismatched identity before reading. Block coordinates cannot
     /// wrap into a neighboring chunk, and an unavailable Y is never air.
     pub fn read(&self, stamp: ViewStamp, position: BlockPos) -> Option<BlockViewValue> {
+        let state = self.read_state(stamp, position)?;
+        Some(BlockViewValue {
+            position,
+            block_data: crate::plugin_block_data::encode(state)?,
+        })
+    }
+
+    fn read_state(&self, stamp: ViewStamp, position: BlockPos) -> Option<BlockState> {
         if stamp != self.stamp || position.chunk() != stamp.chunk {
             return None;
         }
@@ -43,10 +53,7 @@ impl<'a> BlockView<'a> {
         let state = self
             .chunk
             .block(position.x.rem_euclid(16), position.y, position.z.rem_euclid(16));
-        Some(BlockViewValue {
-            position,
-            block_data: crate::plugin_block_data::encode(state)?,
-        })
+        state.is_valid().then_some(state)
     }
 }
 
@@ -57,7 +64,41 @@ pub struct RegionBlockLease<'a> {
     view: BlockView<'a>,
 }
 
+/// A scoped callback can read only this host-supplied snapshot and only while
+/// its borrowed host lease has budget. It cannot fetch another chunk.
+pub struct ScopedBlockReader<'a, 'scope> {
+    snapshot: &'a RegionBlockLease<'a>,
+    lease: &'a mut HostLease<'scope>,
+}
+
+impl ScopedBlockReader<'_, '_> {
+    pub fn read(&mut self, stamp: ViewStamp, position: BlockPos) -> Option<BlockViewValue> {
+        let state = self.snapshot.view.read_state(stamp, position)?;
+        if !self.lease.consume() {
+            return None;
+        }
+        Some(BlockViewValue {
+            position,
+            block_data: crate::plugin_block_data::encode(state)?,
+        })
+    }
+}
+
 impl<'a> RegionBlockLease<'a> {
+    pub(crate) fn region(&self) -> crate::plugin_parking::RegionId {
+        self.region
+    }
+
+    pub(crate) fn scoped<'borrow, 'scope>(
+        &'borrow self,
+        lease: &'borrow mut HostLease<'scope>,
+    ) -> ScopedBlockReader<'borrow, 'scope> {
+        ScopedBlockReader {
+            snapshot: self,
+            lease,
+        }
+    }
+
     pub fn from_snapshot(
         region: crate::plugin_parking::RegionId,
         chunk: &'a Chunk,

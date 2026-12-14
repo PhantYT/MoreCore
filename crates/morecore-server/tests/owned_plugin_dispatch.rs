@@ -286,3 +286,86 @@ fn owned_jdk_callback_runs_inside_one_scoped_host_budget() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn owned_jdk_listener_has_only_budgeted_block_data_from_its_admitted_snapshot() {
+    use morecore_data::BlockState;
+    use morecore_server::{
+        plugin_block_view::{RegionBlockLease, ViewStamp},
+        plugin_coordination::ScopedBlockPlaceError,
+    };
+    use morecore_types::{BlockPos, Dimension};
+    use morecore_world::Chunk;
+
+    let mut coordinator = PluginCoordination::default();
+    let actor = Actor(72);
+    let [own, peer, unrelated] = [RegionId(3), RegionId(4), RegionId(5)];
+    assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+    let ticket = coordinator.park(actor, own, &[(peer, false)]).unwrap();
+    let pos = BlockPos::new(-17, 10, -16);
+    let stamp = ViewStamp {
+        dimension: Dimension::Nether,
+        chunk: pos.chunk(),
+        revision: 9,
+    };
+    let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
+    chunk
+        .set_block(15, 10, 0, BlockState::parse("oak_log[axis=x]").unwrap())
+        .unwrap();
+    let snapshot = RegionBlockLease::from_snapshot(peer, &chunk, stamp).unwrap();
+    let other = RegionBlockLease::from_snapshot(unrelated, &chunk, stamp).unwrap();
+    let interest = EventInterest::default();
+    interest.publish(&[EventKind::BlockPlace]);
+    assert_eq!(
+        coordinator.before_block_place_with_reader(
+            actor,
+            ticket,
+            &snapshot,
+            &interest,
+            |_| -> Result<BlockPlaceDecision, ()> { panic!("snapshot not admitted") }
+        ),
+        Err(ScopedBlockPlaceError::NotAdmitted)
+    );
+    assert!(coordinator.parked(ticket, peer));
+    assert_eq!(
+        coordinator.before_block_place_with_reader(
+            actor,
+            ticket,
+            &other,
+            &interest,
+            |_| -> Result<BlockPlaceDecision, ()> { panic!("wrong region") }
+        ),
+        Err(ScopedBlockPlaceError::NotAdmitted)
+    );
+
+    for _ in 0..2 {
+        assert_eq!(coordinator.before_block_place_with_reader(actor, ticket, &snapshot, &interest, |reader| {
+            assert!(reader.read(ViewStamp {revision: 10, ..stamp}, pos).is_none());
+            assert!(reader.read(ViewStamp {dimension: Dimension::End, ..stamp}, pos).is_none());
+            assert!(reader.read(stamp, BlockPos::new(-16, 10, -16)).is_none());
+            assert!(reader.read(stamp, BlockPos::new(-17, 256, -16)).is_none());
+            assert_eq!(reader.read(stamp, pos).unwrap().block_data, "minecraft:oak_log[axis=x]");
+            let transcript = run_owned_worker("HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKPLACE cancel\nDISABLE\nSTOP\n");
+            assert_eq!(transcript, "OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\nOK BLOCKPLACE cancelled\nOK DISABLE\nOK STOP\n");
+            assert_eq!(reader.read(stamp, BlockPos::new(-17, 11, -16)).unwrap().block_data, "minecraft:air");
+            assert!(reader.read(stamp, pos).is_none());
+            Ok::<_, ()>(BlockPlaceDecision::Cancelled)
+        }), Ok(BlockPlaceDecision::Cancelled));
+    }
+    assert_eq!(coordinator.release(actor, ticket), Some(vec![peer]));
+    assert_eq!(
+        coordinator.before_block_place_with_reader(
+            actor,
+            ticket,
+            &snapshot,
+            &interest,
+            |_| -> Result<BlockPlaceDecision, ()> { panic!("released") }
+        ),
+        Err(ScopedBlockPlaceError::NotAdmitted)
+    );
+    assert_eq!(
+        chunk.block(15, 10, 0),
+        BlockState::parse("oak_log[axis=x]").unwrap()
+    );
+}
