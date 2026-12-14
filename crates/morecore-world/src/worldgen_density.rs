@@ -991,9 +991,9 @@ impl SeededDryNether {
         Some(output)
     }
 
-    /// Compute an offline natural surface on biome seams where every raw
-    /// quart in the chunk and zoom margin belongs to one of the three attested
-    /// biomes. Climate ties and other biomes reject the whole snapshot.
+    /// Compute an offline native surface for the five Nether biomes, with
+    /// exact biome zoom and a bounded quart margin. Climate ties fail closed.
+    /// No server, light, structures, features or fluid ticks are started.
     pub fn stage_mixed_supported_surface(&self, pos: morecore_types::ChunkPos) -> Option<crate::Chunk> {
         use morecore_data::{BlockState, biome_by_name};
 
@@ -1011,7 +1011,8 @@ impl SeededDryNether {
                     NetherDrySurfaceBiome::Wastes => "minecraft:nether_wastes",
                     NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson) => "minecraft:crimson_forest",
                     NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped) => "minecraft:warped_forest",
-                    _ => return None,
+                    NetherDrySurfaceBiome::BasaltDeltas => "minecraft:basalt_deltas",
+                    NetherDrySurfaceBiome::SoulSandValley => "minecraft:soul_sand_valley",
                 })?;
             }
         }
@@ -1022,14 +1023,24 @@ impl SeededDryNether {
         let lava = BlockState::parse("lava[level=0]")?;
         let souls = BlockState::default_of("soul_sand")?;
         let gravel = BlockState::default_of("gravel")?;
+        let basalt = BlockState::parse("basalt[axis=y]")?;
+        let blackstone = BlockState::default_of("blackstone")?;
+        let soul_soil = BlockState::default_of("soul_soil")?;
         for z in 0..16 {
             for x in 0..16 {
                 let col = |y: usize| y * 256 + z * 16 + x;
                 let absolute_x = x0 + x as i32;
                 let absolute_z = z0 + z as i32;
-                let (depth, _) = self.surface.sample(absolute_x, absolute_z)?;
+                let (depth, selector) = self.surface.sample(absolute_x, absolute_z)?;
                 let (soul_layer, gravel_layer) = self.surface.wastes_noises(absolute_x, absolute_z)?;
                 let (netherrack, wart) = self.surface.forest_noises(absolute_x, absolute_z)?;
+                let patch = self.surface.patch(absolute_x, absolute_z)?;
+                let mut ceiling_depth = [0; 128];
+                let mut up = 0;
+                for (y, entry) in ceiling_depth.iter_mut().enumerate() {
+                    up = if base[col(y)] == rock { up + 1 } else { 0 };
+                    *entry = up;
+                }
                 let mut down = 0;
                 for y in (0..128).rev() {
                     let i = col(y);
@@ -1052,7 +1063,8 @@ impl SeededDryNether {
                     let [bx, _, bz] = nearest_biome_quart(self.zoom_seed, [absolute_x, y as i32, absolute_z]);
                     let uz = usize::try_from(bz.checked_sub(qz)?).ok()?;
                     let ux = usize::try_from(bx.checked_sub(qx)?).ok()?;
-                    blocks[i] = match *labels.get(uz)?.get(ux)? {
+                    let biome = *labels.get(uz)?.get(ux)?;
+                    blocks[i] = match biome {
                         NetherDrySurfaceBiome::Wastes => {
                             if down == 1 && y < 32 && depth <= 0 {
                                 lava
@@ -1068,7 +1080,29 @@ impl SeededDryNether {
                             forest_floor_choice(forest, y as i32, depth, netherrack, wart)?
                         }
                         NetherDrySurfaceBiome::Forest(_) => rock,
-                        _ => return None,
+                        NetherDrySurfaceBiome::BasaltDeltas | NetherDrySurfaceBiome::SoulSandValley => {
+                            let delta = biome == NetherDrySurfaceBiome::BasaltDeltas;
+                            let ceiling = ceiling_depth[y] <= depth + 1;
+                            let floor = down <= depth + 1;
+                            if y >= 123 {
+                                rock
+                            } else if !ceiling && floor && in_band && patch >= -0.012 {
+                                gravel
+                            } else if delta && ceiling {
+                                basalt
+                            } else if ceiling || floor {
+                                match (delta, selector >= 0.0) {
+                                    (true, true) => basalt,
+                                    (true, false) => blackstone,
+                                    (false, true) => souls,
+                                    (false, false) => soul_soil,
+                                }
+                            } else if down == 1 && y < 32 && depth <= 0 {
+                                lava
+                            } else {
+                                rock
+                            }
+                        }
                     };
                 }
             }
@@ -3145,6 +3179,81 @@ mod tests {
                             "warped_nylium",
                             "nether_wart_block",
                             "warped_wart_block",
+                        ]
+                        .iter()
+                        .position(|&b| b == chunk.block(x, y, z).block().name)
+                        .unwrap();
+                        hashes[0] = add(hashes[0], index as u64);
+                        counts[index] += 1;
+                    }
+                    for kind in [
+                        HeightmapKind::WorldSurface,
+                        HeightmapKind::OceanFloor,
+                        HeightmapKind::MotionBlocking,
+                    ] {
+                        hashes[1] = add(hashes[1], chunk.height_at(kind, x, z) as u64);
+                    }
+                }
+            }
+            for i in 0..512 {
+                let id = chunk.biome((i & 3) * 4, (i >> 4) * 4, ((i >> 2) & 3) * 4);
+                hashes[2] = add(hashes[2], ids.iter().position(|&v| v == id).unwrap() as u64);
+            }
+            assert_eq!(
+                hashes,
+                std::array::from_fn(|i| u64::from_str_radix(f[i + 3], 16).unwrap()),
+                "{row}"
+            );
+            assert_eq!(
+                counts.as_slice(),
+                f[6..].iter().map(|n| n.parse().unwrap()).collect::<Vec<usize>>()
+            );
+        }
+    }
+
+    #[test]
+    fn seeded_all_biome_surface_chunks_match_native_java() {
+        use crate::HeightmapKind;
+        use morecore_data::biome_by_name;
+        use morecore_types::ChunkPos;
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-all-biome-surface-1.21.11.txt");
+        let ids = [
+            "minecraft:nether_wastes",
+            "minecraft:crimson_forest",
+            "minecraft:warped_forest",
+            "minecraft:basalt_deltas",
+            "minecraft:soul_sand_valley",
+        ]
+        .map(|name| biome_by_name(name).unwrap());
+        assert_eq!(vectors.lines().count(), 4);
+        for row in vectors.lines() {
+            let f: Vec<_> = row.split_ascii_whitespace().collect();
+            let seed = f[0].parse().unwrap();
+            let pos = ChunkPos::new(f[1].parse().unwrap(), f[2].parse().unwrap());
+            let chunk = SeededDryNether::from_seed(seed)
+                .unwrap()
+                .stage_mixed_supported_surface(pos)
+                .unwrap();
+            let mut hashes = [0xcbf2_9ce4_8422_2325_u64; 3];
+            let add = |h: u64, v: u64| (h ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+            let mut counts = [0; 13];
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in 0..128 {
+                        let index = [
+                            "air",
+                            "netherrack",
+                            "lava",
+                            "bedrock",
+                            "soul_sand",
+                            "gravel",
+                            "crimson_nylium",
+                            "warped_nylium",
+                            "nether_wart_block",
+                            "warped_wart_block",
+                            "basalt",
+                            "blackstone",
+                            "soul_soil",
                         ]
                         .iter()
                         .position(|&b| b == chunk.block(x, y, z).block().name)
