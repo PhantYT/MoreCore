@@ -121,6 +121,29 @@ fn carved_nbt_binary_emits_one_bounded_diagnostic_envelope_without_files() {
     );
     assert!(matches!(root.get("BlockLightBytes"), Some(Tag::ByteArray(light)) if light.len() == 18 * 2048));
     assert!(matches!(root.get("TerrainNbt"), Some(Tag::ByteArray(terrain)) if !terrain.is_empty()));
+    let decorated = launch(&["--glowstone-lit", "0", "4", "-16"]);
+    assert!(decorated.status.success() && decorated.stderr.is_empty());
+    let mut bytes = decorated.stdout.as_slice();
+    let (_, root) = read_named(&mut bytes, ReadLimits::default()).unwrap();
+    assert!(bytes.is_empty() && root.get("Status").is_none() && root.get("sections").is_none());
+    assert!(
+        matches!(root.get("Format"), Some(Tag::String(format)) if format == "morecore:nether_glowstone_preview_v1")
+    );
+    assert!(matches!(root.get("GlowstoneExtraWrites"), Some(Tag::Int(31))));
+    assert!(matches!(root.get("GlowstoneWrites"), Some(Tag::Int(0))));
+    let Some(Tag::ByteArray(light)) = root.get("BlockLightBytes") else {
+        panic!("missing light");
+    };
+    let lit = light
+        .iter()
+        .map(|&packed| {
+            let value = packed as u8;
+            usize::from((value & 15) != 0) + usize::from(value >> 4 != 0)
+        })
+        .sum::<usize>();
+    assert_eq!((light.len(), lit), (18 * 2048, 2426));
+    let bad_decorated = launch(&["--glowstone-lit", "0", "1874998", "0"]);
+    assert!(!bad_decorated.status.success() && bad_decorated.stdout.is_empty());
     let rejected = launch(&["0", "1874998", "0"]);
     assert!(!rejected.status.success() && rejected.stdout.is_empty());
     assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
