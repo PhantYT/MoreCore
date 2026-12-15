@@ -441,5 +441,18 @@ fn main() {
             .unwrap()
             .is_none()
     );
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nSESSION join 2\nSESSION join 1\nEVENT join\nSESSION chat 1\nSESSION quit 1\nSESSION join 1\nSESSION join 2\nSESSION chat 1\nSESSION quit 1\nEVENT chat\nSESSION chat 2\nEVENTS\nDISABLE\nSESSION chat 2\nSTOP\n",
+        true,
+        concat!(
+            "OK READY\nOK LOAD\nOK ENABLE\nERR SESSION\nOK SESSION join 1\nERR STATE\n",
+            "OK SESSION chat 1\nOK SESSION quit 1\nERR SESSION\nOK SESSION join 2\n",
+            "ERR SESSION\nERR SESSION\nERR STATE\nOK SESSION chat 2\n",
+            "OK EVENTS 2 2 1\nOK DISABLE\nERR STATE\nOK STOP\n"
+        ),
+    );
+    println!("J0 owned session generation: stale reconnect requests and mixed paths refused");
     println!("J0 lifecycle fixture: callbacks, scheduler, refusal and worker deadline passed");
 }

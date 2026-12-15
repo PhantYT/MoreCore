@@ -16,6 +16,8 @@ public final class J0LifecycleWorker {
     private int period;
     private boolean failScheduled;
     private boolean fixturePresent;
+    private int newestSession;
+    private int activeSession;
     private final FixtureHooks hooks = new FixtureHooks();
 
     private static final class FixtureCallbackFailure extends RuntimeException {
@@ -153,9 +155,32 @@ public final class J0LifecycleWorker {
                 hooks.onFailedCommand();
                 yield "OK UNEXPECTED";
             }
+            // Closed generation-bound routes for the owned reconnect fixture.
+            case "SESSION join 1", "SESSION join 2",
+                 "SESSION chat 1", "SESSION chat 2",
+                 "SESSION quit 1", "SESSION quit 2" -> {
+                if (state != State.ENABLED || fixturePresent) yield "ERR STATE";
+                int generation = command.charAt(command.length() - 1) - '0';
+                String event = command.substring("SESSION ".length(), command.length() - 2);
+                if (event.equals("join")) {
+                    if (activeSession != 0 || generation != newestSession + 1) yield "ERR SESSION";
+                    newestSession = generation;
+                    activeSession = generation;
+                    hooks.onJoin();
+                } else {
+                    if (generation != activeSession) yield "ERR SESSION";
+                    if (event.equals("quit")) {
+                        activeSession = 0;
+                        hooks.onQuit();
+                    } else {
+                        hooks.onChat(false);
+                    }
+                }
+                yield "OK SESSION " + event + " " + generation;
+            }
             // One in-memory fixture participant, never a connection or real player.
             case "EVENT join" -> {
-                if (state != State.ENABLED || fixturePresent) yield "ERR STATE";
+                if (state != State.ENABLED || fixturePresent || activeSession != 0) yield "ERR STATE";
                 fixturePresent = true;
                 hooks.onJoin();
                 yield "OK EVENT join";
@@ -270,6 +295,7 @@ public final class J0LifecycleWorker {
     private void disable(boolean fail) {
         clearSchedule();
         fixturePresent = false;
+        activeSession = 0;
         // Revoke callback admission before teardown; even a failing teardown
         // does not reactivate this fixture or cause a second disable attempt.
         state = State.DISABLED;
