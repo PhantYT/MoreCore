@@ -830,6 +830,7 @@ dependencies = [
  "morecore-protocol",
  "morecore-types",
  "sha2",
+ "winapi-util",
 ]
 
 [[package]]

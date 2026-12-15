@@ -139,7 +139,16 @@ fn require_unshared_file(file: &File) -> io::Result<()> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn require_unshared_file(file: &File) -> io::Result<()> {
+    if file.metadata()?.is_file() && winapi_util::file::information(file)?.number_of_links() == 1 {
+        Ok(())
+    } else {
+        Err(invalid("Anvil write requires an unshared regular file"))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn require_unshared_file(_file: &File) -> io::Result<()> {
     Ok(())
 }
@@ -173,7 +182,7 @@ impl RegionFile {
     }
 
     /// Open a writable region or initialize its empty header. The parent directory must exist.
-    /// Existing paths must be ordinary files; on Unix they must not have other hard links.
+    /// Existing paths must be ordinary files; on Unix and Windows they cannot have other hard links.
     /// Callers must exclusively control the region directory and keep it stable.
     pub fn open_or_create(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
         let path = path.as_ref();

@@ -16,5 +16,8 @@ morecore-protocol.workspace = true
 
 morecore-nbt.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.11"
+
 [lints]
 workspace = true

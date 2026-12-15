@@ -519,7 +519,7 @@ fn vanilla_external_regionfile_survives_inline_neighbor_save() {
     run_vanilla_region_file("verify-external", &path);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn linked_file_refuses_header_initialization_and_open_handle_writes() {
     let dir = Temp::new();

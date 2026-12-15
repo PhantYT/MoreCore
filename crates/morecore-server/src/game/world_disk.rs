@@ -1190,7 +1190,7 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), before);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn hard_linked_region_is_readable_but_refuses_edits_to_either_name() {
         let f = Fixture::new();
