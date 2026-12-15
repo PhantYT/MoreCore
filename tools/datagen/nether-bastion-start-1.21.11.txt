@@ -1,0 +1,17 @@
+templates=167
+0 0 0 15 2 minecraft:nether_wastes 169 203 29 30 278 102 69
+0 -1 -1 -27 -10 minecraft:nether_wastes 98 -461 31 -207 -412 86 -160
+0 27 -27 45 -15 minecraft:nether_wastes 83 699 32 -240 765 87 -191
+0 -27 27 -20 46 minecraft:nether_wastes 105 -320 31 707 -273 86 756
+0 -28 -28 -32 -45 minecraft:crimson_forest 165 -549 29 -757 -510 102 -682
+1 0 0 12 0 minecraft:soul_sand_valley 176 190 29 -38 229 102 37
+1 -1 -1 -16 -27 minecraft:nether_wastes 93 -256 31 -461 -209 86 -414
+1 27 -27 33 -9 minecraft:nether_wastes 83 479 32 -165 528 87 -99
+1 -27 27 -13 35 minecraft:crimson_forest 75 -253 32 511 -187 87 560
+1 -28 -28 -35 -47 minecraft:nether_wastes 82 -581 32 -752 -515 87 -703
+915884948 0 0 20 17 minecraft:soul_sand_valley 43 296 31 225 351 95 288
+915884948 -1 -1 -25 -26 minecraft:basalt_deltas invalid
+915884948 27 -27 32 -13 minecraft:nether_wastes 179 474 29 -245 549 102 -206
+915884948 -27 27 -15 44 minecraft:nether_wastes 43 -256 31 680 -193 95 735
+915884948 -28 -28 -49 -42 minecraft:warped_forest 94 -784 31 -701 -737 75 -654
+valid=14 invalid=1

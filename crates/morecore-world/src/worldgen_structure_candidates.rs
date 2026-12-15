@@ -99,6 +99,40 @@ mod tests {
     }
 
     #[test]
+    fn native_bastion_starts_agree_with_candidate_and_biome_gate() {
+        let native = include_str!("../../../tools/datagen/nether-bastion-start-1.21.11.txt");
+        let mut lines = native.lines();
+        assert_eq!(lines.next(), Some("templates=167"));
+        assert_eq!(lines.next_back(), Some("valid=14 invalid=1"));
+        let mut admitted = 0;
+        let mut refused = 0;
+        for line in lines {
+            let fields = line.split(' ').collect::<Vec<_>>();
+            assert!(matches!(fields.len(), 7 | 13));
+            let parse = |at: usize| fields[at].parse::<i32>().unwrap();
+            let seed = fields[0].parse().unwrap();
+            let query = ChunkPos::new(parse(1), parse(2));
+            assert_eq!(
+                nether_complex_candidate(seed, query),
+                Some(ChunkPos::new(parse(3), parse(4)))
+            );
+            let allowed = fields[6] != "invalid";
+            assert_eq!(
+                NetherComplexStructure::BastionRemnant.allows_biome(fields[5]),
+                Some(allowed)
+            );
+            if allowed {
+                admitted += 1;
+            } else {
+                assert_eq!(fields[5], "minecraft:basalt_deltas");
+                refused += 1;
+            }
+        }
+        assert_eq!((admitted, refused), (14, 1));
+        // The Java witness, not Rust, loads the Jigsaw templates and creates pieces.
+    }
+
+    #[test]
     fn native_nether_complex_candidates_match_region_seed_and_negative_coordinates() {
         let vectors = include_str!("../../../tools/datagen/nether-structure-candidates-1.21.11.txt");
         let mut lines = vectors.lines();
