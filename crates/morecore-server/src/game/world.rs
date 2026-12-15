@@ -335,6 +335,13 @@ struct OakDoorProposal {
     stored: StoredChunk,
 }
 
+/// Binds the exact native plan to a host-selected region and parking ticket.
+#[allow(dead_code)] // Owned proof only; no gameplay adapter.
+struct AdmittedOakDoor {
+    owner: crate::plugin_block_place::PlacementOwner,
+    prepared: OakDoorPreflight,
+}
+
 struct PlacementSnapshot<'a> {
     stamp: ViewStamp,
     view: BlockView<'a>,
@@ -527,6 +534,63 @@ impl Chunks {
             revision,
             stored,
         })
+    }
+
+    /// The trusted host supplies the owner of this holder; it is not derived
+    /// from plugin input or from a chunk coordinate alone.
+    #[allow(dead_code)] // Owned proof only; no gameplay adapter.
+    fn admit_loaded_oak_door(
+        &self,
+        coordinator: &crate::plugin_coordination::PluginCoordination,
+        owner: crate::plugin_block_place::PlacementOwner,
+        prepared: OakDoorPreflight,
+    ) -> Option<AdmittedOakDoor> {
+        (coordinator.may_read_region(owner.actor, owner.ticket, owner.region)
+            && self.loaded_oak_door_is_current(&prepared)
+            && prepared.stamp.revision.checked_add(2).is_some())
+        .then_some(AdmittedOakDoor { owner, prepared })
+    }
+
+    /// Recheck before lending a budgeted immutable reader. Cancellation,
+    /// listener error, and stale admission produce no staged terrain.
+    #[allow(dead_code)] // Owned proof only; a proposal cannot write.
+    fn dispatch_and_stage_oak_door<E>(
+        &self,
+        coordinator: &mut crate::plugin_coordination::PluginCoordination,
+        admitted: AdmittedOakDoor,
+        interest: &crate::plugin_event_interest::EventInterest,
+        listener: impl FnOnce(
+            &mut crate::plugin_block_view::ScopedBlockReader<'_, '_>,
+        ) -> Result<crate::plugin_coordination::BlockPlaceDecision, E>,
+    ) -> Result<Option<OakDoorProposal>, crate::plugin_coordination::ScopedBlockPlaceError<E>> {
+        use crate::plugin_block_view::RegionBlockLease;
+        use crate::plugin_coordination::{BlockPlaceDecision, ScopedBlockPlaceError};
+        let AdmittedOakDoor { owner, prepared } = admitted;
+        if !coordinator.may_read_region(owner.actor, owner.ticket, owner.region) {
+            return Err(ScopedBlockPlaceError::NotAdmitted);
+        }
+        if !self.loaded_oak_door_is_current(&prepared) {
+            return Ok(None);
+        }
+        let Some(holder) = self.map.get(&prepared.stamp.chunk) else {
+            return Ok(None);
+        };
+        let Some(snapshot) =
+            RegionBlockLease::from_snapshot(owner.region, holder.stored.chunk(), prepared.stamp)
+        else {
+            return Ok(None);
+        };
+        let decision = coordinator.before_block_place_with_reader(
+            owner.actor,
+            owner.ticket,
+            &snapshot,
+            interest,
+            listener,
+        )?;
+        Ok((decision == BlockPlaceDecision::Proceed
+            && coordinator.may_read_region(owner.actor, owner.ticket, owner.region))
+        .then(|| self.stage_loaded_oak_door(&prepared))
+        .flatten())
     }
 
     /// The stored quart-cell biome, without probing disk or clamping out-of-height positions.
@@ -1379,6 +1443,107 @@ mod tests {
         assert!(holders.prepare_saves(1).is_empty());
         assert_eq!(std::fs::read(region).unwrap(), durable);
         assert_eq!(holders.loaded_terrain_block(bottom), Some(BlockState::AIR));
+    }
+
+    #[test]
+    fn native_oak_door_stage_requires_live_owner_and_budgeted_snapshot() {
+        use crate::{
+            plugin_block_place::PlacementOwner,
+            plugin_coordination::{BlockPlaceDecision, PluginCoordination, ScopedBlockPlaceError},
+            plugin_event_interest::{EventInterest, EventKind},
+            plugin_gate::Actor,
+            plugin_parking::RegionId,
+        };
+        let mut chunks = Chunks::default();
+        let dim = Dimension::Overworld;
+        let support = BlockPos::new(8, 23, 8);
+        let chunk = support.chunk();
+        let mut coordinator = PluginCoordination::default();
+        let actor = Actor(1);
+        let region = RegionId(1);
+        let peer = RegionId(2);
+        coordinator.enter(actor).unwrap();
+        let ticket = coordinator.park(actor, region, &[(peer, false)]).unwrap();
+        let owner = PlacementOwner {
+            actor,
+            ticket,
+            region,
+        };
+        let interest = EventInterest::default();
+        interest.publish(&[EventKind::BlockPlace]);
+        assert!(chunks.load(chunk, 0, &world()));
+        let stone = BlockState::default_of("stone").unwrap();
+        assert!(chunks.set_block(support, stone).is_some());
+        let ctx = PlaceContext {
+            clicked: support,
+            face: morecore_types::Direction::Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: dim.min_y(),
+            max_y: 100,
+        };
+        let prepare = |c: &Chunks| c.prepare_loaded_oak_door(dim, &ctx).unwrap();
+        assert!(
+            chunks
+                .admit_loaded_oak_door(&coordinator, owner, prepare(&chunks))
+                .is_none()
+        );
+        assert!(coordinator.parked(ticket, peer));
+        let foreign = PlacementOwner {
+            region: RegionId(3),
+            ..owner
+        };
+        assert!(
+            chunks
+                .admit_loaded_oak_door(&coordinator, foreign, prepare(&chunks))
+                .is_none()
+        );
+        let arm = |c: &Chunks, k: &PluginCoordination| c.admit_loaded_oak_door(k, owner, prepare(c)).unwrap();
+        let armed = arm(&chunks, &coordinator);
+        let stamp = armed.prepared.stamp;
+        let y24 = BlockPos::new(8, 24, 8);
+        let y25 = BlockPos::new(8, 25, 8);
+        let proposal = chunks
+            .dispatch_and_stage_oak_door(&mut coordinator, armed, &interest, |read| {
+                assert!(read.read(stamp, y24).is_some());
+                assert!(read.read(stamp, y25).is_some());
+                assert!(read.read(stamp, y25).is_none());
+                Ok::<_, ()>(BlockPlaceDecision::Proceed)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(proposal.stored.chunk().block(8, 24, 8).get("half"), Some("lower"));
+        assert_eq!(chunks.loaded_terrain_block(y24), Some(BlockState::AIR));
+        let armed = arm(&chunks, &coordinator);
+        assert!(
+            chunks
+                .dispatch_and_stage_oak_door(&mut coordinator, armed, &interest, |_| {
+                    Ok::<_, ()>(BlockPlaceDecision::Cancelled)
+                })
+                .unwrap()
+                .is_none()
+        );
+        let armed = arm(&chunks, &coordinator);
+        assert!(chunks.set_block(y25, stone).is_some());
+        assert!(
+            chunks
+                .dispatch_and_stage_oak_door::<()>(&mut coordinator, armed, &interest, |_| panic!(
+                    "stale callback"
+                ))
+                .unwrap()
+                .is_none()
+        );
+        assert!(chunks.set_block(y25, BlockState::AIR).is_some());
+        let armed = arm(&chunks, &coordinator);
+        coordinator.release(actor, ticket).unwrap();
+        assert!(matches!(
+            chunks.dispatch_and_stage_oak_door::<()>(&mut coordinator, armed, &interest, |_| panic!(
+                "released callback"
+            )),
+            Err(ScopedBlockPlaceError::NotAdmitted)
+        ));
     }
 
     #[test]
