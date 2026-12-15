@@ -309,8 +309,18 @@ fn fortress_ports(
 }
 
 fn bridge_piece(kind: FortressBridgePieceKind, port: FortressPort) -> Option<FortressBridgePiece> {
+    let (min, max) = fortress_bounds(port, kind.geometry())?;
+    Some(FortressBridgePiece {
+        kind,
+        facing: port.toward,
+        min,
+        max,
+    })
+}
+
+fn fortress_bounds(port: FortressPort, geometry: ([i32; 3], [i32; 3])) -> Option<([i32; 3], [i32; 3])> {
     let [x, y, z] = port.position.map(i64::from);
-    let ([ox, oy, oz], [w, h, d]) = kind.geometry();
+    let ([ox, oy, oz], [w, h, d]) = geometry;
     let (ox, oy, oz, w, h, d) = (
         i64::from(ox),
         i64::from(oy),
@@ -332,12 +342,107 @@ fn bridge_piece(kind: FortressBridgePieceKind, port: FortressPort) -> Option<For
             i32::try_from(z).ok()?,
         ])
     };
-    Some(FortressBridgePiece {
-        kind,
-        facing: port.toward,
-        min: point(min_x, y + oy, min_z)?,
-        max: point(max_x, y + oy + h - 1, max_z)?,
-    })
+    Some((point(min_x, y + oy, min_z)?, point(max_x, y + oy + h - 1, max_z)?))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FortressCastleSelection {
+    /// None means the bridge end-filler was selected as the fallback.
+    pub kind: Option<FortressCastlePieceKind>,
+    pub min: [i32; 3],
+    pub max: [i32; 3],
+    pub chest_pending: bool,
+    pub filler_seed: Option<i32>,
+}
+
+#[derive(Default)]
+pub struct FortressCastlePool {
+    used: [u8; 7],
+    last: Option<FortressCastlePieceKind>,
+}
+
+impl FortressCastlePool {
+    /// Clears the consecutive-choice restriction after a successful bridge
+    /// choice elsewhere in the tree. A filler does not reset that restriction.
+    pub fn note_bridge_selection(&mut self) {
+        self.last = None;
+    }
+
+    /// One castle-pool choice at the supplied port and depth. The caller
+    /// supplies the existing-piece collision predicate and the live random
+    /// stream. Does not insert or expand pieces or consume balcony draws.
+    pub fn select(
+        &mut self,
+        port: FortressPort,
+        depth: u8,
+        random: &mut LegacyRandom,
+        mut collides: impl FnMut([i32; 3], [i32; 3]) -> bool,
+    ) -> Option<FortressCastleSelection> {
+        use FortressCastlePieceKind::*;
+        let pool = [
+            Corridor, Crossing, RightTurn, LeftTurn, Stairs, Balcony, StalkRoom,
+        ];
+        let weights = [25, 15, 5, 5, 10, 7, 5];
+        let caps = [0, 5, 10, 10, 3, 2, 2];
+        let available = |i: usize| caps[i] == 0 || self.used[i] < caps[i];
+        if depth <= 30 && (1..pool.len()).any(available) {
+            let total = weights
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(i, _)| available(i))
+                .map(|(_, w)| w)
+                .sum();
+            for _ in 0..5 {
+                let mut draw = random.next_bounded(total)?;
+                for (i, kind) in pool.into_iter().enumerate() {
+                    if !available(i) {
+                        continue;
+                    }
+                    draw -= weights[i];
+                    if draw >= 0 {
+                        continue;
+                    }
+                    if self.last == Some(kind) && !matches!(kind, Corridor | Stairs) {
+                        break;
+                    }
+                    let geometry = match kind {
+                        Corridor | Crossing | RightTurn | LeftTurn => ([-1, 0, 0], [5, 7, 5]),
+                        Stairs => ([-1, -7, 0], [5, 14, 10]),
+                        Balcony => ([-3, 0, 0], [9, 7, 9]),
+                        StalkRoom => ([-5, -3, 0], [13, 14, 13]),
+                    };
+                    let (min, max) = fortress_bounds(port, geometry)?;
+                    if min[1] <= 10 || collides(min, max) {
+                        continue;
+                    }
+                    if caps[i] > 0 {
+                        self.used[i] += 1;
+                    }
+                    self.last = Some(kind);
+                    let chest_pending = matches!(kind, RightTurn | LeftTurn) && random.next_bounded(3)? == 0;
+                    return Some(FortressCastleSelection {
+                        kind: Some(kind),
+                        min,
+                        max,
+                        chest_pending,
+                        filler_seed: None,
+                    });
+                }
+            }
+        }
+        let (min, max) = fortress_bounds(port, FortressBridgePieceKind::EndFiller.geometry())?;
+        if min[1] <= 10 || collides(min, max) {
+            return None;
+        }
+        Some(FortressCastleSelection {
+            kind: None,
+            min,
+            max,
+            chest_pending: false,
+            filler_seed: Some(random.next_i32()),
+        })
+    }
 }
 
 fn boxes_overlap(a0: [i32; 3], a1: [i32; 3], b0: [i32; 3], b1: [i32; 3]) -> bool {
@@ -788,6 +893,69 @@ mod tests {
         assert!(bad(Balcony, None).is_none());
         assert!(bad(Balcony, Some([0, 8])).is_none());
         assert!(bad(Corridor, Some([0, 0])).is_none());
+    }
+
+    #[test]
+    fn native_fortress_castle_selection_matches_weights_constructors_and_fallbacks() {
+        use FortressCastlePieceKind::*;
+        let cases = include_str!("../../../tools/datagen/nether-fortress-castle-selection-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 576);
+        let mut pool = FortressCastlePool::default();
+        let mut rng = LegacyRandom::from_seed(0);
+        let mut covered = [0; 9];
+        for line in cases.lines() {
+            let f = line.split(' ').collect::<Vec<_>>();
+            let parse = |at: usize| f[at].parse::<i32>().unwrap();
+            let mode = parse(1);
+            if parse(2) == 0 {
+                pool = FortressCastlePool::default();
+                rng = LegacyRandom::from_seed(f[0].parse().unwrap());
+                rng.next_bounded(4).unwrap(); // native StartPiece orientation
+            }
+            let facing = match f[5] {
+                "north" => FortressFacing::North,
+                "south" => FortressFacing::South,
+                "west" => FortressFacing::West,
+                "east" => FortressFacing::East,
+                _ => panic!("unexpected native facing"),
+            };
+            let mut probes = 0;
+            let selected = pool.select(
+                FortressPort {
+                    position: [-17, parse(4), 29],
+                    toward: facing,
+                },
+                parse(3) as u8,
+                &mut rng,
+                |_, _| {
+                    probes += 1;
+                    mode == 2 || mode == 1 && probes == 1
+                },
+            );
+            assert_eq!(probes, parse(6), "{line}");
+            assert_eq!(rng.next_i32(), parse(f.len() - 1), "{line}");
+            if let Some(piece) = selected {
+                let (index, id, extra) = match piece.kind {
+                    Some(Corridor) => (0, "minecraft:nesc", 0),
+                    Some(Crossing) => (1, "minecraft:nescsc", 0),
+                    Some(RightTurn) => (2, "minecraft:nescrt", i32::from(piece.chest_pending)),
+                    Some(LeftTurn) => (3, "minecraft:nesclt", i32::from(piece.chest_pending)),
+                    Some(Stairs) => (4, "minecraft:neccs", 0),
+                    Some(Balcony) => (5, "minecraft:nectb", 0),
+                    Some(StalkRoom) => (6, "minecraft:necsr", 0),
+                    None => (7, "minecraft:nebef", piece.filler_seed.unwrap()),
+                };
+                covered[index] += 1;
+                assert_eq!(id, f[7], "{line}");
+                assert_eq!(piece.min, [parse(8), parse(9), parse(10)], "{line}");
+                assert_eq!(piece.max, [parse(11), parse(12), parse(13)], "{line}");
+                assert_eq!(extra, parse(14), "{line}");
+            } else {
+                covered[8] += 1;
+                assert_eq!(f[7], "-", "{line}");
+            }
+        }
+        assert!(covered.iter().all(|count| *count > 0));
     }
 
     #[test]
