@@ -812,10 +812,141 @@ fn apply_discarded_filler(
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FortressHeightPlan {
+    pub center: FortressFirstPiece,
+    pub queue: FortressQueue,
+    pub min: [i32; 3],
+    pub max: [i32; 3],
+    pub offset_y: i32,
+}
+
+/// Final native horizontal bounds and vertical placement of a fortress piece
+/// plan. Taller plans start at Y=48 and may extend above Y=70, as in Java.
+/// No block or entity placement is performed.
+pub fn nether_fortress_height_plan(seed: i64, pos: ChunkPos) -> Option<FortressHeightPlan> {
+    fortress_height_plan_with(seed, pos).map(|(plan, _, _)| plan)
+}
+
+fn fortress_height_plan_with(
+    seed: i64,
+    pos: ChunkPos,
+) -> Option<(FortressHeightPlan, LegacyRandom, [i32; 2])> {
+    let (mut queue, mut rng, _) = fortress_queue_with_limit(seed, pos, FORTRESS_QUEUE_LIMIT)?;
+    let mut center = nether_fortress_first_piece(seed, pos)?;
+    let (mut min, mut max) = (center.min, center.max);
+    for entry in &queue.pieces {
+        let (p0, p1) = entry.bounds();
+        for axis in 0..3 {
+            min[axis] = min[axis].min(p0[axis]);
+            max[axis] = max[axis].max(p1[axis]);
+        }
+    }
+    let previous_y = [min[1], max[1]];
+    let span = max[1].checked_sub(min[1])?.checked_add(1)?;
+    // Native moveInsideHeights(48,70) uses (23 - span) as an
+    // exclusive random bound, without a draw for bounds <= 1.
+    let slack = 23_i32.checked_sub(span)?;
+    let mut target = 48_i32;
+    if slack > 1 {
+        target = target.checked_add(rng.next_bounded(slack)?)?;
+    }
+    let offset_y = target.checked_sub(min[1])?;
+    let shift = |point: &mut [i32; 3]| -> Option<()> {
+        point[1] = point[1].checked_add(offset_y)?;
+        Some(())
+    };
+    shift(&mut min)?;
+    shift(&mut max)?;
+    shift(&mut center.min)?;
+    shift(&mut center.max)?;
+    for entry in &mut queue.pieces {
+        match &mut entry.piece {
+            FortressFirstExpansionPiece::Bridge { piece, .. } => {
+                shift(&mut piece.min)?;
+                shift(&mut piece.max)?;
+            }
+            FortressFirstExpansionPiece::Castle { piece, .. } => {
+                shift(&mut piece.min)?;
+                shift(&mut piece.max)?;
+            }
+        }
+    }
+    Some((
+        FortressHeightPlan {
+            center,
+            queue,
+            min,
+            max,
+            offset_y,
+        },
+        rng,
+        previous_y,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn native_fortress_final_height_matches_generated_bounds_and_rng() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-final-height-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 64);
+        let mut randomized = 0;
+        let mut fixed = 0;
+        let feed = |h: u64, v: i32| (h ^ u64::from(v as u32)).wrapping_mul(0x0000_0100_0000_01b3);
+        for line in cases.lines() {
+            let f = line.split(' ').collect::<Vec<_>>();
+            let parse = |at: usize| f[at].parse::<i32>().unwrap();
+            let seed = f[0].parse().unwrap();
+            let pos = ChunkPos::new(parse(3), parse(4));
+            assert_eq!(
+                nether_complex_candidate(seed, ChunkPos::new(parse(1), parse(2))),
+                Some(pos)
+            );
+            let (plan, mut rng, before) = fortress_height_plan_with(seed, pos).unwrap();
+            assert_eq!(plan.queue.pieces.len() + 1, parse(5) as usize, "{line}");
+            assert_eq!(before, [parse(6), parse(7)], "{line}");
+            assert_eq!(plan.offset_y, parse(8), "{line}");
+            assert_eq!(plan.min, [parse(9), parse(10), parse(11)], "{line}");
+            assert_eq!(plan.max, [parse(12), parse(13), parse(14)], "{line}");
+            if 23 - (before[1] - before[0] + 1) > 1 {
+                randomized += 1;
+            } else {
+                fixed += 1;
+            }
+            let mut hash = 0xcbf2_9ce4_8422_2325;
+            let mut append = |facing, min: [i32; 3], max: [i32; 3]| {
+                let name = match facing {
+                    FortressFacing::North => "north",
+                    FortressFacing::South => "south",
+                    FortressFacing::West => "west",
+                    FortressFacing::East => "east",
+                };
+                for c in name.bytes() {
+                    hash = feed(hash, i32::from(c));
+                }
+                for v in min.into_iter().chain(max) {
+                    hash = feed(hash, v);
+                }
+            };
+            append(plan.center.facing, plan.center.min, plan.center.max);
+            for entry in plan.queue.pieces {
+                let (min, max) = entry.bounds();
+                let facing = match entry.piece {
+                    FortressFirstExpansionPiece::Bridge { piece, .. } => piece.facing,
+                    FortressFirstExpansionPiece::Castle { facing, .. } => facing,
+                };
+                append(facing, min, max);
+            }
+            assert_eq!(hash, u64::from_str_radix(f[15], 16).unwrap(), "{line}");
+            assert_eq!(rng.next_i32(), parse(16), "{line}");
+        }
+        assert!(randomized > 0 && fixed > 0);
+        let pos = nether_complex_candidate(0, ChunkPos::new(0, 0)).unwrap();
+        assert!(nether_fortress_height_plan(0, ChunkPos::new(pos.x + 1, pos.z)).is_none());
+    }
     #[test]
     fn native_fortress_full_queue_matches_order_rng_and_bounds() {
         let cases = include_str!("../../../tools/datagen/nether-fortress-full-queue-1.21.11.txt");
