@@ -39,3 +39,5 @@ pub use state::StateInfo;
 
 #[cfg(test)]
 mod tests;
+
+pub mod worldgen_status;
