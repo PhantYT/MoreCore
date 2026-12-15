@@ -204,6 +204,58 @@ def run(binary, yaml, jdk):
                 assert refused.returncode != 0 and not refused.stdout
                 assert b"before any callback" in refused.stderr
 
+            for owner in ("Provider", "Consumer"):
+                phase_class = root / "PhasePlugin.java"
+                phase_classes = root / (owner + "-owned-classes")
+                phase_classes.mkdir()
+                phase_class.write_text(
+                    "package owned; import java.nio.charset.StandardCharsets; public final class PhasePlugin {"
+                    + f'private static final String OWNER = "{owner}";'
+                    + """private boolean loaded, enabled, failed, finished;
+                    public PhasePlugin() throws Exception { scoped(); }
+                    private void scoped() throws Exception {
+                      var own = getClass().getClassLoader();
+                      if (Thread.currentThread().getContextClassLoader() != own)
+                          throw new AssertionError("wrong fixture context");
+                      try (var in = own.getResourceAsStream("owned/phase.txt")) {
+                        if (in == null || !OWNER.equals(new String(in.readAllBytes(), StandardCharsets.UTF_8)))
+                            throw new AssertionError("wrong private resource");
+                      }
+                    }
+                    public String load(boolean f) throws Exception {
+                      scoped(); if (loaded) throw new AssertionError("loaded twice");
+                      loaded = true; return OWNER + ":load";
+                    }
+                    public String enable(boolean f) throws Exception {
+                      scoped(); if (!loaded || enabled || finished) throw new AssertionError("bad enable");
+                      if (f) { failed = true; throw new IllegalStateException("owned startup failure"); }
+                      enabled = true; return OWNER + ":enable";
+                    }
+                    public String abort(boolean f) throws Exception {
+                      scoped(); if (!failed || enabled || finished) throw new AssertionError("bad abort");
+                      finished = true; return OWNER + ":abort";
+                    }
+                    public String disable(boolean f) throws Exception {
+                      scoped(); if (!enabled || finished) throw new AssertionError("bad disable");
+                      finished = true; return OWNER + ":disable";
+                    }
+                    }""")
+                subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(phase_classes), str(phase_class)],
+                               check=True, timeout=10)
+                with zipfile.ZipFile(root / (owner.lower() + "-owned.jar"), "w") as archive_file:
+                    archive_file.write(phase_classes / "owned/PhasePlugin.class", "owned/PhasePlugin.class")
+                    archive_file.writestr("owned/phase.txt", owner)
+            callbacks = [java, str(HERE / "J0OwnedPaperPhaseArchives.java")]
+            positive = subprocess.run(callbacks + ["success"] + plan, cwd=root, capture_output=True, timeout=10)
+            assert positive.returncode == 0 and not positive.stderr, positive.stderr
+            assert positive.stdout.decode().splitlines() == plan + ["disable:Provider", "disable:Consumer", "archives-closed"]
+            negative = subprocess.run(callbacks + ["consumer-fails"] + plan, cwd=root, capture_output=True, timeout=10)
+            assert negative.returncode == 0 and not negative.stderr, negative.stderr
+            assert negative.stdout.decode().splitlines() == plan[:4] + [
+                "startup:Consumer:failed", "abort:Consumer", "archives-closed"]
+            malformed = subprocess.run(callbacks + ["success"] + plan[:-1], cwd=root, capture_output=True, timeout=10)
+            assert malformed.returncode != 0 and not malformed.stdout
+            assert b"before opening either archive" in malformed.stderr
             wrong_load = lifecycle_report("WrongLoad", "load: EARLY\n")
             assert wrong_load.returncode != 0 and not wrong_load.stdout
             lifecycle_paths[0].write_bytes(provider.stdout.replace(b"enable-phase=POSTWORLD\n", b""))
