@@ -906,6 +906,20 @@ fn publish_import_config(path: &Path, contents: &[u8]) -> io::Result<()> {
     })
 }
 
+// Called only after the actual ready entry became visible. Do not describe a
+// failed post-publication fence as "not enabled", or remove the visible file.
+fn confirm_visible_import_config(
+    destination: &Path,
+    fence: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), String> {
+    fence(destination).map_err(|error| {
+        format!(
+            "import configuration is visible at {}, but its durability was not confirmed: {error}; do not start it or retry at the same path",
+            destination.join("morecore.toml").display(),
+        )
+    })
+}
+
 /// The group marker is a readiness signal too. Publish the exact manifest atomically,
 /// just like the final configuration; an interrupted write must not expose a prefix.
 fn publish_pregen_group_marker(group: &Path, contents: &[u8]) -> io::Result<()> {
@@ -1563,12 +1577,14 @@ pub fn import_pregen_group_at_spawns(
             destination.display()
         ))
     })();
-    result.map_err(|e| {
+    let report = result.map_err(|e| {
         format!(
             "{e}; incomplete group left at {} (not enabled)",
             destination.display()
         )
-    })
+    })?;
+    confirm_visible_import_config(&destination, sync_import_directory)?;
+    Ok(report)
 }
 
 /// Make all renamed member-directory entries durable before the group can be published.
@@ -1624,7 +1640,6 @@ fn publish_verified_pregen_group(
     publish_import_config(&destination.join("morecore.toml"),
         b"[world]\ndimension = \"overworld\"\nmultiworld = true\npersistent = true\ngenerator = \"pregen-only\"\n",
     ).map_err(|e| fmt(&e))?;
-    sync_dir(destination);
     Ok(())
 }
 
@@ -2226,6 +2241,7 @@ fn import_selected(
 
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     let (source, destination) = checked_import_paths(source, destination)?;
+    let publish_standalone = group_source.is_none();
     let level_path = source.join(LEVEL_FILE);
     let source_level = ImportMemberLevel::open(&level_path, group_source.as_ref().map(|group| group.level))?;
     let original = source_level.data();
@@ -2586,7 +2602,6 @@ fn import_selected(
         source_level.verify_standalone(&level_path)?;
         check_terrain_import_layout(&source).map_err(|error| fmt(&error))?;
         publish_import_config(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
-        sync_dir(&destination);
         Ok(format!(
             "Imported {chunks} {} terrain chunks into {}; omitted {protochunks} known incomplete protochunks; normalized {normalized} legacy flat records from the official upgrader. Start MoreCore from that directory after manually accepting the EULA. Players, entities/POI and other dimensions were not imported.\n",
             if dimension == Dimension::Overworld {
@@ -2597,12 +2612,16 @@ fn import_selected(
             destination.display()
         ))
     })();
-    result.map_err(|e| {
+    let report = result.map_err(|e| {
         format!(
             "{e}; incomplete copy left at {} (not enabled)",
             destination.display()
         )
-    })
+    })?;
+    if publish_standalone {
+        confirm_visible_import_config(&destination, sync_import_directory)?;
+    }
+    Ok(report)
 }
 
 fn seen_import_spawn_column(chunk: morecore_types::ChunkPos, min_y: i32, height: u32, p: BlockPos) -> bool {
@@ -3068,6 +3087,32 @@ mod tests {
         })
         .unwrap();
         assert_eq!(synced, [region, terrain, root]);
+    }
+
+    #[test]
+    fn import_configuration_post_publication_failure_reports_visible_unconfirmed() {
+        let f = Fixture::new();
+        let final_path = f.0.join("morecore.toml");
+        let body = b"[world]\npersistent = true\n";
+        publish_import_config(&final_path, body).unwrap();
+        let error = confirm_visible_import_config(&f.0, |directory| {
+            assert_eq!(directory, f.0);
+            assert_eq!(fs::read(&final_path)?, body);
+            Err(io::Error::other("injected post-publication sync failure"))
+        })
+        .unwrap_err();
+        assert!(error.contains("configuration is visible"));
+        assert!(error.contains("durability was not confirmed"));
+        assert!(error.contains("injected post-publication sync failure"));
+        assert!(!error.contains("not enabled"));
+        assert_eq!(fs::read(&final_path).unwrap(), body);
+        assert!(matches!(
+            publish_import_config(&final_path, b"wrong replacement"),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists
+        ));
+        confirm_visible_import_config(&f.0, sync_import_directory).unwrap();
+        assert_eq!(fs::read(&final_path).unwrap(), body);
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
     }
 
     #[test]
