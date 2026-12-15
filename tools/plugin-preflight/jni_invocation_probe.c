@@ -201,6 +201,42 @@ extern int32_t morecore_fixture_placement_scope(int32_t x, int32_t y, int32_t z,
 #include "fixed_jni_placement_bytes.h"
 #include "fixed_jni_archive_loader_bytes.h"
 #include "fixed_jni_archive_bytes.h"
+#include "fixed_jni_dependency_host_bytes.h"
+#include "fixed_jni_dependency_provider_bytes.h"
+#include "fixed_jni_dependency_consumer_bytes.h"
+#include "fixed_jni_dependency_empty_bytes.h"
+
+static int fixed_owned_dependency(JNIEnv *env) {
+    jclass fixture = (*env)->DefineClass(env, "OwnedDependencyLifecycle", NULL, owned_dependency_host,
+                                         (jsize)sizeof owned_dependency_host);
+    if (fixture == NULL) return 0;
+    jmethodID run = (*env)->GetStaticMethodID(env, fixture, "runEmbedded", "([B[B[B)I");
+    const jbyte *inputs[] = {owned_dependency_provider, owned_dependency_consumer, owned_dependency_empty};
+    const jsize lengths[] = {sizeof owned_dependency_provider, sizeof owned_dependency_consumer,
+                             sizeof owned_dependency_empty};
+    jvalue args[3] = {0};
+    int valid = run != NULL;
+    for (size_t i = 0; valid && i < 3; ++i) {
+        jbyteArray bytes = (*env)->NewByteArray(env, lengths[i]);
+        args[i].l = bytes;
+        if (bytes == NULL) {
+            valid = 0;
+            break;
+        }
+        (*env)->SetByteArrayRegion(env, bytes, 0, lengths[i], inputs[i]);
+        valid = !(*env)->ExceptionCheck(env);
+    }
+    if (valid) {
+        jint cycles = (*env)->CallStaticIntMethodA(env, fixture, run, args);
+        valid = !(*env)->ExceptionCheck(env) && cycles == 4;
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        if (args[i].l != NULL) (*env)->DeleteLocalRef(env, args[i].l);
+    }
+    (*env)->DeleteLocalRef(env, fixture);
+    return valid;
+}
+
 #include "fixed_jni_foreign_bytes.h"
 extern int64_t morecore_fixture_foreign_begin(int32_t owner);
 extern int32_t morecore_fixture_foreign_operation(int32_t owner, int64_t token, int32_t value);
@@ -390,7 +426,7 @@ static int fixed_callback(JavaVM *vm, JNIEnv *env) {
     jint finished = (*env)->CallStaticIntMethod(env, fixture, advance, (jint)3, (jint)8);
     int ok = !(*env)->ExceptionCheck(env) && finished == 8 && fixed_upcall(env, fixture) && fixed_thread(vm, env, fixture, advance);
 #ifdef MC_JNI_RUST_DECISION_FIXTURE
-    ok = ok && fixed_rust_decision(env, fixture) && fixed_rust_placement(env) && fixed_owned_archive(env) && fixed_foreign_call(env);
+    ok = ok && fixed_rust_decision(env, fixture) && fixed_rust_placement(env) && fixed_owned_archive(env) && fixed_owned_dependency(env) && fixed_foreign_call(env);
 #endif
     (*env)->DeleteLocalRef(env, fixture);
     return ok;
@@ -499,6 +535,7 @@ int main(int argc, char **argv) {
         puts("Java FFM: Rust lease scopes, request budget, revocation and fresh generation");
         puts("JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload");
         puts("JNI owned archive scope: private resource isolated; callback context restored on success and failure");
+        puts("JNI owned dependency: missing preflight, provider linkage, reverse shutdown and reload");
 #endif
     }
     return 0;

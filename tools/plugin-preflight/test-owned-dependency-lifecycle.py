@@ -49,6 +49,7 @@ HOST = """
 import java.lang.reflect.InvocationTargetException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class OwnedDependencyLifecycle {
@@ -98,46 +99,84 @@ public final class OwnedDependencyLifecycle {
         }
     }
 
-    public static void main(String[] args) throws Exception {
-        var provider = Path.of("provider.jar").toUri().toURL();
-        var consumer = Path.of("consumer.jar").toUri().toURL();
-        var missing = Path.of("empty.jar").toUri().toURL();
+    private static void verify(Path directory) throws Exception {
+        var provider = directory.resolve("provider.jar").toUri().toURL();
+        var consumer = directory.resolve("consumer.jar").toUri().toURL();
+        var missing = directory.resolve("empty.jar").toUri().toURL();
         String sequence = "provider.enable,consumer.enable,consumer.disable,provider.disable";
         require(cycle(missing, consumer, false, true).equals("missing dependency refused before callback"));
         require(cycle(provider, consumer, false, false).equals(sequence));
         require(cycle(provider, consumer, true, false).equals(sequence));
         require(cycle(provider, consumer, false, false).equals(sequence));
+    }
+
+    /** Only the generated fixture bytes are available to the native caller. */
+    public static int runEmbedded(byte[] provider, byte[] consumer, byte[] empty) throws Exception {
+        byte[][] data = {provider, consumer, empty};
+        for (byte[] bytes : data) require(bytes != null && bytes.length > 0 && bytes.length <= 8192);
+        Path directory = Files.createTempDirectory(Path.of("."), "owned-dependency-");
+        Path[] archives = {directory.resolve("provider.jar"), directory.resolve("consumer.jar"),
+                           directory.resolve("empty.jar")};
+        try {
+            for (int i = 0; i < archives.length; ++i) Files.write(archives[i], data[i]);
+            verify(directory);
+        } finally {
+            // Delete after every cycle's loaders closed, including failed starts.
+            for (Path archive : archives) Files.deleteIfExists(archive);
+            Files.delete(directory);
+        }
+        require(Files.notExists(directory) && System.getProperty(TRACE) == null);
+        return 4;
+    }
+
+    public static void main(String[] args) throws Exception {
+        require(args.length == 0);
+        verify(Path.of("."));
         System.out.println("Owned archive dependency: linkage, missing preflight, reverse unload, failure and reload");
     }
 }
 """
 
 
+def clean_environment():
+    env = os.environ.copy()
+    for name in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JDK_JAVAC_OPTIONS", "CLASSPATH"):
+        env.pop(name, None)
+    return env
+
+
+def build_owned_archives(root, jdk, run=subprocess.run, env=None):
+    root.mkdir(exist_ok=True)
+    tools = jdk / "bin"
+    if env is None:
+        env = clean_environment()
+    for name, source in [("Provider", PROVIDER), ("Consumer", CONSUMER), ("OwnedDependencyLifecycle", HOST)]:
+        (root / f"{name}.java").write_text(source, encoding="utf-8")
+    run([tools / "javac", "-proc:none", "--release", "17", "-d", "provider-classes",
+                    "Provider.java"], cwd=root, env=env, check=True, timeout=20)
+    run([tools / "javac", "-proc:none", "--release", "17", "-cp", "provider-classes",
+                    "-d", "consumer-classes", "Consumer.java"], cwd=root, env=env, check=True, timeout=20)
+    run([tools / "javac", "-proc:none", "--release", "17", "-d", "host-classes",
+                    "OwnedDependencyLifecycle.java"], cwd=root, env=env, check=True, timeout=20)
+    for lower, name in [("provider", "Provider"), ("consumer", "Consumer")]:
+        entry = f"owned/{name}.class"
+        owned_class = root / f"{lower}-classes" / entry
+        assert list((root / f"{lower}-classes").rglob("*.class")) == [owned_class]
+        with zipfile.ZipFile(root / f"{lower}.jar", "w") as archive:
+            archive.write(owned_class, entry)
+    with zipfile.ZipFile(root / "empty.jar", "w"):
+        pass
+    return ((root / "host-classes/OwnedDependencyLifecycle.class").read_bytes(),
+            *(root.joinpath(f"{name}.jar").read_bytes() for name in ("provider", "consumer", "empty")))
+
+
 def main(jdk):
     with tempfile.TemporaryDirectory(prefix="morecore-owned-pair-") as directory:
         root = Path(directory)
         tools = jdk / "bin"
-        env = os.environ.copy()
-        for name in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JDK_JAVAC_OPTIONS", "CLASSPATH"):
-            env.pop(name, None)
-        for name, source in [("Provider", PROVIDER), ("Consumer", CONSUMER), ("OwnedDependencyLifecycle", HOST)]:
-            (root / f"{name}.java").write_text(source, encoding="utf-8")
-        subprocess.run([tools / "javac", "-proc:none", "--release", "17", "-d", "provider-classes",
-                        "Provider.java"], cwd=root, env=env, check=True, timeout=20)
-        subprocess.run([tools / "javac", "-proc:none", "--release", "17", "-cp", "provider-classes",
-                        "-d", "consumer-classes", "Consumer.java"], cwd=root, env=env, check=True, timeout=20)
-        subprocess.run([tools / "javac", "-proc:none", "--release", "17", "-d", "host-classes",
-                        "OwnedDependencyLifecycle.java"], cwd=root, env=env, check=True, timeout=20)
-        for lower, name in [("provider", "Provider"), ("consumer", "Consumer")]:
-            entry = f"owned/{name}.class"
-            owned_class = root / f"{lower}-classes" / entry
-            assert list((root / f"{lower}-classes").rglob("*.class")) == [owned_class]
-            with zipfile.ZipFile(root / f"{lower}.jar", "w") as archive:
-                archive.write(owned_class, entry)
-        with zipfile.ZipFile(root / "empty.jar", "w"):
-            pass
+        build_owned_archives(root, jdk)
         result = subprocess.run([tools / "java", "-cp", "host-classes", "OwnedDependencyLifecycle"],
-                                cwd=root, env=env, capture_output=True, text=True, timeout=20, check=True)
+                                cwd=root, env=clean_environment(), capture_output=True, text=True, timeout=20, check=True)
         assert not result.stderr, result.stderr
         assert result.stdout.splitlines() == [
             "Owned archive dependency: linkage, missing preflight, reverse unload, failure and reload"

@@ -1,6 +1,7 @@
 """Run a trusted local Linux JDK's real Invocation API in an isolated child."""
 import argparse
 import os
+import runpy
 from pathlib import Path
 import re
 import shutil
@@ -119,6 +120,11 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         foreign = compile_fixture("FixedForeignCall", root / "foreign",
                                   "morecore/bridgefixture/FixedForeignCall.class", release="25")
         write_header(foreign, "owned_foreign", "fixed_jni_foreign_bytes.h")
+        owned_pair = runpy.run_path(str(Path(__file__).with_name("test-owned-dependency-lifecycle.py")))
+        pair_dir = root / "dependency-fixture"
+        pair = owned_pair["build_owned_archives"](pair_dir, java_home, env=env)
+        for data, role in zip(pair, ("host", "provider", "consumer", "empty"), strict=True):
+            write_header(data, f"owned_dependency_{role}", f"fixed_jni_dependency_{role}_bytes.h")
         typed_object = root / "typed-probe.o"
         built = run(cc, "-std=c17", "-Wall", "-Wextra", "-Werror", "-pedantic",
                     "-DMC_JNI_CALLBACK_FIXTURE=1", "-DMC_JNI_RUST_DECISION_FIXTURE=1",
@@ -139,11 +145,14 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         lifecycle = "JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload"
         foreign_result = "Java FFM: Rust lease scopes, request budget, revocation and fresh generation"
         context = "JNI owned archive scope: private resource isolated; callback context restored on success and failure"
-        assert decision.stdout.splitlines() == [*lines, extra, scope, foreign_result, lifecycle, context], decision.stdout
+        dependency = "JNI owned dependency: missing preflight, provider linkage, reverse shutdown and reload"
+        assert decision.stdout.splitlines() == [*lines, extra, scope, foreign_result, lifecycle, context, dependency], decision.stdout
         print(foreign_result)
         assert not list(root.glob("owned-archive-*")), "temporary owned archive was not removed"
         print(lifecycle)
         print(context)
+        print(dependency)
+        assert not list(root.glob("owned-dependency-*"))
         print(extra)
         print(scope)
 
