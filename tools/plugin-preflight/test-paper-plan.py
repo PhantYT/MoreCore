@@ -176,6 +176,34 @@ def run(binary, yaml, jdk):
             assert "Construction edge is not an enable guarantee: Provider (POSTWORLD) -> Consumer (STARTUP)" in lifecycle.stdout
             assert bridge("--paper-checked", jdk, *lifecycle_paths).returncode != 0
             assert bridge("--paper-lifecycle", jdk, lifecycle_paths[2]).returncode != 0
+            two = bridge("--paper-lifecycle", jdk, lifecycle_paths[2], lifecycle_paths[0])
+            assert two.returncode == 0 and not two.stderr, two.stderr
+            plan_lines = two.stdout.splitlines()
+            server_at = plan_lines.index("Server:")
+            phase_at = plan_lines.index("Enable phases (offline prediction only):")
+            startup_at = plan_lines.index("STARTUP:", phase_at)
+            postworld_at = plan_lines.index("POSTWORLD:", startup_at)
+            diagnostic_at = next(i for i, line in enumerate(plan_lines) if line.startswith(
+                "Construction edge is not an enable guarantee:"))
+            actual_server = plan_lines[server_at + 1:phase_at]
+            startup = plan_lines[startup_at + 1:postworld_at]
+            postworld = plan_lines[postworld_at + 1:diagnostic_at]
+            # No class names or paths are extracted from the planner. Its fixed
+            # owned fixture IDs are turned into tokens only, not loaded.
+            plan = ([f"construct:{name}" for name in actual_server]
+                    + [f"load:{name}" for name in actual_server]
+                    + [f"startup:{name}" for name in startup]
+                    + [f"postworld:{name}" for name in postworld])
+            rehearsal = [java, str(HERE / "J0OwnedPaperEnablePlan.java")]
+            enacted = subprocess.run(rehearsal + plan, capture_output=True, timeout=10)
+            assert enacted.returncode == 0 and not enacted.stderr, enacted.stderr
+            assert enacted.stdout.decode().splitlines() == plan
+            for malformed in [plan[:-1], plan[:-2] + plan[-2:][::-1], plan + [plan[-1]],
+                              plan[:-1] + ["postworld:Unowned"]]:
+                refused = subprocess.run(rehearsal + malformed, capture_output=True, timeout=10)
+                assert refused.returncode != 0 and not refused.stdout
+                assert b"before any callback" in refused.stderr
+
             wrong_load = lifecycle_report("WrongLoad", "load: EARLY\n")
             assert wrong_load.returncode != 0 and not wrong_load.stdout
             lifecycle_paths[0].write_bytes(provider.stdout.replace(b"enable-phase=POSTWORLD\n", b""))
