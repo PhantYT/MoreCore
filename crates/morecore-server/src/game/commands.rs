@@ -1158,6 +1158,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "spider_eye",
     "sugar",
     "beetroot",
+    "cocoa_beans",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
@@ -6792,6 +6793,10 @@ mod tests {
     #[test]
     fn test_item_fixture_is_operator_only_and_accepts_plain_stone_family() {
         assert_eq!(parse_test_item(&["test-item", "stone"]), Some(("stone", 1)));
+        assert_eq!(
+            parse_test_item(&["test-item", "cocoa_beans", "2"]),
+            Some(("cocoa_beans", 2))
+        );
         assert_eq!(
             parse_test_item(&["test-item", "beetroot", "2"]),
             Some(("beetroot", 2))
