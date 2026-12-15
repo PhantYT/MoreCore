@@ -223,6 +223,180 @@ pub struct PersistentLevel {
     _session: WorldSession,
 }
 
+// This private witness is Linux-only: /proc/self/fd roots safe std opens
+// in the held directory without expanding the crate's no-unsafe boundary.
+#[cfg(target_os = "linux")]
+mod paired_root_witness {
+    use super::*;
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+    use crate::game::pair_checkpoint_recovery::CheckpointWorldId;
+
+    const MARKER: &str = ".morecore-paired-owner-v1";
+    const MARKER_MAGIC: &[u8; 8] = b"MCPROOT1";
+
+    /// This registration comes from a separately trusted owner database, not
+    /// the world or its marker. No registration path is implemented here.
+    #[allow(dead_code)]
+    struct Registration {
+        directory: (u64, u64),
+        world: [u8; 32],
+        owner: [u8; 32],
+    }
+
+    #[allow(dead_code)]
+    struct Proof<'a> {
+        _level: &'a PersistentLevel,
+        _directory: File,
+        id: CheckpointWorldId,
+    }
+
+    fn key(meta: &fs::Metadata) -> (u64, u64) {
+        (meta.dev(), meta.ino())
+    }
+
+    #[allow(dead_code)]
+    fn prove<'a>(
+        level: &'a PersistentLevel,
+        trusted: &Registration,
+    ) -> Result<Proof<'a>, PersistentLevelError> {
+        let reject = || PersistentLevelError::Unowned("paired checkpoint root identity mismatch");
+        let id = CheckpointWorldId::from_registered_bytes(trusted.world).ok_or_else(reject)?;
+        let owner = std::str::from_utf8(&trusted.owner).map_err(|_| reject())?;
+        if !owner.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(reject());
+        }
+        level._session.verify()?;
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&level.root)?;
+        if key(&directory.metadata()?) != trusted.directory {
+            return Err(reject());
+        }
+        let held = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+        // Refuse environments without a functioning procfd alias.
+        if key(&held.metadata()?) != trusted.directory {
+            return Err(reject());
+        }
+        let read_exact_prefix = |name, limit| -> io::Result<Vec<u8>> {
+            let mut out = Vec::new();
+            open_ordinary_source_read_handle(&held.join(name))?
+                .take(limit)
+                .read_to_end(&mut out)?;
+            Ok(out)
+        };
+        let observed = read_exact_prefix(MARKER, 73)?;
+        let mut expected = [0; 72];
+        expected[..8].copy_from_slice(MARKER_MAGIC);
+        expected[8..40].copy_from_slice(&trusted.world);
+        expected[40..].copy_from_slice(&trusted.owner);
+        if observed != expected || read_exact_prefix(OWNER_FILE, 33)? != trusted.owner {
+            return Err(reject());
+        }
+        let on_disk = LevelData::decode_gzip(&LevelData::read_gzip_handle(
+            &open_ordinary_source_read_handle(&held.join(LEVEL_FILE))?,
+        )?)?;
+        owned_marker(&on_disk, owner)?;
+        let held_session = open_ordinary_source_read_handle(&held.join(SESSION_FILE))?;
+        if key(&held_session.metadata()?) != key(&level._session.claimed.metadata()?) {
+            return Err(PersistentLevelError::LostSession);
+        }
+        level._session.verify()?;
+        let final_root = level.root.symlink_metadata()?;
+        if !final_root.is_dir() || key(&final_root) != trusted.directory {
+            return Err(reject());
+        }
+        Ok(Proof {
+            _level: level,
+            _directory: directory,
+            id,
+        })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn held_registered_pair_root_refuses_copies_links_and_replacements() {
+        use std::os::unix::fs::symlink;
+
+        struct Fixture(PathBuf);
+        impl Fixture {
+            fn new() -> Self {
+                let root =
+                    std::env::temp_dir().join(format!("morecore-pair-root-{:032x}", rand::random::<u128>()));
+                fs::create_dir(&root).unwrap();
+                Self(root)
+            }
+            fn open(&self) -> Result<PersistentLevel, PersistentLevelError> {
+                PersistentLevel::open(
+                    &self.0,
+                    &FlatSettings::default(),
+                    "Paired test",
+                    GameMode::Survival,
+                )
+            }
+        }
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let f = Fixture::new();
+        let world = f.open().unwrap();
+        let root = world.world_root();
+        let owner: [u8; 32] = fs::read(root.join(OWNER_FILE)).unwrap().try_into().unwrap();
+        let trusted = Registration {
+            directory: key(&root.metadata().unwrap()),
+            world: [7; 32],
+            owner,
+        };
+        let marker = root.join(MARKER);
+        assert!(prove(&world, &trusted).is_err());
+        assert!(!marker.exists());
+        let mark = [MARKER_MAGIC.as_slice(), &trusted.world, &trusted.owner].concat();
+        let held_copy = f.0.join("owner-copy");
+        fs::write(&held_copy, &mark).unwrap();
+        symlink(&held_copy, &marker).unwrap();
+        assert!(prove(&world, &trusted).is_err());
+        fs::remove_file(&marker).unwrap();
+        let mut malformed = mark.clone();
+        malformed.push(0);
+        fs::write(&marker, malformed).unwrap();
+        assert!(prove(&world, &trusted).is_err());
+        fs::write(&marker, &mark).unwrap();
+
+        let original_level = fs::read(root.join(LEVEL_FILE)).unwrap();
+        let valid = prove(&world, &trusted).unwrap();
+        assert!(valid.id == CheckpointWorldId::from_registered_bytes(trusted.world).unwrap());
+        drop(valid);
+        assert_eq!(fs::read(&marker).unwrap(), mark);
+        assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), original_level);
+
+        let other = Fixture::new();
+        let copied = other.open().unwrap();
+        for name in [OWNER_FILE, LEVEL_FILE, MARKER] {
+            fs::copy(root.join(name), copied.world_root().join(name)).unwrap();
+        }
+        assert!(prove(&copied, &trusted).is_err());
+
+        let renamed = f.0.join("old-world");
+        fs::rename(root, &renamed).unwrap();
+        fs::create_dir(root).unwrap();
+        for name in [OWNER_FILE, LEVEL_FILE, SESSION_FILE, MARKER] {
+            fs::copy(renamed.join(name), root.join(name)).unwrap();
+        }
+        let fake_lock = fs::read(root.join(SESSION_FILE)).unwrap();
+        assert!(prove(&world, &trusted).is_err());
+        drop(world);
+        assert_eq!(
+            fs::read(f.0.join(WORLD_DIRECTORY).join(SESSION_FILE)).unwrap(),
+            fake_lock
+        );
+    }
+}
+
 /// The owned session lock must be held before checking the marker. Presence,
 /// corruption or an unreadable marker all block workers without modifying it.
 fn reject_pending_chest_journal(root: &Path) -> Result<(), PersistentLevelError> {
