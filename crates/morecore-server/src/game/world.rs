@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{
     Arc, LazyLock,
@@ -210,6 +211,7 @@ struct ChunkHolder {
     revision: u64,
     saved_revision: u64,
     pending: Option<ChunkSaveToken>,
+    ready_since: Option<NonZeroU64>,
     may_emit: bool,
     has_block_light: bool,
     sky_nonflat: bool,
@@ -401,8 +403,8 @@ pub struct Chunks {
     crops: TerrainCandidates,
     lightless_crops: TerrainCandidates,
     farmland: TerrainCandidates,
-    /// Only dirty holders that have no write in flight. Saving need not scan clean chunks.
-    ready: FxHashSet<ChunkPos>,
+    /// Only eligible dirty holders, ordered by when they first became ready.
+    ready: BTreeSet<(NonZeroU64, ChunkPos)>,
     pending: usize,
     // true = also invalidate adjacent loaded columns, false = inspect just the new chunk.
     light_changes: FxHashMap<ChunkPos, bool>,
@@ -837,6 +839,7 @@ impl Chunks {
             revision: 0,
             saved_revision: 0,
             pending: None,
+            ready_since: None,
             may_emit,
             has_block_light,
             sky_nonflat,
@@ -933,6 +936,15 @@ impl Chunks {
         Some(save)
     }
 
+    fn mark_save_ready(ready: &mut BTreeSet<(NonZeroU64, ChunkPos)>, pos: ChunkPos, h: &mut ChunkHolder) {
+        debug_assert!(h.is_dirty() && h.pending.is_none());
+        if h.ready_since.is_none() {
+            let since = NonZeroU64::new(next_stamp()).expect("chunk save stamps start at one");
+            h.ready_since = Some(since);
+            ready.insert((since, pos));
+        }
+    }
+
     fn reserve_save(pos: ChunkPos, h: &mut ChunkHolder) -> ChunkSave {
         let token = ChunkSaveToken {
             pos,
@@ -962,14 +974,16 @@ impl Chunks {
         let positions: Vec<_> = self
             .ready
             .iter()
-            .filter(|pos| allowed(pos))
+            .filter(|(_, pos)| allowed(pos))
             .take(limit)
             .copied()
             .collect();
         let mut saves = Vec::with_capacity(positions.len());
-        for pos in positions {
-            self.ready.remove(&pos);
+        for (since, pos) in positions {
+            self.ready.remove(&(since, pos));
             let h = self.map.get_mut(&pos).expect("dirty holder exists");
+            let previous = h.ready_since.take();
+            debug_assert_eq!(previous, Some(since));
             debug_assert!(h.is_dirty() && h.pending.is_none());
             let save = Self::reserve_save(pos, h);
             self.pending += 1;
@@ -996,7 +1010,7 @@ impl Chunks {
             h.saved_revision = token.revision;
         }
         if h.is_dirty() {
-            self.ready.insert(token.pos);
+            Self::mark_save_ready(&mut self.ready, token.pos, h);
         }
         true
     }
@@ -1168,7 +1182,7 @@ impl Chunks {
                 .checked_add(1)
                 .expect("chunk edit revision never wraps");
             if h.pending.is_none() {
-                self.ready.insert(pos.chunk());
+                Self::mark_save_ready(&mut self.ready, pos.chunk(), h);
             }
             let old_info = StateInfo::of(old.0);
             let new_info = StateInfo::of(state.0);
@@ -1249,8 +1263,11 @@ impl Chunks {
         let mut moved = Chunks::default();
         for pos in positions {
             if let Some(h) = self.map.remove(&pos) {
-                if self.ready.remove(&pos) {
-                    moved.ready.insert(pos);
+                if let Some(since) = h.ready_since {
+                    let key = (since, pos);
+                    let removed = self.ready.remove(&key);
+                    debug_assert!(removed);
+                    moved.ready.insert(key);
                 }
                 if h.pending.is_some() {
                     self.pending -= 1;
@@ -2325,6 +2342,59 @@ mod tests {
         assert!(a.apply_save(retry.token, Some(retry.stored)));
         assert_eq!(a.unload_unused(UNLOAD_DELAY_TICKS), vec![one.chunk()]);
         assert_eq!(a.prepare_saves(1).pop().unwrap().token.pos, two.chunk());
+    }
+
+    #[test]
+    fn waiting_chunk_saves_precede_hot_retries_across_region_moves() {
+        let temp = TestDir::new();
+        let mut disk = super::super::world_disk::WorldDisk::open(&temp.0).unwrap();
+        let w = world();
+        let hot = BlockPos::new(-1, 10, -1);
+        let cold = BlockPos::new(32, 10, 32);
+        let later = BlockPos::new(64, 10, 64);
+        let stone = BlockState::default_of("stone").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        let mut chunks = Chunks::default();
+        for pos in [hot, cold, later] {
+            assert!(chunks.load(pos.chunk(), 0, &w));
+        }
+        chunks.set_block(hot, stone).unwrap();
+        let mut old_hot = chunks.prepare_saves(1).pop().unwrap();
+        assert_eq!(old_hot.token.pos, hot.chunk());
+        chunks.set_block(cold, stone).unwrap();
+        let old_priority = chunks.map[&cold.chunk()].ready_since.unwrap();
+        chunks.set_block(later, stone).unwrap();
+        chunks.set_block(hot, dirt).unwrap(); // Still has exactly one write in flight.
+        chunks.set_block(cold, dirt).unwrap(); // Further edits do not erase its place.
+        assert_eq!(chunks.map[&cold.chunk()].ready_since, Some(old_priority));
+        disk.save_chunk(&mut old_hot.stored).unwrap();
+        assert!(chunks.apply_save(old_hot.token, Some(old_hot.stored)));
+        assert!(!chunks.apply_save(old_hot.token, None), "duplicate ACK is inert");
+
+        let cold_store = chunks.split_off(|pos| pos == cold.chunk());
+        assert_eq!(cold_store.map[&cold.chunk()].ready_since, Some(old_priority));
+        chunks.absorb(cold_store);
+        for pos in [cold, later, hot] {
+            let mut save = chunks.prepare_saves(1).pop().unwrap();
+            assert_eq!(save.token.pos, pos.chunk());
+            disk.save_chunk(&mut save.stored).unwrap();
+            assert!(chunks.apply_save(save.token, Some(save.stored)));
+        }
+        assert!(!chunks.has_unsaved());
+        drop(disk);
+        let mut disk = super::super::world_disk::WorldDisk::open(&temp.0).unwrap();
+        for (pos, expected) in [(hot, dirt), (cold, dirt), (later, stone)] {
+            let stored = disk
+                .load_chunk(
+                    pos.chunk(),
+                    OVERWORLD_MIN_Y,
+                    OVERWORLD_HEIGHT,
+                    FlatSettings::default().biome,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.chunk().block(pos.x & 15, pos.y, pos.z & 15), expected);
+        }
     }
 
     #[test]
