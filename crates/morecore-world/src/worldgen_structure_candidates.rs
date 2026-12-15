@@ -60,11 +60,7 @@ pub fn nether_complex_attempt_order(seed: i64, pos: ChunkPos) -> Option<NetherCo
     if nether_complex_candidate(seed, pos) != Some(pos) {
         return None;
     }
-    let mut random = LegacyRandom::from_seed(seed);
-    let x = random.next_u64() as i64;
-    let z = random.next_u64() as i64;
-    let salted = x.wrapping_mul(i64::from(pos.x)) ^ z.wrapping_mul(i64::from(pos.z)) ^ seed;
-    let mut selection = LegacyRandom::from_seed(salted);
+    let mut selection = structure_feature_random(seed, pos);
     let first_roll = selection.next_bounded(5)?;
     let (first, fallback) = if first_roll < 2 {
         (
@@ -81,6 +77,49 @@ pub fn nether_complex_attempt_order(seed: i64, pos: ChunkPos) -> Option<NetherCo
         first_roll,
         first,
         fallback,
+    })
+}
+
+fn structure_feature_random(seed: i64, pos: ChunkPos) -> LegacyRandom {
+    let mut random = LegacyRandom::from_seed(seed);
+    let x = random.next_u64() as i64;
+    let z = random.next_u64() as i64;
+    LegacyRandom::from_seed(x.wrapping_mul(i64::from(pos.x)) ^ z.wrapping_mul(i64::from(pos.z)) ^ seed)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FortressFacing {
+    North,
+    East,
+    South,
+    West,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FortressFirstPiece {
+    pub facing: FortressFacing,
+    pub min: [i32; 3],
+    pub max: [i32; 3],
+}
+
+/// Isolated first-piece geometry, before native tree expansion and its later height move.
+/// This does not accept a biome, grow children, or create a start.
+pub fn nether_fortress_first_piece(seed: i64, candidate: ChunkPos) -> Option<FortressFirstPiece> {
+    if nether_complex_candidate(seed, candidate) != Some(candidate) {
+        return None;
+    }
+    let x = candidate.x.checked_mul(16)?.checked_add(2)?;
+    let z = candidate.z.checked_mul(16)?.checked_add(2)?;
+    let facing = [
+        FortressFacing::North,
+        FortressFacing::East,
+        FortressFacing::South,
+        FortressFacing::West,
+    ][structure_feature_random(seed, candidate).next_bounded(4)? as usize];
+    Some(FortressFirstPiece {
+        facing,
+        min: [x, 64, z],
+        max: [x.checked_add(18)?, 73, z.checked_add(18)?],
     })
 }
 
@@ -200,6 +239,38 @@ mod tests {
             assert!(nether_complex_attempt_order(seed, ChunkPos::new(pos.x + 1, pos.z)).is_none());
         }
         assert!(fallback_witness);
+    }
+
+    #[test]
+    fn native_fortress_first_piece_matches_facing_and_pre_height_bounds() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-first-piece-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 30);
+        for line in cases.lines() {
+            let f = line.split(' ').collect::<Vec<_>>();
+            assert_eq!(f.len(), 13);
+            let parse = |at: usize| f[at].parse::<i32>().unwrap();
+            let seed = f[0].parse().unwrap();
+            let query = ChunkPos::new(parse(1), parse(2));
+            let candidate = ChunkPos::new(parse(3), parse(4));
+            assert_eq!(nether_complex_candidate(seed, query), Some(candidate));
+            let facing = match f[5] {
+                "north" => FortressFacing::North,
+                "east" => FortressFacing::East,
+                "south" => FortressFacing::South,
+                "west" => FortressFacing::West,
+                _ => panic!("unrecognized native facing"),
+            };
+            assert_eq!(
+                nether_fortress_first_piece(seed, candidate),
+                Some(FortressFirstPiece {
+                    facing,
+                    min: [parse(6), parse(7), parse(8)],
+                    max: [parse(9), parse(10), parse(11)],
+                }),
+                "{line}"
+            );
+            assert!(nether_fortress_first_piece(seed, ChunkPos::new(candidate.x + 1, candidate.z)).is_none());
+        }
     }
 
     #[test]
