@@ -15,9 +15,11 @@ const hold = Number(process.env.MC_BENCH_HOLD_SECONDS ?? 65)
 const topology = process.env.MC_BENCH_TOPOLOGY ?? 'clustered'
 const mode = process.env.MC_BENCH_THREAD_MODE ?? 'regions'
 const tickWorkers = Number(process.env.MC_BENCH_THREADS ?? 4)
+const splitTiming = process.env.MC_BENCH_SPLIT_TICKS === '1'
 const slowTiming = process.env.MC_BENCH_SLOW_TICKS === '1'
 const selfTpTiming = process.env.MORECORE_TIMING_SELF_TP === '1'
 const waveSize = spreadWaveSize(process.env.MC_BENCH_SPREAD_WAVE_SIZE)
+if (splitTiming && slowTiming) throw new Error('Choose either slow or ownership-split tick timing')
 if (!Number.isInteger(count) || count < 1 || count > 500 ||
     !Number.isInteger(hold) || hold < 5 || hold > 180 ||
     !Number.isInteger(tickWorkers) || tickWorkers < 1 || tickWorkers > 16 ||
@@ -40,7 +42,7 @@ let endpoint
 let status
 let lastLines = []
 let observedPhase = 'startup'
-const slowTicks = []
+const timingTicks = []
 const slowTickFields = [
   'tick', 'total_us', 'resume_us', 'dequeue_us', 'player_io_clock_us', 'ownership_before_us',
   'prepare_terrain_us', 'regions_us', 'collect_tasks_us', 'global_tasks_us', 'ownership_after_us',
@@ -85,7 +87,8 @@ try {
   server = spawn(bin, [], {
     cwd: dir,
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1', MORECORE_TIMING_SLOW_TICKS: slowTiming ? '1' : '0' }
+    env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1', MORECORE_TIMING_SLOW_TICKS: slowTiming ? '1' : '0',
+      MORECORE_TIMING_OWNERSHIP_SPLITS: splitTiming ? '1' : '0' }
   })
   server.on('error', e => { lastLines.push(e.message); done = true })
   server.on('exit', () => { done = true })
@@ -97,14 +100,16 @@ try {
         const timing = parseSelfTeleportTiming(line)
         if (timing) console.log(JSON.stringify({ serverSelfTeleportTiming: timing }))
       }
-      if (slowTiming && slowTicks.length < 16 && line.includes('Slow tick timing')) {
+      const marker = splitTiming ? 'Ownership split tick timing' : 'Slow tick timing'
+      if ((slowTiming || splitTiming) && timingTicks.length < 16 && line.includes(marker)) {
         const sample = Object.fromEntries([...line.matchAll(/([a-z_]+)=(\d+)/g)]
           .filter(([, key]) => slowTickFields.includes(key) || resolverTimingFields.includes(key))
           .map(([, key, value]) => [key, Number(value)]))
-        if (slowTickFields.every(key => Number.isSafeInteger(sample[key])) && sample.total_us >= 50_000) {
+        if (slowTickFields.every(key => Number.isSafeInteger(sample[key])) &&
+            (splitTiming ? sample.ownership_splits > 0 : sample.total_us >= 50_000)) {
           const timing = { observedPhase, ...sample }
-          slowTicks.push(timing)
-          console.log(JSON.stringify({ serverSlowTick: timing }))
+          timingTicks.push(timing)
+          console.log(JSON.stringify({ [splitTiming ? 'serverSplitTick' : 'serverSlowTick']: timing }))
         }
       }
       const port = line.match(/127\.0\.0\.1:(\d+)/)
@@ -229,7 +234,7 @@ try {
   if (result.regions !== expectedRegions || result.workers !== expectedWorkers) {
     throw new Error(`Expected ${expectedRegions} regions / ${expectedWorkers} workers, got ${result.regions} / ${result.workers}`)
   }
-  console.log(JSON.stringify({ result, arrivals, redistribution, topology, mode, count, hold, tickWorkers, spreadWaveSize: waveSize, rollingMeanUnder5: result.meanMspt < 5, targetMeanUnder5: result.holdWindow.kind === 'post-boundary' ? result.meanMspt < 5 : null, ...(slowTiming ? { slowTicks } : {}) }))
+  console.log(JSON.stringify({ result, arrivals, redistribution, topology, mode, count, hold, tickWorkers, spreadWaveSize: waveSize, rollingMeanUnder5: result.meanMspt < 5, targetMeanUnder5: result.holdWindow.kind === 'post-boundary' ? result.meanMspt < 5 : null, ...(splitTiming ? { splitTicks: timingTicks } : slowTiming ? { slowTicks: timingTicks } : {}) }))
 } finally {
   for (const { client } of clients) client.end()
   if (server && !done) {

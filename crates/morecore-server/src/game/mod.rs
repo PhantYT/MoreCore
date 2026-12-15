@@ -202,7 +202,14 @@ impl TickTiming {
         }
     }
 
-    fn report(mut self, tick: u64, total: Duration, end: Instant, ownership: OwnershipTiming) {
+    fn report(
+        mut self,
+        tick: u64,
+        total: Duration,
+        end: Instant,
+        ownership: OwnershipTiming,
+        splits_only: bool,
+    ) {
         self.phase_end(end);
         let phase = |p: TickPhase| self.micros[p as usize];
         tracing::info!(
@@ -255,13 +262,21 @@ impl TickTiming {
             ownership_split_fallback_inputs = ownership.resolver.payload.player_plans.fallback_inputs,
             ownership_index_us = Self::elapsed_us(ownership.index),
             global_tasks = self.global_tasks,
-            "Slow tick timing"
+            "{}", if splits_only { "Ownership split tick timing" } else { "Slow tick timing" }
         );
     }
 }
 
 fn reserve_slow_tick_report(remaining: &mut u8, elapsed: Duration) -> bool {
     if *remaining == 0 || elapsed < TICK {
+        return false;
+    }
+    *remaining -= 1;
+    true
+}
+
+fn reserve_split_tick_report(remaining: &mut u8, ownership: Option<&OwnershipTiming>) -> bool {
+    if *remaining == 0 || !ownership.is_some_and(|timing| timing.resolver.splits != 0) {
         return false;
     }
     *remaining -= 1;
@@ -966,7 +981,12 @@ impl Game {
     /// Runs ticks until the server stops.
     pub fn run(mut self) -> std::io::Result<()> {
         let timing_enabled = std::env::var("MORECORE_TIMING_SLOW_TICKS").as_deref() == Ok("1");
-        let mut timing_reports = if timing_enabled { SLOW_TICK_REPORT_LIMIT } else { 0 };
+        let splits_only = std::env::var("MORECORE_TIMING_OWNERSHIP_SPLITS").as_deref() == Ok("1");
+        let mut timing_reports = if timing_enabled || splits_only {
+            SLOW_TICK_REPORT_LIMIT
+        } else {
+            0
+        };
         let mut next = Instant::now();
         while !self.stopping {
             let start = Instant::now();
@@ -977,8 +997,20 @@ impl Game {
             let elapsed = end.duration_since(start);
             self.stats.record(elapsed);
             let ownership = self.timing_ownership.take();
-            if let Some(timing) = timing.filter(|_| reserve_slow_tick_report(&mut timing_reports, elapsed)) {
-                timing.report(self.tick, elapsed, end, ownership.unwrap_or_default());
+            if let Some(timing) = timing.filter(|_| {
+                if splits_only {
+                    reserve_split_tick_report(&mut timing_reports, ownership.as_ref())
+                } else {
+                    reserve_slow_tick_report(&mut timing_reports, elapsed)
+                }
+            }) {
+                timing.report(
+                    self.tick,
+                    elapsed,
+                    end,
+                    ownership.unwrap_or_default(),
+                    splits_only,
+                );
             }
             next += TICK;
             let now = Instant::now();
@@ -4061,6 +4093,22 @@ mod tests {
             assert!(reserve_slow_tick_report(&mut budget, TICK));
         }
         assert!(!reserve_slow_tick_report(&mut budget, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn split_tick_diagnostics_consume_budget_only_for_actual_splits() {
+        let mut budget = SLOW_TICK_REPORT_LIMIT;
+        let mut ownership = OwnershipTiming::default();
+        for _ in 0..100 {
+            assert!(!reserve_split_tick_report(&mut budget, Some(&ownership)));
+        }
+        assert!(!reserve_split_tick_report(&mut budget, None));
+        assert_eq!(budget, SLOW_TICK_REPORT_LIMIT);
+        ownership.resolver.splits = 7;
+        for _ in 0..SLOW_TICK_REPORT_LIMIT {
+            assert!(reserve_split_tick_report(&mut budget, Some(&ownership)));
+        }
+        assert!(!reserve_split_tick_report(&mut budget, Some(&ownership)));
     }
 
     #[test]
