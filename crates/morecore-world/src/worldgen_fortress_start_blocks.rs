@@ -38,6 +38,34 @@ pub fn fortress_start_block_intents(
     clip_min: [i32; 3],
     clip_max: [i32; 3],
 ) -> Option<Vec<([i32; 3], StartBlock)>> {
+    start_intents(piece, clip_min, clip_max, None, |_| Some(false))
+}
+
+/// Compose in-box writes and downward support writes in native order. The
+/// provider classifies the exact preexisting block using the structure
+/// replacement rule (air, liquid blocks, glow lichen, seagrasses). Unknown
+/// samples abort the entire plan, and no caller-owned world is mutated.
+pub fn fortress_start_intents_with_supports(
+    piece: FortressFirstPiece,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    world_min_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    let descent = piece.min[1].checked_sub(world_min_y)?;
+    if !(1..=384).contains(&descent) {
+        return None;
+    }
+    start_intents(piece, clip_min, clip_max, Some(world_min_y + 1), replaceable)
+}
+
+fn start_intents(
+    piece: FortressFirstPiece,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    floor: Option<i32>,
+    mut replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
     for (i, extent) in [18, 9, 18].into_iter().enumerate() {
         if piece.min[i].checked_add(extent)? != piece.max[i] || clip_min[i] > clip_max[i] {
             return None;
@@ -45,21 +73,49 @@ pub fn fortress_start_block_intents(
     }
     let [a, b, c] = piece.min;
     let [d, _, e] = piece.max;
+    let inside = |at: [i32; 3]| (0..3).all(|i| (clip_min[i]..=clip_max[i]).contains(&at[i]));
+    let at = |x, y, z| match piece.facing {
+        FortressFacing::North => [a + x, b + y, e - z],
+        FortressFacing::South => [a + x, b + y, c + z],
+        FortressFacing::West => [d - z, b + y, c + x],
+        FortressFacing::East => [a + z, b + y, c + x],
+    };
+    let support =
+        |mut column: [i32; 3], result: &mut Vec<_>, read: &mut dyn FnMut([i32; 3]) -> Option<bool>| {
+            if let Some(bottom) = floor.filter(|_| inside(column)) {
+                // Native clips the column's starting coordinate only, then reads
+                // the stopping state even at the min-Y + 1 guard.
+                while read(column)? && column[1] > bottom {
+                    result.push((column, NetherBricks));
+                    column[1] -= 1;
+                }
+            }
+            Some(())
+        };
     let mut result = Vec::new();
-    for ([x0, y0, z0, x1, y1, z1], kind) in BOXES {
+    for (index, ([x0, y0, z0, x1, y1, z1], kind)) in BOXES.into_iter().enumerate() {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 for z in z0..=z1 {
-                    use FortressFacing::*;
-                    let at = match piece.facing {
-                        North => [a + x, b + y, e - z],
-                        South => [a + x, b + y, c + z],
-                        West => [d - z, b + y, c + x],
-                        East => [a + z, b + y, c + x],
-                    };
-                    if (0..3).all(|i| (clip_min[i]..=clip_max[i]).contains(&at[i])) {
-                        result.push((at, kind));
+                    let pos = at(x, y, z);
+                    if inside(pos) {
+                        result.push((pos, kind));
                     }
+                }
+            }
+        }
+        if index == 15 {
+            for x in 7..=11 {
+                for z in 0..=2 {
+                    support(at(x, -1, z), &mut result, &mut replaceable)?;
+                    support(at(x, -1, 18 - z), &mut result, &mut replaceable)?;
+                }
+            }
+        } else if index == 19 {
+            for x in 0..=2 {
+                for z in 7..=11 {
+                    support(at(x, -1, z), &mut result, &mut replaceable)?;
+                    support(at(18 - x, -1, z), &mut result, &mut replaceable)?;
                 }
             }
         }
@@ -70,6 +126,61 @@ pub fn fortress_start_block_intents(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_fortress_supports_match_order_stops_and_clip() {
+        use FortressFacing::*;
+        let rows = include_str!("../../../tools/datagen/nether-fortress-supports-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 20);
+        for line in rows.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let facing = match f[0] {
+                "north" => North,
+                "south" => South,
+                "west" => West,
+                "east" => East,
+                _ => panic!("unknown native orientation"),
+            };
+            let min = std::array::from_fn(|i| f[i + 2].parse::<i32>().unwrap());
+            let max = std::array::from_fn(|i| min[i] + [18, 9, 18][i]);
+            let (lo, hi) = match f[1] {
+                "0" | "4" => ([min[0], 0, min[2]], max),
+                "1" => ([-16, min[1] - 1, 32], [-1, max[1], 47]),
+                "2" => (min, max),
+                "3" => ([100, min[1], 100], [115, max[1], 115]),
+                _ => panic!("unknown native clip"),
+            };
+            let piece = FortressFirstPiece { facing, min, max };
+            let mut reads = 0;
+            let extend = |hash: u64, word: i32| (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            let initial = 0xcbf2_9ce4_8422_2325_u64;
+            let mut read_hash = initial;
+            let writes = fortress_start_intents_with_supports(piece, lo, hi, 0, |[x, y, z]| {
+                reads += 1;
+                read_hash = [x, y, z].into_iter().fold(read_hash, extend);
+                // Mixed native profile progresses through air, lava, water,
+                // glow lichen, seagrass and tall seagrass to solid netherrack.
+                Some(f[1] == "4" || (x + z).rem_euclid(7) + min[1] - 1 - y < 6)
+            })
+            .unwrap();
+            let hash = writes.iter().fold(initial, |digest, &([x, y, z], kind)| {
+                [x, y, z, i32::from(kind == NetherBricks)]
+                    .into_iter()
+                    .fold(digest, extend)
+            });
+            assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[6], 16).unwrap(), "{line}");
+            assert_eq!(reads, f[7].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(read_hash, u64::from_str_radix(f[8], 16).unwrap(), "{line}");
+            assert!(
+                fortress_start_intents_with_supports(piece, lo, hi, -400, |_| panic!("over budget"))
+                    .is_none()
+            );
+            if reads > 0 {
+                assert!(fortress_start_intents_with_supports(piece, lo, hi, 0, |_| None).is_none());
+            }
+        }
+    }
 
     #[test]
     fn native_fortress_start_blocks_match_order_orientations_and_clips() {
