@@ -1568,7 +1568,23 @@ mod tests {
             let mut disk = fixture.open();
             let held = (fs::read(&path).unwrap(), fs::read(&player_path).unwrap());
             assert!(!replay(&mut disk, false).unwrap());
-            assert!(!replay(&mut source.open(), true).unwrap());
+            // Give an independently owned root the same exact mixed pair:
+            // content equality must not bypass the fixture's root check.
+            let foreign = Fixture::new();
+            let (_, foreign_region) = foreign.region(POS);
+            let foreign_player = foreign
+                .0
+                .join("playerdata")
+                .join(format!("{}.dat", crate::profile::uuid_string(uuid),));
+            fs::create_dir_all(foreign_region.parent().unwrap()).unwrap();
+            fs::create_dir(foreign_player.parent().unwrap()).unwrap();
+            fs::write(&foreign_region, &held.0).unwrap();
+            fs::write(&foreign_player, &held.1).unwrap();
+            let mut foreign_disk = foreign.open();
+            assert!(fixture_images(&foreign_disk) == fixture_images(&disk));
+            assert!(!replay(&mut foreign_disk, true).unwrap());
+            assert_eq!(fs::read(&foreign_region).unwrap(), held.0);
+            assert_eq!(fs::read(&foreign_player).unwrap(), held.1);
             assert_eq!(held, (fs::read(&path).unwrap(), fs::read(&player_path).unwrap()));
             assert!(replay(&mut disk, true).unwrap());
             drop(disk);
@@ -1585,6 +1601,20 @@ mod tests {
             let mut third = saved.clone();
             third.rotation[0] = 90.0;
             disk.save_player(&third).unwrap();
+            drop(disk);
+            inspect(PairState::Unrecognized);
+            let mut disk = fixture.open();
+            let held = (fs::read(&path).unwrap(), fs::read(&player_path).unwrap());
+            assert!(!replay(&mut disk, true).unwrap());
+            assert_eq!(held, (fs::read(&path).unwrap(), fs::read(&player_path).unwrap()));
+            // Leave an otherwise valid third terrain image and the exact
+            // before-profile. The retained afterimages are still valid, but
+            // replay may not repair a record outside the framed endpoints.
+            disk.save_player(&saved).unwrap();
+            let mut third_terrain = disk.load_chunk(POS, MIN_Y, HEIGHT, biome()).unwrap().unwrap();
+            let dirt = BlockState::default_of("dirt").unwrap();
+            assert_eq!(third_terrain.edit_block(changed, dirt), Some(stone()));
+            disk.save_chunk(&mut third_terrain).unwrap();
             drop(disk);
             inspect(PairState::Unrecognized);
             let mut disk = fixture.open();
