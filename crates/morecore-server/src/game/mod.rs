@@ -523,7 +523,7 @@ impl WorldRuntime {
                     },
                 );
             }
-            if config.pregen_only && (config.multiworld || dim != Dimension::Overworld) {
+            if config.pregen_only {
                 // Refuse to join into a placeholder if copied terrain was moved or damaged
                 // after import. Only validate the spawn record here; players may legitimately
                 // change the original floor/ceiling once the world is running.

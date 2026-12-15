@@ -4399,7 +4399,54 @@ mod tests {
             ..source_spawn.clone()
         };
         assert_eq!(override_opened.level.spawn(), Some(expected));
+        let imported_root = override_opened.world_root().to_owned();
         drop(override_opened);
+        {
+            use crate::config::{core::CoreFile, properties::Properties};
+            let mut config = crate::config::ServerConfig::from_parts(
+                &override_out,
+                &Properties::default(),
+                &CoreFile::default(),
+            )
+            .unwrap();
+            config.pregen_only = true;
+            config.persistent_world = true;
+            config.multiworld = false;
+            config.dimension = Dimension::Overworld;
+            let open_runtime =
+                || super::super::WorldRuntime::open(&config, Dimension::Overworld, Some(&override_out));
+            drop(open_runtime().unwrap());
+            let mut owned_disk = WorldDisk::open(&imported_root).unwrap();
+            owned_disk
+                .save_chunk(&mut StoredChunk::new(Chunk::new(
+                    ChunkPos::new(64, 0),
+                    -64,
+                    384,
+                    flat.biome,
+                )))
+                .unwrap();
+            let spawn_file = imported_root.join("region/r.0.0.mca");
+            let other_file = imported_root.join("region/r.2.0.mca");
+            let before = fs::read(&spawn_file).unwrap();
+            let other_before = fs::read(&other_file).unwrap();
+            let parked = imported_root.join("parked-spawn.mca");
+            fs::rename(&spawn_file, &parked).unwrap();
+            let error = match open_runtime() {
+                Ok(_) => panic!("missing pregen-only Overworld spawn accepted"),
+                Err(error) => error,
+            };
+            assert!(
+                error.contains("imported spawn chunk")
+                    && error.contains("is missing for minecraft:overworld"),
+                "{error}"
+            );
+            assert!(!spawn_file.exists());
+            assert_eq!(fs::read(&other_file).unwrap(), other_before);
+            fs::rename(&parked, &spawn_file).unwrap();
+            drop(open_runtime().unwrap());
+            assert_eq!(fs::read(&spawn_file).unwrap(), before);
+            assert_eq!(fs::read(&other_file).unwrap(), other_before);
+        }
         for (dir, coords, reason) in [
             ("overworld-obstructed", [4, 70, 3], "clear feet/head"),
             ("overworld-absent", [32, 70, 3], "not in a fully generated chunk"),
