@@ -3605,12 +3605,20 @@ mod tests {
 
     #[test]
     fn region_tick_fault_shuts_down_without_persisting_partially_edited_region() {
+        for tick_threads in [1, 2] {
+            region_tick_fault_joins_siblings_without_staging_snapshots(tick_threads);
+        }
+    }
+
+    fn region_tick_fault_joins_siblings_without_staging_snapshots(tick_threads: usize) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
 
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static MUTATED: AtomicBool = AtomicBool::new(false);
-        MUTATED.store(false, Ordering::Relaxed);
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static MUTATED: AtomicUsize = AtomicUsize::new(0);
+        static WORKERS: AtomicUsize = AtomicUsize::new(0);
+        MUTATED.store(0, Ordering::Relaxed);
+        WORKERS.store(0, Ordering::Relaxed);
 
         let dir = std::env::temp_dir().join(format!("morecore-fault-{:032x}", rand::random::<u128>()));
         std::fs::create_dir(&dir).unwrap();
@@ -3625,6 +3633,8 @@ mod tests {
         let mut config = ServerConfig::from_parts(&dir, &properties, &CoreFile::default()).unwrap();
         config.online_mode = false;
         config.persistent_world = true;
+        config.single_region = false;
+        config.tick_threads = tick_threads;
         config.dimension = Dimension::Overworld;
         let config = Arc::new(config);
         let (events_tx, events_rx) = crossbeam_channel::unbounded();
@@ -3646,24 +3656,40 @@ mod tests {
         let root = dir.join(persistent_level::WORLD_DIRECTORY);
         let level = std::fs::read(root.join("level.dat")).unwrap();
         let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
-        let id = world.regions.create();
-        let region = world.regions.get_mut(id).unwrap();
-        let pos = BlockPos::new(8, 24, 8);
-        region.sections.add_ref(SectionPos::of(pos.chunk()));
-        assert!(region.chunks.load(pos.chunk(), 0, &world.info));
+        let failed = BlockPos::new(8, 24, 8);
+        let healthy = BlockPos::new(1032, 24, 8);
+        let seed_region = |world: &mut WorldRuntime, pos: BlockPos| {
+            let id = world.regions.create();
+            let region = world.regions.get_mut(id).unwrap();
+            region.sections.add_ref(SectionPos::of(pos.chunk()));
+            assert!(region.chunks.load(pos.chunk(), 0, &world.info));
+            id
+        };
+        let id = seed_region(world, failed);
+        assert_ne!(id, seed_region(world, healthy));
         game.inject_region_tick_fault = Some(|r, ctx| {
-            let pos = BlockPos::new(8, 24, 8);
+            let failed = BlockPos::new(8, 24, 8);
+            let healthy = BlockPos::new(1032, 24, 8);
+            let (pos, bit) = if r.chunks.loaded_terrain_block(failed).is_some() {
+                (failed, 1)
+            } else {
+                (healthy, 2)
+            };
             let stone = morecore_data::BlockState::parse("stone").unwrap();
             assert!(r.set_block(pos, stone, ctx).is_some());
             assert_eq!(r.chunks.loaded_terrain_block(pos), Some(stone));
-            MUTATED.store(true, Ordering::Relaxed);
-            std::panic::panic_any("injected partial terrain mutation");
+            MUTATED.fetch_or(bit, Ordering::Relaxed);
+            if let Some(index) = rayon::current_thread_index() {
+                assert!(index < 2);
+                WORKERS.fetch_or(1 << index, Ordering::Relaxed);
+            }
+            if bit == 1 {
+                std::panic::panic_any("injected partial terrain mutation");
+            }
         });
         let error = game.run().unwrap_err();
-        assert!(
-            MUTATED.load(Ordering::Relaxed),
-            "fixture must mutate before panicking"
-        );
+        assert_eq!(MUTATED.load(Ordering::Relaxed), 3, "healthy sibling must finish");
+        assert_eq!(WORKERS.load(Ordering::Relaxed) != 0, tick_threads == 2);
         let fault = error
             .get_ref()
             .unwrap()
@@ -3680,16 +3706,19 @@ mod tests {
         assert!(*shutdown_rx.borrow());
         assert_eq!(std::fs::read(root.join("level.dat")).unwrap(), level);
         let mut disk = world_disk::WorldDisk::open(&root).unwrap();
-        assert!(
-            disk.load_chunk(
-                pos.chunk(),
-                Dimension::Overworld.min_y(),
-                Dimension::Overworld.height(),
-                morecore_world::FlatSettings::default().biome
-            )
-            .unwrap()
-            .is_none()
-        );
+        for pos in [failed, healthy] {
+            assert!(
+                disk.load_chunk(
+                    pos.chunk(),
+                    Dimension::Overworld.min_y(),
+                    Dimension::Overworld.height(),
+                    morecore_world::FlatSettings::default().biome,
+                )
+                .unwrap()
+                .is_none(),
+                "safe-stop does not stage new snapshots",
+            );
+        }
     }
 
     #[test]
