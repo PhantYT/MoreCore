@@ -24,6 +24,7 @@ pub enum BatchError {
     FireUnavailable(ChunkPos),
     ClosedSpringUnavailable(ChunkPos),
     MagmaOreUnavailable(ChunkPos),
+    DeltaUnavailable(ChunkPos),
     QuartzOreUnavailable(ChunkPos),
 }
 
@@ -392,6 +393,162 @@ mod magma_light_tests {
             actual,
             include_str!("../../../tools/datagen/worldgen-nether-magma-then-light-1.21.11.txt")
         );
+    }
+}
+
+/// The freshly lit center and the earlier lava/magma intents used for it.
+pub struct DeltaLightPreview {
+    pub center: Chunk,
+    pub delta: morecore_world::worldgen_nether_delta::PlacedNetherDeltaPreview,
+}
+
+/// Apply just the placed delta preview to private carved scratch, then compute
+/// block light. Source lava is static: no fluid tick queue or data files exist.
+pub fn stage_lit_nether_delta_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<DeltaLightPreview, BatchError> {
+    let positions = neighborhood(center)?;
+    let snapshots = stage_nether_batch(seed, &positions, workers, true)?;
+    let mut chunks: [Chunk; 9] = snapshots
+        .try_into()
+        .map_err(|_| BatchError::DeltaUnavailable(center))?;
+    let delta = morecore_world::worldgen_nether_delta::preview_carved_nether_delta(&chunks, seed)
+        .ok_or(BatchError::DeltaUnavailable(center))?;
+    for call in &delta.attempts {
+        for write in &call.writes {
+            let [x, y, z] = write.at;
+            let dx = x.div_euclid(16) - center.x + 1;
+            let dz = z.div_euclid(16) - center.z + 1;
+            if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+                return Err(BatchError::DeltaUnavailable(center));
+            }
+            chunks[(dz * 3 + dx) as usize]
+                .set_block_deferred_light(x, y, z, write.state)
+                .ok_or(BatchError::DeltaUnavailable(center))?;
+        }
+    }
+    let chunks = chunks
+        .into_iter()
+        .map(|chunk| {
+            let pos = chunk.pos();
+            chunk
+                .into_unlit_nether_envelope()
+                .ok_or(BatchError::EnvelopeUnavailable(pos))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(DeltaLightPreview {
+        center: light_center(chunks),
+        delta,
+    })
+}
+
+#[cfg(test)]
+mod delta_light_tests {
+    use super::*;
+    use std::fmt::Write;
+
+    #[test]
+    fn natural_delta_then_light_matches_java_and_rejected_control() {
+        for (center_x, expected) in [
+            (
+                -1,
+                include_str!("../../../tools/datagen/worldgen-nether-delta-then-light-1.21.11.txt"),
+            ),
+            (
+                4,
+                include_str!("../../../tools/datagen/worldgen-nether-delta-then-light-rejected-1.21.11.txt"),
+            ),
+        ] {
+            let pos = ChunkPos::new(center_x, -16);
+            let before = stage_lit_carved_nether_center(0, pos, 2).unwrap();
+            let DeltaLightPreview { center, mut delta } = stage_lit_nether_delta_preview(0, pos, 2).unwrap();
+            let mut actual = String::new();
+            for s in &delta.searches {
+                writeln!(actual, "scan {} {} {}", s.x, s.z, s.height).unwrap();
+            }
+            let (mut accepted, mut magma, mut lava, mut seam) = (0, 0, 0, 0);
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for call in &delta.attempts {
+                let [x, y, z] = call.origin;
+                writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                if call.biome_accepted {
+                    accepted += 1;
+                    writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                }
+                for w in &call.writes {
+                    let [x, y, z] = w.at;
+                    let is_lava = w.state.block().name == "lava";
+                    if is_lava {
+                        lava += 1;
+                    } else {
+                        magma += 1;
+                    }
+                    seam += usize::from(x.div_euclid(16) != center_x || z.div_euclid(16) != -16);
+                    for word in [x, y, z, i32::from(is_lava)] {
+                        hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+            }
+            writeln!(
+                actual,
+                "end {} {} {} {accepted} {magma} {lava} {seam} {hash:016x} {:016x}",
+                magma + lava > 0,
+                delta.searches.len(),
+                delta.attempts.len(),
+                delta.random.next_u64()
+            )
+            .unwrap();
+            let old = before.block_light();
+            let new = center.block_light();
+            assert_eq!((old.len(), new.len()), (18, 18));
+            let (mut changed, mut edge, mut lower) = (0, 0, 0);
+            let mut delta_hash = 0xcbf2_9ce4_8422_2325_u64;
+            for (section, (old, new)) in old.iter().zip(new).enumerate() {
+                for i in 0..4096 {
+                    let (previous, after) = (old.get(i), new.get(i));
+                    if previous == after {
+                        continue;
+                    }
+                    let (x, y, z) = (i % 16, section as i32 * 16 - 16 + (i / 256) as i32, (i / 16) % 16);
+                    changed += 1;
+                    edge += usize::from(x == 0 || x == 15 || z == 0 || z == 15);
+                    lower += usize::from(after < previous);
+                    for word in [x as i32, y, z as i32, i32::from(previous), i32::from(after)] {
+                        delta_hash = (delta_hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+            }
+            if center_x < 0 {
+                assert!(changed > 0 && edge > 0 && magma > 0 && lava > 0);
+            } else {
+                assert_eq!((changed, edge, lower, magma, lava), (0, 0, 0, 0, 0));
+            }
+            writeln!(actual, "light_changed {changed} {edge} {lower} {delta_hash:016x}").unwrap();
+            for (section, layer) in new.iter().enumerate() {
+                write!(actual, "light {} ", section as i32 - 1).unwrap();
+                let (mut previous, mut count) = (layer.get(0), 0);
+                for i in 0..4096 {
+                    let value = layer.get(i);
+                    if value != previous {
+                        write!(actual, "{count}:{previous:x},").unwrap();
+                        previous = value;
+                        count = 0;
+                    }
+                    count += 1;
+                }
+                writeln!(actual, "{count}:{previous:x}").unwrap();
+            }
+            assert_eq!(
+                actual,
+                expected
+                    .lines()
+                    .skip(1)
+                    .map(|s| format!("{s}\n"))
+                    .collect::<String>()
+            );
+        }
     }
 }
 
