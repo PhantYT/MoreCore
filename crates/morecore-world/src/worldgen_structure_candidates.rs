@@ -242,6 +242,20 @@ pub enum FortressCastlePieceKind {
     StalkRoom,
 }
 
+impl FortressCastlePieceKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Corridor => "minecraft:nesc",
+            Self::Crossing => "minecraft:nescsc",
+            Self::RightTurn => "minecraft:nescrt",
+            Self::LeftTurn => "minecraft:nesclt",
+            Self::Stairs => "minecraft:neccs",
+            Self::Balcony => "minecraft:nectb",
+            Self::StalkRoom => "minecraft:necsr",
+        }
+    }
+}
+
 /// Castle exit geometry only. Balcony takes the actual native pool draws, in
 /// left/right order. The caller must interleave each draw with that exit's
 /// selection; this helper does not advance RNG or place either exit.
@@ -487,6 +501,7 @@ fn fortress_first_children_with(
 struct FirstBridgeState {
     used: [u8; 6],
     last: Option<FortressBridgePieceKind>,
+    initial_filler_seeds: [Option<i32>; 3],
 }
 
 type FirstBridgeSelection = (FortressBridgePiece, Option<i32>);
@@ -494,6 +509,7 @@ type FirstBridgeSelection = (FortressBridgePiece, Option<i32>);
 fn select_first_bridge(
     state: &mut FirstBridgeState,
     port: FortressPort,
+    depth: u8,
     random: &mut LegacyRandom,
     mut collides: impl FnMut([i32; 3], [i32; 3]) -> bool,
 ) -> Option<Option<FirstBridgeSelection>> {
@@ -508,7 +524,11 @@ fn select_first_bridge(
         .filter(|(index, _)| state.used[*index] < caps[*index])
         .map(|(_, weight)| weight)
         .sum();
-    for _ in 0..5 {
+    for _ in 0..if depth <= 30 && (1..pool.len()).any(|i| state.used[i] < caps[i]) {
+        5
+    } else {
+        0
+    } {
         let mut draw = random.next_bounded(total)?;
         for (index, kind) in pool.into_iter().enumerate() {
             if state.used[index] >= caps[index] {
@@ -522,16 +542,18 @@ fn select_first_bridge(
                 break;
             }
             let candidate = bridge_piece(kind, port)?;
-            if collides(candidate.min, candidate.max) {
+            if candidate.min[1] <= 10 || collides(candidate.min, candidate.max) {
                 continue;
             }
-            state.used[index] += 1;
+            if index != 0 {
+                state.used[index] += 1;
+            }
             state.last = Some(kind);
             return Some(Some((candidate, None)));
         }
     }
     let filler = bridge_piece(EndFiller, port)?;
-    if collides(filler.min, filler.max) {
+    if filler.min[1] <= 10 || collides(filler.min, filler.max) {
         return Some(None);
     }
     Some(Some((filler, Some(random.next_i32()))))
@@ -556,7 +578,10 @@ fn fortress_first_children_state(
                     .iter()
                     .any(|e: &FortressBridgePiece| boxes_overlap(min, max, e.min, e.max))
         };
-        children.extend(select_first_bridge(&mut state, port, &mut random, clip)?.map(|(piece, _)| piece));
+        if let Some((piece, filler_seed)) = select_first_bridge(&mut state, port, 1, &mut random, clip)? {
+            state.initial_filler_seeds[children.len()] = filler_seed;
+            children.push(piece);
+        }
     }
     Some((children, random, state))
 }
@@ -616,7 +641,7 @@ fn fortress_first_expansion_with(
                 });
             }
         } else if let Some((piece, filler_seed)) =
-            select_first_bridge(&mut bridge, exit.port, &mut rng, clip)?
+            select_first_bridge(&mut bridge, exit.port, 2, &mut rng, clip)?
         {
             occupied.push((piece.min, piece.max));
             added.push(FortressFirstExpansionPiece::Bridge { piece, filler_seed });
@@ -632,9 +657,232 @@ fn fortress_first_expansion_with(
     ))
 }
 
+const FORTRESS_QUEUE_LIMIT: usize = 2048;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FortressQueuePiece {
+    pub depth: u8,
+    pub piece: FortressFirstExpansionPiece,
+}
+
+impl FortressQueuePiece {
+    fn bounds(self) -> ([i32; 3], [i32; 3]) {
+        match self.piece {
+            FortressFirstExpansionPiece::Bridge { piece, .. } => (piece.min, piece.max),
+            FortressFirstExpansionPiece::Castle { piece, .. } => (piece.min, piece.max),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FortressQueue {
+    /// Excludes the center piece. Entries follow native insertion order.
+    pub pieces: Vec<FortressQueuePiece>,
+    /// Indices into `pieces` in the order each was selected for expansion.
+    pub pop_order: Vec<usize>,
+}
+
+/// Bounded offline plan of the pending queue before the fortress height move.
+/// A missing candidate or a budget/coordinate refusal returns no partial plan.
+pub fn nether_fortress_queue(seed: i64, pos: ChunkPos) -> Option<FortressQueue> {
+    fortress_queue_with_limit(seed, pos, FORTRESS_QUEUE_LIMIT).map(|(plan, _, _)| plan)
+}
+
+fn fortress_queue_with_limit(
+    seed: i64,
+    pos: ChunkPos,
+    limit: usize,
+) -> Option<(FortressQueue, LegacyRandom, usize)> {
+    if limit > FORTRESS_QUEUE_LIMIT {
+        return None;
+    }
+    let center = nether_fortress_first_piece(seed, pos)?;
+    let mut probes = 0;
+    let (children, mut rng, mut bridge) = fortress_first_children_state(seed, pos, || {
+        probes += 1;
+        false
+    })?;
+    if children.len() > limit {
+        return None;
+    }
+    let mut pieces: Vec<_> = children
+        .into_iter()
+        .enumerate()
+        .map(|(i, piece)| FortressQueuePiece {
+            depth: 1,
+            piece: FortressFirstExpansionPiece::Bridge {
+                piece,
+                filler_seed: bridge.initial_filler_seeds[i],
+            },
+        })
+        .collect();
+    let mut pending = (0..pieces.len()).collect::<Vec<_>>();
+    let mut pop_order = Vec::new();
+    let mut castle = FortressCastlePool::default();
+
+    while let Some(index) = pop_fortress_pending(&mut pending, &mut rng) {
+        pop_order.push(index);
+        let parent = pieces[index];
+        let (mut exits, balcony) = match parent.piece {
+            FortressFirstExpansionPiece::Bridge { piece, .. } => {
+                (nether_fortress_bridge_child_ports(piece)?, false)
+            }
+            FortressFirstExpansionPiece::Castle { piece, facing } => {
+                let Some(kind) = piece.kind else {
+                    continue;
+                };
+                let balcony = kind == FortressCastlePieceKind::Balcony;
+                (
+                    nether_fortress_castle_child_ports(
+                        kind,
+                        piece.min,
+                        piece.max,
+                        facing,
+                        balcony.then_some([0, 0]),
+                    )?,
+                    balcony,
+                )
+            }
+        };
+        let depth = parent.depth.checked_add(1)?;
+        for exit in &mut exits {
+            if balcony {
+                // Native second side draw follows the first side's selection,
+                // constructor and possible filler draw.
+                exit.castle_pool = rng.next_bounded(8)? != 0;
+            }
+            let clip = |min, max| {
+                probes += 1;
+                boxes_overlap(min, max, center.min, center.max)
+                    || pieces.iter().any(|e| {
+                        let (p0, p1) = e.bounds();
+                        boxes_overlap(min, max, p0, p1)
+                    })
+            };
+            let [x, _, z] = exit.port.position;
+            if (i64::from(x) - i64::from(center.min[0])).abs() > 112
+                || (i64::from(z) - i64::from(center.min[2])).abs() > 112
+            {
+                // Java creates a possible filler at the parent depth but
+                // returns it without inserting or queuing it.
+                let filler = bridge_piece(FortressBridgePieceKind::EndFiller, exit.port)?;
+                apply_discarded_filler(filler, &mut rng, clip);
+                continue;
+            }
+
+            let result = if exit.castle_pool {
+                castle.select(exit.port, depth, &mut rng, clip).map(|piece| {
+                    if piece.kind.is_some() {
+                        bridge.last = None;
+                    }
+                    FortressFirstExpansionPiece::Castle {
+                        piece,
+                        facing: exit.port.toward,
+                    }
+                })
+            } else {
+                select_first_bridge(&mut bridge, exit.port, depth, &mut rng, clip)?.map(
+                    |(piece, filler_seed)| {
+                        if filler_seed.is_none() {
+                            castle.note_bridge_selection();
+                        }
+                        FortressFirstExpansionPiece::Bridge { piece, filler_seed }
+                    },
+                )
+            };
+            if let Some(piece) = result {
+                if pieces.len() >= limit {
+                    return None;
+                }
+                pending.push(pieces.len());
+                pieces.push(FortressQueuePiece { depth, piece });
+            }
+        }
+    }
+    Some((FortressQueue { pieces, pop_order }, rng, probes))
+}
+
+fn apply_discarded_filler(
+    filler: FortressBridgePiece,
+    random: &mut LegacyRandom,
+    mut collides: impl FnMut([i32; 3], [i32; 3]) -> bool,
+) {
+    if filler.min[1] > 10 && !collides(filler.min, filler.max) {
+        random.next_i32();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_fortress_full_queue_matches_order_rng_and_bounds() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-full-queue-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 64);
+        const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        let feed = |h: u64, v: i32| (h ^ u64::from(v as u32)).wrapping_mul(0x0000_0100_0000_01b3);
+        for line in cases.lines() {
+            let f = line.split(' ').collect::<Vec<_>>();
+            let parse = |at: usize| f[at].parse::<i32>().unwrap();
+            let seed = f[0].parse().unwrap();
+            let query = ChunkPos::new(parse(1), parse(2));
+            let pos = ChunkPos::new(parse(3), parse(4));
+            assert_eq!(nether_complex_candidate(seed, query), Some(pos), "{line}");
+            let (plan, mut rng, probes) = fortress_queue_with_limit(seed, pos, FORTRESS_QUEUE_LIMIT).unwrap();
+            let pop_hash = plan.pop_order.iter().fold(OFFSET, |h, &i| feed(h, i as i32));
+            let mut piece_hash = OFFSET;
+            let mut max_depth = 0;
+            for entry in &plan.pieces {
+                let (name, facing, extra) = match entry.piece {
+                    FortressFirstExpansionPiece::Bridge { piece, filler_seed } => {
+                        (piece.kind.name(), piece.facing, filler_seed.unwrap_or(0))
+                    }
+                    FortressFirstExpansionPiece::Castle { piece, facing } => (
+                        piece
+                            .kind
+                            .map_or("minecraft:nebef", FortressCastlePieceKind::name),
+                        facing,
+                        piece.filler_seed.unwrap_or(i32::from(piece.chest_pending)),
+                    ),
+                };
+                let direction = match facing {
+                    FortressFacing::North => "north",
+                    FortressFacing::South => "south",
+                    FortressFacing::West => "west",
+                    FortressFacing::East => "east",
+                };
+                for c in name.bytes().chain(direction.bytes()) {
+                    piece_hash = feed(piece_hash, i32::from(c));
+                }
+                let (min, max) = entry.bounds();
+                max_depth = max_depth.max(entry.depth);
+                for v in std::iter::once(i32::from(entry.depth))
+                    .chain(min)
+                    .chain(max)
+                    .chain([extra])
+                {
+                    piece_hash = feed(piece_hash, v);
+                }
+            }
+            assert_eq!(plan.pop_order.len(), parse(5) as usize, "{line}");
+            assert_eq!(plan.pieces.len(), plan.pop_order.len(), "{line}");
+            assert_eq!(max_depth, parse(6) as u8, "{line}");
+            assert_eq!(probes, parse(7) as usize, "{line}");
+            assert_eq!(pop_hash, u64::from_str_radix(f[8], 16).unwrap(), "{line}");
+            assert_eq!(piece_hash, u64::from_str_radix(f[9], 16).unwrap(), "{line}");
+            assert_eq!(rng.next_i32(), parse(10), "{line}");
+        }
+        let pos = nether_complex_candidate(0, ChunkPos::new(0, 0)).unwrap();
+        let count = nether_fortress_queue(0, pos).unwrap().pieces.len();
+        assert!(fortress_queue_with_limit(0, pos, count - 1).is_none());
+        assert_eq!(
+            fortress_queue_with_limit(0, pos, count).unwrap().0.pieces.len(),
+            count
+        );
+        assert!(fortress_queue_with_limit(0, pos, FORTRESS_QUEUE_LIMIT + 1).is_none());
+        assert!(nether_fortress_queue(0, ChunkPos::new(pos.x + 1, pos.z)).is_none());
+    }
 
     #[test]
     fn native_fortress_first_expansion_matches_one_popped_child_and_rng() {
