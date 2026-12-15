@@ -81,13 +81,15 @@ def run(binary, yaml, jdk):
             owned.mkdir()
             for role in ("Entry", "Boot", "Loader", "Other"):
                 src = root / f"{role}.java"
-                src.write_text(f"package fixture; public final class {role} {{ "
+                constructor = f"private {role}() {{}}" if role != "Entry" else "private Entry(int n) {}"
+                src.write_text(f"package fixture; public final class {role} {{ {constructor} "
                                "static { if (System.nanoTime() != 0L) throw new AssertionError(\"entry initialized\"); } }\n")
                 subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(owned), str(src)],
                                check=True, timeout=10)
             archive = root / "checked.jar"
             def checked_report(omit=None, multi_release=False, broken_effective=False, variants=False,
-                               modern_minor=False, wrong_base=False, wrong_effective=False, truncated=False):
+                               modern_minor=False, wrong_base=False, wrong_effective=False, truncated=False,
+                               phase_variant=None):
                 with zipfile.ZipFile(archive, "w") as z:
                     z.writestr("paper-plugin.yml", "name: OwnedCheck\nmain: fixture.Entry\n"
                                "version: 1\napi-version: 1.21.11\nbootstrapper: fixture.Boot\nloader: fixture.Loader\n")
@@ -98,6 +100,8 @@ def run(binary, yaml, jdk):
                                 z.write(owned / "fixture/Other.class", entry)
                             elif role == "Boot" and truncated:
                                 z.writestr(entry, (owned / entry).read_bytes()[:8])
+                            elif role == "Boot" and phase_variant is not None:
+                                z.write(phase_variant / entry, entry)
                             else:
                                 z.write(owned / entry, entry)
                     if multi_release:
@@ -140,6 +144,20 @@ def run(binary, yaml, jdk):
                                 (checked_report(truncated=True), b"bootstrapper: invalid-checked-classfile"),
                                 (checked_report(multi_release=True, variants=True, wrong_effective=True),
                                  b"main: checked-class-name-mismatch")]:
+                assert bad.returncode != 0 and not bad.stdout and reason in bad.stderr, (reason, bad.stderr)
+            boot = root / "Boot.java"
+            for variant, reason in [
+                ("public interface Boot {}", b"bootstrapper: checked-phase-class-not-concrete"),
+                ("public abstract class Boot {}", b"bootstrapper: checked-phase-class-not-concrete"),
+                ("public final class Boot { private Boot(int arg) {} }",
+                 b"bootstrapper: checked-phase-class-missing-no-arg-constructor"),
+            ]:
+                variant_dir = root / "phase-variant"
+                variant_dir.mkdir(exist_ok=True)
+                boot.write_text("package fixture; " + variant)
+                subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(variant_dir), str(boot)],
+                               check=True, timeout=10)
+                bad = checked_report(phase_variant=variant_dir)
                 assert bad.returncode != 0 and not bad.stdout and reason in bad.stderr, (reason, bad.stderr)
             bad_minor = checked_report(multi_release=True, variants=True, modern_minor=True)
             assert bad_minor.returncode != 0 and not bad_minor.stdout

@@ -162,11 +162,12 @@ public final class PluginDescriptorInspect {
     }
 
     private static ClassHeader classHeader(ZipFile jar, String name, int ceiling) throws Exception {
-        return classHeader(jar, name, ceiling, false);
+        return classHeader(jar, name, ceiling, null);
     }
 
-    private static ClassHeader classHeader(ZipFile jar, String name, int ceiling, boolean checkedName)
+    private static ClassHeader classHeader(ZipFile jar, String name, int ceiling, String checkedRole)
             throws Exception {
+        boolean checkedName = checkedRole != null;
         String wanted = name.replace('.', '/') + ".class";
         ZipEntry base = null;
         var versions = new ZipEntry[ceiling + 1];
@@ -215,12 +216,19 @@ public final class PluginDescriptorInspect {
         var result = new ClassHeader(major, minor, variant);
         if (checkedName) {
             checkJavaTarget(result, 25);
-            require(checkedInternalClassName(bytes).equals(name.replace('.', '/')), "checked-class-name-mismatch");
+            var shape = checkedClassShape(bytes, !"main".equals(checkedRole));
+            require(shape.name().equals(name.replace('.', '/')), "checked-class-name-mismatch");
+            if (!"main".equals(checkedRole)) {
+                require(shape.concrete(), "checked-phase-class-not-concrete");
+                require(shape.noArgConstructor(), "checked-phase-class-missing-no-arg-constructor");
+            }
         }
         return result;
     }
 
-    private static String checkedInternalClassName(byte[] bytes) throws Refused {
+    private record CheckedShape(String name, boolean concrete, boolean noArgConstructor) { }
+
+    private static CheckedShape checkedClassShape(byte[] bytes, boolean phase) throws Refused {
         require(Runtime.version().feature() == 25, "paper-checked-requires-jdk-25");
         // Resolve only the JDK's parser interfaces, never an archive class.
         // Reflection keeps ordinary descriptor/header mode usable on JDK 17.
@@ -231,7 +239,27 @@ public final class PluginDescriptorInspect {
             var parser = parserType.getMethod("of").invoke(null);
             var model = parserType.getMethod("parse", byte[].class).invoke(parser, bytes);
             var entry = modelType.getMethod("thisClass").invoke(model);
-            return (String) entryType.getMethod("asInternalName").invoke(entry);
+            var name = (String) entryType.getMethod("asInternalName").invoke(entry);
+            if (!phase) return new CheckedShape(name, true, true);
+            var flagsType = Class.forName("java.lang.classfile.AccessFlags");
+            var flags = modelType.getMethod("flags").invoke(model);
+            int access = (int) flagsType.getMethod("flagsMask").invoke(flags);
+            // ACC_INTERFACE and ACC_ABSTRACT cannot be instantiated by the provider.
+            boolean concrete = (access & (0x0200 | 0x0400)) == 0;
+            var methodType = Class.forName("java.lang.classfile.MethodModel");
+            var utf8Type = Class.forName("java.lang.classfile.constantpool.Utf8Entry");
+            var methodName = methodType.getMethod("methodName");
+            var methodDescriptor = methodType.getMethod("methodType");
+            var value = utf8Type.getMethod("stringValue");
+            boolean noArg = false;
+            for (var method : (List<?>) modelType.getMethod("methods").invoke(model)) {
+                if ("<init>".equals(value.invoke(methodName.invoke(method)))
+                        && "()V".equals(value.invoke(methodDescriptor.invoke(method)))) {
+                    noArg = true;
+                    break;
+                }
+            }
+            return new CheckedShape(name, concrete, noArg);
         } catch (ReflectiveOperationException e) {
             throw new Refused("invalid-checked-classfile");
         }
@@ -264,7 +292,7 @@ public final class PluginDescriptorInspect {
     private static PaperEntrypoint paperEntrypoint(ZipFile jar, String role, String name, Integer release, int ceiling,
                                                    boolean checkedName) throws Exception {
         try {
-            var header = classHeader(jar, name, ceiling, checkedName);
+            var header = classHeader(jar, name, ceiling, checkedName ? role : null);
             checkJavaTarget(header, release);
             return new PaperEntrypoint(role, name, header);
         } catch (Refused e) {
