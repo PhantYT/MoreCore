@@ -25,6 +25,7 @@ pub enum BatchError {
     ClosedSpringUnavailable(ChunkPos),
     MagmaOreUnavailable(ChunkPos),
     DeltaUnavailable(ChunkPos),
+    SelectedStagesUnavailable(ChunkPos),
     QuartzOreUnavailable(ChunkPos),
 }
 
@@ -549,6 +550,289 @@ mod delta_light_tests {
                     .collect::<String>()
             );
         }
+    }
+}
+
+/// Scratch-only selected early decorations and the downstream center block light.
+pub struct SelectedNetherStagesPreview {
+    pub center: Chunk,
+    pub early: morecore_world::worldgen_nether_delta::NetherDeltaThenBlobsPreview,
+    pub ores: morecore_world::worldgen_features::NetherGoldQuartzOrePreview,
+}
+
+/// Stage-4 delta, then stage-7 basalt/blackstone blobs, magma, gold, quartz
+/// in verified relative order, then block light. Other native features and
+/// structure stages are deliberately absent. No writes escape scratch.
+pub fn stage_selected_nether_stages_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<SelectedNetherStagesPreview, BatchError> {
+    use morecore_data::BlockState;
+    use morecore_world::{
+        worldgen_features::preview_carved_nether_selected_ores_with_gold,
+        worldgen_magma::NetherSelectedBandedOre, worldgen_nether_blobs::NetherReplacementBlob,
+        worldgen_nether_delta::preview_carved_nether_delta_then_blobs,
+    };
+    let err = BatchError::SelectedStagesUnavailable(center);
+    let snapshots = stage_nether_batch(seed, &neighborhood(center)?, workers, true)?;
+    let mut scratch: [Chunk; 9] = snapshots.try_into().map_err(|_| err)?;
+    let early = preview_carved_nether_delta_then_blobs(&scratch, seed).ok_or(err)?;
+    let apply =
+        |scratch: &mut [Chunk; 9], [x, y, z]: [i32; 3], state: BlockState| -> Result<(), BatchError> {
+            let dx = x.div_euclid(16) - center.x + 1;
+            let dz = z.div_euclid(16) - center.z + 1;
+            if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+                return Err(err);
+            }
+            scratch[(dz * 3 + dx) as usize]
+                .set_block_deferred_light(x, y, z, state)
+                .ok_or(err)?;
+            Ok(())
+        };
+    for call in &early.delta.attempts {
+        for write in &call.writes {
+            apply(&mut scratch, write.at, write.state)?;
+        }
+    }
+    for run in &early.blobs {
+        let state = match run.kind {
+            NetherReplacementBlob::Basalt => BlockState::parse("basalt[axis=y]"),
+            NetherReplacementBlob::Blackstone => BlockState::default_of("blackstone"),
+        }
+        .ok_or(err)?;
+        for call in &run.attempts {
+            for &pos in &call.writes {
+                apply(&mut scratch, pos, state)?;
+            }
+        }
+    }
+    let ores = preview_carved_nether_selected_ores_with_gold(&scratch, seed).ok_or(err)?;
+    let magma = BlockState::default_of("magma_block").ok_or(err)?;
+    for call in &ores.magma {
+        for &pos in &call.writes {
+            apply(&mut scratch, pos, magma)?;
+        }
+    }
+    for run in &ores.banded {
+        let state = match run.variant {
+            NetherSelectedBandedOre::Gold(_) => BlockState::default_of("nether_gold_ore"),
+            NetherSelectedBandedOre::Quartz(_) => BlockState::default_of("nether_quartz_ore"),
+        }
+        .ok_or(err)?;
+        for call in &run.attempts {
+            for &pos in &call.writes {
+                apply(&mut scratch, pos, state)?;
+            }
+        }
+    }
+    let chunks = scratch
+        .into_iter()
+        .map(|chunk| {
+            let pos = chunk.pos();
+            chunk
+                .into_unlit_nether_envelope()
+                .ok_or(BatchError::EnvelopeUnavailable(pos))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SelectedNetherStagesPreview {
+        center: light_center(chunks),
+        early,
+        ores,
+    })
+}
+
+#[cfg(test)]
+mod selected_stages_tests {
+    use super::*;
+    use morecore_world::{
+        worldgen_features::NetherQuartzOrePlacement,
+        worldgen_magma::{NetherGoldOrePlacement, NetherSelectedBandedOre},
+        worldgen_nether_blobs::NetherReplacementBlob,
+    };
+    use std::fmt::Write;
+
+    struct Recorder {
+        out: String,
+        chunk: ChunkPos,
+        scans: usize,
+        candidates: usize,
+        accepted: usize,
+        writes: usize,
+        seams: usize,
+        digest: u64,
+    }
+    impl Recorder {
+        fn section(&mut self, name: &str) {
+            writeln!(self.out, "variant {name}").unwrap();
+            (
+                self.scans,
+                self.candidates,
+                self.accepted,
+                self.writes,
+                self.seams,
+            ) = (0, 0, 0, 0, 0);
+            self.digest = 0xcbf2_9ce4_8422_2325;
+        }
+        fn scan(&mut self, x: i32, z: i32, y: i32) {
+            self.scans += 1;
+            writeln!(self.out, "scan {x} {z} {y}").unwrap();
+        }
+        fn candidate(&mut self, [x, y, z]: [i32; 3], accepted: bool) {
+            self.candidates += 1;
+            writeln!(self.out, "candidate {x} {y} {z}").unwrap();
+            if accepted {
+                self.accepted += 1;
+                writeln!(self.out, "accepted {x} {y} {z}").unwrap();
+            }
+        }
+        fn write(&mut self, [x, y, z]: [i32; 3], state: i32) {
+            self.writes += 1;
+            self.seams += usize::from(x.div_euclid(16) != self.chunk.x || z.div_euclid(16) != self.chunk.z);
+            for word in [x, y, z, state] {
+                self.digest = (self.digest ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        fn end(&mut self, next_random: u64) {
+            writeln!(
+                self.out,
+                "end {} {} {} {} {} {} {:016x} {next_random:016x}",
+                self.writes > 0,
+                self.scans,
+                self.candidates,
+                self.accepted,
+                self.writes,
+                self.seams,
+                self.digest
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn natural_selected_early_ore_and_light_stages_match_native_dimension_order() {
+        let pos = ChunkPos::new(-1, -16);
+        let before = stage_lit_carved_nether_center(0, pos, 2).unwrap();
+        let SelectedNetherStagesPreview {
+            center,
+            mut early,
+            mut ores,
+        } = stage_selected_nether_stages_preview(0, pos, 2).unwrap();
+        let mut r = Recorder {
+            out: String::from("seed 0 -1 -16\n"),
+            chunk: pos,
+            scans: 0,
+            candidates: 0,
+            accepted: 0,
+            writes: 0,
+            seams: 0,
+            digest: 0,
+        };
+        r.section("delta");
+        for s in early.delta.searches {
+            r.scan(s.x, s.z, s.height);
+        }
+        for call in early.delta.attempts {
+            r.candidate(call.origin, call.biome_accepted);
+            for w in call.writes {
+                r.write(w.at, i32::from(w.state.block().name == "lava"));
+            }
+        }
+        r.end(early.delta.random.next_u64());
+        for mut run in early.blobs {
+            let (name, state) = match run.kind {
+                NetherReplacementBlob::Basalt => ("basalt_blobs", 2),
+                NetherReplacementBlob::Blackstone => ("blackstone_blobs", 3),
+            };
+            r.section(name);
+            for call in run.attempts {
+                r.candidate(call.origin, call.biome_accepted);
+                for at in call.writes {
+                    r.write(at, state);
+                }
+            }
+            r.end(run.random.next_u64());
+        }
+        r.section("ore_magma");
+        for call in ores.magma {
+            r.candidate(call.origin, true);
+            for at in call.writes {
+                r.write(at, 0);
+            }
+        }
+        r.end(ores.magma_random.next_u64());
+        for mut run in ores.banded {
+            let (name, state) = match run.variant {
+                NetherSelectedBandedOre::Gold(NetherGoldOrePlacement::Deltas) => ("ore_gold_deltas", 4),
+                NetherSelectedBandedOre::Gold(NetherGoldOrePlacement::Nether) => ("ore_gold_nether", 4),
+                NetherSelectedBandedOre::Quartz(NetherQuartzOrePlacement::Deltas) => ("ore_quartz_deltas", 5),
+                NetherSelectedBandedOre::Quartz(NetherQuartzOrePlacement::Nether) => ("ore_quartz_nether", 5),
+            };
+            r.section(name);
+            for call in run.attempts {
+                r.candidate(call.origin, call.biome_accepted);
+                for at in call.writes {
+                    r.write(at, state);
+                }
+            }
+            r.end(run.random.next_u64());
+        }
+        let old = before.block_light();
+        let new = center.block_light();
+        let delta_only = stage_lit_nether_delta_preview(0, pos, 2).unwrap();
+        let delta_light = delta_only.center.block_light();
+        assert_eq!(
+            delta_light
+                .iter()
+                .zip(new)
+                .map(|(delta, final_layer)| {
+                    (0..4096).filter(|&i| delta.get(i) != final_layer.get(i)).count()
+                })
+                .sum::<usize>(),
+            9
+        );
+        assert_eq!((old.len(), new.len()), (18, 18));
+        let (mut changed, mut edge, mut lower) = (0, 0, 0);
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for (section, (old, new)) in old.iter().zip(new).enumerate() {
+            for i in 0..4096 {
+                let (previous, after) = (old.get(i), new.get(i));
+                if previous == after {
+                    continue;
+                }
+                let (x, y, z) = (
+                    (i % 16) as i32,
+                    section as i32 * 16 - 16 + (i / 256) as i32,
+                    ((i / 16) % 16) as i32,
+                );
+                changed += 1;
+                edge += usize::from(x == 0 || x == 15 || z == 0 || z == 15);
+                lower += usize::from(after < previous);
+                for word in [x, y, z, i32::from(previous), i32::from(after)] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+        assert!(changed > 0 && edge > 0);
+        writeln!(r.out, "light_changed {changed} {edge} {lower} {hash:016x}").unwrap();
+        for (section, layer) in new.iter().enumerate() {
+            write!(r.out, "light {} ", section as i32 - 1).unwrap();
+            let (mut previous, mut count) = (layer.get(0), 0);
+            for i in 0..4096 {
+                let value = layer.get(i);
+                if value != previous {
+                    write!(r.out, "{count}:{previous:x},").unwrap();
+                    previous = value;
+                    count = 0;
+                }
+                count += 1;
+            }
+            writeln!(r.out, "{count}:{previous:x}").unwrap();
+        }
+        assert_eq!(
+            r.out,
+            include_str!("../../../tools/datagen/worldgen-nether-selected-stages-1.21.11.txt")
+        );
     }
 }
 
