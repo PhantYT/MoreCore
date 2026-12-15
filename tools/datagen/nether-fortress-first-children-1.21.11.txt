@@ -1,0 +1,45 @@
+normal 0 0 0 15 2 1863634752 3 minecraft:nece east 261 64 37 273 77 49 minecraft:nesr north 248 67 27 254 77 33 minecraft:nebs south 249 64 53 253 73 71
+first-blocked 0 0 0 15 2 1827909443 3 minecraft:nebcr east 261 64 34 279 73 52 minecraft:nebs north 249 64 15 253 73 33 minecraft:nesr south 248 67 53 254 77 59
+all-blocked 0 0 0 15 2 1140462569 0
+normal 0 -1 -1 -27 -10 -1297081977 3 minecraft:nebcr south -430 64 -139 -412 73 -121 minecraft:nerc west -437 67 -152 -431 75 -146 minecraft:nesr east -411 67 -152 -405 77 -146
+first-blocked 0 -1 -1 -27 -10 686043069 3 minecraft:nerc south -424 67 -139 -418 75 -133 minecraft:nesr west -437 67 -152 -431 77 -146 minecraft:nebcr east -411 64 -158 -393 73 -140
+all-blocked 0 -1 -1 -27 -10 758719328 0
+normal 0 27 -27 45 -15 -2091501295 3 minecraft:nerc north 728 67 -245 734 75 -239 minecraft:nesr west 715 67 -232 721 77 -226 minecraft:nebs east 741 64 -231 759 73 -227
+first-blocked 0 27 -27 45 -15 -1375162016 3 minecraft:nesr north 728 67 -245 734 77 -239 minecraft:nerc west 715 67 -232 721 75 -226 minecraft:nesr east 741 67 -232 747 77 -226
+all-blocked 0 27 -27 45 -15 1058035498 0
+normal 0 -27 27 -20 46 -1273086772 3 minecraft:nerc west -325 67 744 -319 75 750 minecraft:nesr north -312 67 731 -306 77 737 minecraft:nece south -315 64 757 -303 77 769
+first-blocked 0 -27 27 -20 46 610439244 3 minecraft:nesr west -325 67 744 -319 77 750 minecraft:nece north -315 64 725 -303 77 737 minecraft:nesr south -312 67 757 -306 77 763
+all-blocked 0 -27 27 -20 46 368445937 0
+normal 0 -28 -28 -32 -45 -544092593 3 minecraft:nemt south -504 67 -699 -498 74 -691 minecraft:nebs west -529 64 -711 -511 73 -707 minecraft:nebs east -491 64 -711 -473 73 -707
+first-blocked 0 -28 -28 -32 -45 -544092593 3 minecraft:nece south -507 64 -699 -495 77 -687 minecraft:nebs west -529 64 -711 -511 73 -707 minecraft:nebs east -491 64 -711 -473 73 -707
+all-blocked 0 -28 -28 -32 -45 -1746825373 0
+normal 1 0 0 12 0 2049714653 3 minecraft:nebs north 201 64 -17 205 73 1 minecraft:nebcr west 175 64 2 193 73 20 minecraft:nemt east 213 67 8 221 74 14
+first-blocked 1 0 0 12 0 1549648531 3 minecraft:nebcr north 194 64 -17 212 73 1 minecraft:nemt west 185 67 8 193 74 14 minecraft:nece east 213 64 5 225 77 17
+all-blocked 1 0 0 12 0 -1402088978 0
+normal 1 -1 -1 -16 -27 135446676 3 minecraft:nebs west -273 64 -423 -255 73 -419 minecraft:nesr north -248 67 -437 -242 77 -431 minecraft:nebcr south -254 64 -411 -236 73 -393
+first-blocked 1 -1 -1 -16 -27 135446676 3 minecraft:nebcr west -273 64 -430 -255 73 -412 minecraft:nesr north -248 67 -437 -242 77 -431 minecraft:nebcr south -254 64 -411 -236 73 -393
+all-blocked 1 -1 -1 -16 -27 -548037950 0
+normal 1 27 -27 33 -9 1178562215 3 minecraft:nebs east 549 64 -135 567 73 -131 minecraft:nece north 533 64 -155 545 77 -143 minecraft:nebs south 537 64 -123 541 73 -105
+first-blocked 1 27 -27 33 -9 1178562215 3 minecraft:nebcr east 549 64 -142 567 73 -124 minecraft:nece north 533 64 -155 545 77 -143 minecraft:nebs south 537 64 -123 541 73 -105
+all-blocked 1 27 -27 33 -9 1108025208 0
+normal 1 -27 27 -13 35 -1875466586 3 minecraft:nesr south -200 67 581 -194 77 587 minecraft:nebs west -225 64 569 -207 73 573 minecraft:nebcr east -187 64 562 -169 73 580
+first-blocked 1 -27 27 -13 35 -1875466586 3 minecraft:nemt south -200 67 581 -194 74 589 minecraft:nebs west -225 64 569 -207 73 573 minecraft:nebcr east -187 64 562 -169 73 580
+all-blocked 1 -27 27 -13 35 -54781218 0
+normal 1 -28 -28 -35 -47 -1032268531 3 minecraft:nerc north -552 67 -757 -546 75 -751 minecraft:nebs west -577 64 -743 -559 73 -739 minecraft:nebs east -539 64 -743 -521 73 -739
+first-blocked 1 -28 -28 -35 -47 -1032268531 3 minecraft:nesr north -552 67 -757 -546 77 -751 minecraft:nebs west -577 64 -743 -559 73 -739 minecraft:nebs east -539 64 -743 -521 73 -739
+all-blocked 1 -28 -28 -35 -47 1903784755 0
+normal 915884948 0 0 20 17 -1225512054 3 minecraft:nebs south 329 64 293 333 73 311 minecraft:nerc west 315 67 280 321 75 286 minecraft:nebs east 341 64 281 359 73 285
+first-blocked 915884948 0 0 20 17 -1225512054 3 minecraft:nebcr south 322 64 293 340 73 311 minecraft:nerc west 315 67 280 321 75 286 minecraft:nebs east 341 64 281 359 73 285
+all-blocked 915884948 0 0 20 17 -1059426140 0
+normal 915884948 -1 -1 -25 -26 -934804429 3 minecraft:nebs south -391 64 -395 -387 73 -377 minecraft:nebcr west -417 64 -414 -399 73 -396 minecraft:nebs east -379 64 -407 -361 73 -403
+first-blocked 915884948 -1 -1 -25 -26 45430937 3 minecraft:nebcr south -398 64 -395 -380 73 -377 minecraft:nebs west -417 64 -407 -399 73 -403 minecraft:nebs east -379 64 -407 -361 73 -403
+all-blocked 915884948 -1 -1 -25 -26 -154651202 0
+normal 915884948 27 -27 32 -13 -599334367 3 minecraft:nebs west 495 64 -199 513 73 -195 minecraft:nesr north 520 67 -213 526 77 -207 minecraft:nece south 517 64 -187 529 77 -175
+first-blocked 915884948 27 -27 32 -13 -599334367 3 minecraft:nebcr west 495 64 -206 513 73 -188 minecraft:nesr north 520 67 -213 526 77 -207 minecraft:nece south 517 64 -187 529 77 -175
+all-blocked 915884948 27 -27 32 -13 1218774792 0
+normal 915884948 -27 27 -15 44 -554077275 3 minecraft:nebs west -257 64 713 -239 73 717 minecraft:nebcr north -238 64 687 -220 73 705 minecraft:nebs south -231 64 725 -227 73 743
+first-blocked 915884948 -27 27 -15 44 -912754576 3 minecraft:nebcr west -257 64 706 -239 73 724 minecraft:nebs north -231 64 687 -227 73 705 minecraft:nebs south -231 64 725 -227 73 743
+all-blocked 915884948 -27 27 -15 44 635076065 0
+normal 915884948 -28 -28 -49 -42 -628569211 3 minecraft:nebs west -801 64 -663 -783 73 -659 minecraft:nebcr north -782 64 -689 -764 73 -671 minecraft:nemt south -776 67 -651 -770 74 -643
+first-blocked 915884948 -28 -28 -49 -42 791976810 3 minecraft:nebcr west -801 64 -670 -783 73 -652 minecraft:nemt north -776 67 -679 -770 74 -671 minecraft:nesr south -776 67 -651 -770 77 -645
+all-blocked 915884948 -28 -28 -49 -42 -1791094166 0

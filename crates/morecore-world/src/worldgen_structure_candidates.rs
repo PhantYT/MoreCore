@@ -163,6 +163,168 @@ pub fn nether_fortress_initial_ports(seed: i64, candidate: ChunkPos) -> Option<[
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FortressBridgePieceKind {
+    Straight,
+    Crossing,
+    Room,
+    Stairs,
+    Throne,
+    Entrance,
+    EndFiller,
+}
+
+impl FortressBridgePieceKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Straight => "minecraft:nebs",
+            Self::Crossing => "minecraft:nebcr",
+            Self::Room => "minecraft:nerc",
+            Self::Stairs => "minecraft:nesr",
+            Self::Throne => "minecraft:nemt",
+            Self::Entrance => "minecraft:nece",
+            Self::EndFiller => "minecraft:nebef",
+        }
+    }
+
+    /// Local offset and inclusive bounding-box dimensions.
+    const fn geometry(self) -> ([i32; 3], [i32; 3]) {
+        match self {
+            Self::Straight => ([-1, -3, 0], [5, 10, 19]),
+            Self::Crossing => ([-8, -3, 0], [19, 10, 19]),
+            Self::Room => ([-2, 0, 0], [7, 9, 7]),
+            Self::Stairs => ([-2, 0, 0], [7, 11, 7]),
+            Self::Throne => ([-2, 0, 0], [7, 8, 9]),
+            Self::Entrance => ([-5, -3, 0], [13, 14, 13]),
+            Self::EndFiller => ([-1, -3, 0], [5, 10, 8]),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FortressBridgePiece {
+    pub kind: FortressBridgePieceKind,
+    pub facing: FortressFacing,
+    pub min: [i32; 3],
+    pub max: [i32; 3],
+}
+
+fn bridge_piece(kind: FortressBridgePieceKind, port: FortressPort) -> Option<FortressBridgePiece> {
+    let [x, y, z] = port.position.map(i64::from);
+    let ([ox, oy, oz], [w, h, d]) = kind.geometry();
+    let (ox, oy, oz, w, h, d) = (
+        i64::from(ox),
+        i64::from(oy),
+        i64::from(oz),
+        i64::from(w),
+        i64::from(h),
+        i64::from(d),
+    );
+    let (min_x, min_z, max_x, max_z) = match port.toward {
+        FortressFacing::North => (x + ox, z + oz - d + 1, x + ox + w - 1, z + oz),
+        FortressFacing::South => (x + ox, z + oz, x + ox + w - 1, z + oz + d - 1),
+        FortressFacing::West => (x + oz - d + 1, z + ox, x + oz, z + ox + w - 1),
+        FortressFacing::East => (x + oz, z + ox, x + oz + d - 1, z + ox + w - 1),
+    };
+    let point = |x, y, z| {
+        Some([
+            i32::try_from(x).ok()?,
+            i32::try_from(y).ok()?,
+            i32::try_from(z).ok()?,
+        ])
+    };
+    Some(FortressBridgePiece {
+        kind,
+        facing: port.toward,
+        min: point(min_x, y + oy, min_z)?,
+        max: point(max_x, y + oy + h - 1, max_z)?,
+    })
+}
+
+fn boxes_overlap(a0: [i32; 3], a1: [i32; 3], b0: [i32; 3], b1: [i32; 3]) -> bool {
+    (0..3).all(|axis| a0[axis] <= b1[axis] && a1[axis] >= b0[axis])
+}
+
+/// Only depth-one bridge children with the canonical start's initial boxes.
+/// No extension queue, castle interior, random blocks, or final Y translation.
+pub fn nether_fortress_first_children(seed: i64, pos: ChunkPos) -> Option<Vec<FortressBridgePiece>> {
+    fortress_first_children_with(seed, pos, || false).map(|(pieces, _)| pieces)
+}
+
+fn fortress_first_children_with(
+    seed: i64,
+    pos: ChunkPos,
+    mut reject: impl FnMut() -> bool,
+) -> Option<(Vec<FortressBridgePiece>, LegacyRandom)> {
+    use FortressBridgePieceKind::*;
+    let center = nether_fortress_first_piece(seed, pos)?;
+    let ports = nether_fortress_initial_ports(seed, pos)?;
+    let pool = [Straight, Crossing, Room, Stairs, Throne, Entrance];
+    let weights = [30, 10, 10, 10, 5, 5];
+    let caps = [u8::MAX, 4, 4, 3, 2, 1];
+    let mut used = [0; 6];
+    let mut last = None;
+    let mut children = Vec::new();
+    let mut random = structure_feature_random(seed, pos);
+    random.next_bounded(4)?; // the first piece's orientation draw
+    for port in ports {
+        let total: i32 = weights
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(index, _)| used[*index] < caps[*index])
+            .map(|(_, weight)| weight)
+            .sum();
+        let mut selected = None;
+        let mut collides = |piece: &FortressBridgePiece| {
+            reject()
+                || boxes_overlap(piece.min, piece.max, center.min, center.max)
+                || children.iter().any(|existing: &FortressBridgePiece| {
+                    boxes_overlap(piece.min, piece.max, existing.min, existing.max)
+                })
+        };
+        for _ in 0..5 {
+            let mut draw = random.next_bounded(total)?;
+            for (index, kind) in pool.into_iter().enumerate() {
+                if used[index] >= caps[index] {
+                    continue;
+                }
+                draw -= weights[index];
+                if draw >= 0 {
+                    continue;
+                }
+                if last == Some(kind) && kind != Straight {
+                    break; // forbidden repeat consumes another weighted draw
+                }
+                let candidate = bridge_piece(kind, port)?;
+                if collides(&candidate) {
+                    continue; // failed geometry tries later entries with the same draw
+                }
+                selected = Some((index, candidate));
+                break;
+            }
+            if selected.is_some() {
+                break;
+            }
+        }
+        let piece = if let Some((index, candidate)) = selected {
+            used[index] += 1;
+            last = Some(candidate.kind);
+            Some(candidate)
+        } else {
+            let candidate = bridge_piece(EndFiller, port)?;
+            if collides(&candidate) {
+                None
+            } else {
+                random.next_i32(); // native fallback construction consumes one seed
+                Some(candidate)
+            }
+        };
+        children.extend(piece);
+    }
+    Some((children, random))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +441,53 @@ mod tests {
             assert!(nether_complex_attempt_order(seed, ChunkPos::new(pos.x + 1, pos.z)).is_none());
         }
         assert!(fallback_witness);
+    }
+
+    #[test]
+    fn native_fortress_first_children_match_weighted_and_blocked_controls() {
+        let native = include_str!("../../../tools/datagen/nether-fortress-first-children-1.21.11.txt");
+        assert_eq!(native.lines().count(), 45);
+        for line in native.lines() {
+            let f = line.split(' ').collect::<Vec<_>>();
+            let parse = |at: usize| f[at].parse::<i32>().unwrap();
+            let seed = f[1].parse().unwrap();
+            let query = ChunkPos::new(parse(2), parse(3));
+            let pos = ChunkPos::new(parse(4), parse(5));
+            assert_eq!(nether_complex_candidate(seed, query), Some(pos));
+            let mut probes = 0;
+            let (pieces, mut rng) = fortress_first_children_with(seed, pos, || {
+                probes += 1;
+                f[0] == "all-blocked" || f[0] == "first-blocked" && probes == 1
+            })
+            .unwrap();
+            assert_eq!(rng.next_i32(), parse(6), "{line}");
+            assert_eq!(pieces.len(), parse(7) as usize, "{line}");
+            assert_eq!(f.len(), 8 + 8 * pieces.len());
+            for (i, piece) in pieces.iter().enumerate() {
+                let base = 8 + i * 8;
+                let facing = match f[base + 1] {
+                    "north" => FortressFacing::North,
+                    "south" => FortressFacing::South,
+                    "west" => FortressFacing::West,
+                    "east" => FortressFacing::East,
+                    _ => panic!("unexpected native facing"),
+                };
+                assert_eq!((piece.kind.name(), piece.facing), (f[base], facing), "{line}");
+                assert_eq!(
+                    piece.min,
+                    [parse(base + 2), parse(base + 3), parse(base + 4)],
+                    "{line}"
+                );
+                assert_eq!(
+                    piece.max,
+                    [parse(base + 5), parse(base + 6), parse(base + 7)],
+                    "{line}"
+                );
+            }
+            if f[0] == "normal" {
+                assert_eq!(nether_fortress_first_children(seed, pos), Some(pieces));
+            }
+        }
     }
 
     #[test]

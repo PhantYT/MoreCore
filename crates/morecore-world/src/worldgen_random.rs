@@ -147,6 +147,10 @@ impl LegacyRandom {
         }
     }
 
+    pub(crate) fn next_i32(&mut self) -> i32 {
+        self.next_bits(32) as i32
+    }
+
     /// Returns exact Java nextLong bits; its low draw is sign-extended before addition.
     pub fn next_u64(&mut self) -> u64 {
         let hi = i64::from(self.next_bits(32) as i32) << 32;
