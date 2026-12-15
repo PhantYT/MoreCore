@@ -82,3 +82,14 @@ jobs:
           MC_PLAIN_WHEAT_HARVEST_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/plain-wheat-harvest.mjs
           MC_ACCESS_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/access-admin.mjs
           MC_BENCH_PLAYERS=8 MC_BENCH_HOLD_SECONDS=5 MC_BENCH_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/load-compare.mjs
+      - name: Test piston output direction and signal edges
+        env:
+          MC_PLAIN_BLOCK_USE_BINARY: ${{ github.workspace }}/target/release/morecore
+        run: |
+          MC_PLAIN_PISTON_SIDE_REPEATER=1 node tools/bots/plain-block-use.mjs
+          MC_PLAIN_PISTON_SIDE_WEIGHTED_PLATE=1 node tools/bots/plain-block-use.mjs
+      - name: Test Survival powder snow cauldron
+        env:
+          MC_PLAIN_CRAFTING_BINARY: ${{ github.workspace }}/target/release/morecore
+          MC_PLAIN_SURVIVAL_CAULDRON_POWDER_SNOW: "1"
+        run: node tools/bots/plain-crafting.mjs
