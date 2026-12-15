@@ -16,6 +16,7 @@ import { versions } from './local-client.mjs'
 
 const comparatorDoorFixture = process.env.MC_PLAIN_COMPARATOR_DOOR
 const comparatorTrapdoorFixture = process.env.MC_PLAIN_COMPARATOR_WOOD_TRAPDOOR === '1'
+const comparatorGateFixture = process.env.MC_PLAIN_COMPARATOR_FENCE_GATE === '1'
 const comparatorPistonFixture = process.env.MC_PLAIN_COMPARATOR_PISTON === '1'
 const comparatorBellFixture = process.env.MC_PLAIN_COMPARATOR_BELL === '1'
 const comparatorBulbFixture = process.env.MC_PLAIN_COMPARATOR_COPPER_BULB === '1'
@@ -88,8 +89,9 @@ async function launch (label, experimental) {
     (comparatorDoorFixture === 'iron' && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
     (comparatorTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
     (comparatorPistonFixture && experimental ? 'experimental-empty-pistons = true\n' : '') +
+    (comparatorGateFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
     (comparatorBellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
-    (experimental || composterSignalFixture || hopperFixture || comparatorPistonFixture || comparatorTrapdoorFixture || comparatorDoorFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
+    (experimental || composterSignalFixture || hopperFixture || comparatorPistonFixture || comparatorGateFixture || comparatorTrapdoorFixture || comparatorDoorFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
     ((endFrameSignalFixture || anchorFixture || cauldronFixture || composterSignalFixture || honeySignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (bulbRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
@@ -320,6 +322,33 @@ async function check (server, actor, viewer, enabled) {
       await sendFence()
     }
     console.log(`PASS ${actor.version}: sampled comparator changes only exact aimed trapdoor edges (flag ${enabled}).`)
+    return
+  }
+  if (comparatorGateFixture) {
+    await place('oak_fence_gate', 1, output)
+    await place('oak_fence_gate', 2, side)
+    const exact = (open, power) => prop(output, 'open', open) && prop(output, 'powered', power) &&
+      prop(side, 'open', false) && prop(side, 'powered', false)
+    const geometry = [block(actor, output)?.getProperties()?.facing, block(actor, output)?.getProperties()?.in_wall]
+    assert.ok(exact(false, false))
+    for (const edge of [1, 2]) {
+      await place('cake', 3, input)
+      await wait(() => powered(true), 'actual rear cake did not commit comparator level')
+      await sendFence()
+      await wait(() => exact(enabled, enabled), 'known aimed comparator did not drive the opted-in gate')
+      if (enabled && edge === 1) {
+        select(4)
+        use(output, 2, [0.5, 0.5, 0])
+        await wait(() => exact(false, true), 'manual close did not survive positive analog power')
+        await sendFence()
+        assert.ok(exact(false, true))
+      }
+      select(4)
+      await dig(input)
+      await wait(() => powered(false) && exact(false, false), 'committed zero did not release its gate latch')
+    }
+    assert.ok(prop(output, 'facing', geometry[0]) && prop(output, 'in_wall', geometry[1]))
+    console.log(`PASS ${actor.version}: sampled comparator drives only aimed gate edges (flag ${enabled}).`)
     return
   }
   if (comparatorPistonFixture) {

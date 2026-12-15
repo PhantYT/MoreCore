@@ -2845,12 +2845,14 @@ impl Region {
             }
         });
         let observers = self.admit_direct_observer_inputs(ctx, pos, &mut neighbors);
+        let analog = self.direct_comparator_power(ctx, pos, neighbors);
         if let Some(replacement) = block::toggle_use::direct_fence_gate_power(
             state,
             neighbors,
             ctx.config.experimental_repeaters,
             observers,
             ctx.config.experimental_redstone_torches,
+            analog,
         ) {
             self.change_blocks_raw(ctx, &[(pos, replacement)], None);
         }
@@ -4140,6 +4142,10 @@ impl Region {
                 };
                 if ctx.config.experimental_direct_hopper_lock && state.block().name == "hopper" {
                     self.refresh_direct_hopper_at(ctx, pos, state);
+                } else if ctx.config.experimental_direct_fence_gates
+                    && morecore_data::block_has_tag(state.block_id(), "fence_gates")
+                {
+                    self.refresh_direct_gate_at(ctx, pos, state);
                 } else if ctx.config.experimental_empty_pistons
                     && matches!(state.block().name, "piston" | "sticky_piston")
                 {
