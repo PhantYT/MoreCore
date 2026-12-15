@@ -691,6 +691,132 @@ mod spring_placement_tests {
     }
 }
 
+/// Default Java 1.21.11 quartz placed variants share a configured vein,
+/// but have separate feature indices, counts, and biome membership.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetherQuartzOrePlacement {
+    Deltas,
+    Nether,
+}
+
+/// Relative order of the two variants in step 7, not a decoration schedule:
+/// other features occur between them.
+pub const NETHER_QUARTZ_ORE_ORDER: [NetherQuartzOrePlacement; 2] =
+    [NetherQuartzOrePlacement::Deltas, NetherQuartzOrePlacement::Nether];
+
+impl NetherQuartzOrePlacement {
+    const fn placement(self) -> (i32, i32) {
+        match self {
+            Self::Deltas => (14, 32),
+            Self::Nether => (20, 16),
+        }
+    }
+}
+
+/// Native BiomeFilter membership for the five default Nether biomes.
+pub fn default_nether_quartz_ore_biome(variant: NetherQuartzOrePlacement, biome: &str) -> Option<bool> {
+    let deltas = match biome.strip_prefix("minecraft:").unwrap_or(biome) {
+        "basalt_deltas" => true,
+        "nether_wastes" | "warped_forest" | "soul_sand_valley" | "crimson_forest" => false,
+        _ => return None,
+    };
+    Some(deltas == (variant == NetherQuartzOrePlacement::Deltas))
+}
+
+/// Visit one variant's seeded, lazy placement prefix. Invoke the biome predicate
+/// and any subsequent RNG draws from the visitor before sampling the next origin.
+pub fn seeded_nether_quartz_ore_origins(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    variant: NetherQuartzOrePlacement,
+    mut visit: impl FnMut([i32; 3], &mut DecorationRandom),
+) -> Option<(i64, DecorationRandom)> {
+    let (index, count) = variant.placement();
+    let x = chunk.x.checked_mul(16)?;
+    let z = chunk.z.checked_mul(16)?;
+    x.checked_add(15)?;
+    z.checked_add(15)?;
+    let (decoration, mut random) = DecorationRandom::feature(seed, x, z, index, 7);
+    for _ in 0..count {
+        let px = x + random.next_bounded(16)?;
+        let pz = z + random.next_bounded(16)?;
+        // Generation depth 128, inclusive anchors 10 above bottom and below top.
+        let py = 10 + random.next_bounded(108)?;
+        visit([px, py, pz], &mut random);
+    }
+    Some((decoration, random))
+}
+
+#[cfg(test)]
+mod quartz_placement_tests {
+    use super::*;
+    use morecore_types::ChunkPos;
+
+    #[test]
+    fn nether_quartz_ore_placement_order_and_biome_match_native_java() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-quartz-ore-placement-1.21.11.txt");
+        let mut lines = vectors.lines();
+        let names = [
+            "nether_wastes",
+            "warped_forest",
+            "soul_sand_valley",
+            "basalt_deltas",
+            "crimson_forest",
+        ];
+        let mut counts = [0; 2];
+        let mut accepted = [0; 2];
+        for (slot, (variant, identifier)) in NETHER_QUARTZ_ORE_ORDER
+            .into_iter()
+            .zip(["ore_quartz_deltas", "ore_quartz_nether"])
+            .enumerate()
+        {
+            let mut fields = lines.next().unwrap().split_ascii_whitespace();
+            assert_eq!(fields.next(), Some("biomes"));
+            assert_eq!(fields.next(), Some(identifier));
+            for biome in names {
+                assert_eq!(
+                    default_nether_quartz_ore_biome(variant, biome),
+                    Some(fields.next().unwrap().parse().unwrap())
+                );
+            }
+            assert!(fields.next().is_none());
+            for _ in 0..6 {
+                let mut fields = lines.next().unwrap().split_ascii_whitespace();
+                assert_eq!(fields.next(), Some(identifier));
+                let seed = fields.next().unwrap().parse().unwrap();
+                let chunk = ChunkPos::new(
+                    fields.next().unwrap().parse().unwrap(),
+                    fields.next().unwrap().parse().unwrap(),
+                );
+                assert_eq!(fields.next().unwrap().parse(), Ok(variant.placement().0));
+                assert_eq!(fields.next(), Some("7"));
+                let salt = fields.next().unwrap();
+                let end = fields.next().unwrap();
+                let (decoration, mut rng) =
+                    seeded_nether_quartz_ore_origins(seed, chunk, variant, |[x, y, z], rng| {
+                        let biome = names[(x + y + z).rem_euclid(5) as usize];
+                        let draw = if default_nether_quartz_ore_biome(variant, biome).unwrap() {
+                            accepted[slot] += 1;
+                            rng.next_bounded(7).unwrap().to_string()
+                        } else {
+                            String::from("-")
+                        };
+                        counts[slot] += 1;
+                        assert_eq!(fields.next().unwrap(), format!("{x},{y},{z}:{biome}:{draw}"));
+                    })
+                    .unwrap();
+                assert!(fields.next().is_none());
+                assert_eq!(format!("{decoration:016x}"), salt);
+                assert_eq!(format!("{:016x}", rng.next_u64()), end);
+            }
+            assert!(accepted[slot] > 0 && accepted[slot] < counts[slot]);
+            assert_eq!(default_nether_quartz_ore_biome(variant, "unknown"), None);
+        }
+        assert!(lines.next().is_none());
+        assert_eq!(counts, [192, 96]);
+    }
+}
+
 /// Visit the Java 1.21.11 default Nether magma ore placement prefix (step 7,
 /// index 11) before BiomeFilter and configured feature invocation. The visitor
 /// borrows the same stream before the next candidate, matching Java's lazy order.
