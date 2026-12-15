@@ -203,9 +203,152 @@ impl CheckpointDescriptor {
     }
 }
 
+const MAX_RETAINED_IMAGE: usize = 8 * 1024 * 1024;
+
+/// Decoded codec images only. Owning these bytes is not proof of durable
+/// retention, authorization to overwrite either side, or recovery readiness.
+pub(super) struct RetainedPairAfterimages {
+    terrain: Box<[u8]>,
+    player: Box<[u8]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AfterimageError {
+    Size,
+    TerrainCodec,
+    PlayerCodec,
+    Binding,
+}
+
+impl RetainedPairAfterimages {
+    pub(super) fn validate(
+        descriptor: &CheckpointDescriptor,
+        terrain: &[u8],
+        player: &[u8],
+        default_biome: u16,
+    ) -> Result<Self, AfterimageError> {
+        if [terrain.len(), player.len()]
+            .into_iter()
+            .any(|len| !(1..=MAX_RETAINED_IMAGE).contains(&len))
+        {
+            return Err(AfterimageError::Size);
+        }
+        let key = descriptor.key;
+        let document = morecore_world::chunk_nbt::ChunkNbt::decode_in_dimension(
+            terrain,
+            key.chunk,
+            key.dimension.min_y(),
+            key.dimension.height(),
+            default_biome,
+            key.dimension,
+        )
+        .map_err(|_| AfterimageError::TerrainCodec)?;
+        if !document.permits_terrain_edit() {
+            return Err(AfterimageError::TerrainCodec);
+        }
+        let profile =
+            super::playerdata::PlayerData::decode(player).map_err(|_| AfterimageError::PlayerCodec)?;
+        if !profile.inventory_supported() {
+            return Err(AfterimageError::PlayerCodec);
+        }
+        if profile.uuid() != key.player
+            || profile.dimension != key.dimension.key()
+            || TerrainImage::digest(terrain) != descriptor.images.terrain.1
+            || PlayerImage::digest(player) != descriptor.images.player.1
+        {
+            return Err(AfterimageError::Binding);
+        }
+        Ok(Self {
+            terrain: terrain.into(),
+            player: player.into(),
+        })
+    }
+
+    pub(super) fn decoded_images(&self) -> (&[u8], &[u8]) {
+        (&self.terrain, &self.player)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_afterimages_require_real_codecs_bounds_identity_and_descriptor_digests() {
+        use morecore_types::GameMode;
+        use morecore_world::{chunk::Chunk, chunk_nbt::ChunkNbt};
+        let key = PairIdentity {
+            dimension: Dimension::Overworld,
+            chunk: ChunkPos::new(-33, 7),
+            player: 12,
+        };
+        let terrain = |pos| {
+            ChunkNbt::from_chunk(Chunk::new(pos, key.dimension.min_y(), key.dimension.height(), 0))
+                .encode()
+                .unwrap()
+        };
+        let profile = |uuid| {
+            super::super::playerdata::PlayerData::new(
+                uuid,
+                [0.0, 64.0, 0.0],
+                [0.0, 0.0],
+                GameMode::Survival,
+                key.dimension.key(),
+            )
+            .encode()
+            .unwrap()
+        };
+        let t = terrain(key.chunk);
+        let p = profile(key.player);
+        let descriptor = |terrain: &[u8], profile: &[u8]| {
+            let pair = PairImages::new(
+                (
+                    TerrainImage::digest(b"before terrain"),
+                    TerrainImage::digest(terrain),
+                ),
+                (
+                    PlayerImage::digest(b"before player"),
+                    PlayerImage::digest(profile),
+                ),
+            )
+            .unwrap();
+            let owner = CheckpointWorldId::from_registered_bytes([1; 32]).unwrap();
+            let frame = CheckpointDescriptor::new(owner, key, pair).encode();
+            CheckpointDescriptor::decode(&frame, owner).ok().unwrap()
+        };
+        let d = descriptor(&t, &p);
+        let retained = RetainedPairAfterimages::validate(&d, &t, &p, 0).ok().unwrap();
+        assert_eq!(retained.decoded_images(), (t.as_slice(), p.as_slice()));
+        let validate = |d: &CheckpointDescriptor, t: &[u8], p: &[u8]| {
+            RetainedPairAfterimages::validate(d, t, p, 0).err()
+        };
+        assert_eq!(
+            validate(&d, &vec![0; MAX_RETAINED_IMAGE + 1], &p),
+            Some(AfterimageError::Size)
+        );
+        assert_eq!(
+            validate(&descriptor(b"invalid", &p), b"invalid", &p),
+            Some(AfterimageError::TerrainCodec)
+        );
+        assert_eq!(
+            validate(&descriptor(&t, b"invalid"), &t, b"invalid"),
+            Some(AfterimageError::PlayerCodec)
+        );
+        let other_profile = profile(13);
+        assert_eq!(
+            validate(&descriptor(&t, &other_profile), &t, &other_profile),
+            Some(AfterimageError::Binding)
+        );
+        assert_eq!(
+            validate(&descriptor(&t, &other_profile), &t, &p),
+            Some(AfterimageError::Binding)
+        );
+        let other_chunk = terrain(ChunkPos::new(-32, 7));
+        assert_eq!(
+            validate(&descriptor(&other_chunk, &p), &other_chunk, &p),
+            Some(AfterimageError::TerrainCodec)
+        );
+    }
 
     #[test]
     fn paired_checkpoint_descriptor_checks_fixed_frame_scope_and_image_digests() {
