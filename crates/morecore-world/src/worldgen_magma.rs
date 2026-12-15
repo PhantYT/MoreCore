@@ -4,7 +4,10 @@ use std::collections::HashSet;
 
 use morecore_data::BlockState;
 
-use crate::worldgen_random::LegacyRandom;
+use crate::{
+    worldgen_features::seeded_nether_magma_ore_origins,
+    worldgen_random::{DecorationRandom, LegacyRandom},
+};
 
 /// Plan one default Java 1.21.11 configured magma ore vein (size 33).
 /// The provided heightmap is OCEAN_FLOOR_WG. No output is committed; unavailable
@@ -13,9 +16,37 @@ use crate::worldgen_random::LegacyRandom;
 pub fn plan_nether_magma_ore(
     origin: [i32; 3],
     random: &mut LegacyRandom,
+    ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
+    writable: impl FnMut([i32; 3]) -> Option<bool>,
+    read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<Vec<[i32; 3]>> {
+    plan_magma(
+        origin,
+        random,
+        ocean_floor,
+        writable,
+        read,
+        (
+            LegacyRandom::next_f32,
+            LegacyRandom::next_bounded,
+            LegacyRandom::next_f64,
+        ),
+    )
+}
+
+type MagmaDraws<R> = (
+    fn(&mut R) -> f32,
+    fn(&mut R, i32) -> Option<i32>,
+    fn(&mut R) -> f64,
+);
+
+fn plan_magma<R: Clone>(
+    origin: [i32; 3],
+    random: &mut R,
     mut ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
     mut writable: impl FnMut([i32; 3]) -> Option<bool>,
     mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+    draws: MagmaDraws<R>,
 ) -> Option<Vec<[i32; 3]>> {
     const SIZE: usize = 33;
     const SPREAD: f64 = 33.0 / 8.0;
@@ -35,17 +66,17 @@ pub fn plan_nether_magma_ore(
         return Some(Vec::new());
     }
     let mut rng = random.clone();
-    let angle = f64::from(rng.next_f32() * std::f32::consts::PI);
+    let angle = f64::from((draws.0)(&mut rng) * std::f32::consts::PI);
     let dx = angle.sin() * SPREAD;
     let dz = angle.cos() * SPREAD;
     let a = [
         f64::from(x) + dx,
-        f64::from(y + rng.next_bounded(3)? - 2),
+        f64::from(y + (draws.1)(&mut rng, 3)? - 2),
         f64::from(z) + dz,
     ];
     let b = [
         f64::from(x) - dx,
-        f64::from(y + rng.next_bounded(3)? - 2),
+        f64::from(y + (draws.1)(&mut rng, 3)? - 2),
         f64::from(z) - dz,
     ];
 
@@ -67,7 +98,7 @@ pub fn plan_nether_magma_ore(
         let factor = i as f32 / SIZE as f32;
         let t = f64::from(factor);
         let center = std::array::from_fn(|axis| a[axis] + t * (b[axis] - a[axis]));
-        let amplitude = rng.next_f64() * SIZE as f64 / 16.0;
+        let amplitude = (draws.2)(&mut rng) * SIZE as f64 / 16.0;
         let sine = crate::worldgen_carver::mth_trig(std::f32::consts::PI * factor, 0.0);
         (center, (f64::from(sine + 1.0) * amplitude + 1.0) / 2.0)
     });
@@ -131,6 +162,158 @@ pub fn plan_nether_magma_ore(
     }
     *random = rng;
     Some(writes)
+}
+
+/// Default Java 1.21.11 magma ore belongs to all five canonical Nether biomes.
+pub fn default_nether_magma_ore_biome(biome: &str) -> Option<bool> {
+    match biome.strip_prefix("minecraft:").unwrap_or(biome) {
+        "nether_wastes" | "warped_forest" | "soul_sand_valley" | "basalt_deltas" | "crimson_forest" => {
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+/// One accepted magma invocation (even if no blocks were replaced).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NetherMagmaOreInvocation {
+    pub origin: [i32; 3],
+    pub writes: Vec<[i32; 3]>,
+}
+
+/// Compose the bounded magma feature on an offline snapshot. Earlier veins
+/// overlay the block reader, while replacing solid rock leaves its heightmap
+/// unchanged. No writes are committed, and unknown biomes return no plan.
+pub fn plan_seeded_offline_nether_magma_ore<'a>(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    mut biome: impl FnMut([i32; 3]) -> Option<&'a str>,
+    mut ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
+    mut writable: impl FnMut([i32; 3]) -> Option<bool>,
+    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<(Vec<NetherMagmaOreInvocation>, DecorationRandom)> {
+    let magma = BlockState::default_of("magma_block")?;
+    let mut previous = HashSet::new();
+    let mut trace = Some(Vec::new());
+    let (_, random) = seeded_nether_magma_ore_origins(seed, chunk, |origin, rng| {
+        let Some(mut visits) = trace.take() else {
+            return;
+        };
+        let mut attempt = || {
+            if !default_nether_magma_ore_biome(biome(origin)?)? {
+                return Some(None);
+            }
+            let writes = plan_magma(
+                origin,
+                rng,
+                &mut ocean_floor,
+                &mut writable,
+                |at| {
+                    if previous.contains(&at) {
+                        Some(magma)
+                    } else {
+                        read(at)
+                    }
+                },
+                (
+                    DecorationRandom::next_f32,
+                    DecorationRandom::next_bounded,
+                    DecorationRandom::next_f64,
+                ),
+            )?;
+            Some(Some(NetherMagmaOreInvocation { origin, writes }))
+        };
+        if let Some(result) = attempt() {
+            if let Some(vein) = result {
+                previous.extend(vein.writes.iter().copied());
+                visits.push(vein);
+            }
+            trace = Some(visits);
+        }
+    })?;
+    Some((trace?, random))
+}
+
+#[cfg(test)]
+mod compose_tests {
+    use super::*;
+    use morecore_types::ChunkPos;
+    use std::{collections::BTreeSet, fmt::Write};
+
+    #[test]
+    fn seeded_nether_magma_ore_composition_matches_native_java() {
+        let names = [
+            "nether_wastes",
+            "warped_forest",
+            "soul_sand_valley",
+            "basalt_deltas",
+            "crimson_forest",
+        ];
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let basalt = BlockState::default_of("basalt").unwrap();
+        let chunk = ChunkPos::new(-1, 1);
+        let mut actual = String::new();
+        for biome in names {
+            writeln!(
+                actual,
+                "biome {biome} {}",
+                default_nether_magma_ore_biome(biome).unwrap()
+            )
+            .unwrap();
+        }
+        let mut total = 0;
+        for seed in [0, -1, 42] {
+            writeln!(actual, "seed {seed}").unwrap();
+            let biome = |[x, y, z]: [i32; 3]| Some(names[(x + y + z).rem_euclid(5) as usize]);
+            let (trace, mut rng) = plan_seeded_offline_nether_magma_ore(
+                seed,
+                chunk,
+                biome,
+                |_, _| Some(128),
+                |_| Some(true),
+                |[x, y, z]| {
+                    Some(match (x * 17 + y * 71 + z * 29).rem_euclid(7) {
+                        0 => BlockState::AIR,
+                        1 => basalt,
+                        _ => rock,
+                    })
+                },
+            )
+            .unwrap();
+            assert_eq!(trace.len(), 4);
+            let mut placed = BTreeSet::new();
+            for entry in trace {
+                let [x, y, z] = entry.origin;
+                writeln!(actual, "candidate {x} {y} {z} {}", biome(entry.origin).unwrap()).unwrap();
+                writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                for [x, y, z] in entry.writes {
+                    assert!(placed.insert(format!("write {x} {y} {z}")));
+                }
+            }
+            total += placed.len();
+            let size = placed.len();
+            for line in placed {
+                writeln!(actual, "{line}").unwrap();
+            }
+            writeln!(actual, "end {size} {:016x}", rng.next_u64()).unwrap();
+        }
+        assert_eq!(total, 932);
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-magma-ore-compose-1.21.11.txt")
+        );
+        assert!(
+            plan_seeded_offline_nether_magma_ore(
+                0,
+                chunk,
+                |_| Some("unknown"),
+                |_, _| panic!("unknown biome must not access the world"),
+                |_| None,
+                |_| None
+            )
+            .is_none()
+        );
+    }
 }
 
 #[cfg(test)]

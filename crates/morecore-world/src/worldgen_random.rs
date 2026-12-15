@@ -384,6 +384,16 @@ impl DecorationRandom {
         (self.0.next_u64() >> (64 - width)) as u32
     }
 
+    pub(crate) fn next_f32(&mut self) -> f32 {
+        self.next_bits(24) as f32 * (1.0 / (1_u32 << 24) as f32)
+    }
+
+    pub(crate) fn next_f64(&mut self) -> f64 {
+        let high = u64::from(self.next_bits(26)) << 27;
+        let low = u64::from(self.next_bits(27));
+        (high | low) as f64 * (1.0 / (1_u64 << 53) as f64)
+    }
+
     pub fn next_u64(&mut self) -> u64 {
         let hi = i64::from(self.next_bits(32) as i32) << 32;
         let lo = i64::from(self.next_bits(32) as i32);
