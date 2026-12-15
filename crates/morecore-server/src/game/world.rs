@@ -4,6 +4,7 @@
 //! Chunks are kept as `Arc<Chunk>` snapshots: sending a chunk hands the snapshot to network
 //! threads, which encode and compress it once per protocol version; a later change copies the chunk only if a send is still in flight.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{
@@ -16,6 +17,7 @@ use morecore_types::{BlockPos, ChunkPos, Dimension};
 use morecore_world::{Chunk, FlatGenerator, FlatSettings, StateInfo, block_light, palette::View};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::block::{BlockGetter, ItemBlock, PlaceContext, place};
 use super::world_disk::{PreparedChestAdoption, StoredChunk};
 
 use crate::net::outbound::ChunkFrames;
@@ -317,6 +319,34 @@ impl TerrainCandidates {
     }
 }
 
+/// Prepared only for a native oak-door placement inside one already loaded holder.
+#[derive(Debug)]
+#[allow(dead_code)] // Owned bridge preflight, not a gameplay caller or permit.
+pub(super) struct OakDoorPreflight {
+    stamp: ViewStamp,
+    parts: [(BlockPos, BlockState, BlockState); 2],
+}
+
+struct PlacementSnapshot<'a> {
+    stamp: ViewStamp,
+    view: BlockView<'a>,
+    unavailable: Cell<bool>,
+}
+
+impl BlockGetter for PlacementSnapshot<'_> {
+    fn block(&mut self, pos: BlockPos) -> BlockState {
+        self.loaded_block(pos).unwrap_or(BlockState::AIR)
+    }
+
+    fn loaded_block(&self, pos: BlockPos) -> Option<BlockState> {
+        let state = self.view.read_state(self.stamp, pos);
+        if state.is_none() {
+            self.unavailable.set(true);
+        }
+        state
+    }
+}
+
 /// Loaded chunks of one region. A chunk that is not loaded reads as `None`: loading is explicit,
 /// so the region can account for what it holds.
 #[derive(Default)]
@@ -409,6 +439,57 @@ impl Chunks {
         };
         let view = BlockView::from_snapshot(holder.stored.chunk(), stamp)?;
         Some((stamp, view))
+    }
+
+    /// Compute both ordered native parts and remember their exact old states.
+    /// No missing or out-of-height read can become an observed air block.
+    #[allow(dead_code)] // Owned bridge preflight; intentionally not wired to placement.
+    pub(super) fn prepare_loaded_oak_door(
+        &self,
+        dimension: Dimension,
+        ctx: &PlaceContext,
+    ) -> Option<OakDoorPreflight> {
+        // Native offsets may step twice from the clicked coordinate.
+        if [ctx.clicked.x, ctx.clicked.y, ctx.clicked.z]
+            .iter()
+            .any(|v| v.checked_add(2).is_none() || v.checked_sub(2).is_none())
+        {
+            return None;
+        }
+        let (stamp, view) = self.loaded_plugin_view(dimension, ctx.clicked.chunk())?;
+        let mut snapshot = PlacementSnapshot {
+            stamp,
+            view,
+            unavailable: Cell::new(false),
+        };
+        let item = ItemBlock::Block(morecore_data::block::block_by_name("oak_door")?);
+        let placement = place(&mut snapshot, item, ctx)?;
+        let [(first, lower), (second, upper)] = placement.parts.try_into().ok()?;
+        if snapshot.unavailable.get() || first == second {
+            return None;
+        }
+        // BlockView also checks both positions are in-height and in this holder.
+        let first = (first, snapshot.loaded_block(first)?, lower);
+        let second = (second, snapshot.loaded_block(second)?, upper);
+        Some(OakDoorPreflight {
+            stamp,
+            parts: [first, second],
+        })
+    }
+
+    /// Check the currently held terrain, not a caller-provided identity.
+    /// A successful check alone is not authorization to write.
+    #[allow(dead_code)] // Owned bridge preflight; intentionally not wired to placement.
+    pub(super) fn loaded_oak_door_is_current(&self, prepared: &OakDoorPreflight) -> bool {
+        let Some((stamp, view)) = self.loaded_plugin_view(prepared.stamp.dimension, prepared.stamp.chunk)
+        else {
+            return false;
+        };
+        stamp == prepared.stamp
+            && prepared
+                .parts
+                .iter()
+                .all(|(pos, old, _)| view.read_state(stamp, *pos) == Some(*old))
     }
 
     /// The stored quart-cell biome, without probing disk or clamping out-of-height positions.
@@ -1071,6 +1152,84 @@ mod tests {
         assert!(chunks.load(chunk, 1, &world));
         assert!(!chunks.furnace_stamp_is_current(pos, Some(before_unload)));
         assert!(chunks.furnace_stamp_is_current(pos, None));
+    }
+
+    #[test]
+    fn native_two_part_preflight_observes_and_revalidates_one_real_holder() {
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let mut chunks = Chunks::default();
+        let bottom = BlockPos::new(8, 24, 8);
+        let top = bottom.relative(morecore_types::Direction::Up);
+        let chunk = bottom.chunk();
+        let ctx = PlaceContext {
+            clicked: bottom.relative(morecore_types::Direction::Down),
+            face: morecore_types::Direction::Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: OVERWORLD_MIN_Y,
+            max_y: OVERWORLD_MIN_Y + OVERWORLD_HEIGHT as i32 - 1,
+        };
+        let dim = Dimension::Overworld;
+        let stone = BlockState::default_of("stone").unwrap();
+        assert!(chunks.prepare_loaded_oak_door(dim, &ctx).is_none());
+        assert_eq!(chunks.len(), 0);
+        assert!(chunks.load(chunk, 0, &world));
+        assert!(chunks.set_block(ctx.clicked, stone).is_some());
+        let prepared = chunks.prepare_loaded_oak_door(dim, &ctx).unwrap();
+        for ((pos, previous, next), (expected, half)) in
+            prepared.parts.iter().zip([(bottom, "lower"), (top, "upper")])
+        {
+            assert_eq!((*pos, *previous), (expected, BlockState::AIR));
+            assert_eq!(next.block().name, "oak_door");
+            assert_eq!(next.get("half"), Some(half));
+            assert_eq!(chunks.loaded_terrain_block(*pos), Some(BlockState::AIR));
+        }
+        assert!(chunks.loaded_oak_door_is_current(&prepared));
+        assert!(chunks.prepare_loaded_oak_door(Dimension::Nether, &ctx).is_none());
+        let build_limit = PlaceContext {
+            max_y: bottom.y,
+            ..ctx
+        };
+        assert!(chunks.prepare_loaded_oak_door(dim, &build_limit).is_none());
+
+        // Door hinge sampling reaches an adjacent holder here. Even if its
+        // fallback air would be usable, an unloaded read invalidates the plan.
+        let edge = PlaceContext {
+            clicked: BlockPos::new(15, 23, 8),
+            ..ctx
+        };
+        assert!(chunks.set_block(edge.clicked, stone).is_some());
+        let mut fallback_only = FxHashMap::default();
+        fallback_only.insert(edge.clicked, stone);
+        let item = ItemBlock::Block(morecore_data::block::block_by_name("oak_door").unwrap());
+        assert_eq!(place(&mut fallback_only, item, &edge).unwrap().parts.len(), 2);
+        assert!(chunks.prepare_loaded_oak_door(dim, &edge).is_none());
+        assert_eq!(chunks.len(), 1);
+        let neighbor = ChunkPos::new(1, 0);
+        assert!(chunks.load(neighbor, 0, &world));
+        assert!(chunks.prepare_loaded_oak_door(dim, &edge).is_none());
+        chunks.map.remove(&neighbor).unwrap();
+        let prepared = chunks.prepare_loaded_oak_door(dim, &ctx).unwrap();
+        assert!(chunks.set_block(top, stone).is_some());
+        assert!(!chunks.loaded_oak_door_is_current(&prepared));
+        // Even if presented with the current stamp, the old upper cell differs.
+        let (stamp, _) = chunks.loaded_plugin_view(dim, chunk).unwrap();
+        assert!(!chunks.loaded_oak_door_is_current(&OakDoorPreflight { stamp, ..prepared }));
+
+        assert!(chunks.set_block(top, BlockState::AIR).is_some());
+        let prepared = chunks.prepare_loaded_oak_door(dim, &ctx).unwrap();
+        let previous = chunks.map.remove(&chunk).unwrap();
+        assert!(!chunks.loaded_oak_door_is_current(&prepared));
+        assert_eq!(chunks.len(), 0);
+        assert!(chunks.load(chunk, 1, &world));
+        let replacement = chunks.map.get_mut(&chunk).unwrap();
+        // Keep terrain and revision identical, changing only holder incarnation.
+        replacement.stored = previous.stored;
+        replacement.revision = previous.revision;
+        assert!(!chunks.loaded_oak_door_is_current(&prepared));
+        assert!(chunks.loaded_oak_door_is_current(&chunks.prepare_loaded_oak_door(dim, &ctx).unwrap()));
     }
 
     #[test]

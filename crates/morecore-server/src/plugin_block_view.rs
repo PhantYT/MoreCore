@@ -41,7 +41,7 @@ impl<'a> BlockView<'a> {
         })
     }
 
-    fn read_state(&self, stamp: ViewStamp, position: BlockPos) -> Option<BlockState> {
+    pub(crate) fn read_state(&self, stamp: ViewStamp, position: BlockPos) -> Option<BlockState> {
         if stamp != self.stamp || position.chunk() != stamp.chunk {
             return None;
         }
