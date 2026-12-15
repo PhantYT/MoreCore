@@ -965,6 +965,116 @@ pub fn preview_carved_nether_blackstone_ore(
     )
 }
 
+/// Preview gravel before blackstone over a borrowed natural carved
+/// Nether 3×3. No terrain, lighting, or world files are changed.
+pub fn preview_carved_nether_gravel_blackstone(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<[crate::worldgen_magma::NetherPairedOreRun<crate::worldgen_magma::NetherGravelBlackstoneOre>; 2]>
+{
+    use crate::{
+        HeightmapKind,
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+        worldgen_magma::plan_seeded_offline_nether_gravel_blackstone,
+    };
+    validate_unlit_nether_neighborhood(chunks)?;
+    let center = chunks[4].pos();
+    if !(-1_874_998..=1_874_998).contains(&center.x) || !(-1_874_998..=1_874_998).contains(&center.z) {
+        return None;
+    }
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let zoom = biome_zoom_seed(seed);
+    let at = |x: i32, z: i32| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        ((0..3).contains(&dx) && (0..3).contains(&dz)).then(|| &chunks[(dz * 3 + dx) as usize])
+    };
+    plan_seeded_offline_nether_gravel_blackstone(
+        seed,
+        center,
+        |origin| nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?),
+        |x, z| Some(at(x, z)?.height_at(HeightmapKind::OceanFloor, x, z)),
+        |[x, y, z]| at(x, z).map(|_| (0..128).contains(&y)),
+        |[x, y, z]| Some(at(x, z)?.block(x, y, z)),
+    )
+}
+
+#[cfg(test)]
+mod natural_gravel_blackstone_tests {
+    use super::*;
+    use crate::{worldgen_carver::stage_carved_nether_chunk, worldgen_magma::NetherGravelBlackstoneOre};
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    #[test]
+    fn natural_gravel_before_blackstone_matches_native_shared_landscape() {
+        let chunks = std::array::from_fn(|i| {
+            let pos = ChunkPos::new(-33 + (i % 3) as i32, -33 + (i / 3) as i32);
+            stage_carved_nether_chunk(0, pos).unwrap().chunk
+        });
+        let runs = preview_carved_nether_gravel_blackstone(&chunks, 0).unwrap();
+        let alone = preview_carved_nether_blackstone_ore(&chunks, 0).unwrap();
+        for overlap in [[-506, 20, -506], [-505, 19, -505], [-506, 20, -505]] {
+            assert!(
+                alone
+                    .attempts
+                    .iter()
+                    .any(|attempt| attempt.writes.contains(&overlap))
+            );
+            assert!(
+                runs[0]
+                    .attempts
+                    .iter()
+                    .any(|attempt| attempt.writes.contains(&overlap))
+            );
+            assert!(
+                !runs[1]
+                    .attempts
+                    .iter()
+                    .any(|attempt| attempt.writes.contains(&overlap))
+            );
+        }
+        let mut actual = String::from("seed 0 -32 -32\n");
+        let mut owned = HashSet::new();
+        for (mut run, count) in runs.into_iter().zip([237, 204]) {
+            let name = match run.variant {
+                NetherGravelBlackstoneOre::Gravel => "ore_gravel_nether",
+                NetherGravelBlackstoneOre::Blackstone => "ore_blackstone",
+            };
+            writeln!(actual, "variant {name}").unwrap();
+            let mut writes = Vec::new();
+            assert_eq!(run.attempts.len(), 2);
+            for call in run.attempts {
+                let [x, y, z] = call.origin;
+                writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                if call.biome_accepted {
+                    writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                }
+                for at @ [x, y, z] in call.writes {
+                    let dx = x.div_euclid(16) + 33;
+                    let dz = z.div_euclid(16) + 33;
+                    assert_eq!(
+                        chunks[(dz * 3 + dx) as usize].block(x, y, z).block().name,
+                        "netherrack"
+                    );
+                    assert!(owned.insert(at));
+                    writes.push(at);
+                }
+            }
+            assert_eq!(writes.len(), count);
+            for [x, y, z] in writes {
+                writeln!(actual, "write {x} {y} {z}").unwrap();
+            }
+            writeln!(actual, "end {count} {:016x}", run.random.next_u64()).unwrap();
+        }
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-natural-gravel-blackstone-1.21.11.txt")
+        );
+    }
+}
+
 #[cfg(test)]
 mod natural_blackstone_ore_tests {
     use super::*;

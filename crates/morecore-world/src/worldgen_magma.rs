@@ -372,13 +372,16 @@ enum OreBandFilter {
     GoldOrQuartz(NetherQuartzOrePlacement),
     SoulSandValley,
     Blackstone,
+    Gravel,
 }
 
 impl OreBandFilter {
     fn includes(self, biome: &str) -> Option<bool> {
         match self {
             Self::GoldOrQuartz(variant) => default_nether_quartz_ore_biome(variant, biome),
-            Self::Blackstone => default_nether_quartz_ore_biome(NetherQuartzOrePlacement::Nether, biome),
+            Self::Blackstone | Self::Gravel => {
+                default_nether_quartz_ore_biome(NetherQuartzOrePlacement::Nether, biome)
+            }
             Self::SoulSandValley => {
                 let name = biome.strip_prefix("minecraft:").unwrap_or(biome);
                 match name {
@@ -435,6 +438,48 @@ pub fn plan_seeded_offline_nether_blackstone_ore<'a>(
     )
 }
 
+/// The two default size-33 Nether terrain replacement variants.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetherGravelBlackstoneOre {
+    Gravel,
+    Blackstone,
+}
+
+/// Preview gravel (index 17) before blackstone (index 18), with independent
+/// RNG streams and one private overlay. This does not run other features.
+pub fn plan_seeded_offline_nether_gravel_blackstone<'a>(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    mut biome: impl FnMut([i32; 3]) -> Option<&'a str>,
+    mut ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
+    mut writable: impl FnMut([i32; 3]) -> Option<bool>,
+    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<[NetherPairedOreRun<NetherGravelBlackstoneOre>; 2]> {
+    let mut previous = std::collections::HashMap::new();
+    let mut run = |variant, index, filter, block| {
+        plan_nether_ore_band::<33, _>(
+            (seed, chunk, OreBand(variant, index, 2), filter),
+            BlockState::default_of(block)?,
+            (&mut biome, &mut ocean_floor, &mut writable, &mut read),
+            &mut previous,
+        )
+    };
+    Some([
+        run(
+            NetherGravelBlackstoneOre::Gravel,
+            17,
+            OreBandFilter::Gravel,
+            "gravel",
+        )?,
+        run(
+            NetherGravelBlackstoneOre::Blackstone,
+            18,
+            OreBandFilter::Blackstone,
+            "blackstone",
+        )?,
+    ])
+}
+
 fn plan_nether_ore_band<'a, const SIZE: usize, V: Copy>(
     (seed, chunk, OreBand(variant, index, count), membership): (
         i64,
@@ -456,6 +501,7 @@ fn plan_nether_ore_band<'a, const SIZE: usize, V: Copy>(
         OreBandFilter::GoldOrQuartz(_) => (10, 108),
         OreBandFilter::SoulSandValley => (0, 32),
         OreBandFilter::Blackstone => (5, 27),
+        OreBandFilter::Gravel => (5, 37),
     };
     let (_, random) = seeded_nether_banded_ore_origins(seed, chunk, index, count, height, |origin, rng| {
         let Some(mut visits) = trace.take() else {
