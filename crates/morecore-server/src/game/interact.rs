@@ -3110,22 +3110,15 @@ impl Region {
                 Some(0)
             }
         };
+        let sources = block::door_use::DoorPowerSources {
+            repeaters: ctx.config.experimental_repeaters,
+            ordinary_plates: ctx.config.experimental_pressure_plates,
+            weighted_plates: ctx.config.experimental_weighted_plates,
+        };
         let edit = if state.block().name == "iron_door" {
-            block::door_use::iron_door_direct_power(
-                pos,
-                state,
-                ctx.config.experimental_repeaters,
-                sample,
-                read,
-            )
+            block::door_use::iron_door_direct_power(pos, state, sources, sample, read)
         } else {
-            block::door_use::wooden_door_direct_power(
-                pos,
-                state,
-                ctx.config.experimental_repeaters,
-                sample,
-                read,
-            )
+            block::door_use::wooden_door_direct_power(pos, state, sources, sample, read)
         };
         if let Some(edits) = edit {
             self.commit_direct_door_pair(ctx, edits);

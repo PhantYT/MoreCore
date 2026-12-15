@@ -14,6 +14,8 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const plateDoorFixture = process.env.MC_PLAIN_PLATE_DOOR
+if (plateDoorFixture && !['wood', 'iron'].includes(plateDoorFixture)) throw new Error('MC_PLAIN_PLATE_DOOR must be wood or iron')
 const plateBellFixture = process.env.MC_PLAIN_PLATE_BELL === '1'
 const hopperWeightedFixture = process.env.MC_PLAIN_WEIGHTED_PLATE_HOPPER_LOCK === '1'
 const hopperPlateFixture = hopperWeightedFixture || process.env.MC_PLAIN_PLATE_HOPPER_LOCK === '1'
@@ -69,9 +71,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
     (hopperPlateFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
     (plateBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
-    (experimental || plateBellFixture || weightedFixture || weightedFloorLoss || hopperPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
+    (plateDoorFixture && experimental ? `experimental-direct-${plateDoorFixture === 'wood' ? 'wooden' : 'iron'}-doors = true\n` : '') +
+    (experimental || plateDoorFixture || plateBellFixture || weightedFixture || weightedFloorLoss || hopperPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (weightedFixture ? 'experimental-flat-wire = true\n' : '') +
-    ((plateBellFixture || hopperWeightedFixture || weightedFloorLoss || ((weightedFixture || placedPlateFixture) && experimental)) ? 'experimental-weighted-plates = true\n' : '') +
+    ((plateDoorFixture || plateBellFixture || hopperWeightedFixture || weightedFloorLoss || ((weightedFixture || placedPlateFixture) && experimental)) ? 'experimental-weighted-plates = true\n' : '') +
     (weightedFloorLoss && experimental ? 'experimental-neighbor-connections = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -259,6 +262,48 @@ async function check (server, actor, viewer, enabled) {
         'plate-powered bells did not use their own south facing')
     }
     console.log(`PASS ${actor.version}: actual binary and weighted plates ring valid floor bell on fresh edges only (flag ${enabled}).`)
+    return
+  }
+  if (plateDoorFixture) {
+    const name = plateDoorFixture === 'wood' ? 'oak_door' : 'iron_door'
+    const lower = plate.offset(1, 0, 0)
+    const upper = lower.offset(0, 1, 0)
+    const remote = lower.offset(1, 0, 1)
+    const exact = (open, powered) => [lower, upper].every(p =>
+      prop(p, 'open', open) && prop(p, 'powered', powered))
+    await place(name, 2, lower)
+    await wait(() => prop(lower, 'half', 'lower') && prop(upper, 'half', 'upper'), 'real paired door was not placed')
+    await place('stone_pressure_plate', 1, remote)
+    positionPacket(viewer, [remote.x + 0.5, foot[1], remote.z + 0.5], true)
+    await wait(() => prop(remote, 'powered', true), 'real player did not activate diagonal plate')
+    await sendFence(viewer)
+    assert.ok(exact(false, false), 'diagonal plate drove the door')
+    positionPacket(viewer, observer, true)
+    await wait(() => prop(remote, 'powered', false), 'diagonal plate failed to release')
+    for (const [type, field, idle, active] of [
+      ['stone_pressure_plate', 'powered', false, true],
+      ['light_weighted_pressure_plate', 'power', 0, 1]
+    ]) {
+      await place(type, 1, plate)
+      positionPacket(viewer, foot, true)
+      await wait(() => prop(plate, field, active), 'plate did not detect the actual player')
+      await sendFence(viewer)
+      await wait(() => exact(enabled, enabled), 'adjacent pressure plate did not drive the opted-in door pair')
+      if (field === 'power') {
+        positionPacket(actor, [plate.x + 0.25, foot[1], plate.z + 0.25], true)
+        await wait(() => prop(plate, field, 2), 'a second player did not increase the weighted strength')
+        assert.ok(exact(enabled, enabled), 'the nonzero weight increase altered the open pair')
+        positionPacket(actor, anchor, true)
+        await wait(() => prop(plate, field, 1), 'one remaining player did not hold positive strength')
+        assert.ok(exact(enabled, enabled), 'the nonzero weight decrease closed the pair')
+      }
+      positionPacket(viewer, observer, true)
+      await wait(() => prop(plate, field, idle) && exact(false, false), 'last release did not clear the pair')
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: plate, face: 1, sequence: ++actor.sequence })
+      await wait(() => both(state => block(state, plate)?.name === 'air'), 'plate did not clear')
+    }
+    console.log(`PASS ${actor.version}: direct ordinary/weighted plates operate only the adjacent ${name} pair (flag ${enabled}).`)
     return
   }
   if (hopperPlateFixture) {
