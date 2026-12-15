@@ -473,7 +473,10 @@ impl PlayerData {
         Self::load_with_image(playerdata_dir, uuid).map(|existing| existing.map(|(parsed, _)| parsed))
     }
 
-    fn load_with_image(playerdata_dir: &Path, uuid: u128) -> Result<Option<(Self, Vec<u8>)>, Error> {
+    pub(super) fn load_with_image(
+        playerdata_dir: &Path,
+        uuid: u128,
+    ) -> Result<Option<(Self, Vec<u8>)>, Error> {
         if !regular_playerdata_path(playerdata_dir, true)? {
             return Ok(None);
         }

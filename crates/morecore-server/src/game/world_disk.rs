@@ -334,6 +334,17 @@ impl RecordRevision {
     }
 }
 
+/// A private checkpoint preflight observation, not a transaction permit.
+#[allow(dead_code)]
+struct CheckpointPairObservation {
+    root: PathBuf,
+    dimension: Dimension,
+    pos: ChunkPos,
+    uuid: u128,
+    terrain: RecordRevision,
+    player: [u8; 32],
+}
+
 /// One vanilla dimension's terrain region directory and the world's shared level/player metadata.
 /// Entities, POI, locking and automatic migration are not wired into this boundary.
 pub struct WorldDisk {
@@ -430,6 +441,62 @@ impl WorldDisk {
     pub fn save_player(&self, player: &PlayerData) -> Result<(), WorldDiskError> {
         player.save_if_changed(&self.root.join("playerdata"))?;
         Ok(())
+    }
+
+    /// Caller must park both disk workers externally; this observation acquires
+    /// no lock and performs no publication. Recheck under the same lease.
+    #[allow(dead_code)]
+    fn observe_checkpoint_pair(
+        &self,
+        pos: ChunkPos,
+        uuid: u128,
+        default_biome: u16,
+    ) -> Result<Option<CheckpointPairObservation>, WorldDiskError> {
+        let Some((raw, terrain)) = self.read_chunk_image(pos, true)? else {
+            return Ok(None);
+        };
+        if terrain.external {
+            return Ok(None);
+        }
+        let terrain_doc = ChunkNbt::decode_in_dimension(
+            &raw,
+            pos,
+            self.dimension.min_y(),
+            self.dimension.height(),
+            default_biome,
+            self.dimension,
+        )?;
+        if !terrain_doc.permits_terrain_edit() {
+            return Ok(None);
+        }
+        let Some((player, image)) = PlayerData::load_with_image(&self.root.join("playerdata"), uuid)? else {
+            return Ok(None);
+        };
+        if player.dimension != self.dimension.key() || !player.inventory_supported() {
+            return Ok(None);
+        }
+        Ok(Some(CheckpointPairObservation {
+            root: self.root.clone(),
+            dimension: self.dimension,
+            pos,
+            uuid,
+            terrain,
+            player: Sha256::digest(&image).into(),
+        }))
+    }
+
+    #[allow(dead_code)]
+    fn checkpoint_pair_still_current(
+        &self,
+        expected: &CheckpointPairObservation,
+        default_biome: u16,
+    ) -> Result<bool, WorldDiskError> {
+        if self.root != expected.root || self.dimension != expected.dimension {
+            return Ok(false);
+        }
+        Ok(self
+            .observe_checkpoint_pair(expected.pos, expected.uuid, default_biome)?
+            .is_some_and(|actual| actual.terrain == expected.terrain && actual.player == expected.player))
     }
 
     pub fn load_chunk(
@@ -1122,6 +1189,74 @@ mod tests {
 
     fn load(disk: &mut WorldDisk) -> Result<Option<StoredChunk>, WorldDiskError> {
         disk.load_chunk(POS, MIN_Y, HEIGHT, biome())
+    }
+
+    #[test]
+    fn checkpoint_pair_preflight_refuses_each_independent_stale_record() {
+        let changed = BlockPos::new(POS.x * 16 + 1, MIN_Y + 2, POS.z * 16 + 1);
+        for terrain_first in [true, false] {
+            let f = Fixture::new();
+            let mut disk = f.open();
+            let (region, path) = f.region(POS);
+            assert_eq!(region, RegionPos::from_chunk(POS));
+            let (other, other_path) = f.region(ChunkPos::new(0, 0));
+            assert_ne!(other, region);
+            assert!(disk.observe_checkpoint_pair(POS, 12, biome()).unwrap().is_none());
+
+            let mut chunk = fresh();
+            disk.save_chunk(&mut chunk).unwrap();
+            assert!(disk.observe_checkpoint_pair(POS, 12, biome()).unwrap().is_none());
+            let mut player = PlayerData::new(
+                12,
+                [f64::from(changed.x), f64::from(changed.y), f64::from(changed.z)],
+                [0.0, 0.0],
+                GameMode::Survival,
+                Dimension::Overworld.key(),
+            );
+            disk.save_player(&player).unwrap();
+            let old = disk.observe_checkpoint_pair(POS, 12, biome()).unwrap().unwrap();
+            assert!(disk.checkpoint_pair_still_current(&old, biome()).unwrap());
+            assert!(
+                !Fixture::new()
+                    .open()
+                    .checkpoint_pair_still_current(&old, biome())
+                    .unwrap()
+            );
+            assert!(
+                !WorldDisk::open_in_dimension(&f.0, Dimension::Nether)
+                    .unwrap()
+                    .checkpoint_pair_still_current(&old, biome())
+                    .unwrap()
+            );
+
+            player.rotation[0] = 45.0;
+            assert_eq!(chunk.edit_block(changed, stone()), Some(BlockState::AIR));
+            if terrain_first {
+                disk.save_chunk(&mut chunk).unwrap();
+            } else {
+                disk.save_player(&player).unwrap();
+            }
+            drop(disk);
+            let mut disk = f.open();
+            let player_path =
+                f.0.join("playerdata")
+                    .join(format!("{}.dat", crate::profile::uuid_string(12)));
+            let physical = (fs::read(&path).unwrap(), fs::read(&player_path).unwrap());
+            assert!(!disk.checkpoint_pair_still_current(&old, biome()).unwrap());
+            assert_eq!(
+                physical,
+                (fs::read(&path).unwrap(), fs::read(&player_path).unwrap())
+            );
+            assert!(!other_path.exists());
+            if terrain_first {
+                disk.save_player(&player).unwrap();
+            } else {
+                disk.save_chunk(&mut chunk).unwrap();
+            }
+            let new = disk.observe_checkpoint_pair(POS, 12, biome()).unwrap().unwrap();
+            assert!(disk.checkpoint_pair_still_current(&new, biome()).unwrap());
+            assert!(!disk.checkpoint_pair_still_current(&old, biome()).unwrap());
+        }
     }
 
     #[cfg(unix)]
