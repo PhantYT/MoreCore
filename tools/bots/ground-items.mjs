@@ -23,6 +23,7 @@ const testSelectedStack = testOffhandStack || process.env.MC_GROUND_ITEM_SELECTE
 const testPickupBounds = process.env.MC_GROUND_ITEM_PICKUP_BOUNDS === '1'
 const testSharedPickup = process.env.MC_GROUND_ITEM_SHARED_PICKUP === '1'
 const testCollect = process.env.MC_GROUND_ITEM_COLLECT === '1'
+const testItemPlate = process.env.MC_GROUND_ITEM_WOODEN_PRESSURE_PLATE === '1'
 const testCactusContact = process.env.MC_GROUND_ITEM_CACTUS_CONTACT === '1'
 const testStaticMerge = process.env.MC_STATIC_ITEM_MERGING === '1' || process.env.MC_STATIC_ITEM_PARTIAL_MERGING === '1'
 const servers = []
@@ -68,6 +69,7 @@ async function launch (label, experimental, merging = false) {
   if (experimental) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-ground-items = true\n' +
       (merging ? 'experimental-static-item-merging = true\n' : '') +
+      (label === 'item-plate-on' ? 'experimental-pressure-plates = true\nexperimental-block-use = true\n' : '') +
       (label === 'item-cactus-on' ? 'experimental-cactus-item-contact = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -433,6 +435,54 @@ async function checkPickupBounds () {
   await stop(server, true)
 }
 
+async function checkWoodenItemPlate (enabled) {
+  const server = await launch(enabled ? 'item-plate-on' : 'item-plate-off', true)
+  const states = profiles.map(profile => enter(server, profile))
+  const actor = states[0]
+  await Promise.all(states.map(state => teleport(server, state, anchor)))
+  const check = (ready, message) => until(ready, message, () => problem(server, actor))
+  const bot = actor.bot
+  const Item = prismarineItem(bot.registry)
+  const pos = new Vec3(Math.floor(itemCoords[0]), 4, Math.floor(itemCoords[2]))
+  const have = name => states.every(state => state.bot.blockAt(pos)?.name === name)
+  const powered = value => states.every(state => String(state.bot.blockAt(pos)?.getProperties()?.powered) === String(value))
+  let sequence = 0
+  for (const name of ['stone_pressure_plate', 'oak_pressure_plate']) {
+    await mode(server, actor, 'creative')
+    const before = actor.drops.length
+    bot.chat('/morecore test-item stone 1')
+    await check(() => actor.drops.length === before + 1, 'fixture did not spawn a real stone entity')
+    const id = actor.drops[before].entityId
+    await check(() => states.every(state => stackEntries(state, id)[0]?.value?.itemCount === 1),
+      'each viewer must observe the original single stone')
+    bot._client.write('set_creative_slot', { slot: 44,
+      item: Item.toNotch(new Item(bot.registry.itemsByName[name].id, 1)) })
+    bot._client.write('held_item_slot', { slotId: 8 })
+    bot._client.write('block_place', {
+      hand: 0, location: pos.offset(0, -1, 0), direction: 1,
+      cursorX: 0.5, cursorY: 1, cursorZ: 0.5, insideBlock: false, worldBorderHit: false,
+      sequence: ++sequence
+    })
+    await check(() => have(name), 'native plate placement was not replicated')
+    const itemPress = enabled && name === 'oak_pressure_plate'
+    if (itemPress) await check(() => powered(true), 'only grounded item should press the wooden plate')
+    await sleep(1150)
+    assert.ok(powered(itemPress), 'item plate did not hold through a release check or a negative control changed')
+    assert.ok(states.every(state => removalCount(state, id) === 0), 'plate consumed its item')
+    await mode(server, actor, 'survival')
+    positionPacket(actor, pickup)
+    await check(() => removalCount(actor, id) === 1 && actor.collects.some(p => p.collectedEntityId === id),
+      'the same genuine item was not picked up once')
+    positionPacket(actor, anchor)
+    await check(() => powered(false), 'wooden plate did not release after the item and player left')
+    await mode(server, actor, 'creative')
+    bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++sequence })
+    await check(() => have('air'), 'plate fixture did not clear')
+  }
+  console.log(`PASS all three native viewers: only wooden plate responds to stationary item (flag ${enabled}), pickup and release exact.`)
+  await stop(server, true)
+}
+
 async function checkCactusContact (enabled) {
   const server = await launch(enabled ? 'item-cactus-on' : 'item-cactus-off', true)
   const states = profiles.map(profile => enter(server, profile))
@@ -632,6 +682,9 @@ try {
   } else if (testCollect || testSharedPickup) {
     await checkDefault()
     await checkCollect()
+  } else if (testItemPlate) {
+    await checkWoodenItemPlate(false)
+    await checkWoodenItemPlate(true)
   } else if (testCactusContact) {
     await checkCactusContact(false)
     await checkCactusContact(true)

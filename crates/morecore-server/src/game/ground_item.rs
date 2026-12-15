@@ -113,6 +113,13 @@ impl GroundItem {
         })
     }
 
+    pub(super) fn stationary_plate_cell(&self, tick: u64) -> Option<BlockPos> {
+        if self.fall.is_some() || self.stack().is_none() || self.expired(tick) {
+            return None;
+        }
+        super::block::plate_state::stationary_item_contact_cell(self.pos)
+    }
+
     /// The player throw window lasts 40 ticks from original admission, not
     /// from landing or visibility. Does not refresh the original drop age.
     pub(super) fn set_player_throw_delay(&mut self) {

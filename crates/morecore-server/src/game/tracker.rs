@@ -231,6 +231,7 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
         }
         index += 1;
     }
+    region.press_stationary_item_plates(ctx);
 }
 
 pub(super) fn forget_ground_item(p: &mut Player, id: i32) {

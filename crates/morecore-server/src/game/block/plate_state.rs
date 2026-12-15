@@ -14,6 +14,18 @@ pub(in crate::game) fn is_plate(state: BlockState) -> bool {
         ) || morecore_data::block_has_tag(state.block_id(), "wooden_pressure_plates"))
 }
 
+pub(in crate::game) fn wooden_accepts_items(state: BlockState) -> bool {
+    state.is_valid() && morecore_data::block_has_tag(state.block_id(), "wooden_pressure_plates")
+}
+
+/// Only a stationary quarter-block item centered within the plate's
+/// horizontal sensing footprint, with its feet in the existing contact band.
+pub(in crate::game) fn stationary_item_contact_cell([x, y, z]: [f64; 3]) -> Option<BlockPos> {
+    let center = |axis: f64| (0.25..=0.75).contains(&(axis - axis.floor()));
+    (center(x) && center(z) && VERTICAL.contains(&(y - y.floor())))
+        .then(|| BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32))
+}
+
 pub(in crate::game) fn powered(state: BlockState) -> Option<bool> {
     if !is_plate(state) {
         return None;
@@ -133,6 +145,31 @@ pub(in crate::game) fn weighted_touches(pos: BlockPos, feet: [f64; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_wooden_plates_admit_exact_stationary_item_contact() {
+        let block = |name| BlockState::parse(name).unwrap();
+        assert!(wooden_accepts_items(block("oak_pressure_plate")));
+        assert!(wooden_accepts_items(block(
+            "crimson_pressure_plate[powered=true]"
+        )));
+        for name in [
+            "stone_pressure_plate",
+            "polished_blackstone_pressure_plate",
+            "light_weighted_pressure_plate",
+            "air",
+        ] {
+            assert!(!wooden_accepts_items(block(name)));
+        }
+        let center = [-1.5, 4.125, 5.5];
+        assert_eq!(
+            stationary_item_contact_cell(center),
+            Some(BlockPos::new(-2, 4, 5))
+        );
+        for outside in [[-1.8, 4.125, 5.5], [-1.5, 4.2, 5.5], [-1.5, 4.125, f64::NAN]] {
+            assert_eq!(stationary_item_contact_cell(outside), None);
+        }
+    }
 
     #[test]
     fn exact_weighted_levels_and_horizontal_player_footprint() {

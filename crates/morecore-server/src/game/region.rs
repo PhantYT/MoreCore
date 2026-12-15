@@ -659,6 +659,38 @@ impl Region {
         Self::plate_player_ready(p, pos) && super::block::plate_state::weighted_touches(pos, p.pos)
     }
 
+    pub(super) fn press_stationary_item_plates(&mut self, ctx: &Shared<'_>) {
+        use super::block::plate_state::{powered, wooden_accepts_items};
+        if !ctx.config.experimental_pressure_plates || !ctx.config.experimental_ground_items {
+            return;
+        }
+        let mut candidates = Vec::new();
+        for pos in self
+            .ground_items
+            .iter()
+            .filter_map(|item| item.stationary_plate_cell(ctx.tick))
+        {
+            if !candidates.contains(&pos)
+                && self.may_use(pos.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(pos)
+                    .is_some_and(|s| wooden_accepts_items(s) && powered(s) == Some(false))
+            {
+                candidates.push(pos);
+                if candidates.len() == 32 {
+                    break;
+                }
+            }
+        }
+        candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        for pos in candidates {
+            if let Some(pressed) = self.press_loaded_plate(ctx, pos) {
+                self.notify_block_changes(ctx, &[(pos, pressed)]);
+            }
+        }
+    }
+
     fn schedule_plate_release(&mut self, pos: BlockPos, pressed: BlockState, released: BlockState, now: u64) {
         if self.may_use(pos.chunk()) && self.buttons.schedule_plate_release(pos, pressed, released, now) {
             self.sections.add_ref(SectionPos::of(pos.chunk()));
@@ -967,7 +999,17 @@ impl Region {
                 if !ctx.config.experimental_pressure_plates {
                     continue;
                 }
-                if self.players.iter().any(|p| Self::plate_occupant(p, entry.pos)) {
+                let item_holds = ctx.config.experimental_ground_items
+                    && super::block::plate_state::wooden_accepts_items(entry.expected)
+                    && self
+                        .chunks
+                        .loaded_terrain_block(entry.pos.relative(morecore_types::Direction::Down))
+                        .is_some_and(super::block::plate_state::supports_contact)
+                    && self
+                        .ground_items
+                        .iter()
+                        .any(|item| item.stationary_plate_cell(ctx.tick) == Some(entry.pos));
+                if item_holds || self.players.iter().any(|p| Self::plate_occupant(p, entry.pos)) {
                     self.schedule_plate_release(entry.pos, entry.expected, entry.released, ctx.tick);
                     continue;
                 }
