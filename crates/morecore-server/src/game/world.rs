@@ -2345,6 +2345,90 @@ mod tests {
     }
 
     #[test]
+    fn owned_paired_terrain_and_inventory_fixture_refuses_mixed_disk_observations() {
+        use super::super::{playerdata::PlayerData, world_disk::WorldDisk};
+        use morecore_protocol::packets::play::ItemStack;
+        use morecore_types::GameMode;
+
+        // Explicit owned before/after pair. This is not a journal, an admission
+        // signal for normal survival placement, or an emergency save route.
+        #[derive(Debug, PartialEq, Eq)]
+        enum Observed {
+            Before,
+            After,
+            Unconfirmed,
+        }
+        let block = BlockPos::new(0, 20, 0);
+        let item = morecore_data::item_by_name("stone").unwrap();
+        let state = BlockState::parse("stone").unwrap();
+        let b = FlatSettings::default().biome;
+        let uuid = 42;
+
+        for terrain_first in [true, false] {
+            let temp = TestDir::new();
+            let mut disk = WorldDisk::open(&temp.0).unwrap();
+            let mut terrain = StoredChunk::new(world().generator.generate(block.chunk()));
+            let mut player = PlayerData::new(
+                uuid,
+                [0.0, 21.0, 0.0],
+                [0.0, 0.0],
+                GameMode::Survival,
+                "minecraft:overworld",
+            );
+            player.inventory.set(36, Some(ItemStack::new(item, 2)));
+            disk.save_chunk(&mut terrain).unwrap();
+            disk.save_player(&player).unwrap();
+            // The test changes one terrain record and one retained player record.
+            let before = (
+                terrain.fixture_document().encode().unwrap(),
+                disk.load_player(uuid).unwrap().unwrap().encode().unwrap(),
+            );
+            let mut player = disk.load_player(uuid).unwrap().unwrap();
+            player.inventory.set(36, Some(ItemStack::new(item, 1)));
+            assert_eq!(terrain.edit_block(block, state), Some(BlockState::AIR));
+            let after = (
+                terrain.fixture_document().encode().unwrap(),
+                player.encode().unwrap(),
+            );
+            let follow_disk = |disk: &mut WorldDisk| {
+                let current = (
+                    disk.load_chunk(block.chunk(), OVERWORLD_MIN_Y, OVERWORLD_HEIGHT, b)
+                        .unwrap()
+                        .unwrap()
+                        .fixture_document()
+                        .encode()
+                        .unwrap(),
+                    disk.load_player(uuid).unwrap().unwrap().encode().unwrap(),
+                );
+                if current == before {
+                    Observed::Before
+                } else if current == after {
+                    Observed::After
+                } else {
+                    Observed::Unconfirmed
+                }
+            };
+            assert_eq!(follow_disk(&mut disk), Observed::Before);
+            if terrain_first {
+                disk.save_chunk(&mut terrain).unwrap();
+            } else {
+                disk.save_player(&player).unwrap();
+            }
+            drop(disk);
+            let mut disk = WorldDisk::open(&temp.0).unwrap();
+            assert_eq!(follow_disk(&mut disk), Observed::Unconfirmed);
+            if terrain_first {
+                disk.save_player(&player).unwrap();
+            } else {
+                disk.save_chunk(&mut terrain).unwrap();
+            }
+            drop(disk);
+            let mut disk = WorldDisk::open(&temp.0).unwrap();
+            assert_eq!(follow_disk(&mut disk), Observed::After);
+        }
+    }
+
+    #[test]
     fn owned_emergency_witness_reopens_only_healthy_pre_tick_terrain() {
         use super::super::{region_tick_fault, world_disk::WorldDisk};
         use morecore_world::anvil::RegionPos;
