@@ -1,4 +1,4 @@
-//! Bounded offline Java 1.21.11 configured magma ore planning.
+//! Bounded offline Java 1.21.11 configured magma and quartz ore planning.
 
 use std::collections::HashSet;
 
@@ -20,7 +20,7 @@ pub fn plan_nether_magma_ore(
     writable: impl FnMut([i32; 3]) -> Option<bool>,
     read: impl FnMut([i32; 3]) -> Option<BlockState>,
 ) -> Option<Vec<[i32; 3]>> {
-    plan_magma(
+    plan_ore::<33, _>(
         origin,
         random,
         ocean_floor,
@@ -34,41 +34,65 @@ pub fn plan_nether_magma_ore(
     )
 }
 
-type MagmaDraws<R> = (
+/// Plan the default configured Nether quartz ore vein (size 14). Each
+/// returned position replaces netherrack with nether_quartz_ore; no write occurs.
+pub fn plan_nether_quartz_ore(
+    origin: [i32; 3],
+    random: &mut LegacyRandom,
+    ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
+    writable: impl FnMut([i32; 3]) -> Option<bool>,
+    read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<Vec<[i32; 3]>> {
+    plan_ore::<14, _>(
+        origin,
+        random,
+        ocean_floor,
+        writable,
+        read,
+        (
+            LegacyRandom::next_f32,
+            LegacyRandom::next_bounded,
+            LegacyRandom::next_f64,
+        ),
+    )
+}
+
+type OreDraws<R> = (
     fn(&mut R) -> f32,
     fn(&mut R, i32) -> Option<i32>,
     fn(&mut R) -> f64,
 );
 
-fn plan_magma<R: Clone>(
+fn plan_ore<const SIZE: usize, R: Clone>(
     origin: [i32; 3],
     random: &mut R,
     mut ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
     mut writable: impl FnMut([i32; 3]) -> Option<bool>,
     mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
-    draws: MagmaDraws<R>,
+    draws: OreDraws<R>,
 ) -> Option<Vec<[i32; 3]>> {
-    const SIZE: usize = 33;
-    const SPREAD: f64 = 33.0 / 8.0;
-    const WIDTH: i32 = 16;
-    const HEIGHT: i32 = 10;
+    let spread = SIZE as f32 / 8.0;
+    let padding = (SIZE as f32 / 16.0 + 0.5).ceil() as i32;
+    let reach = spread.ceil() as i32 + padding;
+    let width = 2 * reach;
+    let height = 2 * (2 + padding);
     let [x, y, z] = origin;
     if !(0..128).contains(&y) {
         return None;
     }
-    let base_x = x.checked_sub(8)?;
-    let base_y = y - 5;
-    let base_z = z.checked_sub(8)?;
+    let base_x = x.checked_sub(reach)?;
+    let base_y = y - 2 - padding;
+    let base_z = z.checked_sub(reach)?;
     // Include a guard for the upper end of both the gate and ellipsoid iteration.
-    x.checked_add(9)?;
-    z.checked_add(9)?;
+    x.checked_add(reach + 1)?;
+    z.checked_add(reach + 1)?;
     if !writable(origin)? {
         return Some(Vec::new());
     }
     let mut rng = random.clone();
     let angle = f64::from((draws.0)(&mut rng) * std::f32::consts::PI);
-    let dx = angle.sin() * SPREAD;
-    let dz = angle.cos() * SPREAD;
+    let dx = angle.sin() * f64::from(spread);
+    let dz = angle.cos() * f64::from(spread);
     let a = [
         f64::from(x) + dx,
         f64::from(y + (draws.1)(&mut rng, 3)? - 2),
@@ -81,8 +105,8 @@ fn plan_magma<R: Clone>(
     ];
 
     let mut available = false;
-    'floor: for x in base_x..=base_x + WIDTH {
-        for z in base_z..=base_z + WIDTH {
+    'floor: for x in base_x..=base_x + width {
+        for z in base_z..=base_z + width {
             if base_y <= ocean_floor(x, z)? {
                 available = true;
                 break 'floor;
@@ -149,7 +173,7 @@ fn plan_magma<R: Clone>(
                         continue;
                     }
                     // Match Java's exact bit-set flattening and mark before the write guard.
-                    let index = x - base_x + (y - base_y) * WIDTH + (z - base_z) * WIDTH * HEIGHT;
+                    let index = x - base_x + (y - base_y) * width + (z - base_z) * width * height;
                     let at = [x, y, z];
                     if visited.insert(index) && writable(at)? && read(at)?.block().name == "netherrack" {
                         // This configuration has zero air-exposure discard chance;
@@ -203,7 +227,7 @@ pub fn plan_seeded_offline_nether_magma_ore<'a>(
             if !default_nether_magma_ore_biome(biome(origin)?)? {
                 return Some(None);
             }
-            let writes = plan_magma(
+            let writes = plan_ore::<33, _>(
                 origin,
                 rng,
                 &mut ocean_floor,
@@ -323,9 +347,39 @@ mod magma_tests {
 
     #[test]
     fn configured_nether_magma_ore_matches_native_visit_order_and_rng() {
+        assert_ore(
+            |p, r, h, w, b| plan_nether_magma_ore(p, r, h, w, b),
+            include_str!("../../../tools/datagen/worldgen-nether-magma-ore-1.21.11.txt"),
+            409,
+        );
+    }
+
+    #[test]
+    fn configured_nether_quartz_ore_matches_native_visit_order_and_rng() {
+        assert_ore(
+            |p, r, h, w, b| plan_nether_quartz_ore(p, r, h, w, b),
+            include_str!("../../../tools/datagen/worldgen-nether-quartz-ore-1.21.11.txt"),
+            52,
+        );
+    }
+
+    type HeightReader<'a> = &'a mut dyn FnMut(i32, i32) -> Option<i32>;
+    type WriteGuard<'a> = &'a mut dyn FnMut([i32; 3]) -> Option<bool>;
+    type BlockReader<'a> = &'a mut dyn FnMut([i32; 3]) -> Option<BlockState>;
+
+    fn assert_ore(
+        plan: impl Fn(
+            [i32; 3],
+            &mut LegacyRandom,
+            HeightReader<'_>,
+            WriteGuard<'_>,
+            BlockReader<'_>,
+        ) -> Option<Vec<[i32; 3]>>,
+        vectors: &str,
+        expected_writes: usize,
+    ) {
         let rock = BlockState::default_of("netherrack").unwrap();
         let basalt = BlockState::default_of("basalt").unwrap();
-        let vectors = include_str!("../../../tools/datagen/worldgen-nether-magma-ore-1.21.11.txt");
         let mut actual = String::new();
         let mut total = 0;
         let mut cases = 0;
@@ -338,10 +392,10 @@ mod magma_tests {
             let mut rng = LegacyRandom::from_seed(seed);
             let mut heights = Vec::new();
             let mut visits = Vec::new();
-            let writes = plan_nether_magma_ore(
+            let writes = plan(
                 origin,
                 &mut rng,
-                |x, z| {
+                &mut |x, z| {
                     heights.push(format!("{x},{z}"));
                     Some(if mode == 2 || (mode == 1 && heights.len() < 4) {
                         0
@@ -349,7 +403,7 @@ mod magma_tests {
                         128
                     })
                 },
-                |[x, y, z]| {
+                &mut |[x, y, z]| {
                     let allowed = if visits.is_empty() {
                         mode != 4
                     } else {
@@ -358,7 +412,7 @@ mod magma_tests {
                     visits.push(([x, y, z], allowed));
                     Some(allowed)
                 },
-                |[x, y, z]| {
+                &mut |[x, y, z]| {
                     Some(if mode != 1 {
                         rock
                     } else {
@@ -396,13 +450,19 @@ mod magma_tests {
             assert!(written.next().is_none());
             writeln!(actual, "writes {}", writes.len()).unwrap();
         }
-        assert_eq!((cases, total), (7, 409));
+        assert_eq!((cases, total), (7, expected_writes));
         assert_eq!(actual, vectors);
         let mut rng = LegacyRandom::from_seed(1);
         let mut expected = rng.clone();
         assert!(
-            plan_nether_magma_ore([0, 64, 0], &mut rng, |_, _| None, |_| Some(true), |_| Some(rock))
-                .is_none()
+            plan(
+                [0, 64, 0],
+                &mut rng,
+                &mut |_, _| None,
+                &mut |_| Some(true),
+                &mut |_| Some(rock)
+            )
+            .is_none()
         );
         assert_eq!(rng.next_u64(), expected.next_u64());
     }
