@@ -366,6 +366,7 @@ enum Ingredient {
     Hopper,
     TripwireHook,
     Bowl,
+    Bow,
     Carrot,
     Apple,
     BakedPotato,
@@ -497,6 +498,7 @@ impl Ingredient {
             "hopper" => Some(Self::Hopper),
             "tripwire_hook" => Some(Self::TripwireHook),
             "bowl" => Some(Self::Bowl),
+            "bow" => Some(Self::Bow),
             "carrot" => Some(Self::Carrot),
             "apple" => Some(Self::Apple),
             "baked_potato" => Some(Self::BakedPotato),
@@ -980,13 +982,21 @@ impl Workbench {
             {
                 ("note_block", 1)
             }
-            HOLLOW_RING
+            HOLLOW_RING | CELLS
                 if materials[7] == Some(Redstone)
+                    && matches!(materials[4], None | Some(Ingredient::Bow))
                     && [0, 1, 2, 3, 5, 6, 8]
                         .iter()
                         .all(|&index| materials[index] == Some(Cobble)) =>
             {
-                ("dropper", 1)
+                (
+                    if materials[4].is_some() {
+                        "dispenser"
+                    } else {
+                        "dropper"
+                    },
+                    1,
+                )
             }
             LADDER_H if uniform(Stick) => ("ladder", 3),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::CutCopper) => {
@@ -5635,6 +5645,45 @@ mod tests {
         assert_eq!(bench.contents().0[1], None);
         assert_eq!(bench.contents().0[37], Some(item("cobblestone", 9)));
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_dispenser_retires_only_the_reserved_plain_bow() {
+        for (center, redstone_slot, expected) in [
+            (Some("bow"), 8, Some("dispenser")),
+            (None, 8, Some("dropper")),
+            (Some("stick"), 8, None),
+            (Some("bow"), 5, None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("cobblestone", 8));
+            backpack[28] = Some(item("redstone", 2));
+            backpack[29] = center.map(|name| item(name, 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for slot in [1, 2, 3, 4, 6, 7, 9] {
+                assert!(bench.pickup(slot, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            if let Some(slot) = center.map(|_| if redstone_slot == 5 { 8 } else { 5 }) {
+                assert!(bench.pickup(39, 0));
+                assert!(bench.pickup(slot, 1));
+            }
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(redstone_slot, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.backpack, backpack);
+            assert_eq!(bench.result(), expected.map(|name| item(name, 1)));
+            if let Some(name) = expected {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(name, 1)));
+                assert_eq!(plan.backpack[27], Some(item("cobblestone", 1)));
+                assert_eq!(plan.backpack[28], Some(item("redstone", 1)));
+                assert_eq!(plan.backpack[29], None);
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+        }
     }
 
     #[test]
