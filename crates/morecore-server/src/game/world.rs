@@ -959,6 +959,88 @@ impl Chunks {
 mod tests {
     use super::*;
 
+    mod owned_worker_batch {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/plugin-preflight/owned_worker_batch.rs"
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+    fn owned_java_reads_retained_holder_data_and_distinguishes_unavailable_from_air() {
+        use std::{path::PathBuf, time::Duration};
+
+        let java = PathBuf::from(std::env::var_os("MC_OWNED_DISPATCH_JAVA").unwrap());
+        let classes = PathBuf::from(std::env::var_os("MC_OWNED_DISPATCH_CLASSES").unwrap());
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let pos = BlockPos::new(-1, 25, -1);
+        let location = pos.chunk();
+        let mut chunks = Chunks::default();
+        assert!(chunks.load(location, 0, &world));
+        let original = chunks
+            .loaded_plugin_view(Dimension::Overworld, location)
+            .unwrap()
+            .0;
+
+        let read = |holders: &Chunks, stamp: ViewStamp| {
+            let (_, view) = holders.loaded_plugin_view(stamp.dimension, stamp.chunk)?;
+            view.read(stamp, pos).map(|value| value.block_data)
+        };
+        let log = BlockState::parse("oak_log[axis=x]").unwrap();
+        assert!(chunks.set_block(pos, log).is_some());
+        let edited = chunks
+            .loaded_plugin_view(Dimension::Overworld, location)
+            .unwrap()
+            .0;
+        let archived_block = read(&chunks, edited);
+        assert_eq!(archived_block.as_deref(), Some("minecraft:oak_log[axis=x]"));
+
+        chunks.map.remove(&location).unwrap();
+        let missing = read(&chunks, original);
+        assert!(missing.is_none());
+        assert_eq!(chunks.len(), 0, "observer must not load a missing holder");
+        assert!(chunks.load(location, 1, &world));
+        let replacement = chunks
+            .loaded_plugin_view(Dimension::Overworld, location)
+            .unwrap()
+            .0;
+        assert_ne!(replacement.incarnation, original.incarnation);
+        assert_eq!(replacement.revision, original.revision);
+        let stale = read(&chunks, original);
+        let available_air = read(&chunks, replacement);
+        assert!(stale.is_none());
+        assert_eq!(available_air.as_deref(), Some("minecraft:air"));
+        assert_eq!(chunks.len(), 1);
+
+        let mut commands = String::from("HELLO J0-1\nLOAD\nENABLE\nEVENT join\n");
+        for value in [archived_block, missing, stale, available_air] {
+            commands.push_str(&format!(
+                "BLOCKDATA {}\n",
+                value.as_deref().unwrap_or("unavailable")
+            ));
+        }
+        commands.push_str("DISABLE\nSTOP\n");
+        let (success, output) = owned_worker_batch::run_worker(
+            &java,
+            &classes,
+            commands.as_bytes(),
+            Duration::from_secs(8),
+            false,
+        )
+        .unwrap()
+        .expect("owned JDK worker timed out");
+        assert!(success);
+        assert_eq!(
+            String::from_utf8(output).unwrap().replace("\r\n", "\n"),
+            concat!(
+                "OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\n",
+                "OK CONSUMED minecraft:oak_log[axis=x]\nOK CONSUMED unavailable\n",
+                "OK CONSUMED unavailable\nOK CONSUMED minecraft:air\nOK DISABLE\nOK STOP\n"
+            ),
+        );
+    }
+
     #[test]
     fn furnace_stamp_rejects_an_edited_or_replaced_chunk_without_loading_it() {
         let world = WorldInfo::flat_overworld(FlatSettings::default());
