@@ -1,6 +1,7 @@
 //! Offline StartPiece in-box writes only. Terrain-dependent supports are excluded.
 use crate::worldgen_structure_candidates::{
-    FortressBridgePiece, FortressBridgePieceKind, FortressFacing, FortressFirstPiece,
+    FortressBridgePiece, FortressBridgePieceKind, FortressCastlePieceKind, FortressCastleSelection,
+    FortressFacing, FortressFirstPiece,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -9,6 +10,8 @@ pub enum StartBlock {
     NetherBricks,
     /// Dry fence with NESW connection bits. Each placement requires the native shape check.
     DryFence(u8),
+    /// Default half and shape, not waterlogged; only facing varies.
+    DryStraightStair(FortressFacing),
 }
 
 use StartBlock::{Air, NetherBricks};
@@ -80,6 +83,7 @@ enum Shape {
     Crossing,
     Straight,
     Room,
+    CastleStairs,
 }
 
 impl StartBlock {
@@ -89,6 +93,15 @@ impl StartBlock {
 
     fn orient(self, facing: FortressFacing) -> Self {
         match (self, facing) {
+            (Self::DryStraightStair(FortressFacing::South), facing) => {
+                use FortressFacing::*;
+                Self::DryStraightStair(match facing {
+                    North => South,
+                    South => North,
+                    West => East,
+                    East => West,
+                })
+            }
             (Self::DryFence(bits), FortressFacing::East | FortressFacing::West) => {
                 Self::DryFence(((bits << 1) & 15) | (bits >> 3))
             }
@@ -213,6 +226,37 @@ pub fn fortress_room_intents_with_supports(
     )
 }
 
+/// Native descending castle stairs. Terrain sampling is only for the support
+/// columns; stairs are bottom-half/straight/dry on placement.
+pub fn fortress_castle_stairs_intents_with_supports(
+    piece: FortressCastleSelection,
+    facing: FortressFacing,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    world_min_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    if piece.kind != Some(FortressCastlePieceKind::Stairs)
+        || piece.chest_pending
+        || piece.filler_seed.is_some()
+        || !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?)
+    {
+        return None;
+    }
+    start_intents(
+        FortressFirstPiece {
+            facing,
+            min: piece.min,
+            max: piece.max,
+        },
+        Shape::CastleStairs,
+        clip_min,
+        clip_max,
+        Some(world_min_y + 1),
+        replaceable,
+    )
+}
+
 fn start_intents(
     piece: FortressFirstPiece,
     shape: Shape,
@@ -224,6 +268,10 @@ fn start_intents(
     let extents = match shape {
         Shape::Crossing => [18, 9, 18],
         Shape::Room => [6, 8, 6],
+        Shape::CastleStairs if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => {
+            [9, 13, 4]
+        }
+        Shape::CastleStairs => [4, 13, 9],
         Shape::Straight if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => [18, 9, 4],
         Shape::Straight => [4, 9, 18],
     };
@@ -254,22 +302,27 @@ fn start_intents(
             Some(())
         };
     let mut result = Vec::new();
-    let boxes = match shape {
-        Shape::Crossing => &BOXES[..],
-        Shape::Room => &ROOM_BOXES[..],
-        Shape::Straight => &STRAIGHT_BOXES[..],
-    };
-    for (index, &([x0, y0, z0, x1, y1, z1], unrotated)) in boxes.iter().enumerate() {
+    let fill = |[x0, y0, z0, x1, y1, z1]: [i32; 6], unrotated: StartBlock, result: &mut Vec<_>| {
+        let block = unrotated.orient(piece.facing);
         for y in y0..=y1 {
             for x in x0..=x1 {
                 for z in z0..=z1 {
                     let pos = at(x, y, z);
                     if inside(pos) {
-                        result.push((pos, unrotated.orient(piece.facing)));
+                        result.push((pos, block));
                     }
                 }
             }
         }
+    };
+    let boxes = match shape {
+        Shape::Crossing => &BOXES[..],
+        Shape::Room => &ROOM_BOXES[..],
+        Shape::Straight => &STRAIGHT_BOXES[..],
+        Shape::CastleStairs => &[],
+    };
+    for (index, &(bounds, block)) in boxes.iter().enumerate() {
+        fill(bounds, block, &mut result);
         if (shape == Shape::Straight && index == 7) || (shape == Shape::Crossing && index == 15) {
             for x in if shape == Shape::Straight { 0..=4 } else { 7..=11 } {
                 for z in 0..=2 {
@@ -289,6 +342,36 @@ fn start_intents(
     if shape == Shape::Room {
         for x in 0..=6 {
             for z in 0..=6 {
+                support(at(x, -1, z), &mut result, &mut replaceable)?;
+            }
+        }
+    }
+    if shape == Shape::CastleStairs {
+        for z in 0_i32..=9 {
+            let base = (7 - z).max(1);
+            let roof = (base + 5).max(14 - z).min(13);
+            fill([0, 0, z, 4, base, z], NetherBricks, &mut result);
+            fill([1, base + 1, z, 3, roof - 1, z], Air, &mut result);
+            if z <= 6 {
+                fill(
+                    [1, base + 1, z, 3, base + 1, z],
+                    StartBlock::DryStraightStair(FortressFacing::South),
+                    &mut result,
+                );
+            }
+            fill([0, roof, z, 4, roof, z], NetherBricks, &mut result);
+            fill([0, base + 1, z, 0, roof - 1, z], NetherBricks, &mut result);
+            fill([4, base + 1, z, 4, roof - 1, z], NetherBricks, &mut result);
+            if z % 2 == 0 {
+                for x in [0, 4] {
+                    fill(
+                        [x, base + 2, z, x, base + 3, z],
+                        StartBlock::DryFence(5),
+                        &mut result,
+                    );
+                }
+            }
+            for x in 0..=4 {
                 support(at(x, -1, z), &mut result, &mut replaceable)?;
             }
         }
@@ -351,6 +434,14 @@ mod tests {
                         Air => 0,
                         NetherBricks => 1,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
+                        StartBlock::DryStraightStair(facing) => {
+                            32 + match facing {
+                                North => 0,
+                                East => 1,
+                                South => 2,
+                                West => 3,
+                            }
+                        }
                     },
                 ]
                 .into_iter()
@@ -370,6 +461,100 @@ mod tests {
             );
             if reads > 0 {
                 assert!(fortress_room_intents_with_supports(piece, lo, hi, 0, |_| None).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn native_fortress_castle_stairs_match_supports_and_oriented_states() {
+        use FortressFacing::*;
+        let rows = include_str!("../../../tools/datagen/nether-fortress-stairs-blocks-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 20);
+        for line in rows.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let facing = match f[0] {
+                "north" => North,
+                "south" => South,
+                "west" => West,
+                "east" => East,
+                _ => panic!("unknown native orientation"),
+            };
+            let min = std::array::from_fn(|i| f[i + 2].parse::<i32>().unwrap());
+            let extent = if matches!(facing, East | West) {
+                [9, 13, 4]
+            } else {
+                [4, 13, 9]
+            };
+            let max = std::array::from_fn(|i| min[i] + extent[i]);
+            let (lo, hi) = match f[1] {
+                "0" | "4" => ([min[0], 0, min[2]], max),
+                "1" => ([-16, min[1] - 1, 32], [-1, max[1], 47]),
+                "2" => (min, max),
+                "3" => ([100, min[1], 100], [115, max[1], 115]),
+                _ => panic!("unknown native clip"),
+            };
+            let piece = FortressCastleSelection {
+                kind: Some(FortressCastlePieceKind::Stairs),
+                min,
+                max,
+                chest_pending: false,
+                filler_seed: None,
+            };
+            let mut reads = 0;
+            let extend = |hash: u64, word: i32| (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            let initial = 0xcbf2_9ce4_8422_2325_u64;
+            let mut read_hash = initial;
+            let writes =
+                fortress_castle_stairs_intents_with_supports(piece, facing, lo, hi, 0, |[x, y, z]| {
+                    reads += 1;
+                    read_hash = [x, y, z].into_iter().fold(read_hash, extend);
+                    // Mixed native profile progresses through air, lava, water,
+                    // glow lichen, seagrass and tall seagrass to solid netherrack.
+                    Some(f[1] == "4" || (x + z).rem_euclid(7) + min[1] - 1 - y < 6)
+                })
+                .unwrap();
+            let hash = writes.iter().fold(initial, |digest, &([x, y, z], kind)| {
+                [
+                    x,
+                    y,
+                    z,
+                    match kind {
+                        Air => 0,
+                        NetherBricks => 1,
+                        StartBlock::DryFence(bits) => 16 + i32::from(bits),
+                        StartBlock::DryStraightStair(facing) => {
+                            32 + match facing {
+                                North => 0,
+                                East => 1,
+                                South => 2,
+                                West => 3,
+                            }
+                        }
+                    },
+                ]
+                .into_iter()
+                .fold(digest, extend)
+            });
+            assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[6], 16).unwrap(), "{line}");
+            assert_eq!(
+                writes.iter().filter(|(_, s)| s.needs_shape_recheck()).count(),
+                f[9].parse::<usize>().unwrap(),
+                "{line}"
+            );
+            assert_eq!(reads, f[7].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(read_hash, u64::from_str_radix(f[8], 16).unwrap(), "{line}");
+            assert!(
+                fortress_castle_stairs_intents_with_supports(piece, facing, lo, hi, -400, |_| panic!(
+                    "over budget"
+                ))
+                .is_none()
+            );
+            if reads > 0 {
+                assert!(
+                    fortress_castle_stairs_intents_with_supports(piece, facing, lo, hi, 0, |_| { None })
+                        .is_none()
+                );
             }
         }
     }
@@ -429,6 +614,14 @@ mod tests {
                         Air => 0,
                         NetherBricks => 1,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
+                        StartBlock::DryStraightStair(facing) => {
+                            32 + match facing {
+                                North => 0,
+                                East => 1,
+                                South => 2,
+                                West => 3,
+                            }
+                        }
                     },
                 ]
                 .into_iter()
