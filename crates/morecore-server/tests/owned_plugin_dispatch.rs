@@ -540,6 +540,25 @@ fn correlated_owned_reply(wire: &str, request: u32) -> Result<BlockPlaceDecision
     Ok(decision)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OwnedCallbackError {
+    Transport(&'static str),
+    Protocol(OwnedReplyError),
+}
+
+fn owned_placement_decision(
+    fixture: Option<&str>,
+    timeout: Duration,
+) -> Result<BlockPlaceDecision, OwnedCallbackError> {
+    let output = owned_worker_result(
+        "HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKPLACE 43 allow\nDISABLE\nSTOP\n",
+        fixture,
+        timeout,
+    )
+    .map_err(OwnedCallbackError::Transport)?;
+    correlated_owned_reply(&output, 43).map_err(OwnedCallbackError::Protocol)
+}
+
 #[test]
 #[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
 fn owned_jdk_correlated_decision_refuses_replay_duplicate_and_misframing_before_write() {
@@ -826,10 +845,7 @@ fn owned_placement_callback_failure_releases_scope_before_fifo_successor() {
             assert!(reader.read(stamp, pos).is_some());
             assert!(reader.read(stamp, pos).is_some());
             assert!(reader.read(stamp, pos).is_none());
-            let output = run_owned_worker(
-                "HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKPLACE 43 allow\nDISABLE\nSTOP\n",
-            );
-            correlated_owned_reply(&output, 43)
+            owned_placement_decision(None, Duration::from_secs(8))
         })
         .unwrap()
         .unwrap();
@@ -838,4 +854,86 @@ fn owned_placement_callback_failure_releases_scope_before_fifo_successor() {
         .unwrap();
     assert_eq!(chunk.block(15, 10, 15), stone);
     assert_eq!(stamp.revision, 4);
+}
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn failed_owned_transport_closes_terminal_dispatch_without_a_permit() {
+    use morecore_data::BlockState;
+    use morecore_server::{
+        plugin_block_place::{
+            FailureRelease, PlacementOwner, PreparedBlockPlace, PreparedDispatchError, PreparedReleaseError,
+            TerminalPlacement,
+        },
+        plugin_block_view::ViewStamp,
+        plugin_coordination::ScopedBlockPlaceError,
+    };
+    use morecore_types::{BlockPos, Dimension};
+    use morecore_world::Chunk;
+
+    let mut coordinator = PluginCoordination::default();
+    let [owner, successor] = [Actor(55), Actor(56)];
+    let [own, peer] = [RegionId(7), RegionId(8)];
+    assert_eq!(coordinator.enter(owner), Some(Admission::Acquired));
+    assert_eq!(coordinator.enter(successor), Some(Admission::Queued));
+    let ticket = coordinator.park(owner, own, &[(peer, false)]).unwrap();
+    assert!(coordinator.parked(ticket, peer));
+    let attempt = PlacementOwner {
+        actor: owner,
+        ticket,
+        region: peer,
+    };
+    let pos = BlockPos::new(-1, 10, -1);
+    let mut stamp = ViewStamp {
+        dimension: Dimension::Nether,
+        chunk: pos.chunk(),
+        revision: 6,
+    };
+    let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
+    let stone = BlockState::default_of("stone").unwrap();
+    let interest = EventInterest::default();
+    interest.publish(&[EventKind::BlockPlace]);
+    let first = PreparedBlockPlace::prepare(&coordinator, attempt, &chunk, stamp, pos, stone).unwrap();
+    let outcome = first.dispatch_terminal_scoped(&mut coordinator, &chunk, stamp, &interest, |reader| {
+        assert_eq!(reader.read(stamp, pos).unwrap().block_data, "minecraft:air");
+        owned_placement_decision(
+            Some("--fixture-oversized-ready-then-hang"),
+            Duration::from_secs(30),
+        )
+    });
+    assert!(matches!(outcome, Err(PreparedReleaseError {
+        cause: PreparedDispatchError::Dispatch(ScopedBlockPlaceError::Listener(
+            OwnedCallbackError::Transport("owned worker invalid reply frame"),
+        )),
+        release: FailureRelease::Started(ref peers),
+    }) if peers.as_slice() == [peer]));
+    assert_eq!(chunk.block(15, 10, 15), BlockState::AIR);
+    assert_eq!(stamp.revision, 6);
+    assert!(!coordinator.may_read_region(owner, ticket, peer));
+    assert_eq!(coordinator.enter(successor), Some(Admission::Queued));
+    assert!(!coordinator.finish_release(owner, ticket));
+    assert!(coordinator.resumed(ticket, peer));
+    assert!(coordinator.finish_release(owner, ticket));
+
+    assert_eq!(coordinator.enter(successor), Some(Admission::Acquired));
+    let fresh = coordinator.park(successor, peer, &[]).unwrap();
+    let attempt = PlacementOwner {
+        actor: successor,
+        ticket: fresh,
+        region: peer,
+    };
+    let approved = PreparedBlockPlace::prepare(&coordinator, attempt, &chunk, stamp, pos, stone).unwrap();
+    let TerminalPlacement::Approved(permit) = approved
+        .dispatch_terminal_scoped(&mut coordinator, &chunk, stamp, &interest, |_| {
+            owned_placement_decision(None, Duration::from_secs(8))
+        })
+        .unwrap()
+    else {
+        panic!("fresh owned response did not grant a permit");
+    };
+    permit
+        .compare_and_commit(&coordinator, attempt, &mut stamp, &mut chunk)
+        .unwrap();
+    assert_eq!(chunk.block(15, 10, 15), stone);
+    assert_eq!(stamp.revision, 7);
 }
