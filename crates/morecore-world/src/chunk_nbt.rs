@@ -426,7 +426,7 @@ fn known_terrain_edit_blocker(
 fn section_entries(document: &Compound) -> std::result::Result<&[Compound], &'static str> {
     match document.get("sections") {
         Some(Tag::List(List::Compound(entries))) => Ok(entries),
-        Some(Tag::List(List::End)) => Ok(&[]),
+        Some(Tag::List(entries)) if entries.is_empty() => Ok(&[]),
         _ => Err("sections"),
     }
 }
@@ -1834,6 +1834,34 @@ mod tests {
                 .unwrap();
             assert!(matches!(document.encode(), Err(ChunkNbtError::UnsafeEdit(key)) if key == field));
         }
+    }
+
+    #[test]
+    fn empty_typed_section_lists_keep_exact_bytes_and_allow_a_real_edit() {
+        let pos = BlockPos::new(-33 * 16 + 5, 80, 31 * 16 + 14);
+        let stone = BlockState::default_of("stone").unwrap();
+        for list in [
+            List::End,
+            List::Int(vec![]),
+            List::String(vec![]),
+            List::Compound(vec![]),
+        ] {
+            let root = header().with("sections", list.clone());
+            assert!(validate_chunk_section_layout(&root, -64, 384).is_ok());
+            assert_eq!(terrain_edit_blocker(&root), Ok(None));
+            let original = serialized(&root);
+            assert_eq!(parsed(&original).get("sections"), Some(&Tag::List(list)));
+            let mut document = decode(&original).unwrap();
+            assert_eq!(document.encode().unwrap(), original);
+            assert!(document.edit_block(pos, stone, true).is_some());
+            let reopened = decode(&document.encode().unwrap()).unwrap();
+            assert_eq!(reopened.chunk().block(pos.x, pos.y, pos.z), stone);
+        }
+
+        let malformed = header().with("sections", List::Int(vec![0]));
+        assert!(validate_chunk_section_layout(&malformed, -64, 384).is_err());
+        assert_eq!(terrain_edit_blocker(&malformed), Err("sections"));
+        assert!(decode(&serialized(&malformed)).is_err());
     }
 
     fn block_tick_fixture() -> (Compound, Compound, BlockPos) {
