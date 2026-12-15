@@ -78,8 +78,31 @@ const ROOM_BOXES: [([i32; 6], StartBlock); 18] = [
     ([6, 5, 2, 6, 5, 4], StartBlock::DryFence(5)),
 ];
 
+const BRIDGE_STAIRS_BOXES: [([i32; 6], StartBlock); 19] = [
+    ([0, 0, 0, 6, 1, 6], NetherBricks),
+    ([0, 2, 0, 6, 10, 6], Air),
+    ([0, 2, 0, 1, 8, 0], NetherBricks),
+    ([5, 2, 0, 6, 8, 0], NetherBricks),
+    ([0, 2, 1, 0, 8, 6], NetherBricks),
+    ([6, 2, 1, 6, 8, 6], NetherBricks),
+    ([1, 2, 6, 5, 8, 6], NetherBricks),
+    ([0, 3, 2, 0, 5, 4], StartBlock::DryFence(5)),
+    ([6, 3, 2, 6, 5, 2], StartBlock::DryFence(5)),
+    ([6, 3, 4, 6, 5, 4], StartBlock::DryFence(5)),
+    ([5, 2, 5, 5, 2, 5], NetherBricks),
+    ([4, 2, 5, 4, 3, 5], NetherBricks),
+    ([3, 2, 5, 3, 4, 5], NetherBricks),
+    ([2, 2, 5, 2, 5, 5], NetherBricks),
+    ([1, 2, 5, 1, 6, 5], NetherBricks),
+    ([1, 7, 1, 5, 7, 4], NetherBricks),
+    ([6, 8, 2, 6, 8, 4], Air),
+    ([2, 6, 0, 4, 8, 0], NetherBricks),
+    ([2, 5, 0, 4, 5, 0], StartBlock::DryFence(10)),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
+    BridgeStairs,
     Crossing,
     Straight,
     Room,
@@ -226,6 +249,34 @@ pub fn fortress_room_intents_with_supports(
     )
 }
 
+/// Ordered offline bridge stairs room writes with a replaceability lookup for its
+/// 7×7 support footprint. Fences denote a later shape recheck; nothing is applied.
+pub fn fortress_bridge_stairs_intents_with_supports(
+    piece: FortressBridgePiece,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    world_min_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    if piece.kind != FortressBridgePieceKind::Stairs
+        || !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?)
+    {
+        return None;
+    }
+    start_intents(
+        FortressFirstPiece {
+            facing: piece.facing,
+            min: piece.min,
+            max: piece.max,
+        },
+        Shape::BridgeStairs,
+        clip_min,
+        clip_max,
+        Some(world_min_y + 1),
+        replaceable,
+    )
+}
+
 /// Native descending castle stairs. Terrain sampling is only for the support
 /// columns; stairs are bottom-half/straight/dry on placement.
 pub fn fortress_castle_stairs_intents_with_supports(
@@ -268,6 +319,7 @@ fn start_intents(
     let extents = match shape {
         Shape::Crossing => [18, 9, 18],
         Shape::Room => [6, 8, 6],
+        Shape::BridgeStairs => [6, 10, 6],
         Shape::CastleStairs if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => {
             [9, 13, 4]
         }
@@ -318,6 +370,7 @@ fn start_intents(
     let boxes = match shape {
         Shape::Crossing => &BOXES[..],
         Shape::Room => &ROOM_BOXES[..],
+        Shape::BridgeStairs => &BRIDGE_STAIRS_BOXES[..],
         Shape::Straight => &STRAIGHT_BOXES[..],
         Shape::CastleStairs => &[],
     };
@@ -339,7 +392,7 @@ fn start_intents(
             }
         }
     }
-    if shape == Shape::Room {
+    if matches!(shape, Shape::Room | Shape::BridgeStairs) {
         for x in 0..=6 {
             for z in 0..=6 {
                 support(at(x, -1, z), &mut result, &mut replaceable)?;
@@ -461,6 +514,89 @@ mod tests {
             );
             if reads > 0 {
                 assert!(fortress_room_intents_with_supports(piece, lo, hi, 0, |_| None).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn native_fortress_bridge_stairs_matches_supports_and_fence_states() {
+        use FortressFacing::*;
+        let rows = include_str!("../../../tools/datagen/nether-fortress-bridge-stairs-blocks-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 20);
+        for line in rows.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let facing = match f[0] {
+                "north" => North,
+                "south" => South,
+                "west" => West,
+                "east" => East,
+                _ => panic!("unknown native orientation"),
+            };
+            let min = std::array::from_fn(|i| f[i + 2].parse::<i32>().unwrap());
+            let extent = [6, 10, 6];
+            let max = std::array::from_fn(|i| min[i] + extent[i]);
+            let (lo, hi) = match f[1] {
+                "0" | "4" => ([min[0], 0, min[2]], max),
+                "1" => ([-16, min[1] - 1, 32], [-1, max[1], 47]),
+                "2" => (min, max),
+                "3" => ([100, min[1], 100], [115, max[1], 115]),
+                _ => panic!("unknown native clip"),
+            };
+            let piece = FortressBridgePiece {
+                kind: FortressBridgePieceKind::Stairs,
+                facing,
+                min,
+                max,
+            };
+            let mut reads = 0;
+            let extend = |hash: u64, word: i32| (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            let initial = 0xcbf2_9ce4_8422_2325_u64;
+            let mut read_hash = initial;
+            let writes = fortress_bridge_stairs_intents_with_supports(piece, lo, hi, 0, |[x, y, z]| {
+                reads += 1;
+                read_hash = [x, y, z].into_iter().fold(read_hash, extend);
+                // Mixed native profile progresses through air, lava, water,
+                // glow lichen, seagrass and tall seagrass to solid netherrack.
+                Some(f[1] == "4" || (x + z).rem_euclid(7) + min[1] - 1 - y < 6)
+            })
+            .unwrap();
+            let hash = writes.iter().fold(initial, |digest, &([x, y, z], kind)| {
+                [
+                    x,
+                    y,
+                    z,
+                    match kind {
+                        Air => 0,
+                        NetherBricks => 1,
+                        StartBlock::DryFence(bits) => 16 + i32::from(bits),
+                        StartBlock::DryStraightStair(facing) => {
+                            32 + match facing {
+                                North => 0,
+                                East => 1,
+                                South => 2,
+                                West => 3,
+                            }
+                        }
+                    },
+                ]
+                .into_iter()
+                .fold(digest, extend)
+            });
+            assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[6], 16).unwrap(), "{line}");
+            assert_eq!(
+                writes.iter().filter(|(_, s)| s.needs_shape_recheck()).count(),
+                f[9].parse::<usize>().unwrap(),
+                "{line}"
+            );
+            assert_eq!(reads, f[7].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(read_hash, u64::from_str_radix(f[8], 16).unwrap(), "{line}");
+            assert!(
+                fortress_bridge_stairs_intents_with_supports(piece, lo, hi, -400, |_| panic!("over budget"))
+                    .is_none()
+            );
+            if reads > 0 {
+                assert!(fortress_bridge_stairs_intents_with_supports(piece, lo, hi, 0, |_| None).is_none());
             }
         }
     }
