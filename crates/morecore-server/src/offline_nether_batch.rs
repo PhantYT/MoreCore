@@ -270,6 +270,131 @@ pub fn stage_nether_quartz_ore_preview(
         .ok_or(BatchError::QuartzOreUnavailable(center))
 }
 
+/// The freshly lit center and the earlier magma write intentions used for it.
+pub struct MagmaLightPreview {
+    pub center: Chunk,
+    pub trace: Vec<morecore_world::worldgen_magma::NetherMagmaOreInvocation>,
+    pub random: morecore_world::worldgen_random::DecorationRandom,
+}
+
+/// Run just the selected magma ore feature, then recompute block light after
+/// all its writes on the owned neighborhood. Neither stage reads or saves files.
+pub fn stage_lit_nether_magma_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<MagmaLightPreview, BatchError> {
+    let positions = neighborhood(center)?;
+    let snapshots = stage_nether_batch(seed, &positions, workers, true)?;
+    let mut chunks: [Chunk; 9] = snapshots
+        .try_into()
+        .map_err(|_| BatchError::MagmaOreUnavailable(center))?;
+    let (trace, random) = morecore_world::worldgen_features::preview_carved_nether_magma_ore(&chunks, seed)
+        .ok_or(BatchError::MagmaOreUnavailable(center))?;
+    let magma = morecore_data::BlockState::default_of("magma_block")
+        .ok_or(BatchError::MagmaOreUnavailable(center))?;
+    for call in &trace {
+        for &[x, y, z] in &call.writes {
+            let dx = x.div_euclid(16) - center.x + 1;
+            let dz = z.div_euclid(16) - center.z + 1;
+            if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+                return Err(BatchError::MagmaOreUnavailable(center));
+            }
+            chunks[(dz * 3 + dx) as usize]
+                .set_block_deferred_light(x, y, z, magma)
+                .ok_or(BatchError::MagmaOreUnavailable(center))?;
+        }
+    }
+    let chunks = chunks
+        .into_iter()
+        .map(|chunk| {
+            let pos = chunk.pos();
+            chunk
+                .into_unlit_nether_envelope()
+                .ok_or(BatchError::EnvelopeUnavailable(pos))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(MagmaLightPreview {
+        center: light_center(chunks),
+        trace,
+        random,
+    })
+}
+
+#[cfg(test)]
+mod magma_light_tests {
+    use super::*;
+    use std::{collections::BTreeSet, fmt::Write};
+
+    #[test]
+    fn natural_magma_then_light_matches_java_and_changes_center_edges() {
+        let pos = ChunkPos::new(4, -16);
+        let before = stage_lit_carved_nether_center(0, pos, 2).unwrap();
+        let MagmaLightPreview {
+            center,
+            trace,
+            mut random,
+        } = stage_lit_nether_magma_preview(0, pos, 2).unwrap();
+        let mut actual = String::from("seed 0 4 -16\n");
+        let mut writes = BTreeSet::new();
+        for call in &trace {
+            let [x, y, z] = call.origin;
+            writeln!(actual, "candidate {x} {y} {z}").unwrap();
+            for [x, y, z] in &call.writes {
+                assert!(writes.insert(format!("write {x} {y} {z}")));
+            }
+        }
+        for row in &writes {
+            writeln!(actual, "{row}").unwrap();
+        }
+        writeln!(
+            actual,
+            "end {} {} {:016x}",
+            trace.len(),
+            writes.len(),
+            random.next_u64()
+        )
+        .unwrap();
+        let old = before.block_light();
+        let new = center.block_light();
+        assert_eq!((old.len(), new.len()), (18, 18));
+        let (mut changed, mut edge, mut lower) = (0, 0, 0);
+        for (section, (old, new)) in old.iter().zip(new).enumerate() {
+            for i in 0..4096 {
+                let (previous, after) = (old.get(i), new.get(i));
+                if previous == after {
+                    continue;
+                }
+                let (x, y, z) = (i % 16, section as i32 * 16 - 16 + (i / 256) as i32, (i / 16) % 16);
+                changed += 1;
+                edge += usize::from(x == 0 || x == 15 || z == 0 || z == 15);
+                lower += usize::from(after < previous);
+                writeln!(actual, "delta {x} {y} {z} {previous} {after}").unwrap();
+            }
+        }
+        assert_eq!((changed, edge, lower), (144, 38, 0));
+        writeln!(actual, "light_changed {changed} {edge} {lower}").unwrap();
+        for (section, layer) in new.iter().enumerate() {
+            write!(actual, "light {} ", section as i32 - 1).unwrap();
+            let (mut previous, mut count) = (layer.get(0), 0);
+            for i in 0..4096 {
+                let value = layer.get(i);
+                if value != previous {
+                    write!(actual, "{count}:{previous:x},").unwrap();
+                    previous = value;
+                    count = 0;
+                }
+                count += 1;
+            }
+            writeln!(actual, "{count}:{previous:x}").unwrap();
+        }
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-magma-then-light-1.21.11.txt")
+        );
+    }
+}
+
 // Only called with the exact row-major 3×3 neighborhood above.
 fn light_center(chunks: Vec<Chunk>) -> Chunk {
     use std::sync::Arc;
