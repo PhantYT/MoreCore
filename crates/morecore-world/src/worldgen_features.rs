@@ -1472,6 +1472,168 @@ pub fn plan_nether_lava_spring(
     }))
 }
 
+/// Default Java 1.21.11 BiomeFilter membership for canonical Nether biomes.
+pub fn default_nether_lava_spring_biome(variant: NetherLavaSpringPlacement, biome: &str) -> Option<bool> {
+    let basalt = match biome.strip_prefix("minecraft:").unwrap_or(biome) {
+        "basalt_deltas" => true,
+        "nether_wastes" | "warped_forest" | "soul_sand_valley" | "crimson_forest" => false,
+        _ => return None,
+    };
+    Some(
+        basalt
+            == matches!(
+                variant,
+                NetherLavaSpringPlacement::Delta | NetherLavaSpringPlacement::ClosedDouble
+            ),
+    )
+}
+
+/// One ordered outer invocation and its configured placement, if any.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NetherLavaSpringInvocation {
+    pub origin: [i32; 3],
+    pub biome_accepted: bool,
+    pub intent: Option<NetherLavaSpringPlan>,
+}
+
+/// Compose one placed spring feature over a caller-owned offline snapshot. Earlier
+/// successful placements overlay the reader during this run. No blocks are committed
+/// and no fluid ticks are scheduled. Unsupported or incomplete data returns no trace.
+pub fn plan_seeded_offline_nether_lava_spring<'a>(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    variant: NetherLavaSpringPlacement,
+    mut biome: impl FnMut([i32; 3]) -> Option<&'a str>,
+    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<(Vec<NetherLavaSpringInvocation>, DecorationRandom)> {
+    let configured = match variant {
+        NetherLavaSpringPlacement::Delta => NetherLavaSpring::MixedRock,
+        NetherLavaSpringPlacement::Open => NetherLavaSpring::Open,
+        NetherLavaSpringPlacement::Closed | NetherLavaSpringPlacement::ClosedDouble => {
+            NetherLavaSpring::Closed
+        }
+    };
+    let mut placed = std::collections::HashMap::new();
+    let mut trace = Some(Vec::new());
+    let (_, random) = seeded_nether_lava_spring_origins(seed, chunk, variant, |origin, _| {
+        let Some(mut visits) = trace.take() else {
+            return;
+        };
+        let mut report = || {
+            let biome_accepted = default_nether_lava_spring_biome(variant, biome(origin)?)?;
+            let intent = if biome_accepted {
+                plan_nether_lava_spring(origin, configured, |at| {
+                    placed.get(&at).copied().or_else(|| read(at))
+                })?
+            } else {
+                None
+            };
+            Some(NetherLavaSpringInvocation {
+                origin,
+                biome_accepted,
+                intent,
+            })
+        };
+        if let Some(invocation) = report() {
+            if let Some(intent) = invocation.intent {
+                placed.insert(intent.origin, intent.lava);
+            }
+            visits.push(invocation);
+            trace = Some(visits);
+        }
+    })?;
+    Some((trace?, random))
+}
+
+#[cfg(test)]
+mod spring_compose_tests {
+    use super::*;
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    #[test]
+    fn seeded_nether_lava_springs_match_native_biome_writes_and_tick_intent() {
+        let names = [
+            "nether_wastes",
+            "warped_forest",
+            "soul_sand_valley",
+            "basalt_deltas",
+            "crimson_forest",
+        ];
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let cave = BlockState::default_of("cave_air").unwrap();
+        let read = |[x, y, z]: [i32; 3]| {
+            Some(match (x * 17 + y * 71 + z * 29).rem_euclid(19) {
+                2 => cave,
+                7 => BlockState::AIR,
+                _ => rock,
+            })
+        };
+        let biome = |[x, y, z]: [i32; 3]| Some(names[(x + y + z).rem_euclid(5) as usize]);
+        let chunk = ChunkPos::new(-1, 1);
+        let mut actual = String::new();
+        let mut rejected = 0;
+        for (variant, name, writes_expected) in [
+            (NetherLavaSpringPlacement::Delta, "spring_delta", 2),
+            (NetherLavaSpringPlacement::Open, "spring_open", 4),
+            (NetherLavaSpringPlacement::ClosedDouble, "spring_closed_double", 5),
+            (NetherLavaSpringPlacement::Closed, "spring_closed", 6),
+        ] {
+            write!(actual, "feature {name} {}", variant.placement().0).unwrap();
+            for member in names {
+                write!(
+                    actual,
+                    " {}",
+                    default_nether_lava_spring_biome(variant, member).unwrap()
+                )
+                .unwrap();
+            }
+            writeln!(actual).unwrap();
+            let (trace, mut random) =
+                plan_seeded_offline_nether_lava_spring(0, chunk, variant, biome, read).unwrap();
+            let mut writes = 0;
+            rejected += trace.iter().filter(|entry| !entry.biome_accepted).count();
+            for entry in trace {
+                let [x, y, z] = entry.origin;
+                writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                if entry.biome_accepted {
+                    writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                }
+                if let Some(intent) = entry.intent {
+                    writes += 1;
+                    assert_eq!(intent.origin, entry.origin);
+                    assert_eq!(intent.lava, BlockState::parse("lava[level=0]").unwrap());
+                    assert_eq!(intent.lava_tick_delay, 0);
+                    writeln!(actual, "write {x} {y} {z}\ntick {x} {y} {z}").unwrap();
+                }
+            }
+            assert_eq!(writes, writes_expected);
+            writeln!(actual, "end true {writes} {:016x}", random.next_u64()).unwrap();
+        }
+        assert!(rejected > 0);
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-lava-spring-compose-1.21.11.txt")
+        );
+        assert!(
+            plan_seeded_offline_nether_lava_spring(
+                0,
+                chunk,
+                NetherLavaSpringPlacement::Open,
+                |_| Some("unknown"),
+                |_| panic!("unexpected block read")
+            )
+            .is_none()
+        );
+        assert!(
+            plan_seeded_offline_nether_lava_spring(0, chunk, NetherLavaSpringPlacement::Open, biome, |_| {
+                None
+            })
+            .is_none()
+        );
+    }
+}
+
 #[cfg(test)]
 mod spring_tests {
     use super::*;
