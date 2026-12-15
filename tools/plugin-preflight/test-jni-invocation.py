@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         assert decision.returncode == 0 and not decision.stderr, decision.stderr
         scope = "JNI Rust request: 12 exact immutable coordinate objects and scope decisions"
         lifecycle = "JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload"
-        foreign_result = "Java FFM: Rust lease scopes, request budget, revocation and fresh generation"
+        foreign_result = "Java FFM: Rust lease scopes, callback exception cleanup, revocation and fresh budget"
         context = "JNI owned archive scope: private resource isolated; callback context restored on success and failure"
         dependency = "JNI owned dependency: missing preflight, joined/isolated classpaths, reverse shutdown and reload"
         assert decision.stdout.splitlines() == [*lines, extra, scope, foreign_result, lifecycle, context, dependency], decision.stdout

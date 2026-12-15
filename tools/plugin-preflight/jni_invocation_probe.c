@@ -532,7 +532,7 @@ int main(int argc, char **argv) {
 #ifdef MC_JNI_RUST_DECISION_FIXTURE
         puts("JNI Rust decision: allow, cancel, invalid, exception, allow after clear");
         puts("JNI Rust request: 12 exact immutable coordinate objects and scope decisions");
-        puts("Java FFM: Rust lease scopes, request budget, revocation and fresh generation");
+        puts("Java FFM: Rust lease scopes, callback exception cleanup, revocation and fresh budget");
         puts("JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload");
         puts("JNI owned archive scope: private resource isolated; callback context restored on success and failure");
         puts("JNI owned dependency: missing preflight, joined/isolated classpaths, reverse shutdown and reload");

@@ -18,20 +18,48 @@ public final class FixedForeignCall {
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
         int owner = 17;
         long token = (long) begin.invokeExact(owner);
-        if (token <= (1L << 32) || (long) begin.invokeExact(19) != 0L) return false;
-        if ((int) operation.invokeExact(19, token, 11) != -1
-                || (int) operation.invokeExact(owner, token, -1) != -1
-                || (int) operation.invokeExact(owner, token + (1L << 32), 11) != -1
-                || (int) end.invokeExact(19, token) != 0
-                || (int) operation.invokeExact(owner, token, 11) != 33
-                || (int) operation.invokeExact(owner, token, 20) != 60
-                || (int) operation.invokeExact(owner, token, 1) != -1
-                || (int) end.invokeExact(owner, token) != 1) return false;
+        if (token == 0) return false;
+        try {
+            if (token <= (1L << 32) || (long) begin.invokeExact(19) != 0L
+                    || (int) operation.invokeExact(19, token, 11) != -1
+                    || (int) operation.invokeExact(owner, token, -1) != -1
+                    || (int) operation.invokeExact(owner, token + (1L << 32), 11) != -1
+                    || (int) end.invokeExact(19, token) != 0
+                    || (int) operation.invokeExact(owner, token, 11) != 33
+                    || (int) operation.invokeExact(owner, token, 20) != 60
+                    || (int) operation.invokeExact(owner, token, 1) != -1) return false;
+        } finally {
+            if ((int) end.invokeExact(owner, token) != 1) throw new AssertionError("normal scope did not close");
+        }
+
+        long failed = (long) begin.invokeExact(owner);
+        if (failed == 0) return false;
+        try {
+            try {
+                if (failed != token + 1
+                        || (int) operation.invokeExact(owner, token, 1) != -1
+                        || (int) operation.invokeExact(owner, failed, 1) != 3) return false;
+                throw new IllegalStateException("fixed Java callback failure");
+            } finally {
+                if ((int) end.invokeExact(owner, failed) != 1) throw new AssertionError("failed scope did not close");
+            }
+        } catch (IllegalStateException failure) {
+            if (!"fixed Java callback failure".equals(failure.getMessage())) throw failure;
+        }
+        // The failed callback spent only one of its two calls; revocation, not
+        // exhaustion, must reject its handle after unwinding through finally.
+        if ((int) operation.invokeExact(owner, failed, 1) != -1) return false;
+
         long fresh = (long) begin.invokeExact(owner);
-        return fresh == token + 1
-                && (int) operation.invokeExact(owner, token, 1) == -1
-                && (int) operation.invokeExact(owner, fresh, 1) == 3
-                && (int) end.invokeExact(owner, fresh) == 1
-                && (int) operation.invokeExact(owner, fresh, 1) == -1;
+        if (fresh == 0) return false;
+        try {
+            return fresh == failed + 1
+                    && (int) operation.invokeExact(owner, failed, 1) == -1
+                    && (int) operation.invokeExact(owner, fresh, 1) == 3
+                    && (int) operation.invokeExact(owner, fresh, 2) == 6
+                    && (int) operation.invokeExact(owner, fresh, 1) == -1;
+        } finally {
+            if ((int) end.invokeExact(owner, fresh) != 1) throw new AssertionError("fresh scope did not close");
+        }
     }
 }
