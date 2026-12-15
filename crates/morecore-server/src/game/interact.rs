@@ -2846,6 +2846,7 @@ impl Region {
             neighbors,
             ctx.config.experimental_repeaters,
             observers,
+            ctx.config.experimental_redstone_torches,
         ) {
             self.change_blocks_raw(ctx, &[(pos, replacement)], None);
         }

@@ -188,12 +188,13 @@ const copperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_POWER === '1'
 const woodTrapdoorRepeaterFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_REPEATER === '1'
 const woodTrapdoorButtonFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_BUTTON === '1'
 const woodTrapdoorFixture = woodTrapdoorRepeaterFixture || woodTrapdoorButtonFixture || copperTrapdoorFixture || process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
+const gateTorchFixture = process.env.MC_PLAIN_GATE_TORCH === '1'
 const gateRepeaterFixture = process.env.MC_PLAIN_GATE_REPEATER === '1'
 const diodeSlabFloorFixture = process.env.MC_PLAIN_DIODE_SLAB_FLOOR === '1'
 const diodeFloorFixture = diodeSlabFloorFixture || process.env.MC_PLAIN_DIODE_STONE_FLOOR === '1'
 const gateLeverFixture = process.env.MC_PLAIN_FENCE_GATE_LEVER === '1'
 const gateButtonFixture = process.env.MC_PLAIN_FENCE_GATE_BUTTON === '1'
-const gatePowerFixture = gateButtonFixture || gateLeverFixture || gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
+const gatePowerFixture = gateTorchFixture || gateButtonFixture || gateLeverFixture || gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
 const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
 const hopperButtonFixture = process.env.MC_PLAIN_HOPPER_SIDE_BUTTON === '1'
 const hopperLockFixture = hopperButtonFixture || hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
@@ -370,8 +371,8 @@ async function launch (label, experimental) {
       (poweredLeverSupportFixture && experimental ? 'experimental-powered-lever-support = true\n' : '') +
       (poweredButtonSupportFixture && experimental ? 'experimental-powered-button-support = true\n' : '') +
       (woodTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
-      (pistonTorchFixture || noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture || doorRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
-      ((pistonTorchFixture || (noteTorchFixture && experimental)) ? 'experimental-redstone-torches = true\n' : '') +
+      (gateTorchFixture || pistonTorchFixture || noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture || doorRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
+      ((gateTorchFixture || pistonTorchFixture || (noteTorchFixture && experimental)) ? 'experimental-redstone-torches = true\n' : '') +
       ((noteRepeaterFixture && experimental) || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture || doorRepeaterFixture ? 'experimental-repeaters = true\n' : '') +
       (diodeFloorFixture ? 'experimental-comparators = true\n' : '') +
       ((pistonPlateFixture || pistonWeightedPlateFixture) ? 'experimental-pressure-plates = true\n' : '') +
@@ -5364,6 +5365,30 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => exact(false, false), 'last direct source loss did not close the gate')
     assert.ok(prop(gate, 'facing', facing) && prop(gate, 'in_wall', inWall),
       'input edge incorrectly changed gate orientation/wall geometry')
+    if (gateTorchFixture) {
+      await remove(remote)
+      await place('torch', 1, first)
+      await sendFence()
+      assert.ok(exact(false, false), 'an ordinary torch incorrectly powered the gate')
+      await remove(first)
+      await place('redstone_torch', 1, first)
+      await sendFence()
+      assert.ok(prop(first, 'lit', true) && exact(enabled, enabled),
+        'lit direct redstone torch did not produce the expected gate edge')
+      if (enabled) {
+        toggle()
+        await wait(() => exact(false, true), 'powered gate could not be shut by hand')
+      }
+      await place('redstone_torch', 1, redundant)
+      await remove(first)
+      assert.ok(prop(redundant, 'lit', true) && exact(false, enabled),
+        'another adjacent torch lost manual gate state')
+      await remove(redundant)
+      await wait(() => exact(false, false), 'last torch did not clear the gate latch')
+      assert.ok(prop(gate, 'facing', facing) && prop(gate, 'in_wall', inWall))
+      console.log(`PASS ${actor.version}: direct torch gate edges preserve manual state between edges (flag ${enabled}).`)
+      return
+    }
     if (gateLeverFixture) {
       await place('lever', 1, first)
       const switchLever = () => { select(4); use(first, 1, [0.5, 1, 0.5]) }
