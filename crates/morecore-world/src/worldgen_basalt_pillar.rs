@@ -3,7 +3,7 @@
 use morecore_data::BlockState;
 use std::collections::HashSet;
 
-use crate::worldgen_random::LegacyRandom;
+use crate::worldgen_random::{DecorationRandom, LegacyRandom};
 
 const FACES: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
 
@@ -11,10 +11,20 @@ const FACES: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
 /// The snapshot is untouched. Missing input returns no plan and preserves RNG.
 /// Repeated native write intents are retained in order.
 pub fn plan_nether_basalt_pillar(
-    origin @ [x, y, z]: [i32; 3],
+    origin: [i32; 3],
     random: &mut LegacyRandom,
     writable: impl FnOnce([i32; 3]) -> Option<bool>,
+    read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<Vec<[i32; 3]>> {
+    plan_basalt_pillar(origin, random, writable, read, LegacyRandom::next_bounded)
+}
+
+fn plan_basalt_pillar<R: Clone>(
+    origin @ [x, y, z]: [i32; 3],
+    random: &mut R,
+    writable: impl FnOnce([i32; 3]) -> Option<bool>,
     mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+    draw: impl Fn(&mut R, i32) -> Option<i32>,
 ) -> Option<Vec<[i32; 3]>> {
     if !(0..256).contains(&y) {
         return None;
@@ -50,7 +60,7 @@ pub fn plan_nether_basalt_pillar(
         put([x, yy, z], &mut placed);
         for (on, (dx, dz)) in active.iter_mut().zip(FACES) {
             if *on {
-                *on = rng.next_bounded(10)? != 0;
+                *on = draw(&mut rng, 10)? != 0;
                 if *on {
                     put([x + dx, yy, z + dz], &mut placed);
                 }
@@ -60,13 +70,13 @@ pub fn plan_nether_basalt_pillar(
     }
     for (dx, dz) in FACES {
         // Java nextBoolean consumes the same high bit as a power-of-two nextInt(2).
-        if rng.next_bounded(2)? != 0 {
+        if draw(&mut rng, 2)? != 0 {
             put([x + dx, yy + 1, z + dz], &mut placed);
         }
     }
     for dx in -3_i32..=3 {
         for dz in -3_i32..=3 {
-            if rng.next_bounded(10)? >= 10 - dx.abs() * dz.abs() {
+            if draw(&mut rng, 10)? >= 10 - dx.abs() * dz.abs() {
                 continue;
             }
             let mut base_y = yy;
@@ -83,6 +93,133 @@ pub fn plan_nether_basalt_pillar(
     }
     *random = rng;
     Some(writes)
+}
+
+#[derive(Clone, Debug)]
+pub struct NetherPlacedPillarAttempt {
+    pub origin: [i32; 3],
+    pub biome_accepted: bool,
+    pub writes: Vec<[i32; 3]>,
+}
+
+/// Default Java 1.21.11 step 2 index 0 basalt pillar placement over borrowed
+/// carved Nether terrain. Ten opportunities are sampled lazily; configured
+/// writes are visible to later opportunities only through a private overlay.
+pub fn preview_carved_nether_basalt_pillar(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<(Vec<NetherPlacedPillarAttempt>, DecorationRandom)> {
+    use crate::{
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+        worldgen_features::validate_unlit_nether_neighborhood,
+    };
+    validate_unlit_nether_neighborhood(chunks)?;
+    let center = chunks[4].pos();
+    if !(-1_874_998..=1_874_998).contains(&center.x) || !(-1_874_998..=1_874_998).contains(&center.z) {
+        return None;
+    }
+    let base_x = center.x.checked_mul(16)?;
+    let base_z = center.z.checked_mul(16)?;
+    let zoom = biome_zoom_seed(seed);
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let at = |x: i32, z: i32| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        ((0..3).contains(&dx) && (0..3).contains(&dz)).then(|| &chunks[(dz * 3 + dx) as usize])
+    };
+    let basalt = BlockState::parse("basalt[axis=y]")?;
+    let (_, mut random) = DecorationRandom::feature(seed, base_x, base_z, 0, 2);
+    let mut previous = HashSet::new();
+    let mut attempts = Vec::new();
+    for _ in 0..10 {
+        let x = base_x + random.next_bounded(16)?;
+        let z = base_z + random.next_bounded(16)?;
+        let y = random.next_bounded(128)?;
+        let origin = [x, y, z];
+        let name = nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?)?;
+        let biome_accepted = name.strip_prefix("minecraft:").unwrap_or(name) == "soul_sand_valley";
+        let writes = if biome_accepted {
+            plan_basalt_pillar(
+                origin,
+                &mut random,
+                |_| Some(true),
+                |pos @ [x, y, z]| {
+                    if previous.contains(&pos) {
+                        Some(basalt)
+                    } else {
+                        Some(at(x, z)?.block(x, y, z))
+                    }
+                },
+                DecorationRandom::next_bounded,
+            )?
+        } else {
+            Vec::new()
+        };
+        previous.extend(writes.iter().copied());
+        attempts.push(NetherPlacedPillarAttempt {
+            origin,
+            biome_accepted,
+            writes,
+        });
+    }
+    Some((attempts, random))
+}
+
+#[cfg(test)]
+mod placed_pillar_tests {
+    use super::*;
+    use crate::worldgen_carver::stage_carved_nether_chunk;
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    #[test]
+    fn natural_placed_basalt_pillars_match_native_lazy_dispatch_and_biome_filter() {
+        let evidence = [
+            include_str!("../../../tools/datagen/worldgen-nether-placed-basalt-pillar-1.21.11.txt"),
+            include_str!("../../../tools/datagen/worldgen-nether-placed-basalt-pillar-rejected-1.21.11.txt"),
+        ];
+        for (case, expected) in evidence.into_iter().enumerate() {
+            let mut input = expected.lines().next().unwrap().split_ascii_whitespace().skip(1);
+            let seed = input.next().unwrap().parse().unwrap();
+            let x_center = input.next().unwrap().parse::<i32>().unwrap();
+            let z_center = input.next().unwrap().parse::<i32>().unwrap();
+            let chunks = std::array::from_fn(|i| {
+                let pos = ChunkPos::new(x_center + (i % 3) as i32 - 1, z_center + (i / 3) as i32 - 1);
+                stage_carved_nether_chunk(seed, pos).unwrap().chunk
+            });
+            let (attempts, mut rng) = preview_carved_nether_basalt_pillar(&chunks, seed).unwrap();
+            let mut actual = format!("seed {seed} {x_center} {z_center}\n");
+            let (mut accepted, mut writes) = (0, 0);
+            let count = attempts.len();
+            assert_eq!(count, 10);
+            for call in attempts {
+                let [x, y, z] = call.origin;
+                writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                if call.biome_accepted {
+                    accepted += 1;
+                    writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                }
+                for [x, y, z] in call.writes {
+                    writes += 1;
+                    writeln!(actual, "write {x} {y} {z}").unwrap();
+                }
+            }
+            if case == 0 {
+                assert!(writes > 0);
+            } else {
+                assert_eq!((accepted, writes), (if case == 1 { 0 } else { 10 }, 0));
+            }
+            writeln!(
+                actual,
+                "end {} {count} {accepted} {writes} {:016x}",
+                writes > 0,
+                rng.next_u64()
+            )
+            .unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,12 @@
+seed 0 0 -16
+candidate 9 124 -250
+candidate 1 15 -244
+candidate 5 23 -250
+candidate 12 58 -249
+candidate 8 95 -252
+candidate 0 83 -248
+candidate 0 125 -248
+candidate 6 86 -252
+candidate 8 38 -245
+candidate 1 76 -243
+end false 10 0 0 25b83278a308f561
