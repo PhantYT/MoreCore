@@ -120,6 +120,34 @@ def run(binary, yaml, jdk):
 
                 return subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", "--paper-checked", str(archive)],
                                       capture_output=True, timeout=10)
+            # Separately compiled symbols are intentionally not a pinned Paper API.
+            # Only symbolic ancestry is asserted; archive classes are never defined.
+            role_classes = root / "role-classes"
+            role_classes.mkdir()
+            pretend_api = root / "PluginLoader.java"
+            pretend_api.write_text("package io.papermc.paper.plugin.loader; public interface PluginLoader {}")
+            owned_roles = root / "Loader.java"
+            owned_roles.write_text("package fixture; interface Extra {} interface Mid "
+                                   "extends io.papermc.paper.plugin.loader.PluginLoader {} "
+                                   "class Parent implements Mid, Extra {} public final class Loader extends Parent { "
+                                   "static { if (System.nanoTime() != 0L) throw new AssertionError(\"entry initialized\"); } }")
+            subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(role_classes),
+                            str(pretend_api), str(owned_roles)], check=True, timeout=10)
+            def ancestry(included):
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("paper-plugin.yml", "name: OwnedRoles\nmain: fixture.Entry\n"
+                               "version: 1\napi-version: 1.21.11\nloader: fixture.Loader\n")
+                    z.write(owned / "fixture/Entry.class", "fixture/Entry.class")
+                    for name in included:
+                        z.write(role_classes / ("fixture/" + name + ".class"), "fixture/" + name + ".class")
+                result = subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", "--paper-role-ancestry",
+                                         str(archive)], capture_output=True, timeout=10)
+                assert result.returncode == 0 and not result.stderr, result.stderr
+                assert b"main=incompatible-local" in result.stdout, result.stdout
+                return result.stdout
+            assert b"loader=symbolic-match\n" in ancestry(("Loader", "Parent", "Mid", "Extra"))
+            assert b"loader=symbolic-match-with-external-edges" in ancestry(("Loader", "Parent", "Mid"))
+            assert b"loader=unresolved-external" in ancestry(("Loader", "Mid", "Extra"))
             checked = checked_report()
             assert checked.returncode == 0 and not checked.stderr, checked.stderr
             checked_path = root / "checked.txt"

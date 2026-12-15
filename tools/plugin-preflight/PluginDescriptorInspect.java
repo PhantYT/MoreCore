@@ -11,9 +11,11 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.jar.Manifest;
@@ -180,10 +182,10 @@ public final class PluginDescriptorInspect {
         return classHeader(jar, name, ceiling, null);
     }
 
-    private static ClassHeader classHeader(ZipFile jar, String name, int ceiling, String checkedRole)
-            throws Exception {
-        boolean checkedName = checkedRole != null;
-        String wanted = name.replace('.', '/') + ".class";
+    private record ClassSelection(ZipEntry entry, int variant) { }
+
+    private static ClassSelection selectClass(ZipFile jar, String wanted, int ceiling, boolean requireBase)
+            throws Refused {
         ZipEntry base = null;
         var versions = new ZipEntry[ceiling + 1];
         var entries = jar.entries();
@@ -200,7 +202,7 @@ public final class PluginDescriptorInspect {
                 }
             }
         }
-        require(base != null, "missing-base-main-class");
+        if (requireBase) require(base != null, "missing-base-main-class");
         ZipEntry chosen = base;
         int variant = 0;
         for (int version = ceiling; version >= 9; --version) {
@@ -210,6 +212,14 @@ public final class PluginDescriptorInspect {
                 break;
             }
         }
+        return chosen == null ? null : new ClassSelection(chosen, variant);
+    }
+
+    private static ClassHeader classHeader(ZipFile jar, String name, int ceiling, String checkedRole)
+            throws Exception {
+        boolean checkedName = checkedRole != null;
+        var selected = selectClass(jar, name.replace('.', '/') + ".class", ceiling, true);
+        var chosen = selected.entry();
         require(chosen.getSize() >= 8, "truncated-main-class-header");
         byte[] bytes;
         if (checkedName) require(chosen.getSize() <= MAX_CHECKED_CLASS, "checked-class-size");
@@ -228,7 +238,7 @@ public final class PluginDescriptorInspect {
         int minor = Short.toUnsignedInt(header.getShort());
         int major = Short.toUnsignedInt(header.getShort());
         require(major >= 45, "invalid-main-class-major");
-        var result = new ClassHeader(major, minor, variant);
+        var result = new ClassHeader(major, minor, selected.variant());
         if (checkedName) {
             checkJavaTarget(result, 25);
             var shape = checkedClassShape(bytes, !"main".equals(checkedRole));
@@ -617,10 +627,140 @@ public final class PluginDescriptorInspect {
         }
     }
 
+    private record RoleAnchor(String name, boolean interfaceType) { }
+    private record TypeEdge(String name, boolean interfaceType) { }
+    private record LocalType(boolean interfaceType, List<TypeEdge> edges) { }
+    private record Ancestry(boolean symbolic, boolean external) {
+        Ancestry merge(Ancestry other) {
+            return new Ancestry(symbolic || other.symbolic, external || other.external);
+        }
+        String report() {
+            if (symbolic) return external ? "symbolic-match-with-external-edges" : "symbolic-match";
+            return external ? "unresolved-external" : "incompatible-local";
+        }
+    }
+
+    /** Only the selected, bounded archive bytecode. No JAR class is ever defined. */
+    private static final class RoleAncestry {
+        final ZipFile jar;
+        final int ceiling;
+        final HashMap<String, Optional<LocalType>> types = new HashMap<>();
+        long bytesRead;
+        int edgesRead;
+
+        RoleAncestry(ZipFile jar, int ceiling) {
+            this.jar = jar;
+            this.ceiling = ceiling;
+        }
+
+        Optional<LocalType> type(String name) throws Exception {
+            var cached = types.get(name);
+            if (cached != null) return cached;
+            require(types.size() < 128 && name.length() <= 256, "paper-ancestry-type-limit");
+            var selected = selectClass(jar, name + ".class", ceiling, false);
+            if (selected == null) {
+                types.put(name, Optional.empty());
+                return Optional.empty();
+            }
+            var entry = selected.entry();
+            long size = entry.getSize();
+            require(size >= 8 && size <= MAX_CHECKED_CLASS, "paper-ancestry-class-size");
+            bytesRead += size;
+            require(bytesRead <= 8L * 1024 * 1024, "paper-ancestry-byte-limit");
+            byte[] bytes;
+            try (var input = jar.getInputStream(entry)) {
+                bytes = input.readNBytes((int) size + 1);
+            }
+            require(bytes.length == size, "paper-ancestry-class-size-mismatch");
+            var crc = new CRC32();
+            crc.update(bytes);
+            require(crc.getValue() == entry.getCrc(), "paper-ancestry-class-crc-mismatch");
+            var header = ByteBuffer.wrap(bytes);
+            require(header.getInt() == 0xcafebabe, "paper-ancestry-invalid-class-magic");
+            int minor = Short.toUnsignedInt(header.getShort());
+            int major = Short.toUnsignedInt(header.getShort());
+            require(major >= 45, "paper-ancestry-invalid-class-major");
+            checkJavaTarget(new ClassHeader(major, minor, selected.variant()), 25);
+            try {
+                var parserType = Class.forName("java.lang.classfile.ClassFile");
+                var modelType = Class.forName("java.lang.classfile.ClassModel");
+                var entryType = Class.forName("java.lang.classfile.constantpool.ClassEntry");
+                var flagsType = Class.forName("java.lang.classfile.AccessFlags");
+                var nameMethod = entryType.getMethod("asInternalName");
+                var parser = parserType.getMethod("of").invoke(null);
+                var model = parserType.getMethod("parse", byte[].class).invoke(parser, bytes);
+                require(name.equals(nameMethod.invoke(modelType.getMethod("thisClass").invoke(model))),
+                    "paper-ancestry-class-name-mismatch");
+                var flags = modelType.getMethod("flags").invoke(model);
+                int access = (int) flagsType.getMethod("flagsMask").invoke(flags);
+                var parent = (Optional<?>) modelType.getMethod("superclass").invoke(model);
+                var interfaces = (List<?>) modelType.getMethod("interfaces").invoke(model);
+                edgesRead += parent.isPresent() ? interfaces.size() + 1 : interfaces.size();
+                require(edgesRead <= 512, "paper-ancestry-edge-limit");
+                var edges = new ArrayList<TypeEdge>();
+                if (parent.isPresent()) edges.add(new TypeEdge((String) nameMethod.invoke(parent.get()), false));
+                for (var edge : interfaces) edges.add(new TypeEdge((String) nameMethod.invoke(edge), true));
+                var result = Optional.of(new LocalType((access & 0x0200) != 0, List.copyOf(edges)));
+                types.put(name, result);
+                return result;
+            } catch (ReflectiveOperationException e) {
+                throw new Refused("paper-ancestry-invalid-classfile");
+            }
+        }
+
+        Ancestry walk(TypeEdge edge, RoleAnchor target, int depth, Set<String> visiting, HashMap<String, Ancestry> finished)
+                throws Exception {
+            require(depth <= 32, "paper-ancestry-depth-limit");
+            if (edge.name().equals(target.name())) {
+                require(edge.interfaceType() == target.interfaceType(), "paper-ancestry-wrong-edge-kind");
+                return new Ancestry(true, false);
+            }
+            if (edge.name().equals("java/lang/Object")) {
+                require(!edge.interfaceType(), "paper-ancestry-wrong-edge-kind");
+                return new Ancestry(false, false);
+            }
+            var existing = type(edge.name());
+            if (existing.isEmpty()) return new Ancestry(false, true);
+            var local = existing.get();
+            require(local.interfaceType() == edge.interfaceType(), "paper-ancestry-wrong-local-edge-kind");
+            var cached = finished.get(edge.name());
+            if (cached != null) return cached;
+            require(visiting.add(edge.name()), "paper-ancestry-cycle");
+            var result = new Ancestry(false, false);
+            for (var next : local.edges()) result = result.merge(walk(next, target, depth + 1, visiting, finished));
+            visiting.remove(edge.name());
+            finished.put(edge.name(), result);
+            return result;
+        }
+
+        Ancestry role(String name, RoleAnchor expected) throws Exception {
+            var root = name.replace('.', '/');
+            require(type(root).isPresent(), "paper-ancestry-missing-root");
+            return walk(new TypeEdge(root, false), expected, 0, new HashSet<>(), new HashMap<>());
+        }
+    }
+
+    private static void reportPaperRoleAncestry(ZipFile jar, PaperMetadata metadata, int ceiling) throws Exception {
+        require(Runtime.version().feature() == 25, "paper-ancestry-requires-jdk-25");
+        requireUnshadowedPaperRoles(jar, ceiling);
+        var graph = new RoleAncestry(jar, ceiling);
+        var reports = new ArrayList<String>(3);
+        reports.add("main=" + graph.role(metadata.main(), new RoleAnchor("org/bukkit/plugin/java/JavaPlugin", false)).report());
+        if (!metadata.bootstrapper().isEmpty())
+            reports.add("bootstrapper=" + graph.role(metadata.bootstrapper(),
+                new RoleAnchor("io/papermc/paper/plugin/bootstrap/PluginBootstrap", true)).report());
+        if (!metadata.loader().isEmpty())
+            reports.add("loader=" + graph.role(metadata.loader(),
+                new RoleAnchor("io/papermc/paper/plugin/loader/PluginLoader", true)).report());
+        System.out.println("format=paper-symbolic-ancestry");
+        reports.forEach(System.out::println);
+    }
+
     public static void main(String[] args) {
         boolean checkedBukkit = args.length == 2 && args[0].equals("--bukkit-checked");
         boolean checkedPaper = args.length == 2 && args[0].equals("--paper-checked");
-        boolean reportPaper = checkedPaper || (args.length == 2 && args[0].equals("--paper"));
+        boolean ancestryPaper = args.length == 2 && args[0].equals("--paper-role-ancestry");
+        boolean reportPaper = checkedPaper || ancestryPaper || (args.length == 2 && args[0].equals("--paper"));
         boolean entrypoint = args.length >= 2 && args[0].equals("--entrypoint");
         boolean paperEntrypoints = args.length >= 2 && args[0].equals("--paper-entrypoints");
         boolean readHeaders = entrypoint || paperEntrypoints;
@@ -629,7 +769,7 @@ public final class PluginDescriptorInspect {
         boolean singleArchive = args.length == 1 && !args[0].startsWith("--");
         boolean plainHeader = readHeaders && args.length == 2 && !Set.of("--target-java", "--effective-java").contains(args[1]);
         if (!(singleArchive || reportPaper || checkedBukkit || plainHeader || target)) {
-            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --paper-checked | --bukkit-checked | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
+            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --paper-checked | --paper-role-ancestry | --bukkit-checked | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
             System.exit(2);
         }
         Integer release = null;
@@ -646,7 +786,10 @@ public final class PluginDescriptorInspect {
             if (reportPaper || paperEntrypoints) {
                 var metadata = parsePaper(descriptor.text());
                 if (paperEntrypoints) reportPaperEntrypoints(jar, metadata, release, effective, ceiling);
-                else if (checkedPaper) {
+                else if (ancestryPaper) {
+                    require(!descriptor.legacyPresent(), "paper-ancestry-requires-pure-paper");
+                    reportPaperRoleAncestry(jar, metadata, hasMultiReleaseManifest(jar) ? 25 : 0);
+                } else if (checkedPaper) {
                     require(!descriptor.legacyPresent(), "paper-checked-requires-pure-paper");
                     int checkedCeiling = hasMultiReleaseManifest(jar) ? 25 : 0;
                     requireUnshadowedPaperRoles(jar, checkedCeiling);
