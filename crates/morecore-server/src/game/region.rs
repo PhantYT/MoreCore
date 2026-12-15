@@ -29,7 +29,7 @@ use super::player::Player;
 use super::regions::{PlayerSplitPlans, RegionData, SectionPos, SectionRect, Sections, SplitPayloadTiming};
 use super::world::Chunks;
 use super::{PlayerId, Shared, tracker};
-use crate::net::outbound::{ChunkFrames, UnframedFanout};
+use crate::net::outbound::{ChunkFrames, InlineRemoveFanout};
 
 // The idle timeout is configured at startup. When disabled, ordinary player
 // input does not need a clock read or an update to the last-activity field.
@@ -468,16 +468,13 @@ fn forget_viewers<const MEASURE: bool>(
             continue;
         }
         let before = if MEASURE { target.viewers.len() } else { 0 };
-        let packet = || RemoveEntities {
-            ids: vec![target.entity_id],
-        };
         let mut first: Option<usize> = None;
-        let mut fanout: Option<UnframedFanout<_>> = None;
+        let mut fanout: Option<InlineRemoveFanout> = None;
         audience.remove_cross_region_viewers(&mut target.viewers, |viewer| {
             if let Some(bodies) = &mut fanout {
                 bodies.send(&mut others[viewer].conn);
             } else if let Some(first) = first.take() {
-                let mut bodies = UnframedFanout::new(packet());
+                let mut bodies = InlineRemoveFanout::new(target.entity_id);
                 bodies.send(&mut others[first].conn);
                 bodies.send(&mut others[viewer].conn);
                 fanout = Some(bodies);

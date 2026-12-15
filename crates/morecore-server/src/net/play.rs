@@ -317,7 +317,7 @@ pub async fn write_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::super::outbound::PlayerConn;
+    use super::super::outbound::{InlineRemoveFanout, PlayerConn};
     use super::*;
     use morecore_protocol::packets::play::RemoveEntities;
 
@@ -406,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn inline_entity_removal_preserves_framing_and_compression() {
+    fn inline_entity_fanout_preserves_framing_and_compression() {
         for version in ProtocolVersion::ALL {
             let entity_id = 2_097_152;
             let bytes = encode(&RemoveEntities { ids: vec![entity_id] }, version).unwrap();
@@ -419,7 +419,7 @@ mod tests {
                 };
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 let mut conn = PlayerConn::new(tx, Arc::new(ConnState::new()), version, usize::MAX);
-                conn.send_remove_entity(entity_id);
+                InlineRemoveFanout::new(entity_id).send(&mut conn);
                 let msg = rx.try_recv().unwrap();
                 assert!(matches!(&msg, Outbound::InlineRemoveEntity(_)));
                 let mut ordinary = writer();

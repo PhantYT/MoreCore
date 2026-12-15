@@ -49,6 +49,7 @@ impl Outbound {
 }
 
 /// Exactly the unframed RemoveEntities encoding for a single entity.
+#[derive(Clone, Copy)]
 pub struct InlineRemoveEntity {
     // At most five bytes for each i32 VarInt, plus one byte for the count (always 1).
     bytes: [u8; 11],
@@ -115,6 +116,43 @@ impl<P: Clientbound> UnframedFanout<P> {
             bytes
         };
         receiver.push(Outbound::SharedPacket(bytes));
+    }
+}
+
+/// Keep one independently charged removal per recipient without allocating
+/// a shared body for these very small, fixed-maximum packets.
+pub(crate) struct InlineRemoveFanout {
+    entity_id: i32,
+    packets: [Option<InlineRemoveEntity>; ProtocolVersion::COUNT],
+    fallback: Option<UnframedFanout<RemoveEntities>>,
+}
+
+impl InlineRemoveFanout {
+    pub(crate) fn new(entity_id: i32) -> Self {
+        Self {
+            entity_id,
+            packets: [None; ProtocolVersion::COUNT],
+            fallback: None,
+        }
+    }
+
+    pub(crate) fn send(&mut self, receiver: &mut PlayerConn) {
+        let version = receiver.version();
+        let slot = &mut self.packets[version.index()];
+        if slot.is_none() {
+            *slot = InlineRemoveEntity::new(version, self.entity_id);
+        }
+        if let Some(packet) = *slot {
+            receiver.push(Outbound::InlineRemoveEntity(packet));
+        } else {
+            self.fallback
+                .get_or_insert_with(|| {
+                    UnframedFanout::new(RemoveEntities {
+                        ids: vec![self.entity_id],
+                    })
+                })
+                .send(receiver);
+        }
     }
 }
 
@@ -522,6 +560,58 @@ mod tests {
             fanout.send(&mut right);
             assert!(right.is_closed());
             assert_eq!(right.queued(), 0, "send failure rolls back the byte charge");
+        }
+    }
+
+    #[test]
+    fn inline_removal_fanout_preserves_order_charge_overload_and_closed_receivers() {
+        let versions = ProtocolVersion::ALL;
+        let mut receivers = Vec::new();
+        let mut clients = Vec::new();
+        let mut expected = Vec::new();
+        let mut limits = Vec::new();
+        for version in versions {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let state = Arc::new(ConnState::new());
+            let limit = encode(&RemoveEntities { ids: vec![127] }, version).unwrap().len();
+            limits.push(limit);
+            clients.push(PlayerConn::new(tx, Arc::clone(&state), version, limit));
+            receivers.push((rx, state));
+            expected.push(Vec::new());
+        }
+        let targets = [(127, 0b111), (128, 0b101), (16_384, 0b110), (24, 0b001)];
+        for (entity_id, audience) in targets {
+            let mut fanout = InlineRemoveFanout::new(entity_id);
+            for (index, client) in clients.iter_mut().enumerate() {
+                if audience & (1 << index) != 0 {
+                    expected[index]
+                        .push(encode(&RemoveEntities { ids: vec![entity_id] }, client.version()).unwrap());
+                    fanout.send(client);
+                    let charge = expected[index].iter().map(Vec::len).sum::<usize>();
+                    assert_eq!(client.queued(), charge);
+                    assert_eq!(client.overloaded(), charge > limits[index]);
+                }
+            }
+        }
+        for ((client, (mut rx, state)), packets) in clients.iter_mut().zip(receivers).zip(expected) {
+            let charge = packets.iter().map(Vec::len).sum::<usize>();
+            assert_eq!(client.queued(), charge);
+            client.flush();
+            for expected in packets {
+                let message = rx.try_recv().unwrap();
+                assert!(
+                    matches!(&message, Outbound::InlineRemoveEntity(packet) if packet.as_bytes() == expected)
+                );
+                state.release(message.charge());
+            }
+            assert!(matches!(rx.try_recv().unwrap(), Outbound::Flush));
+            assert!(rx.try_recv().is_err());
+            assert_eq!(client.queued(), 0);
+            let sticky = client.overloaded();
+            drop(rx);
+            InlineRemoveFanout::new(32).send(client);
+            assert_eq!(client.queued(), 0);
+            assert_eq!(client.overloaded(), sticky);
         }
     }
 
