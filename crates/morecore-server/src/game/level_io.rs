@@ -104,6 +104,18 @@ impl LevelIo {
         saved.and(previous).and(self.join())
     }
 
+    /// Emergency drain: observe only the acknowledgment of work already sent
+    /// to the writer. Do not send a coalesced or shutdown snapshot.
+    pub(super) fn finish_admitted(mut self) -> io::Result<()> {
+        self.join()?;
+        if self.busy {
+            self.busy = false;
+            self.results.try_recv().map_err(|_| disconnected())?
+        } else {
+            Ok(())
+        }
+    }
+
     fn join(&mut self) -> io::Result<()> {
         self.requests.take();
         self.worker.take().map_or(Ok(()), |worker| {
@@ -201,6 +213,45 @@ mod tests {
         unblock.send(()).unwrap();
         writer.finish(snapshot(5)).unwrap();
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec![5]);
+    }
+
+    #[test]
+    fn emergency_drain_surfaces_admitted_level_failure_without_sending_pending_state() {
+        for failed in [false, true] {
+            let (began, seen) = mpsc::channel();
+            let (unblock, wait) = mpsc::channel();
+            let mut writer = LevelIo::spawn(move |metadata| {
+                began.send(metadata.age).unwrap();
+                wait.recv_timeout(Duration::from_secs(3)).unwrap();
+                if failed {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "admitted fixture failure",
+                    ))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+            writer.offer(snapshot(1)).unwrap();
+            assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+            writer.offer(snapshot(2)).unwrap();
+            assert_eq!(writer.pending, Some(snapshot(2)));
+            unblock.send(()).unwrap();
+            let result = writer.finish_admitted();
+            if failed {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                assert_eq!(error.to_string(), "admitted fixture failure");
+            } else {
+                result.unwrap();
+            }
+            assert!(matches!(seen.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        }
+        LevelIo::spawn(|_| panic!("no admitted metadata"))
+            .unwrap()
+            .finish_admitted()
+            .unwrap();
     }
 
     #[test]

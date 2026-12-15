@@ -986,6 +986,19 @@ impl Game {
         })
     }
 
+    fn finish_admitted_world_storage(world: &mut WorldRuntime) {
+        if let Some((chunks, level)) = world.storage.take() {
+            drop(chunks);
+            if let Err(error) = level.finish_admitted() {
+                tracing::error!(
+                    %error,
+                    dimension = world.info.name,
+                    "Admitted level write was not confirmed during emergency drain"
+                );
+            }
+        }
+    }
+
     /// Runs ticks until the server stops.
     pub fn run(mut self) -> std::io::Result<()> {
         let timing_enabled = std::env::var("MORECORE_TIMING_SLOW_TICKS").as_deref() == Ok("1");
@@ -1053,7 +1066,7 @@ impl Game {
             let _ = self.shutdown.send(true);
             drop(self.player_io.take());
             for world in self.worlds.iter_mut().flatten() {
-                drop(world.storage.take());
+                Self::finish_admitted_world_storage(world);
             }
             return Err(std::io::Error::other(region_tick_fault::RegionTickFailure(
                 std::mem::take(&mut self.region_tick_faults),
@@ -1068,7 +1081,7 @@ impl Game {
             // level, terrain and player snapshots. Workers release before the world lock.
             drop(self.player_io.take());
             for world in self.worlds.iter_mut().flatten() {
-                drop(world.storage.take());
+                Self::finish_admitted_world_storage(world);
             }
             return self.storage_error.map_or(Ok(()), Err);
         }
