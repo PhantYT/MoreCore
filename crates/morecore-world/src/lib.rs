@@ -16,6 +16,7 @@ pub mod section;
 pub mod sky_light;
 pub mod state;
 pub mod worldgen_ancient_debris;
+pub mod worldgen_basalt_pillar;
 pub mod worldgen_carver;
 pub mod worldgen_climate;
 pub mod worldgen_decoration;
