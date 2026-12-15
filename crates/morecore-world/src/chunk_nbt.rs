@@ -462,12 +462,22 @@ pub fn terrain_edit_blocker(document: &Compound) -> std::result::Result<Option<&
 
 fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
     let blocks = section.blocks();
-    let (states, state_data) = blocks.single().map_or_else(
-        || pack_palette((0..SECTION_BLOCKS).map(|i| blocks.get(i)), 4),
-        |state| (vec![state], Vec::new()),
-    );
-    let states = states.into_iter().map(write_state).collect::<Result<Vec<_>>>()?;
-    update_palette(tag, "block_states", List::Compound(states), state_data);
+    // Keep an unchanged section's exact Java state palette. Repacking is
+    // necessary only if the cells changed or no stored palette exists.
+    let unchanged = read_section_blocks(tag)?.is_some_and(|original| {
+        original
+            .into_iter()
+            .enumerate()
+            .all(|(i, value)| blocks.get(i) == value)
+    });
+    if !unchanged {
+        let (states, state_data) = blocks.single().map_or_else(
+            || pack_palette((0..SECTION_BLOCKS).map(|i| blocks.get(i)), 4),
+            |state| (vec![state], Vec::new()),
+        );
+        let states = states.into_iter().map(write_state).collect::<Result<Vec<_>>>()?;
+        update_palette(tag, "block_states", List::Compound(states), state_data);
+    }
     let cells = section.biomes();
     // A block checkpoint does not need to rebuild an unchanged Java biome
     // palette. Keep its exact ordering, unused entries and packed padding.
@@ -1723,6 +1733,58 @@ mod tests {
             decode(&changed).unwrap().chunk().biome(pos.x, pos.y, pos.z),
             cherry
         );
+    }
+
+    #[test]
+    fn block_checkpoint_preserves_exact_unmodified_block_palette() {
+        let pos = BlockPos::new(-33 * 16 + 5, 80, 31 * 16 + 14);
+        let stone = BlockState::default_of("stone").unwrap();
+        let stored = Compound::new()
+            .with(
+                "palette",
+                List::Compound(
+                    ["minecraft:stone", "minecraft:air", "minecraft:dirt"]
+                        .into_iter()
+                        .map(|name| Compound::new().with("Name", name))
+                        .collect(),
+                ),
+            )
+            // Every cell selects air at index 1; stone and dirt are unused.
+            .with(
+                "data",
+                Tag::LongArray(vec![0x1111_1111_1111_1111; SECTION_BLOCKS / 16]),
+            )
+            .with("foreign", i64::MAX);
+        let root = header().with(
+            "sections",
+            List::Compound(
+                [5_i8, 6_i8]
+                    .into_iter()
+                    .map(|y| Compound::new().with("Y", y).with("block_states", stored.clone()))
+                    .collect(),
+            ),
+        );
+        let original = serialized(&root);
+        let mut document = decode(&original).unwrap();
+        assert_eq!(document.encode().unwrap(), original);
+        assert!(document.edit_block(pos, stone, true).is_some());
+        let edited = document.encode().unwrap();
+        let output = parsed(&edited);
+        let entries = section_entries(&output).unwrap();
+        let palette = |y| {
+            entries
+                .iter()
+                .find(|entry| section_y(entry).unwrap() == y)
+                .unwrap()
+                .get_compound("block_states")
+                .unwrap()
+        };
+        assert_eq!(palette(6), &stored);
+        assert_ne!(palette(5), &stored);
+        assert_eq!(palette(5).get_i64("foreign"), Some(i64::MAX));
+        let reopened = decode(&edited).unwrap();
+        assert_eq!(reopened.chunk().block(pos.x, pos.y, pos.z), stone);
+        assert_eq!(reopened.chunk().block(pos.x, 96, pos.z), BlockState::AIR);
     }
 
     fn block_tick_fixture() -> (Compound, Compound, BlockPos) {
