@@ -25,6 +25,13 @@ pub enum DiskWork {
         height: u32,
         default_biome: u16,
     },
+    /// Read and validate exact terrain without returning a snapshot to publish.
+    #[allow(dead_code)] // The pregen-only login coordinator is not wired yet.
+    ProbeSavedTerrain {
+        pos: ChunkPos,
+        dimension: Dimension,
+        default_biome: u16,
+    },
     SaveChunk(Box<StoredChunk>),
     PregenChunk {
         pos: ChunkPos,
@@ -45,6 +52,12 @@ pub enum DiskWork {
 
 pub enum DiskReply {
     Chunk(Option<Box<StoredChunk>>),
+    #[allow(dead_code)] // Consumed by the future login coordinator.
+    SavedTerrain {
+        pos: ChunkPos,
+        dimension: Dimension,
+        present: bool,
+    },
     /// The updated disk revision is part of the returned snapshot.
     ChunkSaved(Box<StoredChunk>),
     Pregen {
@@ -246,6 +259,34 @@ fn perform(world: &mut WorldDisk, work: DiskWork) -> Result<DiskReply, DiskFailu
                     default_biome,
                 },
             }),
+        DiskWork::ProbeSavedTerrain {
+            pos,
+            dimension,
+            default_biome,
+        } => {
+            let result = if world.dimension() == dimension {
+                world
+                    .load_chunk(pos, dimension.min_y(), dimension.height(), default_biome)
+                    .map(|chunk| DiskReply::SavedTerrain {
+                        pos,
+                        dimension,
+                        present: chunk.is_some(),
+                    })
+            } else {
+                Err(WorldDiskError::WrongDimension {
+                    actual: dimension,
+                    expected: world.dimension(),
+                })
+            };
+            result.map_err(|error| DiskFailure {
+                error,
+                work: DiskWork::ProbeSavedTerrain {
+                    pos,
+                    dimension,
+                    default_biome,
+                },
+            })
+        }
         DiskWork::SaveChunk(mut chunk) => match world.save_chunk(&mut chunk) {
             Ok(()) => Ok(DiskReply::ChunkSaved(chunk)),
             Err(error) => Err(DiskFailure {
@@ -422,6 +463,65 @@ mod tests {
         let drained = drained.pop().unwrap();
         assert_eq!(drained.ticket, load);
         assert!(matches!(drained.result, Ok(DiskReply::Player(None))));
+    }
+
+    #[test]
+    fn typed_saved_terrain_probe_returns_missing_present_wrong_dimension_and_corruption() {
+        let f = Fixture::new();
+        let dim = Dimension::Overworld;
+        let present = ChunkPos::new(-1, 0);
+        let missing = ChunkPos::new(-2, 0);
+        let corrupt = ChunkPos::new(0, 0);
+        let generator = generator();
+        let mut world = WorldDisk::open(&f.0).unwrap();
+        assert!(pregen_chunk(&mut world, present, &generator).unwrap());
+        drop(world);
+        let path = f.0.join("region/r.-1.0.mca");
+        let before = fs::read(&path).unwrap();
+        let broken = f.0.join("region/r.0.0.mca");
+        fs::write(&broken, b"broken header").unwrap();
+
+        let mut io = StorageIo::start(f.0.clone(), 1).unwrap();
+        let submit = |io: &mut StorageIo, pos, dimension| {
+            let ticket = io
+                .submit(DiskWork::ProbeSavedTerrain {
+                    pos,
+                    dimension,
+                    default_biome: generator.settings().biome,
+                })
+                .map_err(|e| e.why)
+                .unwrap();
+            let completion = io.wait().unwrap();
+            assert_eq!(completion.ticket, ticket);
+            completion.result
+        };
+        for (pos, expected) in [(present, true), (missing, false)] {
+            assert!(matches!(
+                submit(&mut io, pos, dim),
+                Ok(DiskReply::SavedTerrain { pos: got, dimension, present })
+                    if got == pos && dimension == dim && present == expected
+            ));
+        }
+        assert!(matches!(
+            submit(&mut io, present, Dimension::Nether),
+            Err(DiskFailure {
+                error: WorldDiskError::WrongDimension {
+                    actual: Dimension::Nether,
+                    expected: Dimension::Overworld,
+                },
+                work: DiskWork::ProbeSavedTerrain { pos, dimension: Dimension::Nether, .. },
+            }) if pos == present
+        ));
+        assert!(matches!(
+            submit(&mut io, corrupt, dim),
+            Err(DiskFailure {
+                error: WorldDiskError::Io(_),
+                work: DiskWork::ProbeSavedTerrain { pos, dimension, .. },
+            }) if pos == corrupt && dimension == dim
+        ));
+        assert!(io.finish().unwrap().is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert_eq!(fs::read(broken).unwrap(), b"broken header");
     }
 
     #[cfg(unix)]
