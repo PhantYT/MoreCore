@@ -6,7 +6,7 @@ use morecore_world::worldgen_density::{
     stage_bedrock_nether_chunk,
 };
 
-pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv | --fire-tsv | --soul-fire-tsv | --closed-spring-tsv | --magma-ore-tsv] <seed> <chunk-x> <chunk-z>";
+pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv | --fire-tsv | --soul-fire-tsv | --closed-spring-tsv | --magma-ore-tsv | --quartz-ore-tsv] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -24,6 +24,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let fire = first == "--fire-tsv" || soul_fire;
     let closed_spring = first == "--closed-spring-tsv";
     let magma_ore = first == "--magma-ore-tsv";
+    let quartz_ore = first == "--quartz-ore-tsv";
     let glowstone_lit = first == "--glowstone-lit-tsv";
     let glowstone = first == "--glowstone-tsv" || glowstone_lit;
     let carved_lit = first == "--carved-lit" || tsv;
@@ -35,7 +36,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         || glowstone
         || fire
         || closed_spring
-        || magma_ore;
+        || magma_ore
+        || quartz_ore;
     let seed: i64 = (if has_mode {
         args.next().ok_or(USAGE)?
     } else {
@@ -57,6 +59,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let pos = ChunkPos::new(coord()?, coord()?);
     if args.next().is_some() {
         return Err(USAGE.into());
+    }
+    if quartz_ore {
+        return quartz_ore_report(seed, pos);
     }
     if magma_ore {
         return magma_ore_report(seed, pos);
@@ -215,6 +220,39 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     }
     for (name, count) in blocks {
         writeln!(report, "{name}: {count}").expect("String formatting never fails");
+    }
+    Ok(report)
+}
+
+fn quartz_ore_report(seed: i64, pos: ChunkPos) -> Result<String, String> {
+    use morecore_world::worldgen_features::NetherQuartzOrePlacement;
+
+    let runs = morecore_server::offline_nether_batch::stage_nether_quartz_ore_preview(seed, pos, 2)
+        .map_err(|error| format!("Quartz ore preview unavailable for this 3x3 neighborhood: {error:?}"))?;
+    let mut report = format!(
+        "schema\tmorecore.nether-quartz-ore-preview.v1\nseed\t{seed}\t{}\t{}\n",
+        pos.x, pos.z
+    );
+    for mut run in runs {
+        let name = match run.variant {
+            NetherQuartzOrePlacement::Deltas => "ore_quartz_deltas",
+            NetherQuartzOrePlacement::Nether => "ore_quartz_nether",
+        };
+        writeln!(report, "variant\t{name}").unwrap();
+        let mut writes = Vec::new();
+        for call in run.attempts {
+            let [x, y, z] = call.origin;
+            writeln!(report, "candidate\t{x}\t{y}\t{z}").unwrap();
+            if call.biome_accepted {
+                writeln!(report, "accepted\t{x}\t{y}\t{z}").unwrap();
+            }
+            writes.extend(call.writes);
+        }
+        let count = writes.len();
+        for [x, y, z] in writes {
+            writeln!(report, "write\t{x}\t{y}\t{z}").unwrap();
+        }
+        writeln!(report, "end\t{count}\t{:016x}", run.random.next_u64()).unwrap();
     }
     Ok(report)
 }

@@ -24,6 +24,7 @@ pub enum BatchError {
     FireUnavailable(ChunkPos),
     ClosedSpringUnavailable(ChunkPos),
     MagmaOreUnavailable(ChunkPos),
+    QuartzOreUnavailable(ChunkPos),
 }
 
 /// Returns snapshots in caller order. The first failure is reported in caller
@@ -252,6 +253,21 @@ pub fn stage_nether_magma_ore_preview(
         .map_err(|_| BatchError::MagmaOreUnavailable(center))?;
     morecore_world::worldgen_features::preview_carved_nether_magma_ore(&chunks, seed)
         .ok_or(BatchError::MagmaOreUnavailable(center))
+}
+
+/// Preview the two quartz variants on freshly carved 3×3 scratch terrain.
+pub fn stage_nether_quartz_ore_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<[morecore_world::worldgen_magma::NetherQuartzOreRun; 2], BatchError> {
+    let positions = neighborhood(center)?;
+    let snapshots = stage_nether_batch(seed, &positions, workers, true)?;
+    let chunks: [Chunk; 9] = snapshots
+        .try_into()
+        .map_err(|_| BatchError::QuartzOreUnavailable(center))?;
+    morecore_world::worldgen_features::preview_carved_nether_quartz_pair(&chunks, seed)
+        .ok_or(BatchError::QuartzOreUnavailable(center))
 }
 
 // Only called with the exact row-major 3×3 neighborhood above.
