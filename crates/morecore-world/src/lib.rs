@@ -22,6 +22,7 @@ pub mod worldgen_climate;
 pub mod worldgen_decoration;
 pub mod worldgen_density;
 pub mod worldgen_features;
+pub mod worldgen_fortress_start_blocks;
 pub mod worldgen_magma;
 pub mod worldgen_nether_blobs;
 pub mod worldgen_nether_delta;
