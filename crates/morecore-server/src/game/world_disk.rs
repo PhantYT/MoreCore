@@ -2261,7 +2261,7 @@ mod tests {
     #[test]
     #[ignore = "requires a trusted local Mojang-mapped 1.21.11 classpath"]
     fn java_structure_references_times_and_blending_survive_terrain_checkpoint() {
-        use morecore_nbt::{ReadLimits, Tag, read_named};
+        use morecore_nbt::{List, ReadLimits, Tag, read_named};
 
         let f = Fixture::new();
         let pos = ChunkPos::new(-33, -7);
@@ -2301,6 +2301,10 @@ mod tests {
         let mut terrain = Chunk::new(pos, MIN_Y, HEIGHT, biome());
         terrain.set_block(base.x, base.y, base.z, stone()).unwrap();
         terrain.set_block(rotate.x, rotate.y, rotate.z, log_x).unwrap();
+        let desert = biome_by_name("desert").unwrap();
+        let cherry = biome_by_name("cherry_grove").unwrap();
+        terrain.set_biome(edit.x, edit.y, edit.z, desert);
+        terrain.set_biome(edit.x + 4, edit.y, edit.z, cherry);
         fs::write(&image, ChunkNbt::from_chunk(terrain).encode().unwrap()).unwrap();
         run_java("write");
         let original = fs::read(&path).unwrap();
@@ -2315,7 +2319,18 @@ mod tests {
             };
             let data = inflate(record.compression, data).unwrap();
             let (_, root) = read_named(&mut data.as_slice(), ReadLimits::trusted()).unwrap();
+            let Some(Tag::List(List::Compound(sections))) = root.get("sections") else {
+                panic!("Java did not write the section list");
+            };
+            let biomes = sections
+                .iter()
+                .find(|section| section.get_i64("Y") == Some(i64::from(edit.y >> 4)))
+                .unwrap()
+                .get_compound("biomes")
+                .unwrap();
+            assert!(matches!(biomes.get("data"), Some(Tag::LongArray(words)) if words.len() == 2));
             (
+                biomes.clone(),
                 root.get("structures").unwrap().clone(),
                 root.get("InhabitedTime").unwrap().clone(),
                 root.get("LastUpdate").unwrap().clone(),
@@ -2323,8 +2338,8 @@ mod tests {
             )
         };
         let expected = retained();
-        assert_eq!(expected.1, Tag::Long(4_294_967_795));
-        assert_eq!(expected.2, Tag::Long(8_589_934_711));
+        assert_eq!(expected.2, Tag::Long(4_294_967_795));
+        assert_eq!(expected.3, Tag::Long(8_589_934_711));
         let mut disk = f.open();
         let mut saved = disk.load_chunk(pos, MIN_Y, HEIGHT, biome()).unwrap().unwrap();
         assert!(saved.permits_terrain_edit());
@@ -2342,6 +2357,9 @@ mod tests {
         assert_eq!(terrain.chunk().block(base.x, base.y, base.z), stone());
         assert_eq!(terrain.chunk().block(edit.x, edit.y, edit.z), andesite);
         assert_eq!(terrain.chunk().block(rotate.x, rotate.y, rotate.z), log_z);
+        assert_eq!(terrain.chunk().biome(edit.x, edit.y, edit.z), desert);
+        assert_eq!(terrain.chunk().biome(edit.x + 4, edit.y, edit.z), cherry);
+        assert_eq!(terrain.chunk().biome(edit.x - 4, edit.y, edit.z), biome());
     }
 
     #[test]

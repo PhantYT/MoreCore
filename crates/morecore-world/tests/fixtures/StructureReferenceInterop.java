@@ -26,6 +26,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
@@ -90,6 +91,7 @@ class StructureReferenceInterop {
                     if (data == null || !data.chunkPos().equals(pos) || block(data, BASE_Y) != Blocks.STONE.defaultBlockState()
                         || block(data, AXIS_Y) != logX || !block(data, EDIT_Y).isAir() || !blending.equals(data.blendingData())
                         || data.lastUpdateTime() != LAST_UPDATE) throw new AssertionError("incorrect fixture terrain");
+                    verifyBiomes(data);
                     try (var output = region.getChunkDataOutputStream(pos)) {
                         NbtIo.write(data.write(), output);
                     }
@@ -115,12 +117,23 @@ class StructureReferenceInterop {
                     if (block(data, BASE_Y) != Blocks.STONE.defaultBlockState()
                         || block(data, AXIS_Y) != logZ || block(data, EDIT_Y) != Blocks.POLISHED_ANDESITE.defaultBlockState())
                         throw new AssertionError("native palette did not recover the untouched and edited cells");
+                    verifyBiomes(data);
                     var words = data.heightmaps().get(Heightmap.Types.WORLD_SURFACE);
                     if (words == null || new SimpleBitStorage(9, 256, words).get(Z * 16 + X) != EDIT_Y + 1 + 64)
                         throw new AssertionError("changed column's native WORLD_SURFACE is wrong");
                 }
             } else throw new IllegalArgumentException("expected write or verify");
         }
+    }
+
+    private static void verifyBiomes(SerializableChunkData data) {
+        var section = data.sectionData().stream().filter(s -> s.y() == (EDIT_Y >> 4))
+            .findFirst().orElseThrow().chunkSection();
+        int qx = X >> 2, qy = (EDIT_Y & 15) >> 2, qz = Z >> 2;
+        if (!section.getNoiseBiome(qx, qy, qz).is(Biomes.DESERT)
+            || !section.getNoiseBiome(qx + 1, qy, qz).is(Biomes.CHERRY_GROVE)
+            || !section.getNoiseBiome(qx - 1, qy, qz).is(Biomes.PLAINS))
+            throw new AssertionError("mixed biome palette changed or quart coordinates were reordered");
     }
 
     private static BlockState block(SerializableChunkData data, int y) {
