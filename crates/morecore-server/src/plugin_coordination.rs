@@ -120,12 +120,8 @@ impl PluginCoordination {
         if !interest.might_dispatch(EventKind::BlockPlace) {
             return Ok(BlockPlaceDecision::Proceed);
         }
-        let owner = i32::try_from(actor.0)
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or(ScopedBlockPlaceError::HostUnavailable)?;
         self.host_scope
-            .with_lease(owner, listener)
+            .with_lease(actor.0, listener)
             .ok_or(ScopedBlockPlaceError::HostUnavailable)?
             .map_err(ScopedBlockPlaceError::Listener)
     }
@@ -397,5 +393,37 @@ mod tests {
             assert!(coordinator.finish_release(a, ticket));
             assert_eq!(coordinator.enter(b), Some(Acquired));
         });
+    }
+
+    #[test]
+    fn scoped_callback_preserves_every_rust_actor_identity_bit() {
+        let interest = EventInterest::default();
+        interest.publish(&[EventKind::BlockPlace]);
+        let region = RegionId(5);
+        for id in [0, i32::MAX as u32 + 1, u32::MAX] {
+            let actor = Actor(id);
+            let mut coordinator = PluginCoordination::default();
+            assert_eq!(coordinator.enter(actor), Some(Acquired));
+            let ticket = coordinator.park(actor, region, &[]).unwrap();
+            assert_eq!(
+                coordinator.before_scoped_block_place(
+                    Actor(id ^ 1),
+                    ticket,
+                    region,
+                    &interest,
+                    |_| -> Result<BlockPlaceDecision, ()> { panic!("foreign actor called") },
+                ),
+                Err(ScopedBlockPlaceError::NotAdmitted)
+            );
+            assert_eq!(
+                coordinator.before_scoped_block_place(actor, ticket, region, &interest, |scope| {
+                    assert!(scope.consume());
+                    assert!(scope.consume());
+                    assert!(!scope.consume());
+                    Ok::<_, ()>(BlockPlaceDecision::Proceed)
+                }),
+                Ok(BlockPlaceDecision::Proceed)
+            );
+        }
     }
 }

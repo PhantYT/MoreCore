@@ -18,13 +18,13 @@ fn next_generation(sequence: &AtomicI64) -> Option<i64> {
 
 pub struct HostScope {
     generation: i64,
-    active: Option<(i32, u8)>,
+    active: Option<(u32, u8)>,
 }
 
 /// One callback's borrowed lease. The host owns it and lends only a reference.
 pub struct HostLease<'a> {
     scope: &'a mut HostScope,
-    owner: i32,
+    owner: u32,
     generation: i64,
 }
 
@@ -53,7 +53,7 @@ impl HostScope {
     }
 
     /// Close the lease on all callback exits, including an unwinding panic.
-    pub fn with_lease<R>(&mut self, owner: i32, call: impl FnOnce(&mut HostLease<'_>) -> R) -> Option<R> {
+    pub fn with_lease<R>(&mut self, owner: u32, call: impl FnOnce(&mut HostLease<'_>) -> R) -> Option<R> {
         let generation = self.begin(owner)?;
         let mut lease = HostLease {
             scope: self,
@@ -63,8 +63,8 @@ impl HostScope {
         Some(call(&mut lease))
     }
 
-    pub fn begin(&mut self, owner: i32) -> Option<i64> {
-        if owner <= 0 || self.active.is_some() {
+    pub fn begin(&mut self, owner: u32) -> Option<i64> {
+        if self.active.is_some() {
             return None;
         }
         self.generation = next_generation(&NEWEST_GENERATION)?;
@@ -72,7 +72,7 @@ impl HostScope {
         Some(self.generation)
     }
 
-    pub fn consume(&mut self, owner: i32, generation: i64) -> bool {
+    pub fn consume(&mut self, owner: u32, generation: i64) -> bool {
         if generation != self.generation {
             return false;
         }
@@ -85,7 +85,7 @@ impl HostScope {
         })
     }
 
-    pub fn end(&mut self, owner: i32, generation: i64) -> bool {
+    pub fn end(&mut self, owner: u32, generation: i64) -> bool {
         if generation != self.generation
             || !self.active.is_some_and(|(active_owner, _)| active_owner == owner)
         {

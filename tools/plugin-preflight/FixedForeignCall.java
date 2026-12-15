@@ -16,7 +16,7 @@ public final class FixedForeignCall {
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT));
         var end = linker.downcallHandle(MemorySegment.ofAddress(endAddress),
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
-        int owner = 17;
+        int owner = Integer.MIN_VALUE; // High bit is identity, not a negative owner error.
         long token = (long) begin.invokeExact(owner);
         if (token == 0) return false;
         try {

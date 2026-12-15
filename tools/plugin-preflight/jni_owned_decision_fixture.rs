@@ -71,12 +71,17 @@ mod plugin_host_scope;
 use plugin_host_scope::HostScope;
 static FOREIGN_SCOPE: std::sync::Mutex<HostScope> = std::sync::Mutex::new(HostScope::new());
 
+// JNI/FFM carries actors as signed Java int, but identity is the full bit pattern.
+fn actor_bits(owner: i32) -> u32 {
+    u32::from_ne_bytes(owner.to_ne_bytes())
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn morecore_fixture_foreign_begin(owner: i32) -> i64 {
     FOREIGN_SCOPE
         .lock()
         .ok()
-        .and_then(|mut scope| scope.begin(owner))
+        .and_then(|mut scope| scope.begin(actor_bits(owner)))
         .unwrap_or(0)
 }
 
@@ -85,7 +90,7 @@ extern "C" fn morecore_fixture_foreign_operation(owner: i32, token: i64, value: 
     if (0..=20).contains(&value)
         && FOREIGN_SCOPE
             .lock()
-            .is_ok_and(|mut scope| scope.consume(owner, token))
+            .is_ok_and(|mut scope| scope.consume(actor_bits(owner), token))
     {
         value * 3
     } else {
@@ -98,7 +103,7 @@ extern "C" fn morecore_fixture_foreign_end(owner: i32, token: i64) -> i32 {
     i32::from(
         FOREIGN_SCOPE
             .lock()
-            .is_ok_and(|mut scope| scope.end(owner, token)),
+            .is_ok_and(|mut scope| scope.end(actor_bits(owner), token)),
     )
 }
 
