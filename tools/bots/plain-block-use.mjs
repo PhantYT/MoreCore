@@ -112,7 +112,8 @@ const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
 const tallFlowerFertilizer = process.env.MC_PLAIN_TALL_FLOWER_FERTILIZER === '1'
 const tallGrassSoilFixture = process.env.MC_PLAIN_TALL_GRASS_SOIL === '1'
 const tallFlowerSoilFixture = tallGrassSoilFixture || process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
-const spongeDryingFixture = process.env.MC_PLAIN_NETHER_SPONGE_DRYING === '1'
+const survivalSpongeDrying = process.env.MC_PLAIN_SURVIVAL_NETHER_SPONGE_DRYING === '1'
+const spongeDryingFixture = survivalSpongeDrying || process.env.MC_PLAIN_NETHER_SPONGE_DRYING === '1'
 const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
 const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
 const powderSnowyGroundFixture = process.env.MC_PLAIN_POWDER_SNOWY_GROUND === '1'
@@ -314,6 +315,7 @@ async function launch (label, experimental) {
       (powderSnowyGroundFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:powder_snow"\n' : '') +
       (chorusFlowerFixture && experimental ? 'experimental-chorus-flower-support = true\n' : '') +
       (spongeDryingFixture ? `dimension = "${spongeDryingOverworld ? 'overworld' : 'nether'}"\nflat-base-y = 0\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block"\n` : '') +
+      (survivalSpongeDrying ? 'experimental-survival-sponge-pockets = true\nexperimental-sponge-source-pockets = true\nexperimental-ground-items = true\nexperimental-plain-inventory = true\n' : '') +
       (spongeDryingFixture && experimental ? 'experimental-nether-sponge-drying = true\n' : '') +
       (tallFlowerFertilizer ? 'experimental-tall-flower-soil = true\nexperimental-crop-fertilization = true\nexperimental-ground-items = true\n' : '') +
       (tallFlowerFertilizer && experimental ? 'experimental-tall-flower-fertilization = true\n' : '') +
@@ -2064,6 +2066,55 @@ async function check (server, actor, viewer, enabled) {
     const wet = at(0, 2)
     const existingDry = at(2, 0)
     const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    if (survivalSpongeDrying) {
+      const fixtureFloor = new Vec3(Math.floor(x) + 2, floorY - 1, Math.floor(anchor[2]))
+      await wait(() => have(fixtureFloor, netherDrying ? 'netherrack' : 'grass_block'), 'fixture pickup floor is not known')
+      await actor.bot.creative.setInventorySlot(44, new Item(actor.bot.registry.itemsByName.wet_sponge.id, 1))
+      actor.bot.setQuickBarSlot(8)
+      await wait(() => actor.bot.heldItem?.name === 'wet_sponge', 'opaque wet-sponge control missing')
+      actor.bot.chat('/gamemode survival')
+      await wait(() => actor.bot.game.gameMode === 'survival', 'Survival mode did not arrive')
+      const click = sequence => actor.bot._client.write('block_place', {
+        direction: 1, hand: 0, location: wet.offset(0, -1, 0), cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+        insideBlock: false, worldBorderHit: false, sequence
+      })
+      const shouldDry = enabled && !spongeDryingOverworld
+      if (shouldDry) {
+        click(++actor.sequence)
+        await sendFence()
+        assert.ok(have(wet, 'air'), 'opaque Creative item entered trusted drying')
+        assert.equal(actor.bot.inventory.slots[44]?.count, 1)
+      }
+      const spawned = []
+      const removed = []
+      actor.bot._client.on('spawn_entity', packet => {
+        if (packet.type === actor.bot.registry.entitiesByName.item.id) spawned.push(packet)
+      })
+      actor.bot._client.on('entity_destroy', packet => removed.push(...packet.entityIds))
+      actor.bot.chat('/morecore test-item wet_sponge 2')
+      const exact = () => spawned.find(p =>
+        p.x === fixtureFloor.x + 0.5 && p.y === floorY + 0.125 && p.z === fixtureFloor.z + 0.5)
+      await wait(exact, 'trusted wet sponge fixture did not appear')
+      positionPacket(actor, [fixtureFloor.x + 0.5, floorY, fixtureFloor.z + 0.5], true)
+      const slot = () => actor.bot.inventory.slots.findIndex((item, index) =>
+        index >= 36 && index < 45 && item?.name === 'wet_sponge' && item.count === 2)
+      await wait(() => slot() >= 0 && removed.includes(exact().entityId), 'did not physically acquire validated wet sponges')
+      const held = slot()
+      actor.bot.setQuickBarSlot(held - 36)
+      positionPacket(actor, anchor, true)
+      await sendFence()
+      const seq = ++actor.sequence
+      click(seq)
+      await wait(() => have(wet, shouldDry ? 'sponge' : 'wet_sponge') &&
+        actor.bot.inventory.slots[held]?.count === 1,
+      'authenticated wet-sponge placement did not atomically debit one and produce the expected type')
+      click(seq)
+      await sendFence()
+      assert.equal(actor.bot.inventory.slots[held]?.count, 1)
+      assert.ok(have(wet, shouldDry ? 'sponge' : 'wet_sponge') && have(wet.offset(0, 1, 0), 'air'))
+      console.log(`PASS ${actor.version}: Survival ${expectedDimension} wet sponge activation (${shouldDry}), one trusted debit, no replay loss.`)
+      return
+    }
     const stack = new Item(actor.bot.registry.itemsByName.wet_sponge.id, 1)
     actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(stack) })
     select(1)

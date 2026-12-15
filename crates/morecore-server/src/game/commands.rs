@@ -1568,7 +1568,7 @@ fn parse_test_item<'a>(args: &[&'a str]) -> Option<(&'a str, i32)> {
     ((TEST_ITEM_NAMES.contains(&name)
         || CRAFTING_FIXTURE_NAMES.contains(&name)
         || FOOD_FIXTURE_NAMES.contains(&name)
-        || name == "bone_meal")
+        || matches!(name, "bone_meal" | "wet_sponge"))
         && (1..=64).contains(&count))
     .then_some((name, count))
 }

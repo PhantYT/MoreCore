@@ -526,11 +526,15 @@ impl ManualPlant {
     }
 }
 
-fn plan_dry_sponge_hand(inventory: &inventory::Inventory, hand: Hand) -> Option<inventory::PlainDropPlan> {
-    let dry = morecore_data::item_by_name("sponge")?;
+fn plan_sponge_hand(
+    inventory: &inventory::Inventory,
+    hand: Hand,
+    name: &str,
+) -> Option<inventory::PlainDropPlan> {
+    let sponge = morecore_data::item_by_name(name)?;
     inventory
         .plan_plain_hand_unit(hand)
-        .filter(|plan| plan.stack().item == dry)
+        .filter(|plan| plan.stack().item == sponge)
 }
 
 /// Whether the player's box overlaps the block cube at `pos`.
@@ -8526,29 +8530,40 @@ impl Region {
             .experimental_placement_sound
             .then(|| self.chunks.block(main_pos))
             .flatten();
-        if creative
-            && ctx.config.experimental_nether_sponge_drying
+        let dry_result = if ctx.config.experimental_nether_sponge_drying
             && self.may_use(main_pos.chunk())
             && self.chunks.loaded_terrain_block(main_pos).is_some()
-            && let Some(dry) = block::sponge_pocket::dry_after_placement(main_state, ctx.world.dimension)
         {
-            // Publish only the final dry state. Deliberately do not run the
-            // separate source-pocket planner on this converted wet item.
-            placement.parts[0].1 = dry;
-        }
+            block::sponge_pocket::dry_after_placement(main_state, ctx.world.dimension)
+        } else {
+            None
+        };
         let dry_sponge = main_state.block().name == "sponge";
-        let survival_sponge = if dry_sponge && !creative && ctx.config.experimental_survival_sponge_pockets {
+        let survival_drying =
+            !creative && ctx.config.experimental_survival_sponge_pockets && dry_result.is_some();
+        let survival_sponge = if !creative
+            && ctx.config.experimental_survival_sponge_pockets
+            && (dry_sponge || survival_drying)
+        {
             let player = &self.players[i];
             if player.game_mode != GameMode::Survival || !player.vitals.is_alive() {
                 return false;
             }
-            let Some(plan) = plan_dry_sponge_hand(&player.inventory, hand) else {
+            let name = if survival_drying { "wet_sponge" } else { "sponge" };
+            let Some(plan) = plan_sponge_hand(&player.inventory, hand, name) else {
                 return false;
             };
             Some(plan)
         } else {
             None
         };
+        if (creative || survival_drying)
+            && let Some(dry) = dry_result
+        {
+            // Publish only the final dry state; an originally wet item must
+            // not also invoke the separate source-pocket planner.
+            placement.parts[0].1 = dry;
+        }
         let mut sponge_drain = false;
         if dry_sponge
             && ((creative && ctx.config.experimental_sponge_source_pockets) || survival_sponge.is_some())
@@ -9576,17 +9591,35 @@ mod tests {
         let wet = morecore_data::item_by_name("wet_sponge").unwrap();
         let mut inventory = inventory::Inventory::default();
         inventory.set(36, Some(ItemStack::new(dry, 2)));
-        assert!(super::plan_dry_sponge_hand(&inventory, Hand::Main).is_none());
+        assert!(super::plan_sponge_hand(&inventory, Hand::Main, "sponge").is_none());
         inventory.set(36, None);
         assert!(inventory.insert_plain(ItemStack::new(wet, 1)).is_none());
-        assert!(super::plan_dry_sponge_hand(&inventory, Hand::Main).is_none());
+        assert!(super::plan_sponge_hand(&inventory, Hand::Main, "sponge").is_none());
         assert!(inventory.insert_plain(ItemStack::new(dry, 2)).is_none());
         inventory.select(1);
-        let plan = super::plan_dry_sponge_hand(&inventory, Hand::Main).unwrap();
+        let plan = super::plan_sponge_hand(&inventory, Hand::Main, "sponge").unwrap();
         assert_eq!(plan.stack(), ItemStack::new(dry, 1));
         assert!(inventory.commit_plain_hand_unit(plan));
         assert!(!inventory.commit_plain_hand_unit(plan));
         assert_eq!(inventory.main_hand(), Some(ItemStack::new(dry, 1)));
+    }
+
+    #[test]
+    fn wet_sponge_placement_requires_exact_trusted_item_and_debits_one() {
+        use super::inventory::{HOTBAR_START, Inventory};
+        use morecore_protocol::packets::play::ItemStack;
+        let wet = ItemStack::new(morecore_data::item_by_name("wet_sponge").unwrap(), 2);
+        let mut inventory = Inventory::default();
+        inventory.set(HOTBAR_START, Some(wet));
+        assert!(super::plan_sponge_hand(&inventory, Hand::Main, "wet_sponge").is_none());
+        inventory.set(HOTBAR_START, None);
+        assert!(inventory.insert_plain(wet).is_none());
+        assert!(super::plan_sponge_hand(&inventory, Hand::Main, "sponge").is_none());
+        let plan = super::plan_sponge_hand(&inventory, Hand::Main, "wet_sponge").unwrap();
+        assert_eq!(plan.stack().count, 1);
+        assert!(inventory.commit_plain_hand_unit(plan));
+        assert_eq!(inventory.main_hand(), Some(ItemStack { count: 1, ..wet }));
+        assert!(!inventory.commit_plain_hand_unit(plan));
     }
 
     #[test]

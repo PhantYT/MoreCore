@@ -1276,6 +1276,7 @@ impl Game {
         let allowed = commands::TEST_ITEM_NAMES.contains(&name)
             || (commands::CRAFTING_FIXTURE_NAMES.contains(&name) && self.config.experimental_plain_crafting)
             || (commands::FOOD_FIXTURE_NAMES.contains(&name) && self.config.experimental_food)
+            || (name == "wet_sponge" && self.config.experimental_survival_sponge_pockets)
             || (name == "bone_meal" && self.config.experimental_crop_fertilization);
         if !allowed || !(1..=64).contains(&count) {
             return Err(
