@@ -84,6 +84,46 @@ const RECIPES: &[(&str, &str)] = &[
     ("sea_pickle", "lime_dye"),
     ("chorus_fruit", "popped_chorus_fruit"),
     ("netherrack", "nether_brick"),
+    ("iron_pickaxe", "iron_nugget"),
+    ("iron_shovel", "iron_nugget"),
+    ("iron_axe", "iron_nugget"),
+    ("iron_hoe", "iron_nugget"),
+    ("iron_sword", "iron_nugget"),
+    ("iron_spear", "iron_nugget"),
+    ("iron_helmet", "iron_nugget"),
+    ("iron_chestplate", "iron_nugget"),
+    ("iron_leggings", "iron_nugget"),
+    ("iron_boots", "iron_nugget"),
+    ("iron_horse_armor", "iron_nugget"),
+    ("chainmail_helmet", "iron_nugget"),
+    ("chainmail_chestplate", "iron_nugget"),
+    ("chainmail_leggings", "iron_nugget"),
+    ("chainmail_boots", "iron_nugget"),
+    ("iron_nautilus_armor", "iron_nugget"),
+    ("golden_pickaxe", "gold_nugget"),
+    ("golden_shovel", "gold_nugget"),
+    ("golden_axe", "gold_nugget"),
+    ("golden_hoe", "gold_nugget"),
+    ("golden_sword", "gold_nugget"),
+    ("golden_spear", "gold_nugget"),
+    ("golden_helmet", "gold_nugget"),
+    ("golden_chestplate", "gold_nugget"),
+    ("golden_leggings", "gold_nugget"),
+    ("golden_boots", "gold_nugget"),
+    ("golden_horse_armor", "gold_nugget"),
+    ("golden_nautilus_armor", "gold_nugget"),
+    ("copper_pickaxe", "copper_nugget"),
+    ("copper_shovel", "copper_nugget"),
+    ("copper_axe", "copper_nugget"),
+    ("copper_hoe", "copper_nugget"),
+    ("copper_sword", "copper_nugget"),
+    ("copper_spear", "copper_nugget"),
+    ("copper_helmet", "copper_nugget"),
+    ("copper_chestplate", "copper_nugget"),
+    ("copper_leggings", "copper_nugget"),
+    ("copper_boots", "copper_nugget"),
+    ("copper_horse_armor", "copper_nugget"),
+    ("copper_nautilus_armor", "copper_nugget"),
 ];
 
 fn is_burnable_overworld_log(name: &str) -> bool {
@@ -1773,6 +1813,97 @@ mod tests {
             assert_eq!(f.contents().0[2], Some(item(cooked, 1)));
         }
         assert_eq!(recipe_output(item_by_name("chorus_flower").unwrap()), None);
+    }
+
+    #[test]
+    fn exact_equipment_recycling_consumes_one_plain_item_for_one_nugget() {
+        for (raw, recycled) in [
+            ("iron_pickaxe", "iron_nugget"),
+            ("iron_shovel", "iron_nugget"),
+            ("iron_axe", "iron_nugget"),
+            ("iron_hoe", "iron_nugget"),
+            ("iron_sword", "iron_nugget"),
+            ("iron_spear", "iron_nugget"),
+            ("iron_helmet", "iron_nugget"),
+            ("iron_chestplate", "iron_nugget"),
+            ("iron_leggings", "iron_nugget"),
+            ("iron_boots", "iron_nugget"),
+            ("iron_horse_armor", "iron_nugget"),
+            ("chainmail_helmet", "iron_nugget"),
+            ("chainmail_chestplate", "iron_nugget"),
+            ("chainmail_leggings", "iron_nugget"),
+            ("chainmail_boots", "iron_nugget"),
+            ("iron_nautilus_armor", "iron_nugget"),
+            ("golden_pickaxe", "gold_nugget"),
+            ("golden_shovel", "gold_nugget"),
+            ("golden_axe", "gold_nugget"),
+            ("golden_hoe", "gold_nugget"),
+            ("golden_sword", "gold_nugget"),
+            ("golden_spear", "gold_nugget"),
+            ("golden_helmet", "gold_nugget"),
+            ("golden_chestplate", "gold_nugget"),
+            ("golden_leggings", "gold_nugget"),
+            ("golden_boots", "gold_nugget"),
+            ("golden_horse_armor", "gold_nugget"),
+            ("golden_nautilus_armor", "gold_nugget"),
+            ("copper_pickaxe", "copper_nugget"),
+            ("copper_shovel", "copper_nugget"),
+            ("copper_axe", "copper_nugget"),
+            ("copper_hoe", "copper_nugget"),
+            ("copper_sword", "copper_nugget"),
+            ("copper_spear", "copper_nugget"),
+            ("copper_helmet", "copper_nugget"),
+            ("copper_chestplate", "copper_nugget"),
+            ("copper_leggings", "copper_nugget"),
+            ("copper_boots", "copper_nugget"),
+            ("copper_horse_armor", "copper_nugget"),
+            ("copper_nautilus_armor", "copper_nugget"),
+        ] {
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item(raw, 1));
+            backpack[28] = Some(item("coal", 2));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(f.click(30, 1, 0), "cannot stage {raw}");
+            assert!(f.click(31, 1, 0));
+            for tick in 10..210 {
+                assert!(f.tick(tick).is_none());
+            }
+            assert_eq!(f.backpack, backpack);
+            let plan = f.tick(210).unwrap();
+            f.adopt(plan);
+            assert_eq!(f.backpack[27], None);
+            assert_eq!(f.backpack[28], Some(item("coal", 1)));
+            assert_eq!(f.contents().0[2], Some(item(recycled, 1)));
+            assert!(f.click(2, 1, 0));
+            assert_eq!(f.contents().0[2], None);
+            assert_eq!(
+                f.backpack
+                    .iter()
+                    .flatten()
+                    .filter(|stack| **stack == item(recycled, 1))
+                    .count(),
+                1
+            );
+            assert!(!f.click(2, 1, 0));
+        }
+        for wrong in [
+            "stone_pickaxe",
+            "diamond_sword",
+            "leather_boots",
+            "turtle_helmet",
+            "netherite_axe",
+            "shield",
+            "iron_nugget",
+            "gold_nugget",
+        ] {
+            assert_eq!(recipe_output(item(wrong, 1).item), None);
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item(wrong, 1));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(!f.click(30, 1, 0));
+            assert_eq!(f.contents().0[0], None);
+            assert_eq!(f.backpack, backpack);
+        }
     }
 
     #[test]
