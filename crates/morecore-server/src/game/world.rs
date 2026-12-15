@@ -327,6 +327,14 @@ pub(super) struct OakDoorPreflight {
     parts: [(BlockPos, BlockState, BlockState); 2],
 }
 
+/// Candidate terrain only. No caches, observers, or live holder are changed.
+#[allow(dead_code)] // Owned bridge proposal; no installation path.
+struct OakDoorProposal {
+    base: ViewStamp,
+    revision: u64,
+    stored: StoredChunk,
+}
+
 struct PlacementSnapshot<'a> {
     stamp: ViewStamp,
     view: BlockView<'a>,
@@ -490,6 +498,35 @@ impl Chunks {
                 .parts
                 .iter()
                 .all(|(pos, old, _)| view.read_state(stamp, *pos) == Some(*old))
+    }
+
+    /// Revalidate and stage both edits on a private clone. Boundary cells
+    /// are out of scope because retained tick protections can cross a holder.
+    #[allow(dead_code)] // Owned bridge proposal; no installation path.
+    fn stage_loaded_oak_door(&self, prepared: &OakDoorPreflight) -> Option<OakDoorProposal> {
+        if prepared.parts.iter().any(|(pos, old, next)| {
+            pos.chunk() != prepared.stamp.chunk
+                || !(1..15).contains(&pos.x.rem_euclid(16))
+                || !(1..15).contains(&pos.z.rem_euclid(16))
+                || old == next
+        }) || prepared.parts[0].0 == prepared.parts[1].0
+            || !self.loaded_oak_door_is_current(prepared)
+        {
+            return None;
+        }
+        let revision = prepared.stamp.revision.checked_add(2)?;
+        let holder = self.map.get(&prepared.stamp.chunk)?;
+        let mut stored = holder.stored.clone();
+        for (pos, old, next) in prepared.parts {
+            if stored.edit_block(pos, next)? != old {
+                return None;
+            }
+        }
+        Some(OakDoorProposal {
+            base: prepared.stamp,
+            revision,
+            stored,
+        })
     }
 
     /// The stored quart-cell biome, without probing disk or clamping out-of-height positions.
@@ -1187,6 +1224,21 @@ mod tests {
             assert_eq!(chunks.loaded_terrain_block(*pos), Some(BlockState::AIR));
         }
         assert!(chunks.loaded_oak_door_is_current(&prepared));
+        let proposal = chunks.stage_loaded_oak_door(&prepared).unwrap();
+        assert_eq!(proposal.base, prepared.stamp);
+        assert_eq!(proposal.revision, prepared.stamp.revision + 2);
+        for (pos, old, next) in prepared.parts {
+            assert_eq!(proposal.stored.chunk().block(pos.x & 15, pos.y, pos.z & 15), next);
+            assert_eq!(chunks.loaded_terrain_block(pos), Some(old));
+        }
+        assert!(chunks.loaded_oak_door_is_current(&prepared));
+        chunks.map.get_mut(&chunk).unwrap().revision = u64::MAX - 1;
+        let overflow = chunks.prepare_loaded_oak_door(dim, &ctx).unwrap();
+        assert!(chunks.stage_loaded_oak_door(&overflow).is_none());
+        assert_eq!(chunks.loaded_terrain_block(bottom), Some(BlockState::AIR));
+        assert_eq!(chunks.loaded_terrain_block(top), Some(BlockState::AIR));
+        chunks.map.get_mut(&chunk).unwrap().revision = prepared.stamp.revision;
+
         assert!(chunks.prepare_loaded_oak_door(Dimension::Nether, &ctx).is_none());
         let build_limit = PlaceContext {
             max_y: bottom.y,
@@ -1214,6 +1266,7 @@ mod tests {
         let prepared = chunks.prepare_loaded_oak_door(dim, &ctx).unwrap();
         assert!(chunks.set_block(top, stone).is_some());
         assert!(!chunks.loaded_oak_door_is_current(&prepared));
+        assert!(chunks.stage_loaded_oak_door(&prepared).is_none());
         // Even if presented with the current stamp, the old upper cell differs.
         let (stamp, _) = chunks.loaded_plugin_view(dim, chunk).unwrap();
         assert!(!chunks.loaded_oak_door_is_current(&OakDoorPreflight { stamp, ..prepared }));
@@ -1222,6 +1275,7 @@ mod tests {
         let prepared = chunks.prepare_loaded_oak_door(dim, &ctx).unwrap();
         let previous = chunks.map.remove(&chunk).unwrap();
         assert!(!chunks.loaded_oak_door_is_current(&prepared));
+        assert!(chunks.stage_loaded_oak_door(&prepared).is_none());
         assert_eq!(chunks.len(), 0);
         assert!(chunks.load(chunk, 1, &world));
         let replacement = chunks.map.get_mut(&chunk).unwrap();
@@ -1229,6 +1283,7 @@ mod tests {
         replacement.stored = previous.stored;
         replacement.revision = previous.revision;
         assert!(!chunks.loaded_oak_door_is_current(&prepared));
+        assert!(chunks.stage_loaded_oak_door(&prepared).is_none());
         assert!(chunks.loaded_oak_door_is_current(&chunks.prepare_loaded_oak_door(dim, &ctx).unwrap()));
     }
 
