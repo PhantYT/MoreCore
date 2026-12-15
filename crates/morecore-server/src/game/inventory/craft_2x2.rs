@@ -267,6 +267,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("lapis_block")) => ("lapis_lazuli", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("iron_block")) => ("iron_ingot", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("gold_block")) => ("gold_ingot", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("netherite_block")) => ("netherite_ingot", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("copper_block")) => ("copper_ingot", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("raw_iron_block")) => ("raw_iron", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("raw_gold_block")) => ("raw_gold", 9),
@@ -1175,6 +1176,19 @@ mod tests {
                 grid[(slot + 1) % 4] = Some(item(ingot, 1));
                 assert_eq!(plan(grid), None);
             }
+        }
+    }
+
+    #[test]
+    fn exact_netherite_block_unpacks_from_one_personal_slot_only() {
+        for slot in 0..4 {
+            let mut grid = [None; 4];
+            grid[slot] = Some(item("netherite_block", 2));
+            let crafted = plan(grid).unwrap();
+            assert_eq!(crafted.output, item("netherite_ingot", 9));
+            assert_eq!(crafted.remaining[slot], Some(item("netherite_block", 1)));
+            grid[(slot + 1) % 4] = Some(item("gold_ingot", 1));
+            assert!(plan(grid).is_none());
         }
     }
 

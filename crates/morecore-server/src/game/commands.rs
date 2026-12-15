@@ -1159,6 +1159,8 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "sugar",
     "beetroot",
     "cocoa_beans",
+    "netherite_scrap",
+    "netherite_block",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",

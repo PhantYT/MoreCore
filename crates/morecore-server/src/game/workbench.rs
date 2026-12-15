@@ -290,6 +290,9 @@ enum Ingredient {
     Bookshelf,
     Iron,
     Gold,
+    NetheriteScrap,
+    NetheriteIngot,
+    NetheriteBlock,
     GoldNugget,
     IronNugget,
     IronBlock,
@@ -402,6 +405,9 @@ impl Ingredient {
             "stick" => Some(Self::Stick),
             "iron_ingot" => Some(Self::Iron),
             "gold_ingot" => Some(Self::Gold),
+            "netherite_scrap" => Some(Self::NetheriteScrap),
+            "netherite_ingot" => Some(Self::NetheriteIngot),
+            "netherite_block" => Some(Self::NetheriteBlock),
             "gold_nugget" => Some(Self::GoldNugget),
             "iron_nugget" => Some(Self::IronNugget),
             "iron_block" => Some(Self::IronBlock),
@@ -1498,6 +1504,18 @@ impl Workbench {
                 ("golden_apple", 1)
             }
             CELLS if uniform(Ingredient::GoldNugget) => ("gold_ingot", 1),
+            CELLS if uniform(Ingredient::NetheriteIngot) => ("netherite_block", 1),
+            m if m.count_ones() == 1 && uniform(Ingredient::NetheriteBlock) => ("netherite_ingot", 9),
+            m if m.count_ones() == 8
+                && materials
+                    .iter()
+                    .filter(|&&m| m == Some(Ingredient::NetheriteScrap))
+                    .count()
+                    == 4
+                && materials.iter().filter(|&&m| m == Some(Ingredient::Gold)).count() == 4 =>
+            {
+                ("netherite_ingot", 1)
+            }
             CELLS
                 if matches!(materials[4], Some(Ingredient::Torch | Ingredient::SoulTorch))
                     && [0, 1, 2, 3, 5, 6, 7, 8]
@@ -5993,6 +6011,84 @@ mod tests {
             assert_eq!(plan.backpack[27], Some(item("gold_nugget", 1)));
             assert_eq!(plan.backpack[28], Some(item("carrot", 1)));
             assert_eq!(plan.backpack[35], Some(item("golden_carrot", 1)));
+        }
+    }
+
+    #[test]
+    fn exact_netherite_workbench_requires_native_counts_and_preserves_surplus() {
+        for (first, second, first_cells, second_cells, result) in [
+            (
+                "netherite_scrap",
+                "gold_ingot",
+                &[1, 3, 5, 7][..],
+                &[2, 4, 6, 9][..],
+                Some(("netherite_ingot", 1)),
+            ),
+            (
+                "netherite_scrap",
+                "gold_ingot",
+                &[2, 4, 6, 8][..],
+                &[1, 3, 5, 7][..],
+                Some(("netherite_ingot", 1)),
+            ),
+            (
+                "netherite_scrap",
+                "gold_ingot",
+                &[2, 4, 6][..],
+                &[1, 3, 5, 7, 9][..],
+                None,
+            ),
+            (
+                "netherite_scrap",
+                "gold_ingot",
+                &[2, 4, 6, 8][..],
+                &[1, 3, 5, 7, 9][..],
+                None,
+            ),
+            (
+                "netherite_ingot",
+                "gold_ingot",
+                &[1, 2, 3, 4, 5, 6, 7, 8, 9][..],
+                &[][..],
+                Some(("netherite_block", 1)),
+            ),
+            (
+                "netherite_ingot",
+                "gold_ingot",
+                &[1, 2, 3, 4, 5, 6, 7, 8][..],
+                &[9][..],
+                None,
+            ),
+            (
+                "netherite_block",
+                "gold_ingot",
+                &[9][..],
+                &[][..],
+                Some(("netherite_ingot", 9)),
+            ),
+            ("netherite_block", "gold_ingot", &[9][..], &[1][..], None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(first, first_cells.len() as i32 + 1));
+            backpack[28] = Some(item(second, second_cells.len() as i32 + 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (slot, cells) in [(37, first_cells), (38, second_cells)] {
+                assert!(bench.pickup(slot, 0));
+                for &cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(slot, 0));
+            }
+            assert_eq!(bench.result(), result.map(|(name, count)| item(name, count)));
+            if let Some((name, count)) = result {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item(first, 1)));
+                assert_eq!(plan.backpack[28], Some(item(second, 1)));
+                assert_eq!(plan.backpack[35], Some(item(name, count)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
         }
     }
 
