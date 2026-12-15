@@ -1459,7 +1459,7 @@ fn read_source_spawn_record(
     require_dir(&terrain).map_err(|e| at_spawn(&e))?;
     require_dir(&dir).map_err(|e| at_spawn(&e))?;
     require_file(&path).map_err(|e| at_spawn(&e))?;
-    let handle = open_import_source_read_handle(&path).map_err(|e| at_spawn(&e))?;
+    let handle = open_ordinary_source_read_handle(&path).map_err(|e| at_spawn(&e))?;
     let mut region = RegionFile::from_read_handle(handle, region_pos).map_err(|e| at_spawn(&e))?;
     let record = region
         .read_chunk(chunk)
@@ -1663,7 +1663,7 @@ impl ImportLevelSnapshot {
 
     fn read_verified(path: &Path, revision: &ImportRegionRevision) -> Result<Vec<u8>, PersistentLevelError> {
         revision.verify_path(path)?;
-        let input = open_import_source_read_handle(path)?;
+        let input = open_ordinary_source_read_handle(path)?;
         revision.verify_handle(&input)?;
         let bytes = LevelData::read_gzip_handle(&input)?;
         revision.verify_handle(&input)?;
@@ -1729,7 +1729,7 @@ impl ImportRegionRevision {
     fn capture(path: &Path) -> io::Result<Self> {
         #[cfg(windows)]
         {
-            Self::from_handle(&open_import_source_read_handle(path)?)
+            Self::from_handle(&open_ordinary_source_read_handle(path)?)
         }
         #[cfg(not(windows))]
         {
@@ -1935,7 +1935,7 @@ impl ImportBorder {
             return Err(invalid("world border SavedData is not a bounded ordinary file"));
         }
         let revision = ImportRegionRevision::capture(&path)?;
-        let file = open_import_source_read_handle(&path)?;
+        let file = open_ordinary_source_read_handle(&path)?;
         revision.verify_handle(&file)?;
         let mut bytes = Vec::new();
         (&file).take(MAX_BORDER_FILE as u64 + 1).read_to_end(&mut bytes)?;
@@ -2087,7 +2087,7 @@ pub fn terrain_sidecar_position(name: &str) -> Option<morecore_types::ChunkPos> 
 
 // Path checks earlier in preflight do not constrain a later open. Refuse a
 // last-component replacement without following links or waiting on a FIFO.
-fn open_import_source_read_handle(path: &Path) -> io::Result<File> {
+pub(super) fn open_ordinary_source_read_handle(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -2106,7 +2106,7 @@ fn open_import_source_read_handle(path: &Path) -> io::Result<File> {
     if !metadata.is_file() || import_path_is_reparse_point(&metadata) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "source import entry is not an ordinary file",
+            "source entry is not an ordinary file",
         ));
     }
     Ok(input)
@@ -2114,7 +2114,7 @@ fn open_import_source_read_handle(path: &Path) -> io::Result<File> {
 
 fn copy_import_file(from: &Path, to: &Path, revision: &ImportRegionRevision) -> io::Result<()> {
     revision.verify_path(from)?;
-    let mut input = open_import_source_read_handle(from)?;
+    let mut input = open_ordinary_source_read_handle(from)?;
     revision.verify_handle(&input)?;
     let mut output = OpenOptions::new().create_new(true).write(true).open(to)?;
     let copied = io::copy(&mut (&mut input).take(revision.len + 1), &mut output)?;
@@ -2128,7 +2128,7 @@ fn copy_import_file(from: &Path, to: &Path, revision: &ImportRegionRevision) -> 
 
 fn read_import_sidecar(from: &Path, revision: &ImportRegionRevision) -> io::Result<Vec<u8>> {
     revision.verify_path(from)?;
-    let mut input = open_import_source_read_handle(from)?;
+    let mut input = open_ordinary_source_read_handle(from)?;
     revision.verify_handle(&input)?;
     let mut encoded = Vec::new();
     (&mut input).take(revision.len + 1).read_to_end(&mut encoded)?;
@@ -2336,7 +2336,7 @@ fn import_selected(
             .ok_or_else(missing)?;
         revision.verify_path(path).map_err(|e| fmt(&e))?;
         let region_error = |error: io::Error| format!("{}: {error}", path.display());
-        let handle = open_import_source_read_handle(path).map_err(region_error)?;
+        let handle = open_ordinary_source_read_handle(path).map_err(region_error)?;
         revision.verify_handle(&handle).map_err(region_error)?;
         let mut region = RegionFile::from_read_handle(handle, wanted).map_err(region_error)?;
         let record = region
@@ -3171,7 +3171,7 @@ mod tests {
         let fifo = source.0.join("source-sidecar-fifo");
         fs::write(&file, b"owned input").unwrap();
         symlink(&file, &link).unwrap();
-        assert!(open_import_source_read_handle(&link).is_err());
+        assert!(open_ordinary_source_read_handle(&link).is_err());
         assert!(
             std::process::Command::new("mkfifo")
                 .arg(&fifo)
@@ -3181,7 +3181,7 @@ mod tests {
         );
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            tx.send(open_import_source_read_handle(&fifo).map(|_| ()))
+            tx.send(open_ordinary_source_read_handle(&fifo).map(|_| ()))
                 .unwrap();
         });
         let result = rx

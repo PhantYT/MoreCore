@@ -732,10 +732,13 @@ struct SidecarRevision {
     modified: SystemTime,
     #[cfg(unix)]
     identity_and_change_time: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    identity: (u64, u64),
 }
 
 impl SidecarRevision {
-    fn of(meta: fs::Metadata) -> io::Result<Self> {
+    fn of(file: &File) -> io::Result<Self> {
+        let meta = file.metadata()?;
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt as _;
@@ -754,16 +757,20 @@ impl SidecarRevision {
         }
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
+        #[cfg(windows)]
+        let info = winapi_util::file::information(file)?;
         Ok(Self {
             len: meta.len(),
             modified: meta.modified()?,
+            #[cfg(windows)]
+            identity: (info.volume_serial_number(), info.file_index()),
             #[cfg(unix)]
             identity_and_change_time: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
         })
     }
 
-    fn verify(&self, meta: fs::Metadata) -> io::Result<()> {
-        if *self == Self::of(meta)? {
+    fn verify(&self, file: &File) -> io::Result<()> {
+        if *self == Self::of(file)? {
             Ok(())
         } else {
             Err(changed_sidecar())
@@ -790,18 +797,19 @@ fn read_sidecar_with(
     path: &Path,
     read: impl FnOnce(&File, u64) -> io::Result<Vec<u8>>,
 ) -> Result<Vec<u8>, WorldDiskError> {
-    let source = SidecarRevision::of(path.symlink_metadata()?)?;
+    use super::persistent_level::open_ordinary_source_read_handle;
+
+    let file = open_ordinary_source_read_handle(path)?;
+    let source = SidecarRevision::of(&file)?;
     if source.len > MAX_COMPRESSED as u64 {
         return Err(WorldDiskError::CompressedLimit);
     }
-    let file = File::open(path)?;
-    source.verify(file.metadata()?)?;
     let bytes = read(&file, source.len)?;
     if bytes.len() as u64 != source.len {
         return Err(changed_sidecar().into());
     }
-    source.verify(file.metadata()?)?;
-    source.verify(path.symlink_metadata()?)?;
+    source.verify(&file)?;
+    source.verify(&open_ordinary_source_read_handle(path)?)?;
     Ok(bytes)
 }
 
@@ -2578,7 +2586,7 @@ mod tests {
         assert_eq!(inline.chunk().block(edit.x, edit.y, edit.z), stone());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn external_sidecar_read_refuses_replaced_or_changed_input() {
         let f = Fixture::new();
@@ -2590,9 +2598,19 @@ mod tests {
         let short = read_sidecar_with(&sidecar, |_, _| Ok(b"short".to_vec())).unwrap_err();
         assert!(matches!(short, WorldDiskError::Io(e) if e.kind() == io::ErrorKind::InvalidData));
         fs::write(&replacement, b"record").unwrap();
+        let modified = fs::metadata(&sidecar).unwrap().modified().unwrap();
+        File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(fs::metadata(&replacement).unwrap().modified().unwrap(), modified);
+        let moved = region.with_file_name("test.original");
         let changed = read_sidecar_with(&sidecar, |file, len| {
             let mut observed = Vec::new();
             file.take(len + 1).read_to_end(&mut observed)?;
+            fs::rename(&sidecar, &moved)?;
             fs::rename(&replacement, &sidecar)?;
             Ok(observed)
         })
