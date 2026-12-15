@@ -1,0 +1,5 @@
+seed 0 -2 -16
+variant ore_blackstone
+candidate -17 21 -254
+candidate -22 14 -244
+end 0 118e1ef50ea44f27

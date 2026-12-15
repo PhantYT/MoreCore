@@ -371,12 +371,14 @@ fn plan_nether_ore_pair<'a, const SIZE: usize, V: Copy>(
 enum OreBandFilter {
     GoldOrQuartz(NetherQuartzOrePlacement),
     SoulSandValley,
+    Blackstone,
 }
 
 impl OreBandFilter {
     fn includes(self, biome: &str) -> Option<bool> {
         match self {
             Self::GoldOrQuartz(variant) => default_nether_quartz_ore_biome(variant, biome),
+            Self::Blackstone => default_nether_quartz_ore_biome(NetherQuartzOrePlacement::Nether, biome),
             Self::SoulSandValley => {
                 let name = biome.strip_prefix("minecraft:").unwrap_or(biome);
                 match name {
@@ -411,6 +413,28 @@ pub fn plan_seeded_offline_nether_soul_sand_ore<'a>(
     )
 }
 
+pub type NetherBlackstoneOreRun = NetherPairedOreRun<()>;
+
+/// Plan the default blackstone ore feature, relative step-7 index 18:
+/// 2 candidates, uniform Y5..31, all default Nether biomes except Basalt Deltas.
+/// The actual configured feature is size-33 ore with netherrack-only targets
+/// and zero air-exposure discard. Nothing is written; this isn't a live path.
+pub fn plan_seeded_offline_nether_blackstone_ore<'a>(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    biome: impl FnMut([i32; 3]) -> Option<&'a str>,
+    ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
+    writable: impl FnMut([i32; 3]) -> Option<bool>,
+    read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<NetherBlackstoneOreRun> {
+    plan_nether_ore_band::<33, _>(
+        (seed, chunk, OreBand((), 18, 2), OreBandFilter::Blackstone),
+        BlockState::default_of("blackstone")?,
+        (biome, ocean_floor, writable, read),
+        &mut std::collections::HashMap::new(),
+    )
+}
+
 fn plan_nether_ore_band<'a, const SIZE: usize, V: Copy>(
     (seed, chunk, OreBand(variant, index, count), membership): (
         i64,
@@ -431,6 +455,7 @@ fn plan_nether_ore_band<'a, const SIZE: usize, V: Copy>(
     let height = match membership {
         OreBandFilter::GoldOrQuartz(_) => (10, 108),
         OreBandFilter::SoulSandValley => (0, 32),
+        OreBandFilter::Blackstone => (5, 27),
     };
     let (_, random) = seeded_nether_banded_ore_origins(seed, chunk, index, count, height, |origin, rng| {
         let Some(mut visits) = trace.take() else {
