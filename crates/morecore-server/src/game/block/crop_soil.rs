@@ -107,6 +107,7 @@ enum Plant {
     Wart,
     Flower,
     Sapling,
+    Azalea,
     WitherRose,
     NetherRoots,
 }
@@ -124,10 +125,11 @@ fn family(plant: BlockState) -> Option<Plant> {
         | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" => {
             Some(Plant::Flower)
         }
+        "azalea" | "flowering_azalea" => Some(Plant::Azalea),
         "wither_rose" => Some(Plant::WitherRose),
         "crimson_roots" | "warped_roots" => Some(Plant::NetherRoots),
         "oak_sapling" | "spruce_sapling" | "birch_sapling" | "jungle_sapling" | "acacia_sapling"
-        | "dark_oak_sapling" => Some(Plant::Sapling),
+        | "dark_oak_sapling" | "cherry_sapling" | "pale_oak_sapling" => Some(Plant::Sapling),
         _ => None,
     }
 }
@@ -153,6 +155,7 @@ pub(in crate::game) fn supports(plant: BlockState, below: BlockState) -> Option<
         Plant::Crop | Plant::Stem => soil == "farmland",
         Plant::Wart => soil == "soul_sand",
         Plant::Sapling | Plant::SweetBerry => ordinary_bush_soil(below),
+        Plant::Azalea => soil == "clay" || ordinary_bush_soil(below),
         // Java RootsBlock adds both nyliums and soul soil to the ordinary vegetation substrate.
         Plant::NetherRoots => {
             ordinary_bush_soil(below)

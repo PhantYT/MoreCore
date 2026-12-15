@@ -589,7 +589,7 @@ fn block_state(
         return sugar_cane_supported(world, target).then_some(s);
     }
     if crop_soil && super::crop_soil::applies_to(s) {
-        let below = world.block(target.relative(Down));
+        let below = world.loaded_block(target.relative(Down))?;
         return (super::crop_soil::supports(s, below) == Some(true)).then_some(s);
     }
     if !attached && !supported(world, block, target) {
@@ -4934,6 +4934,54 @@ mod soil_tests {
             }
         }
         assert!(!sugar_cane_supported(&Unloaded, target));
+    }
+
+    #[test]
+    fn creative_modern_bushes_distinguish_azalea_clay_and_refuse_stone() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        let clicked = BlockPos::new(8, 4, 8);
+        let target = clicked.relative(Up);
+        let ctx = PlaceContext {
+            clicked,
+            face: Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 45.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 255,
+        };
+        let mut world = rustc_hash::FxHashMap::default();
+        for (plant, clay) in [
+            ("azalea", true),
+            ("flowering_azalea", true),
+            ("cherry_sapling", false),
+            ("pale_oak_sapling", false),
+        ] {
+            let item = super::super::item_block(item_by_name(plant).unwrap()).unwrap();
+            let state = block(plant);
+            for (floor, valid) in [
+                ("dirt", true),
+                ("farmland", true),
+                ("clay", clay),
+                ("stone", false),
+            ] {
+                world.insert(clicked, block(floor));
+                let result = place_with_crop_soil(&mut world, item, &ctx);
+                assert_eq!(
+                    result.as_ref().map(|plan| plan.parts.as_slice()),
+                    valid.then_some(&[(target, state)][..])
+                );
+                assert_eq!(
+                    super::super::crop_soil::supports(state, block(floor)),
+                    Some(valid)
+                );
+            }
+            assert_eq!(
+                super::super::crop_soil::supports(state, BlockState::AIR),
+                Some(false)
+            );
+        }
     }
 
     #[test]
