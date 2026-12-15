@@ -955,3 +955,151 @@ mod tests {
         assert_eq!(center.block(0, 128, 7), BlockState::AIR);
     }
 }
+
+#[cfg(test)]
+mod source_intent_light_tests {
+    use super::*;
+    use morecore_data::BlockState;
+    use morecore_world::{
+        worldgen_features::preview_carved_nether_fluid_sources,
+        worldgen_features::preview_carved_nether_magma_ore, worldgen_nether_blobs::NetherReplacementBlob,
+    };
+    use std::fmt::Write;
+
+    fn scratch(seed: i64, center: ChunkPos) -> Result<[Chunk; 9], BatchError> {
+        stage_nether_batch(seed, &neighborhood(center)?, 2, true)?
+            .try_into()
+            .map_err(|_| BatchError::SnapshotUnavailable(center))
+    }
+
+    fn set(scratch: &mut [Chunk; 9], center: ChunkPos, [x, y, z]: [i32; 3], state: BlockState) {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        assert!((0..3).contains(&dx) && (0..3).contains(&dz));
+        scratch[(dz * 3 + dx) as usize]
+            .set_block_deferred_light(x, y, z, state)
+            .unwrap();
+    }
+
+    fn light(scratch: [Chunk; 9]) -> Chunk {
+        light_center(
+            scratch
+                .into_iter()
+                .map(|chunk| chunk.into_unlit_nether_envelope().unwrap())
+                .collect(),
+        )
+    }
+
+    fn rle(center: &Chunk) -> String {
+        let mut output = String::new();
+        for (section, layer) in center.block_light().iter().enumerate() {
+            write!(output, "light {} ", section as i32 - 1).unwrap();
+            let (mut value, mut count) = (layer.get(0), 0);
+            for i in 0..4096 {
+                let v = layer.get(i);
+                if v != value {
+                    write!(output, "{count}:{value:x},").unwrap();
+                    value = v;
+                    count = 0;
+                }
+                count += 1;
+            }
+            writeln!(output, "{count}:{value:x}").unwrap();
+        }
+        output
+    }
+
+    #[test]
+    fn native_lava_source_intents_affect_light_without_advancing_fluid_ticks() {
+        let center = ChunkPos::new(0, -16);
+        let mut control = scratch(0, center).unwrap();
+        let plan = preview_carved_nether_fluid_sources(&control, 0).unwrap();
+        let edge = ChunkPos::new(1_874_998, 0);
+        // Cannot stage even a partial result if a requested neighbor crosses the bound.
+        assert!(matches!(scratch(0, edge), Err(BatchError::OutOfBounds(_))));
+        for call in &plan.early.delta.attempts {
+            for w in &call.writes {
+                set(&mut control, center, w.at, w.state);
+            }
+        }
+        for run in &plan.early.blobs {
+            let state = match run.kind {
+                NetherReplacementBlob::Basalt => BlockState::parse("basalt[axis=y]"),
+                NetherReplacementBlob::Blackstone => BlockState::default_of("blackstone"),
+            }
+            .unwrap();
+            for attempt in &run.attempts {
+                for &at in &attempt.writes {
+                    set(&mut control, center, at, state);
+                }
+            }
+        }
+        let mut seeded = control.clone();
+        let mut sources = 0;
+        for run in &plan.open {
+            for call in &run.attempts {
+                if let Some(intent) = call.intent {
+                    assert_eq!(intent.lava_tick_delay, 0);
+                    set(&mut seeded, center, intent.origin, intent.lava);
+                    sources += 1;
+                }
+            }
+        }
+        let (control_magma, mut control_rng) = preview_carved_nether_magma_ore(&control, 0).unwrap();
+        // Native no-springs control preserves the ordered magma trace.
+        assert_eq!(control_magma, plan.magma);
+        assert_eq!(control_rng.next_u64(), plan.magma_random.clone().next_u64());
+        let magma = BlockState::default_of("magma_block").unwrap();
+        for call in &plan.magma {
+            for &at in &call.writes {
+                set(&mut control, center, at, magma);
+                set(&mut seeded, center, at, magma);
+            }
+        }
+        for run in &plan.closed {
+            for call in &run.attempts {
+                if let Some(intent) = call.intent {
+                    assert_eq!(intent.lava_tick_delay, 0);
+                    set(&mut seeded, center, intent.origin, intent.lava);
+                    sources += 1;
+                }
+            }
+        }
+        assert_eq!(sources, 7);
+        let control = light(control);
+        let seeded = light(seeded);
+        assert_eq!(
+            rle(&control),
+            include_str!("../../../tools/datagen/worldgen-nether-without-spring-source-light-1.21.11.txt")
+        );
+        assert_eq!(
+            rle(&seeded),
+            include_str!("../../../tools/datagen/worldgen-nether-fluid-source-light-1.21.11.txt")
+        );
+        let (mut changed, mut edge_cells, mut lower) = (0, 0, 0);
+        for (a, b) in control.block_light().iter().zip(seeded.block_light()) {
+            for i in 0..4096 {
+                if a.get(i) != b.get(i) {
+                    changed += 1;
+                    edge_cells += usize::from(matches!(i % 16, 0 | 15) || matches!(i / 16 % 16, 0 | 15));
+                    lower += usize::from(b.get(i) < a.get(i));
+                }
+            }
+        }
+        assert_eq!((changed, edge_cells, lower), (1405, 190, 0));
+        assert_eq!(
+            (
+                control.block_light_at(13, 52, -244),
+                seeded.block_light_at(13, 52, -244)
+            ),
+            (0, 15)
+        );
+        assert_eq!(
+            (
+                control.block_light_at(15, 44, -246),
+                seeded.block_light_at(15, 44, -246)
+            ),
+            (2, 3)
+        );
+    }
+}
