@@ -112,6 +112,8 @@ pub(super) enum CauldronBucketUse {
     Draw,
     DrawLava,
     RefillLava,
+    DrawPowderSnow,
+    RefillPowderSnow,
     Refill,
 }
 
@@ -121,6 +123,8 @@ impl CauldronBucketUse {
             Self::Draw => ("bucket", "water_bucket"),
             Self::DrawLava => ("bucket", "lava_bucket"),
             Self::RefillLava => ("lava_bucket", "bucket"),
+            Self::DrawPowderSnow => ("bucket", "powder_snow_bucket"),
+            Self::RefillPowderSnow => ("powder_snow_bucket", "bucket"),
             Self::Refill => ("water_bucket", "bucket"),
         }
     }
@@ -2207,6 +2211,28 @@ mod tests {
         assert!(inventory.exchange_cauldron_bucket(refill, CauldronBucketUse::RefillLava));
         assert_eq!(inventory.main_hand(), Some(empty));
         assert!(!inventory.exchange_cauldron_bucket(refill, CauldronBucketUse::RefillLava));
+    }
+
+    #[test]
+    fn exact_powder_snow_bucket_exchange_preserves_provenance_and_refuses_replay() {
+        let mut inventory = Inventory::default();
+        let empty = ItemStack::new(morecore_data::item_by_name("bucket").unwrap(), 1);
+        let powder = ItemStack::new(morecore_data::item_by_name("powder_snow_bucket").unwrap(), 1);
+        let draw = CauldronBucketUse::DrawPowderSnow;
+        let refill = CauldronBucketUse::RefillPowderSnow;
+        inventory.set(HOTBAR_START, Some(empty));
+        assert!(inventory.plan_cauldron_bucket(Hand::Main, draw).is_none());
+        inventory.set_plain(HOTBAR_START, ItemStack { count: 2, ..empty });
+        assert!(inventory.plan_cauldron_bucket(Hand::Main, draw).is_none());
+        inventory.set_plain(HOTBAR_START, empty);
+        let take = inventory.plan_cauldron_bucket(Hand::Main, draw).unwrap();
+        assert!(inventory.exchange_cauldron_bucket(take, draw));
+        assert_eq!(inventory.main_hand(), Some(powder));
+        assert!(!inventory.exchange_cauldron_bucket(take, draw));
+        let pour = inventory.plan_cauldron_bucket(Hand::Main, refill).unwrap();
+        assert!(inventory.exchange_cauldron_bucket(pour, refill));
+        assert_eq!(inventory.main_hand(), Some(empty));
+        assert!(!inventory.exchange_cauldron_bucket(pour, refill));
     }
 
     #[test]

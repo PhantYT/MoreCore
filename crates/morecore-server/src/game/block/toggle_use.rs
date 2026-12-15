@@ -296,6 +296,12 @@ pub(in super::super) fn fill_powder_snow_cauldron(state: BlockState) -> Option<B
     BlockState::parse("powder_snow_cauldron[level=3]")
 }
 
+/// A Survival refill may add snow to a partial fill but never spends a
+/// trusted bucket on an already full cauldron or replaces another fluid.
+pub(in super::super) fn fill_survival_powder_snow_cauldron(state: BlockState) -> Option<BlockState> {
+    fill_powder_snow_cauldron(state).filter(|&full| full != state)
+}
+
 /// Remove a whole supported bucket volume, never a partial fill.
 pub(in super::super) fn bucket_cauldron(state: BlockState, allow_modern: bool) -> Option<BlockState> {
     if !state.is_valid() {
@@ -1741,6 +1747,31 @@ mod tests {
             }
         }
         assert_eq!(fill_lava_cauldron(BlockState(u16::MAX)), None);
+    }
+
+    #[test]
+    fn survival_powder_snow_cauldron_refills_partial_and_only_drains_full() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let empty = block("cauldron");
+        let full = block("powder_snow_cauldron[level=3]");
+        for src in [
+            empty,
+            block("powder_snow_cauldron[level=1]"),
+            block("powder_snow_cauldron[level=2]"),
+        ] {
+            assert_eq!(fill_survival_powder_snow_cauldron(src), Some(full));
+            assert_eq!(bucket_cauldron(src, true), None);
+        }
+        assert_eq!(bucket_cauldron(full, true), Some(empty));
+        assert_eq!(bucket_cauldron(full, false), None);
+        for src in [
+            full,
+            block("lava_cauldron"),
+            block("water_cauldron[level=1]"),
+            BlockState::AIR,
+        ] {
+            assert_eq!(fill_survival_powder_snow_cauldron(src), None);
+        }
     }
 
     #[test]

@@ -7019,7 +7019,10 @@ impl Region {
         let can_refill_lava = ctx.config.experimental_survival_cauldron_lava_refill
             && p.version != ProtocolVersion::V1_16_5
             && state.block().name == "cauldron";
-        if !is_water && !is_lava && !can_refill_lava {
+        let powder_snow = ctx.config.experimental_survival_cauldron_powder_snow
+            && p.version != ProtocolVersion::V1_16_5
+            && matches!(state.block().name, "cauldron" | "powder_snow_cauldron");
+        if !is_water && !is_lava && !can_refill_lava && !powder_snow {
             return false;
         }
         // An offhand click is only admitted when the main hand would have
@@ -7035,6 +7038,10 @@ impl Region {
         };
         let action = match info.name {
             "bucket" if is_lava => CauldronBucketUse::DrawLava,
+            "bucket" if powder_snow && state.block().name == "powder_snow_cauldron" => {
+                CauldronBucketUse::DrawPowderSnow
+            }
+            "powder_snow_bucket" if powder_snow => CauldronBucketUse::RefillPowderSnow,
             "bucket" if is_water => CauldronBucketUse::Draw,
             "lava_bucket" if can_refill_lava => CauldronBucketUse::RefillLava,
             "water_bucket" if is_water && ctx.config.experimental_survival_cauldron_refill => {
@@ -7062,6 +7069,10 @@ impl Region {
         let after = match action {
             CauldronBucketUse::Draw => block::toggle_use::bucket_cauldron(state, false),
             CauldronBucketUse::DrawLava => block::toggle_use::bucket_cauldron(state, true),
+            CauldronBucketUse::DrawPowderSnow => block::toggle_use::bucket_cauldron(state, true),
+            CauldronBucketUse::RefillPowderSnow => {
+                block::toggle_use::fill_survival_powder_snow_cauldron(state)
+            }
             CauldronBucketUse::RefillLava => block::toggle_use::fill_survival_lava_cauldron(state),
             CauldronBucketUse::Refill => block::toggle_use::fill_survival_water_cauldron(state),
         }
@@ -7452,6 +7463,7 @@ impl Region {
         }
         if may_use_block
             && (ctx.config.experimental_survival_cauldron_water
+                || ctx.config.experimental_survival_cauldron_powder_snow
                 || ctx.config.experimental_survival_cauldron_lava_draw
                 || ctx.config.experimental_survival_cauldron_lava_refill)
             && self.try_exchange_cauldron(ctx, i, hand, (pos, face), sequence)
