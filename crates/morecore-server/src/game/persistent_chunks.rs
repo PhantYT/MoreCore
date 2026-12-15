@@ -34,6 +34,7 @@ const COMPLETION_BUDGET: usize = 48;
 const PREGEN_ADMIT: usize = 2;
 const PREGEN_OUTSTANDING: usize = 4;
 const PREGEN_SCAN: usize = 8;
+const RESTORE_OUTSTANDING: usize = 4;
 const PORTAL_OUTSTANDING: usize = 4;
 const PORTAL_FAILURES: usize = 128;
 // A failed speculative read should not keep retrying every tick for the active portal
@@ -49,9 +50,21 @@ enum ChestKind {
 enum Pending {
     Load(ChunkPos),
     PortalLoad(ChunkPos),
+    RestoreProbe {
+        player: Option<PlayerId>,
+        pos: ChunkPos,
+        dimension: Dimension,
+    },
     Save(ChunkSaveToken),
     Pregen(ChunkPos),
     PregenSave(ChunkSaveToken),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RestoreResult {
+    Present,
+    Missing,
+    Refused(String),
 }
 
 /// Spend a shared budget one successful read per player per round. Player ids are stable
@@ -109,6 +122,8 @@ pub(super) struct PersistentChunks {
     read_cursor: Option<PlayerId>,
     save_cursor: Option<RegionId>,
     portal_reads: usize,
+    restore_reads: usize,
+    restore_done: FxHashMap<PlayerId, RestoreResult>,
     failed_portal_loads: VecDeque<(ChunkPos, Instant)>,
     pub(super) pregen: Pregen,
 }
@@ -127,6 +142,8 @@ impl PersistentChunks {
             read_cursor: None,
             save_cursor: None,
             portal_reads: 0,
+            restore_reads: 0,
+            restore_done: FxHashMap::default(),
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
         })
@@ -231,6 +248,7 @@ impl PersistentChunks {
             match pending {
                 Pending::Load(_) => load += 1,
                 Pending::PortalLoad(_) => portal += 1,
+                Pending::RestoreProbe { .. } => {}
                 Pending::Save(_) => save += 1,
                 Pending::Pregen(_) | Pending::PregenSave(_) => pregen += 1,
             }
@@ -240,11 +258,82 @@ impl PersistentChunks {
         let mut summary = format!(
             "chunk I/O outstanding {admitted}/{CAPACITY} (load {load}, portal {portal}, save {save}, pregen {pregen})"
         );
+        if self.restore_reads != 0 {
+            use std::fmt::Write as _;
+            let _ = write!(summary, ", saved terrain probes {}", self.restore_reads);
+        }
         if self.chest_fenced() {
             use std::fmt::Write as _;
             let _ = write!(summary, ", chest transfer fenced (pending {chest})");
         }
         summary
+    }
+
+    /// Queue a read-only admission probe, keyed by connection incarnation.
+    /// No section ticket or region owner is needed because no snapshot is delivered.
+    #[allow(dead_code, reason = "reserved for the pregen-only login coordinator")]
+    pub(super) fn try_restore_probe(
+        &mut self,
+        player: PlayerId,
+        pos: ChunkPos,
+        world: &WorldInfo,
+    ) -> io::Result<bool> {
+        if !self.pregen_only
+            || self.chest_fenced()
+            || self.restore_reads + self.restore_done.len() >= RESTORE_OUTSTANDING
+            || self.pending.len() >= CAPACITY - READ_BUDGET - WRITE_BUDGET
+            || self.restore_done.contains_key(&player)
+            || self.pending.values().any(|work| {
+                matches!(
+                    work, Pending::RestoreProbe { player: Some(got), .. } if *got == player
+                )
+            })
+        {
+            return Ok(false);
+        }
+        let dimension = world.dimension;
+        let ticket = match self.io.submit(DiskWork::ProbeSavedTerrain {
+            pos,
+            dimension,
+            default_biome: world.default_biome(),
+        }) {
+            Ok(ticket) => ticket,
+            Err(e) if e.why == SubmitFailure::Busy => return Ok(false),
+            Err(e) => {
+                return Err(io::Error::other(format!(
+                    "could not queue saved chunk probe: {:?}",
+                    e.why
+                )));
+            }
+        };
+        self.pending.insert(
+            ticket,
+            Pending::RestoreProbe {
+                player: Some(player),
+                pos,
+                dimension,
+            },
+        );
+        self.restore_reads += 1;
+        Ok(true)
+    }
+
+    #[allow(dead_code, reason = "reserved for the pregen-only login coordinator")]
+    pub(super) fn cancel_restore_probe(&mut self, player: PlayerId) {
+        self.restore_done.remove(&player);
+        for pending in self.pending.values_mut() {
+            match pending {
+                Pending::RestoreProbe { player: source, .. } if *source == Some(player) => {
+                    *source = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[allow(dead_code, reason = "reserved for the pregen-only login coordinator")]
+    pub(super) fn take_restore_probe(&mut self, player: PlayerId) -> Option<RestoreResult> {
+        self.restore_done.remove(&player)
     }
 
     /// Submit a speculative portal read after normal tick admission. Calls never block.
@@ -604,6 +693,39 @@ impl PersistentChunks {
                     }
                 }
             }
+            Pending::RestoreProbe {
+                player,
+                pos,
+                dimension,
+            } => {
+                self.restore_reads -= 1;
+                let result = match work.result {
+                    Ok(DiskReply::SavedTerrain {
+                        pos: got,
+                        dimension: got_dim,
+                        present,
+                    }) if got == pos && got_dim == dimension => {
+                        if present {
+                            RestoreResult::Present
+                        } else {
+                            RestoreResult::Missing
+                        }
+                    }
+                    Err(fail)
+                        if matches!(
+                            fail.work,
+                            DiskWork::ProbeSavedTerrain { pos: got, dimension: got_dim, .. }
+                                if got == pos && got_dim == dimension
+                        ) =>
+                    {
+                        RestoreResult::Refused(fail.error.to_string())
+                    }
+                    _ => return Err(io::Error::other("mismatched saved terrain reply")),
+                };
+                if let (false, Some(player)) = (closing, player) {
+                    self.restore_done.insert(player, result);
+                }
+            }
             Pending::Pregen(pos) => {
                 let result = match work.result {
                     Ok(DiskReply::Pregen { created }) => Ok(created),
@@ -695,6 +817,22 @@ impl PersistentChunks {
                     Some(Pending::Save(token) | Pending::PregenSave(token)),
                     Ok(DiskReply::ChunkSaved(chunk)),
                 ) if chunk.chunk().pos() == token.pos => continue,
+                (
+                    Some(Pending::RestoreProbe { pos, dimension, .. }),
+                    Ok(DiskReply::SavedTerrain {
+                        pos: got,
+                        dimension: got_dim,
+                        ..
+                    }),
+                ) if got == pos && got_dim == dimension => continue,
+                (Some(Pending::RestoreProbe { pos, dimension, .. }), Err(fail))
+                    if matches!(fail.work, DiskWork::ProbeSavedTerrain {
+                        pos: got, dimension: got_dim, ..
+                    } if got == pos && got_dim == dimension) =>
+                {
+                    // Read-only admission refusal cannot leave a durable write uncertain.
+                    continue;
+                }
                 (Some(Pending::Pregen(_)), Ok(DiskReply::Pregen { .. })) => continue,
                 (Some(Pending::Load(pos) | Pending::PortalLoad(pos)), Err(fail)) => {
                     io::Error::other(format!("admitted terrain read {pos:?} failed: {}", fail.error))
@@ -849,6 +987,26 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(3));
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn pregen_probe_routes_worker_completion_to_only_the_live_connection_without_chunk_insertion() {
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let target = ChunkPos::new(-1, 0);
+        let mut io = PersistentChunks::start(&f.0, world.dimension, true).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        assert!(io.try_restore_probe(41, target, &world).unwrap());
+        assert!(!io.try_restore_probe(41, target, &world).unwrap());
+        io.cancel_restore_probe(41);
+        assert!(io.try_restore_probe(42, target, &world).unwrap());
+        wait_for_poll(&mut io, &mut regions, &world);
+        assert_eq!(io.take_restore_probe(41), None);
+        assert_eq!(io.take_restore_probe(42), Some(RestoreResult::Missing));
+        assert_eq!(io.take_restore_probe(42), None);
+        assert_eq!(io.restore_reads, 0);
+        assert_eq!(regions.iter().count(), 0);
+        assert!(!f.0.join("region/r.-1.0.mca").exists());
     }
 
     #[test]
