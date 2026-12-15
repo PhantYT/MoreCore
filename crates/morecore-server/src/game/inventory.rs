@@ -833,6 +833,22 @@ impl Inventory {
         true
     }
 
+    /// Rehearse a validated debit with the native inventory operations.
+    /// Only the resulting slot is returned: a cloned inventory has its own
+    /// session generations and must never be installed into a live player.
+    #[allow(dead_code)] // Owned bridge rehearsal, not a game path.
+    pub(super) fn rehearse_plain_hand_unit(&self, plan: PlainDropPlan) -> Option<Option<ItemStack>> {
+        let hand = plan.hand();
+        if self.plan_plain_hand_unit(hand) != Some(plan) {
+            return None;
+        }
+        let mut scratch = self.clone();
+        let private_plan = scratch.plan_plain_hand_unit(hand)?;
+        scratch
+            .commit_plain_hand_unit(private_plan)
+            .then(|| scratch.get(plan.slot))
+    }
+
     fn plan_plain_hand(&self, hand: Hand, whole_stack: bool) -> Option<PlainDropPlan> {
         let slot = self.hand_slot(hand);
         let generation = match hand {

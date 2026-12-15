@@ -366,6 +366,13 @@ struct OakDoorCommitPreparation {
     debit: super::inventory::PlainDropPlan,
 }
 
+/// A consumed preparation yields private terrain and only a slot projection.
+#[allow(dead_code)] // Offline rehearsal; no live installation path.
+struct OakDoorRehearsal {
+    terrain: OakDoorProposal,
+    hand_after: Option<morecore_protocol::packets::play::ItemStack>,
+}
+
 struct PlacementSnapshot<'a> {
     stamp: ViewStamp,
     view: BlockView<'a>,
@@ -694,6 +701,24 @@ impl Chunks {
         Some(OakDoorCommitPreparation {
             approved,
             debit: witness.debit,
+        })
+    }
+
+    /// Final dry-run boundary: the host must own both resources and supply
+    /// them under the original admission. No dirty state or live slot changes.
+    #[allow(dead_code)] // Offline rehearsal; no live installation path.
+    fn rehearse_oak_door_commit(
+        &self,
+        coordinator: &crate::plugin_coordination::PluginCoordination,
+        preparation: OakDoorCommitPreparation,
+        inventory: &super::inventory::Inventory,
+    ) -> Option<OakDoorRehearsal> {
+        self.recheck_admitted_oak_door_proposal(coordinator, &preparation.approved)
+            .ok()?;
+        let hand_after = inventory.rehearse_plain_hand_unit(preparation.debit)?;
+        Some(OakDoorRehearsal {
+            terrain: preparation.approved.proposal,
+            hand_after,
         })
     }
 
@@ -1647,6 +1672,19 @@ mod tests {
             Some("upper")
         );
         assert_eq!(inventory.get(inventory.selected_slot()), Some(held));
+        let rehearsal = chunks
+            .rehearse_oak_door_commit(&coordinator, preparation, &inventory)
+            .unwrap();
+        assert_eq!(rehearsal.hand_after, Some(ItemStack::new(item, 1)));
+        assert_eq!(
+            rehearsal.terrain.stored.chunk().block(8, 24, 8).get("half"),
+            Some("lower")
+        );
+        assert_eq!(
+            rehearsal.terrain.stored.chunk().block(8, 25, 8).get("half"),
+            Some("upper")
+        );
+        assert_eq!(inventory.get(inventory.selected_slot()), Some(held));
         let armed = arm(&chunks, &coordinator);
         let debit = chunks
             .reserve_oak_door_debit(&coordinator, &armed, &inventory)
@@ -1657,13 +1695,16 @@ mod tests {
             })
             .unwrap()
             .unwrap();
+        let prepared = chunks
+            .prepare_oak_door_commit(&coordinator, proposal, debit, &inventory)
+            .unwrap();
         // Recreate the same count and type after a real debit; generation differs.
         inventory.consume(Hand::Main);
         assert_eq!(inventory.insert_plain(ItemStack::new(item, 1)), None);
         assert_eq!(inventory.get(inventory.selected_slot()), Some(held));
         assert!(
             chunks
-                .prepare_oak_door_commit(&coordinator, proposal, debit, &inventory)
+                .rehearse_oak_door_commit(&coordinator, prepared, &inventory)
                 .is_none()
         );
         assert_eq!(inventory.get(inventory.selected_slot()), Some(held));
