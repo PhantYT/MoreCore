@@ -487,6 +487,18 @@ struct PortalTicket {
     deadline: u64,
 }
 
+const SAVED_TERRAIN_WAIT: Duration = Duration::from_secs(5);
+const SAVED_TERRAIN_QUEUE: usize = 32;
+
+struct RestoreJoin {
+    request: JoinRequest,
+    saved: Box<PlayerData>,
+    dimension: Dimension,
+    target: ChunkPos,
+    deadline: Instant,
+    admitted: bool,
+}
+
 struct WorldRuntime {
     info: WorldInfo,
     regions: Regionizer<Region>,
@@ -848,6 +860,7 @@ pub struct Game {
     pub encoder: FrameEncoder,
     // Fields are dropped in declaration order: close player IO before releasing the world locks.
     player_io: Option<PlayerIo>,
+    restore_joins: VecDeque<RestoreJoin>,
     worlds: [Option<WorldRuntime>; 3],
     storage_error: Option<std::io::Error>,
     region_tick_faults: Vec<region_tick_fault::RegionTickFault>,
@@ -960,6 +973,7 @@ impl Game {
             #[cfg(test)]
             inject_region_tick_fault: None,
             player_io,
+            restore_joins: VecDeque::new(),
             player_records: FxHashMap::default(),
             autosave: autosave::Autosave::default(),
             manual_checkpoint: None,
@@ -2121,6 +2135,8 @@ impl Game {
             }
         }
 
+        self.advance_restore_joins();
+
         for world in self.worlds.iter_mut().flatten() {
             world.info.age = world.info.age.saturating_add(1);
             if self.advance_day_time {
@@ -2300,10 +2316,125 @@ impl Game {
             return;
         }
         match ready.result {
+            Ok(Some(saved)) if self.config.pregen_only => {
+                self.queue_restore_join(req, saved);
+            }
             Ok(player) => self.enter_world(req, player),
             Err(error) => {
                 tracing::warn!(%error, "could not load player {}", req.profile.name);
                 reject_join(&mut req, Text::literal("Could not load your saved player data."));
+            }
+        }
+    }
+
+    fn queue_restore_join(&mut self, mut request: JoinRequest, saved: Box<PlayerData>) {
+        let dimension = saved.dimension.parse::<Dimension>().ok().filter(|dim| {
+            dim.key() == saved.dimension
+                && (self.config.multiworld || *dim == self.config.dimension)
+                && self.worlds[*dim as usize]
+                    .as_ref()
+                    .is_some_and(|world| world.storage.is_some())
+        });
+        let Some(dimension) = dimension else {
+            reject_join(
+                &mut request,
+                Text::literal("Your saved dimension is not available on this server."),
+            );
+            return;
+        };
+        if saved.uuid() != request.profile.uuid {
+            reject_join(
+                &mut request,
+                Text::literal("Could not restore your saved player data."),
+            );
+            return;
+        }
+        if self.restore_joins.len() >= SAVED_TERRAIN_QUEUE {
+            reject_join(
+                &mut request,
+                Text::literal("Player storage is busy. Please reconnect."),
+            );
+            return;
+        }
+        let target = ChunkPos::from_block_coords(saved.position[0], saved.position[2]);
+        self.restore_joins.push_back(RestoreJoin {
+            request,
+            saved,
+            dimension,
+            target,
+            deadline: Instant::now() + SAVED_TERRAIN_WAIT,
+            admitted: false,
+        });
+    }
+
+    fn advance_restore_joins(&mut self) {
+        use self::persistent_chunks::RestoreResult;
+
+        if self.restore_joins.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        // Process only the entries present at tick entry and reuse the queue allocation.
+        for _ in 0..self.restore_joins.len() {
+            let mut join = self.restore_joins.pop_front().expect("sized restore queue");
+            let world = self.worlds[join.dimension as usize]
+                .as_mut()
+                .expect("restore join world");
+            let (chunks, _) = world.storage.as_mut().expect("restore join terrain");
+            let id = join.request.id;
+            if join.request.conn.is_closed() || now >= join.deadline {
+                chunks.cancel_restore_probe(id);
+                if !join.request.conn.is_closed() {
+                    reject_join(
+                        &mut join.request,
+                        Text::literal("Saved terrain check timed out. Please reconnect."),
+                    );
+                }
+                continue;
+            }
+
+            if join.admitted {
+                match chunks.take_restore_probe(id) {
+                    Some(RestoreResult::Present) => self.enter_world(join.request, Some(join.saved)),
+                    Some(RestoreResult::Missing) => reject_join(
+                        &mut join.request,
+                        Text::literal("The chunk at your saved position is not imported."),
+                    ),
+                    Some(RestoreResult::Refused(error)) => {
+                        tracing::warn!(%error, "saved terrain check refused for {}", join.request.profile.name);
+                        reject_join(
+                            &mut join.request,
+                            Text::literal("Could not read the terrain at your saved position."),
+                        );
+                    }
+                    None => self.restore_joins.push_back(join),
+                }
+            } else {
+                match chunks.try_restore_probe(id, join.target, &world.info) {
+                    Ok(admitted) => {
+                        join.admitted = admitted;
+                        self.restore_joins.push_back(join);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not queue saved terrain check for {}", join.request.profile.name);
+                        reject_join(
+                            &mut join.request,
+                            Text::literal("Could not check the terrain at your saved position."),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn cancel_restore_join(&mut self, id: PlayerId) {
+        if let Some(i) = self.restore_joins.iter().position(|join| join.request.id == id) {
+            let join = self.restore_joins.remove(i).expect("located restore join");
+            if let Some((chunks, _)) = self.worlds[join.dimension as usize]
+                .as_mut()
+                .and_then(|world| world.storage.as_mut())
+            {
+                chunks.cancel_restore_probe(id);
             }
         }
     }
@@ -2901,9 +3032,13 @@ impl Game {
             return;
         }
         if self
-            .player_io
-            .as_ref()
-            .is_some_and(|io| !io.may_queue(req.profile.uuid))
+            .restore_joins
+            .iter()
+            .any(|join| join.request.profile.uuid == req.profile.uuid)
+            || self
+                .player_io
+                .as_ref()
+                .is_some_and(|io| !io.may_queue(req.profile.uuid))
         {
             reject_join(
                 &mut req,
@@ -3155,6 +3290,7 @@ impl Game {
             self.passive_stand = None;
         }
         let Some((dim, region)) = self.index.remove(&id) else {
+            self.cancel_restore_join(id);
             if let Some(io) = &mut self.player_io {
                 io.cancel_join(id);
             }

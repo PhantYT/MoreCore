@@ -1,6 +1,6 @@
 // Exercise the native offline import CLI on an owned synthetic Anvil fixture.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,6 +8,9 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deflateSync, gunzipSync, gzipSync } from 'node:zlib'
 import nbt from 'prismarine-nbt'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { openClient } from './local-client.mjs'
 
 const binary = process.env.MC_PREGEN_IMPORT_BINARY
   ? resolve(process.env.MC_PREGEN_IMPORT_BINARY)
@@ -157,10 +160,103 @@ async function absent (path) {
   await assert.rejects(readFile(path), { code: 'ENOENT' })
 }
 
+async function savedTerrainLogin () {
+  const name = 'SavedTerrain'
+  const uuid = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  uuid[6] = (uuid[6] & 15) | 48
+  uuid[8] = (uuid[8] & 63) | 128
+  const hex = uuid.toString('hex')
+  const file = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}.dat`
+  const pos = [528.25, 80, 3.75] // chunk 33, slot 1 in region (1,0)
+  const record = gzipSync(nbt.writeUncompressed(nbt.comp({
+    DataVersion: nbt.int(dataVersion),
+    UUID: nbt.intArray([0, 4, 8, 12].map(i => uuid.readInt32BE(i))),
+    Pos: nbt.list(nbt.double(pos)),
+    Rotation: nbt.list(nbt.float([0, 0])),
+    Dimension: nbt.string('minecraft:overworld')
+  })))
+  const out = join(root, 'saved-terrain-login')
+  run(at(3, 80, 3, out), 0)
+  const base = join(out, 'morecore-world')
+  const players = join(base, 'playerdata')
+  const target = join(base, 'region', 'r.1.0.mca')
+  await mkdir(players, { recursive: true })
+  await writeFile(join(players, file), record)
+  await writeFile(join(out, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(out, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\n')
+
+  async function check (expected) {
+    const proc = spawn(binary, [], { cwd: out, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' } })
+    let port
+    let done = false
+    let ended = false
+    let error
+    let bot
+    const lines = []
+    const stopped = new Promise(resolve => {
+      proc.once('error', e => { error = e })
+      proc.once('close', (code, signal) => {
+        ended = true
+        resolve({ code, signal })
+      })
+    })
+    for (const stream of [proc.stdout, proc.stderr]) {
+      createInterface({ input: stream }).on('line', line => {
+        lines.push(line)
+        const found = line.match(/127\.0\.0\.1:(\d+)/)
+        if (/server on|Listening on/i.test(line) && found) port = Number(found[1])
+        if (line.includes('Done (')) done = true
+      })
+    }
+    const wait = async (test, label) => {
+      const deadline = performance.now() + 15000
+      while (performance.now() < deadline) {
+        if (error || ended) throw error ?? new Error(lines.join('\n'))
+        if (test()) return
+        await sleep(25)
+      }
+      throw new Error(`${label}: ${bot?.error ?? ''}\n${lines.join('\n')}`)
+    }
+    try {
+      await wait(() => done && port, 'did not bind')
+      bot = openClient(port, '1.21.11', name)
+      if (expected) {
+        await wait(() => bot.joined && bot.centerChunkReady, 'saved player did not join the restored terrain')
+        assert.deepEqual([bot.x, bot.z], [pos[0], pos[2]])
+      } else {
+        await wait(() => bot.ended, 'saved player was not disconnected')
+        assert.equal(bot.joined, false)
+        assert.match(bot.error, /The chunk at your saved position is not imported/)
+      }
+    } finally {
+      if (bot && !bot.ended) bot.client.end('fixture complete')
+      if (!ended && !error) {
+        proc.stdin.on('error', () => {})
+        proc.stdin.end('stop\n')
+      }
+      const timer = setTimeout(() => proc.kill('SIGKILL'), 10000)
+      try {
+        assert.deepEqual(await stopped, { code: 0, signal: null })
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  }
+
+  await check(false)
+  assert.deepEqual(await readFile(join(players, file)), record)
+  await absent(target)
+  // Reintroduce the exact imported record offline, then retry with the same UUID.
+  await writeFile(target, syntheticRegion(-4, 'minecraft:deepslate', 33, 0, 1))
+  await check(true)
+  console.log('Saved terrain login: absent exact chunk refused without playerdata write; same UUID restored exact coordinates after offline terrain recovery.')
+}
+
 try {
   await mkdir(join(source, 'region'), { recursive: true })
   await writeFile(join(source, 'level.dat'), level)
   await writeFile(join(source, 'region', 'r.0.0.mca'), region)
+  if (process.env.MC_PREGEN_SAVED_TERRAIN_LOGIN === '1') await savedTerrainLogin()
   const initial = run(['world-inspect', '--deep', source], 0).stdout
   assert.match(initial, /Pregen-only level metadata: prerequisite passed/)
   assert.match(initial, /chunk records: 1; deep: 1 valid payloads, 0 skipped/)
