@@ -15,6 +15,7 @@ use tokio::sync::watch;
 mod bridge_doctor;
 mod bridge_preflight;
 mod chest_recover;
+mod nether_fortress_plan;
 mod nether_preview;
 mod paper_plan;
 mod plugin_plan;
@@ -91,6 +92,7 @@ fn main() {
             return;
         }
         Some("nether-preview") => Some(nether_preview::run(args)),
+        Some("nether-fortress-plan") => Some(nether_fortress_plan::run(args)),
         Some("nether-preview-nbt") => {
             let mut args = args.peekable();
             if args.len() == 1 && args.peek().is_some_and(|arg| arg == "--help") {
