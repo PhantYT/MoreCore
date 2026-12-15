@@ -345,6 +345,103 @@ struct CheckpointPairObservation {
     player: [u8; 32],
 }
 
+/// Shared by the two prospective checkpoint writers. Only participants using
+/// this exact gate are excluded; it cannot fence live or external writers.
+#[allow(dead_code)]
+#[derive(Default)]
+struct CheckpointPairGate(std::sync::atomic::AtomicU8);
+
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+enum CheckpointWriter {
+    Terrain,
+    Player,
+}
+
+#[derive(Clone, Copy)]
+enum CheckpointClaim {
+    Terrain = 1,
+    Player = 2,
+    Pair = 4,
+}
+
+struct CheckpointPermit<'a> {
+    gate: &'a CheckpointPairGate,
+    claim: CheckpointClaim,
+}
+
+impl Drop for CheckpointPermit<'_> {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        self.gate.0.fetch_and(!(self.claim as u8), Ordering::Release);
+    }
+}
+
+#[allow(dead_code)]
+struct CheckpointPairLease<'a> {
+    _permit: CheckpointPermit<'a>,
+    observation: CheckpointPairObservation,
+}
+
+#[allow(dead_code)]
+impl CheckpointPairLease<'_> {
+    fn still_current(&self, disk: &WorldDisk, default_biome: u16) -> Result<bool, WorldDiskError> {
+        disk.checkpoint_pair_still_current(&self.observation, default_biome)
+    }
+}
+
+#[allow(dead_code)]
+impl CheckpointPairGate {
+    fn try_claim(&self, claim: CheckpointClaim) -> Option<CheckpointPermit<'_>> {
+        use std::sync::atomic::Ordering;
+        let mask = claim as u8;
+        let conflicts = match claim {
+            CheckpointClaim::Pair => u8::MAX,
+            _ => mask | CheckpointClaim::Pair as u8,
+        };
+        let mut current = self.0.load(Ordering::Acquire);
+        loop {
+            if current & conflicts != 0 {
+                return None;
+            }
+            match self
+                .0
+                .compare_exchange_weak(current, current | mask, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Some(CheckpointPermit { gate: self, claim }),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    fn try_writer(&self, writer: CheckpointWriter) -> Option<CheckpointPermit<'_>> {
+        self.try_claim(match writer {
+            CheckpointWriter::Terrain => CheckpointClaim::Terrain,
+            CheckpointWriter::Player => CheckpointClaim::Player,
+        })
+    }
+
+    /// Take both logical writer slots before reading either disk record.
+    /// Drop (including cancellation, refusal, or error) releases both slots.
+    fn try_pair(
+        &self,
+        disk: &WorldDisk,
+        pos: ChunkPos,
+        uuid: u128,
+        default_biome: u16,
+    ) -> Result<Option<CheckpointPairLease<'_>>, WorldDiskError> {
+        let Some(permit) = self.try_claim(CheckpointClaim::Pair) else {
+            return Ok(None);
+        };
+        Ok(disk
+            .observe_checkpoint_pair(pos, uuid, default_biome)?
+            .map(|observation| CheckpointPairLease {
+                _permit: permit,
+                observation,
+            }))
+    }
+}
+
 /// One vanilla dimension's terrain region directory and the world's shared level/player metadata.
 /// Entities, POI, locking and automatic migration are not wired into this boundary.
 pub struct WorldDisk {
@@ -1189,6 +1286,56 @@ mod tests {
 
     fn load(disk: &mut WorldDisk) -> Result<Option<StoredChunk>, WorldDiskError> {
         disk.load_chunk(POS, MIN_Y, HEIGHT, biome())
+    }
+
+    #[test]
+    fn checkpoint_pair_lease_fences_both_cooperating_writers_until_drop() {
+        let f = Fixture::new();
+        let mut disk = f.open();
+        let gate = CheckpointPairGate::default();
+        assert!(gate.try_pair(&disk, POS, 12, biome()).unwrap().is_none());
+
+        // Missing observations release immediately; normally independent writers
+        // can overlap, but either of them refuses the exclusive pair claim.
+        let terrain = gate.try_writer(CheckpointWriter::Terrain).unwrap();
+        let player = gate.try_writer(CheckpointWriter::Player).unwrap();
+        assert!(gate.try_writer(CheckpointWriter::Terrain).is_none());
+        assert!(gate.try_pair(&disk, POS, 12, biome()).unwrap().is_none());
+        drop(terrain);
+        assert!(gate.try_pair(&disk, POS, 12, biome()).unwrap().is_none());
+        drop(player);
+
+        let mut chunk = fresh();
+        disk.save_chunk(&mut chunk).unwrap();
+        let mut saved = PlayerData::new(
+            12,
+            [0.0, 64.0, 0.0],
+            [0.0, 0.0],
+            GameMode::Survival,
+            Dimension::Overworld.key(),
+        );
+        disk.save_player(&saved).unwrap();
+        let pair = gate.try_pair(&disk, POS, 12, biome()).unwrap().unwrap();
+        let refused = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    gate.try_writer(CheckpointWriter::Terrain).is_none()
+                        && gate.try_writer(CheckpointWriter::Player).is_none()
+                })
+                .join()
+                .unwrap()
+        });
+        assert!(refused);
+        assert!(pair.still_current(&disk, biome()).unwrap());
+        assert!(gate.try_pair(&disk, POS, 12, biome()).unwrap().is_none());
+        drop(pair); // Cancel before publication.
+
+        let player = gate.try_writer(CheckpointWriter::Player).unwrap();
+        saved.rotation[0] = 45.0;
+        disk.save_player(&saved).unwrap();
+        drop(player);
+        let pair = gate.try_pair(&disk, POS, 12, biome()).unwrap().unwrap();
+        assert!(pair.still_current(&disk, biome()).unwrap());
     }
 
     #[test]
