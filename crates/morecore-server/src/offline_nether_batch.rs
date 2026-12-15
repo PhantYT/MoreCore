@@ -23,6 +23,7 @@ pub enum BatchError {
     GlowstoneUnavailable(ChunkPos),
     FireUnavailable(ChunkPos),
     ClosedSpringUnavailable(ChunkPos),
+    MagmaOreUnavailable(ChunkPos),
 }
 
 /// Returns snapshots in caller order. The first failure is reported in caller
@@ -229,6 +230,28 @@ pub fn stage_nether_closed_spring_preview(
         .map_err(|_| BatchError::ClosedSpringUnavailable(center))?;
     morecore_world::worldgen_features::preview_carved_nether_closed_spring(&chunks, seed)
         .ok_or(BatchError::ClosedSpringUnavailable(center))
+}
+
+/// Preview the default magma ore feature on a freshly staged 3×3 carved neighborhood.
+/// Only the intent trace and final random stream escape; no terrain is changed.
+pub fn stage_nether_magma_ore_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<
+    (
+        Vec<morecore_world::worldgen_magma::NetherMagmaOreInvocation>,
+        morecore_world::worldgen_random::DecorationRandom,
+    ),
+    BatchError,
+> {
+    let positions = neighborhood(center)?;
+    let snapshots = stage_nether_batch(seed, &positions, workers, true)?;
+    let chunks: [Chunk; 9] = snapshots
+        .try_into()
+        .map_err(|_| BatchError::MagmaOreUnavailable(center))?;
+    morecore_world::worldgen_features::preview_carved_nether_magma_ore(&chunks, seed)
+        .ok_or(BatchError::MagmaOreUnavailable(center))
 }
 
 // Only called with the exact row-major 3×3 neighborhood above.
