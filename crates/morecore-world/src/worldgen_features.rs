@@ -425,6 +425,105 @@ fn plan_fire_patch<R: Clone>(
     Some(result)
 }
 
+/// The default Java 1.21.11 placed Nether lava spring variants. Closed and
+/// ClosedDouble share one configured feature but have separate outer streams.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetherLavaSpringPlacement {
+    Delta,
+    Open,
+    ClosedDouble,
+    Closed,
+}
+
+impl NetherLavaSpringPlacement {
+    const fn placement(self) -> (i32, i32, i32) {
+        match self {
+            Self::Delta => (2, 16, 4),
+            Self::Open => (3, 8, 4),
+            Self::ClosedDouble => (12, 32, 10),
+            Self::Closed => (15, 16, 10),
+        }
+    }
+}
+
+/// Visit native ordered spring origins before BiomeFilter or configured feature
+/// invocation. A callback can borrow the stream before the next lazy origin.
+/// The vanilla Nether placement height context uses generation depth 128,
+/// not the full 256-block terrain storage height.
+pub fn seeded_nether_lava_spring_origins(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    variant: NetherLavaSpringPlacement,
+    mut visit: impl FnMut([i32; 3], &mut DecorationRandom),
+) -> Option<(i64, DecorationRandom)> {
+    let (index, count, padding) = variant.placement();
+    let x = chunk.x.checked_mul(16)?;
+    let z = chunk.z.checked_mul(16)?;
+    x.checked_add(15)?;
+    z.checked_add(15)?;
+    let (decoration, mut random) = DecorationRandom::feature(seed, x, z, index, 7);
+    for _ in 0..count {
+        let px = x + random.next_bounded(16)?;
+        let pz = z + random.next_bounded(16)?;
+        let py = padding + random.next_bounded(128 - 2 * padding)?;
+        visit([px, py, pz], &mut random);
+    }
+    Some((decoration, random))
+}
+
+#[cfg(test)]
+mod spring_placement_tests {
+    use super::*;
+    use morecore_types::ChunkPos;
+
+    #[test]
+    fn nether_lava_spring_placed_feature_prefix_matches_native_java() {
+        let vectors =
+            include_str!("../../../tools/datagen/worldgen-nether-lava-spring-placement-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 16);
+        let mut counts = [0; 4];
+        for row in vectors.lines() {
+            let mut fields = row.split_ascii_whitespace();
+            let (variant, slot) = match fields.next() {
+                Some("spring_delta") => (NetherLavaSpringPlacement::Delta, 0),
+                Some("spring_open") => (NetherLavaSpringPlacement::Open, 1),
+                Some("spring_closed_double") => (NetherLavaSpringPlacement::ClosedDouble, 2),
+                Some("spring_closed") => (NetherLavaSpringPlacement::Closed, 3),
+                _ => panic!("placed spring identifier"),
+            };
+            let seed = fields.next().unwrap().parse().unwrap();
+            let pos = ChunkPos::new(
+                fields.next().unwrap().parse().unwrap(),
+                fields.next().unwrap().parse().unwrap(),
+            );
+            assert_eq!(fields.next().unwrap().parse(), Ok(variant.placement().0));
+            assert_eq!(fields.next(), Some("7"));
+            let expected_decoration = fields.next().unwrap();
+            let expected_end = fields.next().unwrap();
+            let (decoration, mut rng) =
+                seeded_nether_lava_spring_origins(seed, pos, variant, |[x, y, z], rng| {
+                    let draw = rng.next_bounded(7).unwrap();
+                    assert_eq!(fields.next().unwrap(), format!("{x},{y},{z}:{draw}"));
+                    counts[slot] += 1;
+                })
+                .unwrap();
+            assert!(fields.next().is_none());
+            assert_eq!(format!("{decoration:016x}"), expected_decoration);
+            assert_eq!(format!("{:016x}", rng.next_u64()), expected_end);
+        }
+        assert_eq!(counts, [64, 32, 128, 64]);
+        assert!(
+            seeded_nether_lava_spring_origins(
+                0,
+                ChunkPos::new(i32::MAX, 0),
+                NetherLavaSpringPlacement::Delta,
+                |_, _| panic!("out of range")
+            )
+            .is_none()
+        );
+    }
+}
+
 /// Enumerate the standard Java 1.21.11 Nether normal-fire placed-feature prefix
 /// (step 7, index 4), before the biome filter. The caller receives the borrowed
 /// feature stream so any downstream draws occur before the subsequent origin.
