@@ -988,7 +988,13 @@ impl Game {
 
     fn finish_admitted_world_storage(world: &mut WorldRuntime) {
         if let Some((chunks, level)) = world.storage.take() {
-            drop(chunks);
+            if let Err(error) = chunks.finish_admitted() {
+                tracing::error!(
+                    %error,
+                    dimension = world.info.name,
+                    "Admitted terrain work was not confirmed during emergency drain"
+                );
+            }
             if let Err(error) = level.finish_admitted() {
                 tracing::error!(
                     %error,

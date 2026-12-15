@@ -660,6 +660,66 @@ impl PersistentChunks {
         Ok(())
     }
 
+    /// Emergency drain. Do not route worker results back into potentially
+    /// failed owners, dispatch new writes, or interpret a fenced chest reply
+    /// as a recovered transaction.
+    pub(super) fn finish_admitted(self) -> io::Result<()> {
+        let chest_fenced = self.chest_fenced();
+        let Self {
+            io,
+            mut pending,
+            chest_in_flight,
+            ..
+        } = self;
+        let mut first_error = chest_fenced.then(|| {
+            io::Error::other("emergency drain left fenced chest state unreconciled; inspect recovery state before any retry")
+        });
+        let completions = io.finish().map_err(|error| {
+            if chest_fenced {
+                io::Error::other(format!("{error}; fenced chest state remains unreconciled"))
+            } else {
+                error
+            }
+        })?;
+        for completion in completions {
+            if chest_in_flight.is_some_and(|(ticket, _)| ticket == completion.ticket) {
+                continue;
+            }
+            let error = match (pending.remove(&completion.ticket), completion.result) {
+                (Some(Pending::Load(pos) | Pending::PortalLoad(pos)), Ok(DiskReply::Chunk(chunk)))
+                    if chunk.as_ref().is_none_or(|chunk| chunk.chunk().pos() == pos) =>
+                {
+                    continue;
+                }
+                (
+                    Some(Pending::Save(token) | Pending::PregenSave(token)),
+                    Ok(DiskReply::ChunkSaved(chunk)),
+                ) if chunk.chunk().pos() == token.pos => continue,
+                (Some(Pending::Pregen(_)), Ok(DiskReply::Pregen { .. })) => continue,
+                (Some(Pending::Load(pos) | Pending::PortalLoad(pos)), Err(fail)) => {
+                    io::Error::other(format!("admitted terrain read {pos:?} failed: {}", fail.error))
+                }
+                (Some(Pending::Save(token) | Pending::PregenSave(token)), Err(fail)) => {
+                    io::Error::other(format!(
+                        "admitted terrain write {:?} was not confirmed: {}",
+                        token.pos, fail.error
+                    ))
+                }
+                (Some(Pending::Pregen(pos)), Err(fail)) => io::Error::other(format!(
+                    "admitted terrain generation {pos:?} was not confirmed: {}",
+                    fail.error
+                )),
+                _ => io::Error::other("unexpected admitted terrain reply; outcome not confirmed"),
+            };
+            tracing::error!(ticket = completion.ticket, %error, "Emergency terrain disk reply");
+            first_error.get_or_insert(error);
+        }
+        if !pending.is_empty() {
+            first_error.get_or_insert_with(|| io::Error::other("admitted terrain replies are missing"));
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
     pub fn finish(
         mut self,
         regions: &mut Regionizer<Region>,
@@ -1082,6 +1142,81 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stored.chunk().block(0, healthy.y, 0), diamond);
+    }
+
+    #[test]
+    fn emergency_terrain_drain_reports_admitted_error_without_new_snapshots() {
+        use super::super::world_disk::WorldDisk;
+        use morecore_data::BlockState;
+        use morecore_world::anvil::RegionPos;
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let bad = BlockPos::new(0, 8, 0);
+        let healthy = BlockPos::new(64 * 16, 8, 0);
+        for pos in [bad, healthy] {
+            let id = regions.create();
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(pos.chunk()));
+        }
+        regions.resolve(1);
+        let stone = BlockState::parse("stone").unwrap();
+        let diamond = BlockState::parse("diamond_block").unwrap();
+        let bad_file =
+            f.0.join("region")
+                .join(RegionPos::from_chunk(bad.chunk()).file_name());
+        fs::create_dir(bad_file.parent().unwrap()).unwrap();
+        fs::write(&bad_file, b"preserve corrupt header").unwrap();
+        for pos in [bad, healthy] {
+            let id = regions.owner_of(SectionPos::of(pos.chunk())).unwrap();
+            let chunks = &mut regions.get_mut(id).unwrap().chunks;
+            assert!(chunks.load(pos.chunk(), 0, &world));
+            assert_eq!(chunks.set_block(pos, stone), Some(BlockState::AIR));
+        }
+        io.queue_saves(&mut regions, 2).unwrap();
+        assert_eq!(io.pending.len(), 2);
+
+        let id = regions.owner_of(SectionPos::of(healthy.chunk())).unwrap();
+        let chunks = &mut regions.get_mut(id).unwrap().chunks;
+        assert_eq!(chunks.set_block(healthy, diamond), Some(stone));
+        let error = io.finish_admitted().unwrap_err().to_string();
+        assert!(error.contains("admitted terrain write") && error.contains("was not confirmed"));
+        assert_eq!(fs::read(bad_file).unwrap(), b"preserve corrupt header");
+        assert_eq!(chunks.block(healthy), Some(diamond));
+        let mut disk = WorldDisk::open(&f.0).unwrap();
+        let stored = disk
+            .load_chunk(
+                healthy.chunk(),
+                world.dimension.min_y(),
+                world.dimension.height(),
+                world.default_biome(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.chunk().block(0, healthy.y, 0), stone);
+    }
+
+    #[test]
+    fn emergency_terrain_drain_leaves_a_fenced_journal_unchanged() {
+        use crate::game::chest_journal_file::{prepare_pending, read_pending};
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let root = f.0.canonicalize().unwrap();
+        let prior = b"existing pending bytes";
+        prepare_pending(&root, prior).unwrap();
+        io.try_submit_chest_transfer(missing_chest_request())
+            .map_err(|error| error.why)
+            .unwrap();
+        let error = io.finish_admitted().unwrap_err().to_string();
+        assert!(error.contains("fenced chest state unreconciled"));
+        assert_eq!(read_pending(&root).unwrap().as_deref(), Some(prior.as_slice()));
     }
 
     #[test]
