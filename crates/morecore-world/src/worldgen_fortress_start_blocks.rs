@@ -112,8 +112,19 @@ const SMALL_CORRIDOR_BOXES: [([i32; 6], StartBlock); 9] = [
     ([0, 6, 0, 4, 6, 4], NetherBricks),
 ];
 
+const SMALL_CROSSING_BOXES: [([i32; 6], StartBlock); 7] = [
+    ([0, 0, 0, 4, 1, 4], NetherBricks),
+    ([0, 2, 0, 4, 5, 4], Air),
+    ([0, 2, 0, 0, 5, 0], NetherBricks),
+    ([4, 2, 0, 4, 5, 0], NetherBricks),
+    ([0, 2, 4, 0, 5, 4], NetherBricks),
+    ([4, 2, 4, 4, 5, 4], NetherBricks),
+    ([0, 6, 0, 4, 6, 4], NetherBricks),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
+    SmallCrossing,
     SmallCorridor,
     BridgeStairs,
     Crossing,
@@ -351,6 +362,36 @@ pub fn fortress_small_corridor_intents_with_supports(
     )
 }
 
+/// Native small castle corridor crossing; supports are sampled without applying writes.
+pub fn fortress_small_crossing_intents_with_supports(
+    piece: FortressCastleSelection,
+    facing: FortressFacing,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    world_min_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    if piece.kind != Some(FortressCastlePieceKind::Crossing)
+        || piece.chest_pending
+        || piece.filler_seed.is_some()
+        || !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?)
+    {
+        return None;
+    }
+    start_intents(
+        FortressFirstPiece {
+            facing,
+            min: piece.min,
+            max: piece.max,
+        },
+        Shape::SmallCrossing,
+        clip_min,
+        clip_max,
+        Some(world_min_y + 1),
+        replaceable,
+    )
+}
+
 fn start_intents(
     piece: FortressFirstPiece,
     shape: Shape,
@@ -362,7 +403,7 @@ fn start_intents(
     let extents = match shape {
         Shape::Crossing => [18, 9, 18],
         Shape::Room => [6, 8, 6],
-        Shape::SmallCorridor => [4, 6, 4],
+        Shape::SmallCorridor | Shape::SmallCrossing => [4, 6, 4],
         Shape::BridgeStairs => [6, 10, 6],
         Shape::CastleStairs if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => {
             [9, 13, 4]
@@ -415,6 +456,7 @@ fn start_intents(
         Shape::Crossing => &BOXES[..],
         Shape::Room => &ROOM_BOXES[..],
         Shape::SmallCorridor => &SMALL_CORRIDOR_BOXES[..],
+        Shape::SmallCrossing => &SMALL_CROSSING_BOXES[..],
         Shape::BridgeStairs => &BRIDGE_STAIRS_BOXES[..],
         Shape::Straight => &STRAIGHT_BOXES[..],
         Shape::CastleStairs => &[],
@@ -437,8 +479,15 @@ fn start_intents(
             }
         }
     }
-    if matches!(shape, Shape::Room | Shape::BridgeStairs | Shape::SmallCorridor) {
-        let edge = if shape == Shape::SmallCorridor { 4 } else { 6 };
+    if matches!(
+        shape,
+        Shape::Room | Shape::BridgeStairs | Shape::SmallCorridor | Shape::SmallCrossing
+    ) {
+        let edge = if matches!(shape, Shape::SmallCorridor | Shape::SmallCrossing) {
+            4
+        } else {
+            6
+        };
         for x in 0..=edge {
             for z in 0..=edge {
                 support(at(x, -1, z), &mut result, &mut replaceable)?;
@@ -752,6 +801,117 @@ mod tests {
             if reads > 0 {
                 assert!(
                     fortress_small_corridor_intents_with_supports(piece, facing, lo, hi, 0, |_| None)
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn native_fortress_small_crossing_matches_order_and_supports() {
+        use FortressFacing::*;
+        let rows = include_str!("../../../tools/datagen/nether-fortress-small-crossing-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 20);
+        for line in rows.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let facing = match f[0] {
+                "north" => North,
+                "south" => South,
+                "west" => West,
+                "east" => East,
+                _ => panic!("unknown native orientation"),
+            };
+            let min = std::array::from_fn(|i| f[i + 2].parse::<i32>().unwrap());
+            let extent = [4, 6, 4];
+            let max = std::array::from_fn(|i| min[i] + extent[i]);
+            let (lo, hi) = match f[1] {
+                "0" | "4" => ([min[0], 0, min[2]], max),
+                "1" => ([-16, min[1] - 1, 32], [-1, max[1], 47]),
+                "2" => (min, max),
+                "3" => ([100, min[1], 100], [115, max[1], 115]),
+                _ => panic!("unknown native clip"),
+            };
+            let piece = FortressCastleSelection {
+                kind: Some(FortressCastlePieceKind::Crossing),
+                chest_pending: false,
+                filler_seed: None,
+                min,
+                max,
+            };
+            for refused in [
+                FortressCastleSelection {
+                    kind: Some(FortressCastlePieceKind::Stairs),
+                    ..piece
+                },
+                FortressCastleSelection {
+                    chest_pending: true,
+                    ..piece
+                },
+                FortressCastleSelection {
+                    filler_seed: Some(1),
+                    ..piece
+                },
+            ] {
+                assert!(
+                    fortress_small_crossing_intents_with_supports(refused, facing, lo, hi, 0, |_| panic!(
+                        "unexpected terrain read"
+                    ))
+                    .is_none()
+                );
+            }
+            let mut reads = 0;
+            let extend = |hash: u64, word: i32| (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            let initial = 0xcbf2_9ce4_8422_2325_u64;
+            let mut read_hash = initial;
+            let writes =
+                fortress_small_crossing_intents_with_supports(piece, facing, lo, hi, 0, |[x, y, z]| {
+                    reads += 1;
+                    read_hash = [x, y, z].into_iter().fold(read_hash, extend);
+                    // Mixed native profile progresses through air, lava, water,
+                    // glow lichen, seagrass and tall seagrass to solid netherrack.
+                    Some(f[1] == "4" || (x + z).rem_euclid(7) + min[1] - 1 - y < 6)
+                })
+                .unwrap();
+            let hash = writes.iter().fold(initial, |digest, &([x, y, z], kind)| {
+                [
+                    x,
+                    y,
+                    z,
+                    match kind {
+                        Air => 0,
+                        NetherBricks => 1,
+                        StartBlock::DryFence(bits) => 16 + i32::from(bits),
+                        StartBlock::DryStraightStair(facing) => {
+                            32 + match facing {
+                                North => 0,
+                                East => 1,
+                                South => 2,
+                                West => 3,
+                            }
+                        }
+                    },
+                ]
+                .into_iter()
+                .fold(digest, extend)
+            });
+            assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[6], 16).unwrap(), "{line}");
+            assert_eq!(
+                writes.iter().filter(|(_, s)| s.needs_shape_recheck()).count(),
+                f[9].parse::<usize>().unwrap(),
+                "{line}"
+            );
+            assert_eq!(reads, f[7].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(read_hash, u64::from_str_radix(f[8], 16).unwrap(), "{line}");
+            assert!(
+                fortress_small_crossing_intents_with_supports(piece, facing, lo, hi, -400, |_| panic!(
+                    "over budget"
+                ))
+                .is_none()
+            );
+            if reads > 0 {
+                assert!(
+                    fortress_small_crossing_intents_with_supports(piece, facing, lo, hi, 0, |_| None)
                         .is_none()
                 );
             }
