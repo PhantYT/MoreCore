@@ -164,15 +164,25 @@ fn interactive_chat_reply(
     let mut worker = command.spawn().map_err(|e| e.to_string())?;
     let mut stdin = worker.stdin.take().expect("piped stdin");
     let mut stdout = BufReader::new(worker.stdout.take().expect("piped stdout"));
-    let stderr = worker.stderr.take().expect("piped stderr");
+    #[derive(Clone, Copy)]
+    enum PipeFailure {
+        Reply,
+        Stderr,
+    }
+    let (pipe_failure, observed_failure) = mpsc::channel();
+    let stderr_failure = pipe_failure.clone();
+    let mut stderr = worker.stderr.take().expect("piped stderr");
     let err_reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr.take(CAP + 1).read_to_end(&mut bytes).unwrap();
-        bytes
+        // A single diagnostic byte makes this owned protocol invalid. Do not
+        // wait for its writer to exit or retain unneeded output.
+        let result = stderr.read(&mut [0_u8; 1]);
+        if !matches!(result, Ok(0)) {
+            let _ = stderr_failure.send(PipeFailure::Stderr);
+        }
+        result
     });
     let ready = Arc::new(AtomicBool::new(false));
     let observed_ready = Arc::clone(&ready);
-    let (reply_failure, observed_failure) = mpsc::channel();
     let requests = thread::spawn(move || {
         let result = (|| -> Result<usize, String> {
             let mut replies = |request: &str| -> Result<String, String> {
@@ -224,21 +234,25 @@ fn interactive_chat_reply(
             Ok(deliveries)
         })();
         if result.is_err() {
-            let _ = reply_failure.send(());
+            let _ = pipe_failure.send(PipeFailure::Reply);
         }
         result
     });
-    let mut early_failure = false;
+    let mut early_failure = None;
     let deadline = Instant::now() + timeout;
     let status = loop {
         match worker.try_wait() {
             Ok(Some(status)) => break Ok(Some(status)),
-            Ok(None) if observed_failure.try_recv().is_ok() => {
-                early_failure = true;
-                break Ok(None);
+            Ok(None) => {
+                if let Ok(failure) = observed_failure.try_recv() {
+                    early_failure = Some(failure);
+                    break Ok(None);
+                }
+                if Instant::now() >= deadline {
+                    break Ok(None);
+                }
+                thread::sleep(Duration::from_millis(10));
             }
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            Ok(None) => break Ok(None),
             Err(error) => break Err(error.to_string()),
         }
     };
@@ -253,14 +267,17 @@ fn interactive_chat_reply(
         .join()
         .map_err(|_| "worker stderr thread failed".to_owned())?;
     let status = status?;
-    if early_failure {
+    if !matches!(stderr, Ok(0)) {
+        return Err("interactive worker emitted unexpected stderr".into());
+    }
+    if matches!(early_failure, Some(PipeFailure::Reply)) {
         // The reply was already invalid. Killing the worker is cleanup, not
         // a transport timeout or a worker-reported exit failure.
         return Err(replies
             .err()
             .unwrap_or_else(|| "missing owned reply error".into()));
     }
-    if !stderr.is_empty() || status.as_ref().is_some_and(|s| !s.success()) {
+    if status.as_ref().is_some_and(|s| !s.success()) {
         return Err("interactive worker stopped with unexpected output or status".into());
     }
     let deliveries = if status.is_some() { Some(replies?) } else { None };
@@ -431,6 +448,23 @@ fn main() {
         assert_eq!(result.unwrap_err(), expected);
     }
     println!("J0 interactive owned framing: oversized READY and stale delivery after STOP rejected");
+    let stderr_started = Instant::now();
+    let stderr_reply = interactive_chat_reply(
+        &java,
+        &classes,
+        Duration::from_secs(30),
+        Some("--fixture-stderr-then-hang"),
+    );
+    assert_eq!(
+        stderr_reply.unwrap_err(),
+        "interactive worker emitted unexpected stderr"
+    );
+    assert!(
+        stderr_started.elapsed() < Duration::from_secs(15),
+        "stderr rejection waited for worker deadline"
+    );
+    println!("J0 interactive owned stderr: first byte rejects and reaps a stalled worker");
+
     transcript(
         &java,
         &classes,

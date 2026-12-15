@@ -10,7 +10,7 @@ import java.util.logging.Logger;
 
 public final class J0LifecycleWorker {
     private enum State { NEW, READY, LOADED, ENABLING, ENABLED, DISABLED, FAILED_LOAD, STOPPED }
-    private enum TransportFixture { NORMAL, HANG_AFTER_READY, OVERSIZED_READY, OVERSIZED_READY_THEN_HANG, EXTRA_AFTER_STOP }
+    private enum TransportFixture { NORMAL, HANG_AFTER_READY, OVERSIZED_READY, OVERSIZED_READY_THEN_HANG, STDERR_THEN_HANG, EXTRA_AFTER_STOP }
     private State state = State.NEW;
     private int due;
     private int period;
@@ -338,6 +338,11 @@ public final class J0LifecycleWorker {
                     if (transport == TransportFixture.OVERSIZED_READY_THEN_HANG) Thread.sleep(60_000);
                     return 0;
                 }
+                if (transport == TransportFixture.STDERR_THEN_HANG && output.equals("OK READY")) {
+                    System.err.write('!');
+                    System.err.flush();
+                    Thread.sleep(60_000);
+                }
                 // Protocol bytes must not depend on the JVM's default encoding.
                 System.out.writeBytes((output + "\n").getBytes(StandardCharsets.UTF_8));
                 System.out.flush();
@@ -369,6 +374,7 @@ public final class J0LifecycleWorker {
             case "--fixture-hang-after-ready" -> TransportFixture.HANG_AFTER_READY;
             case "--fixture-oversized-ready" -> TransportFixture.OVERSIZED_READY;
             case "--fixture-oversized-ready-then-hang" -> TransportFixture.OVERSIZED_READY_THEN_HANG;
+            case "--fixture-stderr-then-hang" -> TransportFixture.STDERR_THEN_HANG;
             case "--fixture-extra-after-stop" -> TransportFixture.EXTRA_AFTER_STOP;
             default -> null;
         };
