@@ -607,6 +607,74 @@ mod spring_placement_tests {
     }
 }
 
+/// Visit the Java 1.21.11 default Nether magma ore placement prefix (step 7,
+/// index 11) before BiomeFilter and configured feature invocation. The visitor
+/// borrows the same stream before the next candidate, matching Java's lazy order.
+pub fn seeded_nether_magma_ore_origins(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    mut visit: impl FnMut([i32; 3], &mut DecorationRandom),
+) -> Option<(i64, DecorationRandom)> {
+    let x = chunk.x.checked_mul(16)?;
+    let z = chunk.z.checked_mul(16)?;
+    x.checked_add(15)?;
+    z.checked_add(15)?;
+    let (decoration, mut random) = DecorationRandom::feature(seed, x, z, 11, 7);
+    for _ in 0..4 {
+        let px = x + random.next_bounded(16)?;
+        let pz = z + random.next_bounded(16)?;
+        let py = 27 + random.next_bounded(10)?;
+        visit([px, py, pz], &mut random);
+    }
+    Some((decoration, random))
+}
+
+#[cfg(test)]
+mod magma_placement_tests {
+    use super::*;
+    use morecore_types::ChunkPos;
+
+    #[test]
+    fn nether_magma_ore_placement_prefix_matches_native_java() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-magma-ore-placement-1.21.11.txt");
+        let mut cases = 0;
+        let mut count = 0;
+        let mut extremes = [false; 2];
+        for line in vectors.lines() {
+            let mut fields = line.split_ascii_whitespace();
+            assert_eq!(fields.next(), Some("ore_magma"));
+            let seed = fields.next().unwrap().parse().unwrap();
+            let pos = ChunkPos::new(
+                fields.next().unwrap().parse().unwrap(),
+                fields.next().unwrap().parse().unwrap(),
+            );
+            assert_eq!(fields.next(), Some("11"));
+            assert_eq!(fields.next(), Some("7"));
+            let salt = fields.next().unwrap();
+            let end = fields.next().unwrap();
+            let (decoration, mut rng) = seeded_nether_magma_ore_origins(seed, pos, |[x, y, z], rng| {
+                let draw = rng.next_bounded(7).unwrap();
+                assert_eq!(fields.next().unwrap(), format!("{x},{y},{z}:{draw}"));
+                count += 1;
+                extremes[0] |= y == 27;
+                extremes[1] |= y == 36;
+            })
+            .unwrap();
+            assert!(fields.next().is_none());
+            assert_eq!(format!("{decoration:016x}"), salt);
+            assert_eq!(format!("{:016x}", rng.next_u64()), end);
+            cases += 1;
+        }
+        assert_eq!((cases, count, extremes), (6, 24, [true; 2]));
+        assert!(
+            seeded_nether_magma_ore_origins(0, ChunkPos::new(0, i32::MIN), |_, _| {
+                panic!("overflowing chunk must not yield a candidate")
+            })
+            .is_none()
+        );
+    }
+}
+
 /// Enumerate the standard Java 1.21.11 Nether normal-fire placed-feature prefix
 /// (step 7, index 4), before the biome filter. The caller receives the borrowed
 /// feature stream so any downstream draws occur before the subsequent origin.
