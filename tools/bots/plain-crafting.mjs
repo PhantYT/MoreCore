@@ -107,9 +107,10 @@ const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENC
 const testCauldronOffhand = process.env.MC_PLAIN_SURVIVAL_CAULDRON_OFFHAND === '1'
 const testCauldronTopup = process.env.MC_PLAIN_SURVIVAL_CAULDRON_TOPUP === '1'
 const testCauldronRefill = testCauldronTopup || testCauldronOffhand || process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
+const testCauldronPowder = process.env.MC_PLAIN_SURVIVAL_CAULDRON_POWDER_SNOW === '1'
 const testCauldronLavaRefill = process.env.MC_PLAIN_SURVIVAL_CAULDRON_LAVA_REFILL === '1'
 const testCauldronLava = testCauldronLavaRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_LAVA_DRAW === '1'
-const testCauldronWater = testCauldronLava || testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
+const testCauldronWater = testCauldronPowder || testCauldronLava || testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
 const testWorkbenchHotbarResult = process.env.MC_PLAIN_WORKBENCH_HOTBAR_RESULT === '1'
 const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
 const testWorkbenchCappedOutput = process.env.MC_PLAIN_WORKBENCH_CAPPED_OUTPUT === '1'
@@ -323,6 +324,7 @@ async function launch (label, experimental, stems) {
     (testDeathGrid && experimental ? 'experimental-vitals = true\nexperimental-death = true\n' : '') +
     ((testWorkbench || testFurnaceSolidFuelCraft) && experimental ? 'experimental-workbench = true\n' : '') +
     (testCauldronWater && experimental ? 'experimental-block-use = true\nexperimental-survival-cauldron-water = true\n' : '') +
+    (label === 'powder-on' ? 'experimental-survival-cauldron-powder-snow = true\n' : '') +
     ((label === 'lava-draw-on' || label === 'lava-refill-on') ? 'experimental-survival-cauldron-lava-draw = true\n' : '') +
     (label === 'lava-refill-on' ? 'experimental-survival-cauldron-lava-refill = true\n' : '') +
     (testCauldronRefill && experimental ? 'experimental-survival-cauldron-refill = true\n' : '') +
@@ -3899,8 +3901,9 @@ async function check (server, state, index, enabled, stems) {
         await wait(() => block()?.name === 'cauldron', 'creative setup did not place cauldron')
         const modernLava = testCauldronLava && !state.legacy
         const filled = () => modernLava ? block()?.name === 'lava_cauldron' :
+          (!testCauldronPowder || block()?.name === 'powder_snow_cauldron') &&
           Number(block()?.getProperties()?.level) === 3
-        creativeItem(modernLava ? 'lava_bucket' : 'water_bucket')
+        creativeItem(testCauldronPowder ? 'powder_snow_bucket' : modernLava ? 'lava_bucket' : 'water_bucket')
         use(target)
         await wait(filled, 'creative setup did not fill exact cauldron')
         creativeItem(null)
@@ -3941,6 +3944,30 @@ async function check (server, state, index, enabled, stems) {
           use(target, ++state.action, 0)
           await packetFence()
           assert.equal(Number(block()?.getProperties()?.level), 3, 'empty main-hand packet used offhand bucket')
+        }
+        if (testCauldronPowder) {
+          const expected = server.label === 'powder-on'
+          assert.ok(filled())
+          const draw = ++state.action
+          use(target, draw, hand)
+          await packetFence()
+          assert.equal(block()?.name, expected ? 'cauldron' : 'powder_snow_cauldron')
+          assert.equal(itemName(state.slots[bucketSlot]), expected ? 'powder_snow_bucket:1' : 'bucket:1')
+          if (expected) {
+            use(target, draw, hand)
+            await packetFence()
+            assert.equal(block()?.name, 'cauldron', 'replayed draw became a refill')
+            const refill = ++state.action
+            use(target, refill, hand)
+            await packetFence()
+            assert.ok(filled(), 'returned powder-snow bucket did not refill the cauldron')
+            use(target, refill, hand)
+            await packetFence()
+          }
+          assert.ok(filled(), 'default-off or same-sequence refill replay drained snow')
+          assert.deepEqual(liveState(), { 36: 'iron_ingot:1', [bucketSlot]: 'bucket:1', 44: 'bucket:1' })
+          console.log(`PASS ${state.version}: powder snow opt-in ${expected}, full snow volume and buckets conserved.`)
+          return
         }
         if (modernLava) {
           const expected = server.label !== 'lava-draw-off'
@@ -5820,7 +5847,9 @@ try {
     ? [['stem-off', true, false], ['stem-on', true, true]]
     : testFurnaceShiftWhole
       ? [['default-off', false], ['shift-stack-off', true], ['opt-in', true]]
-      : testCauldronLava
+      : testCauldronPowder
+        ? [['powder-off', true], ['powder-on', true]]
+        : testCauldronLava
         ? [['lava-draw-off', true], ['lava-draw-on', true],
             ...(testCauldronLavaRefill ? [['lava-refill-on', true]] : [])]
         : [['default-off', false], ['opt-in', true]]
@@ -5828,7 +5857,8 @@ try {
     const server = await launch(label, enabled, stems)
     const needsModernMaterials = testFurnaceCopper || ['copper', 'raw_copper'].includes(fixtureStorageMetal)
       || ['raw_iron', 'raw_gold'].includes(fixtureStorageBulk)
-    const selected = profiles.filter(profile => !needsModernMaterials || !enabled || profile.version !== '1.16.5')
+    const selected = profiles.filter(profile =>
+      (!(needsModernMaterials && enabled) && !testCauldronPowder) || profile.version !== '1.16.5')
     await Promise.all(selected.map(profile => check(server, enter(server, profile), profile.index, enabled, stems)))
     await stop(server, true)
   }
