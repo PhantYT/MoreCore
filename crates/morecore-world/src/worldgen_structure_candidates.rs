@@ -228,13 +228,65 @@ pub fn nether_fortress_bridge_child_ports(piece: FortressBridgePiece) -> Option<
         Entrance => &[(0, 5, 3, true)],
         Throne | EndFiller => &[],
     };
-    let [x0, y0, z0] = piece.min;
-    let [x1, _, z1] = piece.max;
+    fortress_ports(piece.min, piece.max, piece.facing, spec)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FortressCastlePieceKind {
+    Corridor,
+    Crossing,
+    RightTurn,
+    LeftTurn,
+    Stairs,
+    Balcony,
+    StalkRoom,
+}
+
+/// Castle exit geometry only. Balcony takes the actual native pool draws, in
+/// left/right order. The caller must interleave each draw with that exit's
+/// selection; this helper does not advance RNG or place either exit.
+pub fn nether_fortress_castle_child_ports(
+    kind: FortressCastlePieceKind,
+    min: [i32; 3],
+    max: [i32; 3],
+    facing: FortressFacing,
+    balcony_draws: Option<[u8; 2]>,
+) -> Option<Vec<FortressChildPort>> {
+    use FortressCastlePieceKind::*;
+    let balcony;
+    let spec: &[(i8, i32, i32, bool)] = match (kind, balcony_draws) {
+        (Corridor | Stairs, None) => &[(0, 1, 0, true)],
+        (Crossing, None) => &[(0, 1, 0, true), (-1, 1, 0, true), (1, 1, 0, true)],
+        (RightTurn, None) => &[(1, 1, 0, true)],
+        (LeftTurn, None) => &[(-1, 1, 0, true)],
+        (StalkRoom, None) => &[(0, 5, 3, true), (0, 5, 11, true)],
+        (Balcony, Some([left, right])) if left < 8 && right < 8 => {
+            let offset = if matches!(facing, FortressFacing::North | FortressFacing::West) {
+                5
+            } else {
+                1
+            };
+            balcony = [(-1, offset, 0, left != 0), (1, offset, 0, right != 0)];
+            &balcony
+        }
+        _ => return None,
+    };
+    fortress_ports(min, max, facing, spec)
+}
+
+fn fortress_ports(
+    min: [i32; 3],
+    max: [i32; 3],
+    facing: FortressFacing,
+    spec: &[(i8, i32, i32, bool)],
+) -> Option<Vec<FortressChildPort>> {
+    let [x0, y0, z0] = min;
+    let [x1, _, z1] = max;
     spec.iter()
         .map(|&(side, horizontal, vertical, castle_pool)| {
             use FortressFacing::*;
             let y = y0.checked_add(vertical)?;
-            let (x, z, toward) = match (side, piece.facing) {
+            let (x, z, toward) = match (side, facing) {
                 (0, North) => (x0.checked_add(horizontal)?, z0.checked_sub(1)?, North),
                 (0, South) => (x0.checked_add(horizontal)?, z1.checked_add(1)?, South),
                 (0, West) => (x0.checked_sub(1)?, z0.checked_add(horizontal)?, West),
@@ -664,6 +716,78 @@ mod tests {
             }
         }
         assert_eq!(observed, 36);
+    }
+
+    #[test]
+    fn native_fortress_castle_ports_match_shapes_and_balcony_pool_draws() {
+        use FortressCastlePieceKind::*;
+        let cases = include_str!("../../../tools/datagen/nether-fortress-castle-ports-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 40);
+        let mut observed = 0;
+        for line in cases.lines() {
+            let f = line.split(' ').collect::<Vec<_>>();
+            let parse = |at: usize| f[at].parse::<i32>().unwrap();
+            let facing = |at: usize| match f[at] {
+                "north" => FortressFacing::North,
+                "south" => FortressFacing::South,
+                "west" => FortressFacing::West,
+                "east" => FortressFacing::East,
+                _ => panic!("unexpected native facing"),
+            };
+            let kind = [
+                Corridor, Crossing, RightTurn, LeftTurn, Stairs, Balcony, StalkRoom,
+            ][parse(0) as usize];
+            let mode = parse(1) as u8;
+            let draws = (kind == Balcony).then_some([(mode & 1) * 7, (mode >> 1) * 7]);
+            let ports = nether_fortress_castle_child_ports(
+                kind,
+                [parse(4), parse(5), parse(6)],
+                [parse(7), parse(8), parse(9)],
+                facing(3),
+                draws,
+            )
+            .unwrap();
+            assert_eq!(ports.len(), parse(10) as usize, "{line}");
+            assert_eq!(f.len(), 11 + ports.len() * 8);
+            for (i, p) in ports.into_iter().enumerate() {
+                let b = 11 + i * 8;
+                let [x0, y0, z0] = [parse(b + 2), parse(b + 3), parse(b + 4)];
+                let [x1, z1] = [parse(b + 5), parse(b + 7)];
+                let direction = facing(b + 1);
+                let y = y0 + if p.castle_pool { 0 } else { 3 };
+                let expected = match direction {
+                    FortressFacing::North => [x0 + 1, y, z1],
+                    FortressFacing::South => [x0 + 1, y, z0],
+                    FortressFacing::West => [x1, y, z0 + 1],
+                    FortressFacing::East => [x0, y, z0 + 1],
+                };
+                assert_eq!(
+                    p.port,
+                    FortressPort {
+                        position: expected,
+                        toward: direction
+                    },
+                    "{line}"
+                );
+                assert_eq!(
+                    f[b],
+                    if p.castle_pool {
+                        "minecraft:nesc"
+                    } else {
+                        "minecraft:nebs"
+                    },
+                    "{line}"
+                );
+                observed += 1;
+            }
+        }
+        assert_eq!(observed, 68);
+        let bad = |kind, draws| {
+            nether_fortress_castle_child_ports(kind, [0; 3], [4; 3], FortressFacing::North, draws)
+        };
+        assert!(bad(Balcony, None).is_none());
+        assert!(bad(Balcony, Some([0, 8])).is_none());
+        assert!(bad(Corridor, Some([0, 0])).is_none());
     }
 
     #[test]

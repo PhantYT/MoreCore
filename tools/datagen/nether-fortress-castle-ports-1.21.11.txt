@@ -1,0 +1,40 @@
+0 0 minecraft:nesc north -18 67 25 -14 73 29 1 minecraft:nesc north -18 67 20 -14 73 24
+1 0 minecraft:nescsc north -18 67 25 -14 73 29 3 minecraft:nesc north -18 67 20 -14 73 24 minecraft:nesc west -23 67 25 -19 73 29 minecraft:nesc east -13 67 25 -9 73 29
+2 0 minecraft:nescrt north -18 67 25 -14 73 29 1 minecraft:nesc east -13 67 25 -9 73 29
+3 0 minecraft:nesclt north -18 67 25 -14 73 29 1 minecraft:nesc west -23 67 25 -19 73 29
+4 0 minecraft:neccs north -18 60 20 -14 73 29 1 minecraft:nesc north -18 60 15 -14 66 19
+5 0 minecraft:nectb north -20 67 21 -12 73 29 2 minecraft:nebs west -39 64 25 -21 73 29 minecraft:nebs east -11 64 25 7 73 29
+5 1 minecraft:nectb north -20 67 21 -12 73 29 2 minecraft:nesc west -25 67 25 -21 73 29 minecraft:nebs east -11 64 25 7 73 29
+5 2 minecraft:nectb north -20 67 21 -12 73 29 2 minecraft:nebs west -39 64 25 -21 73 29 minecraft:nesc east -11 67 25 -7 73 29
+5 3 minecraft:nectb north -20 67 21 -12 73 29 2 minecraft:nesc west -25 67 25 -21 73 29 minecraft:nesc east -11 67 25 -7 73 29
+6 0 minecraft:necsr north -22 64 17 -10 77 29 2 minecraft:nesc north -18 67 12 -14 73 16 minecraft:nesc north -18 75 12 -14 81 16
+0 0 minecraft:nesc south -18 67 29 -14 73 33 1 minecraft:nesc south -18 67 34 -14 73 38
+1 0 minecraft:nescsc south -18 67 29 -14 73 33 3 minecraft:nesc south -18 67 34 -14 73 38 minecraft:nesc west -23 67 29 -19 73 33 minecraft:nesc east -13 67 29 -9 73 33
+2 0 minecraft:nescrt south -18 67 29 -14 73 33 1 minecraft:nesc east -13 67 29 -9 73 33
+3 0 minecraft:nesclt south -18 67 29 -14 73 33 1 minecraft:nesc west -23 67 29 -19 73 33
+4 0 minecraft:neccs south -18 60 29 -14 73 38 1 minecraft:nesc south -18 60 39 -14 66 43
+5 0 minecraft:nectb south -20 67 29 -12 73 37 2 minecraft:nebs west -39 64 29 -21 73 33 minecraft:nebs east -11 64 29 7 73 33
+5 1 minecraft:nectb south -20 67 29 -12 73 37 2 minecraft:nesc west -25 67 29 -21 73 33 minecraft:nebs east -11 64 29 7 73 33
+5 2 minecraft:nectb south -20 67 29 -12 73 37 2 minecraft:nebs west -39 64 29 -21 73 33 minecraft:nesc east -11 67 29 -7 73 33
+5 3 minecraft:nectb south -20 67 29 -12 73 37 2 minecraft:nesc west -25 67 29 -21 73 33 minecraft:nesc east -11 67 29 -7 73 33
+6 0 minecraft:necsr south -22 64 29 -10 77 41 2 minecraft:nesc south -18 67 42 -14 73 46 minecraft:nesc south -18 75 42 -14 81 46
+0 0 minecraft:nesc west -21 67 28 -17 73 32 1 minecraft:nesc west -26 67 28 -22 73 32
+1 0 minecraft:nescsc west -21 67 28 -17 73 32 3 minecraft:nesc west -26 67 28 -22 73 32 minecraft:nesc north -21 67 23 -17 73 27 minecraft:nesc south -21 67 33 -17 73 37
+2 0 minecraft:nescrt west -21 67 28 -17 73 32 1 minecraft:nesc south -21 67 33 -17 73 37
+3 0 minecraft:nesclt west -21 67 28 -17 73 32 1 minecraft:nesc north -21 67 23 -17 73 27
+4 0 minecraft:neccs west -26 60 28 -17 73 32 1 minecraft:nesc west -31 60 28 -27 66 32
+5 0 minecraft:nectb west -25 67 26 -17 73 34 2 minecraft:nebs north -21 64 7 -17 73 25 minecraft:nebs south -21 64 35 -17 73 53
+5 1 minecraft:nectb west -25 67 26 -17 73 34 2 minecraft:nesc north -21 67 21 -17 73 25 minecraft:nebs south -21 64 35 -17 73 53
+5 2 minecraft:nectb west -25 67 26 -17 73 34 2 minecraft:nebs north -21 64 7 -17 73 25 minecraft:nesc south -21 67 35 -17 73 39
+5 3 minecraft:nectb west -25 67 26 -17 73 34 2 minecraft:nesc north -21 67 21 -17 73 25 minecraft:nesc south -21 67 35 -17 73 39
+6 0 minecraft:necsr west -29 64 24 -17 77 36 2 minecraft:nesc west -34 67 28 -30 73 32 minecraft:nesc west -34 75 28 -30 81 32
+0 0 minecraft:nesc east -17 67 28 -13 73 32 1 minecraft:nesc east -12 67 28 -8 73 32
+1 0 minecraft:nescsc east -17 67 28 -13 73 32 3 minecraft:nesc east -12 67 28 -8 73 32 minecraft:nesc north -17 67 23 -13 73 27 minecraft:nesc south -17 67 33 -13 73 37
+2 0 minecraft:nescrt east -17 67 28 -13 73 32 1 minecraft:nesc south -17 67 33 -13 73 37
+3 0 minecraft:nesclt east -17 67 28 -13 73 32 1 minecraft:nesc north -17 67 23 -13 73 27
+4 0 minecraft:neccs east -17 60 28 -8 73 32 1 minecraft:nesc east -7 60 28 -3 66 32
+5 0 minecraft:nectb east -17 67 26 -9 73 34 2 minecraft:nebs north -17 64 7 -13 73 25 minecraft:nebs south -17 64 35 -13 73 53
+5 1 minecraft:nectb east -17 67 26 -9 73 34 2 minecraft:nesc north -17 67 21 -13 73 25 minecraft:nebs south -17 64 35 -13 73 53
+5 2 minecraft:nectb east -17 67 26 -9 73 34 2 minecraft:nebs north -17 64 7 -13 73 25 minecraft:nesc south -17 67 35 -13 73 39
+5 3 minecraft:nectb east -17 67 26 -9 73 34 2 minecraft:nesc north -17 67 21 -13 73 25 minecraft:nesc south -17 67 35 -13 73 39
+6 0 minecraft:necsr east -17 64 24 -5 77 36 2 minecraft:nesc east -4 67 28 0 73 32 minecraft:nesc east -4 75 28 0 81 32
