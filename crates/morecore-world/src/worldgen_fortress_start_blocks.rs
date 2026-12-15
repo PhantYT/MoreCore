@@ -150,6 +150,7 @@ const RIGHT_TURN_BOXES: [([i32; 6], StartBlock); 10] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
+    EndFiller(i32),
     LeftTurn,
     RightTurn,
     SmallCrossing,
@@ -455,6 +456,31 @@ pub fn fortress_corridor_turn_intents_with_supports(
     )
 }
 
+/// Native bridge terminator. The seed belongs to this piece, not the
+/// caller's placement stream. It never needs a block read or support.
+pub fn fortress_end_filler_intents(
+    piece: FortressBridgePiece,
+    filler_seed: Option<i32>,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    if piece.kind != FortressBridgePieceKind::EndFiller {
+        return None;
+    }
+    start_intents(
+        FortressFirstPiece {
+            facing: piece.facing,
+            min: piece.min,
+            max: piece.max,
+        },
+        Shape::EndFiller(filler_seed?),
+        clip_min,
+        clip_max,
+        None,
+        |_| Some(false),
+    )
+}
+
 fn start_intents(
     piece: FortressFirstPiece,
     shape: Shape,
@@ -464,6 +490,10 @@ fn start_intents(
     mut replaceable: impl FnMut([i32; 3]) -> Option<bool>,
 ) -> Option<Vec<([i32; 3], StartBlock)>> {
     let extents = match shape {
+        Shape::EndFiller(_) if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => {
+            [7, 9, 4]
+        }
+        Shape::EndFiller(_) => [4, 9, 7],
         Shape::Crossing => [18, 9, 18],
         Shape::Room => [6, 8, 6],
         Shape::SmallCorridor | Shape::SmallCrossing | Shape::LeftTurn | Shape::RightTurn => [4, 6, 4],
@@ -515,6 +545,30 @@ fn start_intents(
             }
         }
     };
+    if let Shape::EndFiller(seed) = shape {
+        let mut random = crate::worldgen_random::LegacyRandom::from_seed(i64::from(seed));
+        let mut column = |x, y, bound| {
+            let z = random.next_bounded(bound)?;
+            fill([x, y, 0, x, y, z], NetherBricks, &mut result);
+            Some(())
+        };
+        for x in 0..=4 {
+            for y in 3..=4 {
+                column(x, y, 8)?;
+            }
+        }
+        column(0, 5, 8)?;
+        column(4, 5, 8)?;
+        for x in 0..=4 {
+            column(x, 2, 5)?;
+        }
+        for x in 0..=4 {
+            for y in 0..=1 {
+                column(x, y, 3)?;
+            }
+        }
+        return Some(result);
+    }
     let boxes = match shape {
         Shape::Crossing => &BOXES[..],
         Shape::Room => &ROOM_BOXES[..],
@@ -524,7 +578,7 @@ fn start_intents(
         Shape::RightTurn => &RIGHT_TURN_BOXES[..],
         Shape::BridgeStairs => &BRIDGE_STAIRS_BOXES[..],
         Shape::Straight => &STRAIGHT_BOXES[..],
-        Shape::CastleStairs => &[],
+        Shape::CastleStairs | Shape::EndFiller(_) => &[],
     };
     for (index, &(bounds, block)) in boxes.iter().enumerate() {
         fill(bounds, block, &mut result);
@@ -602,6 +656,66 @@ fn start_intents(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_fortress_end_filler_matches_seeded_order_and_clips() {
+        use FortressFacing::*;
+        let rows = include_str!("../../../tools/datagen/nether-fortress-end-filler-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 100);
+        for line in rows.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let facing = match f[0] {
+                "north" => North,
+                "south" => South,
+                "east" => East,
+                "west" => West,
+                _ => panic!("unexpected facing"),
+            };
+            let min = std::array::from_fn(|i| f[i + 2].parse::<i32>().unwrap());
+            let mut extent = [4, 9, 7];
+            if matches!(facing, East | West) {
+                extent.swap(0, 2);
+            }
+            let max = std::array::from_fn(|i| min[i] + extent[i]);
+            let (lo, hi) = match f[1] {
+                "0" | "4" => ([min[0], 0, min[2]], max),
+                "1" => ([-16, min[1] - 1, 32], [-1, max[1], 47]),
+                "2" => (min, max),
+                "3" => ([100, min[1], 100], [115, max[1], 115]),
+                _ => panic!("unexpected clip"),
+            };
+            let piece = FortressBridgePiece {
+                kind: FortressBridgePieceKind::EndFiller,
+                facing,
+                min,
+                max,
+            };
+            let seed = f[10].parse::<i32>().unwrap();
+            let writes = fortress_end_filler_intents(piece, Some(seed), lo, hi).unwrap();
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for ([x, y, z], block) in &writes {
+                assert_eq!(*block, NetherBricks);
+                for word in [*x, *y, *z, 1] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[6], 16).unwrap(), "{line}");
+            assert!(fortress_end_filler_intents(piece, None, lo, hi).is_none());
+            assert!(
+                fortress_end_filler_intents(
+                    FortressBridgePiece {
+                        kind: FortressBridgePieceKind::Straight,
+                        ..piece
+                    },
+                    Some(seed),
+                    lo,
+                    hi
+                )
+                .is_none()
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
