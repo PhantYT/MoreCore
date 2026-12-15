@@ -1,0 +1,12 @@
+seed 0 0 -16
+variant ore_ancient_debris_large
+candidate 15 10 -254
+accepted 15 10 -254
+write 15 10 -254
+write 16 10 -254
+end true 3 0 2 67f44ee72ace1c09
+variant ore_debris_small
+candidate 11 10 -252
+accepted 11 10 -252
+write 11 10 -252
+end true 1 0 1 839dd324b77e25af

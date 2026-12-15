@@ -123,7 +123,7 @@ fn place_glowstone<R: Clone>(
     Some(changes)
 }
 
-fn validate_unlit_nether_neighborhood(chunks: &[crate::Chunk; 9]) -> Option<()> {
+pub(crate) fn validate_unlit_nether_neighborhood(chunks: &[crate::Chunk; 9]) -> Option<()> {
     let center = chunks[4].pos();
     for (i, chunk) in chunks.iter().enumerate() {
         if chunk.pos().x != center.x.checked_add((i % 3) as i32 - 1)?
