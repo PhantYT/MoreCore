@@ -123,6 +123,46 @@ pub fn nether_fortress_first_piece(seed: i64, candidate: ChunkPos) -> Option<For
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FortressPort {
+    pub position: [i32; 3],
+    pub toward: FortressFacing,
+}
+
+/// Coordinates of the first three bridge attempts, in native forward/left/right
+/// call order. Native left/right are axis-fixed, not relative turning requests.
+/// This does not select child types, collide pieces, or retry a connection.
+pub fn nether_fortress_initial_ports(seed: i64, candidate: ChunkPos) -> Option<[FortressPort; 3]> {
+    let first = nether_fortress_first_piece(seed, candidate)?;
+    let [x, y, z] = first.min;
+    let [x_max, _, z_max] = first.max;
+    let y = y.checked_add(3)?;
+    let center_x = x.checked_add(8)?;
+    let center_z = z.checked_add(8)?;
+    let north = FortressPort {
+        position: [center_x, y, z.checked_sub(1)?],
+        toward: FortressFacing::North,
+    };
+    let south = FortressPort {
+        position: [center_x, y, z_max.checked_add(1)?],
+        toward: FortressFacing::South,
+    };
+    let west = FortressPort {
+        position: [x.checked_sub(1)?, y, center_z],
+        toward: FortressFacing::West,
+    };
+    let east = FortressPort {
+        position: [x_max.checked_add(1)?, y, center_z],
+        toward: FortressFacing::East,
+    };
+    Some(match first.facing {
+        FortressFacing::North => [north, west, east],
+        FortressFacing::South => [south, west, east],
+        FortressFacing::West => [west, north, south],
+        FortressFacing::East => [east, north, south],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,6 +279,24 @@ mod tests {
             assert!(nether_complex_attempt_order(seed, ChunkPos::new(pos.x + 1, pos.z)).is_none());
         }
         assert!(fallback_witness);
+    }
+
+    #[test]
+    fn native_fortress_initial_ports_match_three_owned_child_boxes_in_order() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-initial-ports-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 30);
+        for line in cases.lines() {
+            let f = line.split(' ').collect::<Vec<_>>();
+            assert_eq!(f.len(), 14);
+            let parse = |at: usize| f[at].parse::<i32>().unwrap();
+            let seed = f[0].parse().unwrap();
+            let query = ChunkPos::new(parse(1), parse(2));
+            let candidate = ChunkPos::new(parse(3), parse(4));
+            assert_eq!(nether_complex_candidate(seed, query), Some(candidate));
+            let plan = nether_fortress_initial_ports(seed, candidate).unwrap();
+            let expected = std::array::from_fn(|i| [parse(5 + 3 * i), parse(6 + 3 * i), parse(7 + 3 * i)]);
+            assert_eq!(plan.map(|port| port.position), expected);
+        }
     }
 
     #[test]
