@@ -145,6 +145,14 @@ pub fn preview_carved_nether_closed_spring(
     chunks: &[crate::Chunk; 9],
     seed: i64,
 ) -> Option<(Vec<NetherLavaSpringInvocation>, DecorationRandom)> {
+    preview_carved_nether_lava_spring_variant(chunks, seed, NetherLavaSpringPlacement::Closed)
+}
+
+fn preview_carved_nether_lava_spring_variant(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+    variant: NetherLavaSpringPlacement,
+) -> Option<(Vec<NetherLavaSpringInvocation>, DecorationRandom)> {
     use crate::{
         worldgen_climate::{LegacyNetherClimate, nether_biome},
         worldgen_density::{biome_zoom_seed, nearest_biome_quart},
@@ -159,7 +167,7 @@ pub fn preview_carved_nether_closed_spring(
     plan_seeded_offline_nether_lava_spring(
         seed,
         center,
-        NetherLavaSpringPlacement::Closed,
+        variant,
         |origin| nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?),
         |[x, y, z]| {
             let dx = x.div_euclid(16) - center.x + 1;
@@ -170,6 +178,258 @@ pub fn preview_carved_nether_closed_spring(
             Some(chunks[(dz * 3 + dx) as usize].block(x, y, z))
         },
     )
+}
+
+/// One default placed lava spring's intents (the native tick remains metadata).
+#[derive(Clone, Debug)]
+pub struct NetherSpringRun {
+    pub variant: NetherLavaSpringPlacement,
+    pub attempts: Vec<NetherLavaSpringInvocation>,
+    pub random: DecorationRandom,
+}
+
+/// Selected scratch-only Nether fluid-source pipeline. Other stage-4 and
+/// stage-7 features, fluid propagation, and saved worlds are out of scope.
+#[derive(Clone, Debug)]
+pub struct NetherFluidSourcePreview {
+    pub early: crate::worldgen_nether_delta::NetherDeltaThenBlobsPreview,
+    pub open: [NetherSpringRun; 2],
+    pub magma: Vec<crate::worldgen_magma::NetherMagmaOreInvocation>,
+    pub magma_random: DecorationRandom,
+    pub closed: [NetherSpringRun; 2],
+}
+
+/// Run the stage-4 delta, then selected stage-7 indices 0/1/2/3/11/12/15.
+/// The input is borrowed; source-lava proposals are visible in private scratch
+/// to later features. Nothing schedules a tick or changes caller-owned chunks.
+pub fn preview_carved_nether_fluid_sources(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<NetherFluidSourcePreview> {
+    use crate::{
+        worldgen_nether_blobs::NetherReplacementBlob,
+        worldgen_nether_delta::preview_carved_nether_delta_then_blobs,
+    };
+    let early = preview_carved_nether_delta_then_blobs(chunks, seed)?;
+    let center = chunks[4].pos();
+    let mut scratch = chunks.clone();
+    let apply = |scratch: &mut [crate::Chunk; 9], [x, y, z]: [i32; 3], state| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+            return None;
+        }
+        scratch[(dz * 3 + dx) as usize].set_block_deferred_light(x, y, z, state)
+    };
+    for call in &early.delta.attempts {
+        for write in &call.writes {
+            apply(&mut scratch, write.at, write.state)?;
+        }
+    }
+    for run in &early.blobs {
+        let state = match run.kind {
+            NetherReplacementBlob::Basalt => BlockState::parse("basalt[axis=y]"),
+            NetherReplacementBlob::Blackstone => BlockState::default_of("blackstone"),
+        }?;
+        for call in &run.attempts {
+            for &pos in &call.writes {
+                apply(&mut scratch, pos, state)?;
+            }
+        }
+    }
+    let spring = |scratch: &mut [crate::Chunk; 9], variant| {
+        let (attempts, random) = preview_carved_nether_lava_spring_variant(scratch, seed, variant)?;
+        for call in &attempts {
+            if let Some(intent) = call.intent {
+                apply(scratch, intent.origin, intent.lava)?;
+            }
+        }
+        Some(NetherSpringRun {
+            variant,
+            attempts,
+            random,
+        })
+    };
+    let open = [
+        spring(&mut scratch, NetherLavaSpringPlacement::Delta)?,
+        spring(&mut scratch, NetherLavaSpringPlacement::Open)?,
+    ];
+    let (magma, magma_random) = preview_carved_nether_magma_ore(&scratch, seed)?;
+    let state = BlockState::default_of("magma_block")?;
+    for call in &magma {
+        for &pos in &call.writes {
+            apply(&mut scratch, pos, state)?;
+        }
+    }
+    let closed = [
+        spring(&mut scratch, NetherLavaSpringPlacement::ClosedDouble)?,
+        spring(&mut scratch, NetherLavaSpringPlacement::Closed)?,
+    ];
+    Some(NetherFluidSourcePreview {
+        early,
+        open,
+        magma,
+        magma_random,
+        closed,
+    })
+}
+
+#[cfg(test)]
+mod natural_fluid_source_stage_tests {
+    use super::*;
+    use crate::{worldgen_carver::stage_carved_nether_chunk, worldgen_nether_blobs::NetherReplacementBlob};
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    struct Recorder {
+        out: String,
+        scans: usize,
+        attempts: usize,
+        accepted: usize,
+        writes: usize,
+        seams: usize,
+        hash: u64,
+    }
+    impl Recorder {
+        fn feature(&mut self, name: &str) {
+            writeln!(self.out, "variant {name}").unwrap();
+            (self.scans, self.attempts, self.accepted, self.writes, self.seams) = (0, 0, 0, 0, 0);
+            self.hash = 0xcbf2_9ce4_8422_2325;
+        }
+        fn origin(&mut self, [x, y, z]: [i32; 3], accept: bool) {
+            self.attempts += 1;
+            writeln!(self.out, "candidate {x} {y} {z}").unwrap();
+            if accept {
+                self.accepted += 1;
+                writeln!(self.out, "accepted {x} {y} {z}").unwrap();
+            }
+        }
+        fn write(&mut self, [x, y, z]: [i32; 3], kind: i32) {
+            self.writes += 1;
+            self.seams += usize::from(x.div_euclid(16) != 0 || z.div_euclid(16) != -16);
+            for word in [x, y, z, kind] {
+                self.hash = (self.hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        fn end(&mut self, mut rng: DecorationRandom) {
+            writeln!(
+                self.out,
+                "end {} {} {} {} {} {} {:016x} {:016x}",
+                self.writes > 0,
+                self.scans,
+                self.attempts,
+                self.accepted,
+                self.writes,
+                self.seams,
+                self.hash,
+                rng.next_u64()
+            )
+            .unwrap();
+        }
+        fn spring(&mut self, run: NetherSpringRun) -> usize {
+            let name = match run.variant {
+                NetherLavaSpringPlacement::Delta => "spring_delta",
+                NetherLavaSpringPlacement::Open => "spring_open",
+                NetherLavaSpringPlacement::ClosedDouble => "spring_closed_double",
+                NetherLavaSpringPlacement::Closed => "spring_closed",
+            };
+            self.feature(name);
+            for call in run.attempts {
+                self.origin(call.origin, call.biome_accepted);
+                if let Some(intent) = call.intent {
+                    assert_eq!(intent.lava_tick_delay, 0);
+                    assert_eq!(intent.lava, BlockState::parse("lava[level=0]").unwrap());
+                    let [x, y, z] = intent.origin;
+                    self.write(intent.origin, 1);
+                    writeln!(self.out, "tick {x} {y} {z}").unwrap();
+                }
+            }
+            self.end(run.random);
+            self.writes
+        }
+    }
+
+    #[test]
+    fn natural_fluid_sources_follow_native_selected_stage_order() {
+        let chunks = std::array::from_fn(|i| {
+            stage_carved_nether_chunk(0, ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 17))
+                .unwrap()
+                .chunk
+        });
+        let independent = [
+            NetherLavaSpringPlacement::Delta,
+            NetherLavaSpringPlacement::Open,
+            NetherLavaSpringPlacement::ClosedDouble,
+            NetherLavaSpringPlacement::Closed,
+        ]
+        .map(|variant| {
+            preview_carved_nether_lava_spring_variant(&chunks, 0, variant)
+                .unwrap()
+                .0
+                .iter()
+                .filter(|call| call.intent.is_some())
+                .count()
+        });
+        assert_eq!(independent, [0, 1, 4, 6]);
+        let NetherFluidSourcePreview {
+            early,
+            open,
+            magma,
+            magma_random,
+            closed,
+        } = preview_carved_nether_fluid_sources(&chunks, 0).unwrap();
+        let mut r = Recorder {
+            out: String::from("seed 0 0 -16\n"),
+            scans: 0,
+            attempts: 0,
+            accepted: 0,
+            writes: 0,
+            seams: 0,
+            hash: 0,
+        };
+        r.feature("delta");
+        for s in early.delta.searches {
+            r.scans += 1;
+            writeln!(r.out, "scan {} {} {}", s.x, s.z, s.height).unwrap();
+        }
+        for call in early.delta.attempts {
+            r.origin(call.origin, call.biome_accepted);
+            for w in call.writes {
+                r.write(w.at, i32::from(w.state.block().name == "lava"));
+            }
+        }
+        r.end(early.delta.random);
+        for run in early.blobs {
+            let (name, state) = match run.kind {
+                NetherReplacementBlob::Basalt => ("basalt_blobs", 2),
+                NetherReplacementBlob::Blackstone => ("blackstone_blobs", 3),
+            };
+            r.feature(name);
+            for call in run.attempts {
+                r.origin(call.origin, call.biome_accepted);
+                for at in call.writes {
+                    r.write(at, state);
+                }
+            }
+            r.end(run.random);
+        }
+        let open_counts = open.map(|run| r.spring(run));
+        r.feature("ore_magma");
+        for call in magma {
+            r.origin(call.origin, true);
+            for at in call.writes {
+                r.write(at, 0);
+            }
+        }
+        r.end(magma_random);
+        let closed_counts = closed.map(|run| r.spring(run));
+        assert_eq!(open_counts, [0, 1]);
+        assert_eq!(closed_counts, [1, 5]);
+        assert_eq!(
+            r.out,
+            include_str!("../../../tools/datagen/worldgen-nether-fluid-source-stages-1.21.11.txt")
+        );
+    }
 }
 
 #[cfg(test)]
