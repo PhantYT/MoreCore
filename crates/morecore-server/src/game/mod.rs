@@ -42,6 +42,8 @@ mod light_engine;
 mod melee;
 pub mod mining;
 pub(crate) mod ops;
+#[allow(dead_code)] // Private checkpoint recovery model, not yet wired to storage.
+mod pair_checkpoint_recovery;
 mod passive_fixture;
 mod persistent_chunks;
 pub mod persistent_level;
