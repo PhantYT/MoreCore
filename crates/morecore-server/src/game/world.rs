@@ -342,6 +342,13 @@ struct AdmittedOakDoor {
     prepared: OakDoorPreflight,
 }
 
+/// A positive scoped callback binds the staged copy to the originating ticket.
+#[allow(dead_code)] // Owned proof only; no installation path.
+struct AdmittedOakDoorProposal {
+    owner: crate::plugin_block_place::PlacementOwner,
+    proposal: OakDoorProposal,
+}
+
 struct PlacementSnapshot<'a> {
     stamp: ViewStamp,
     view: BlockView<'a>,
@@ -562,7 +569,7 @@ impl Chunks {
         listener: impl FnOnce(
             &mut crate::plugin_block_view::ScopedBlockReader<'_, '_>,
         ) -> Result<crate::plugin_coordination::BlockPlaceDecision, E>,
-    ) -> Result<Option<OakDoorProposal>, crate::plugin_coordination::ScopedBlockPlaceError<E>> {
+    ) -> Result<Option<AdmittedOakDoorProposal>, crate::plugin_coordination::ScopedBlockPlaceError<E>> {
         use crate::plugin_block_view::RegionBlockLease;
         use crate::plugin_coordination::{BlockPlaceDecision, ScopedBlockPlaceError};
         let AdmittedOakDoor { owner, prepared } = admitted;
@@ -590,7 +597,31 @@ impl Chunks {
         Ok((decision == BlockPlaceDecision::Proceed
             && coordinator.may_read_region(owner.actor, owner.ticket, owner.region))
         .then(|| self.stage_loaded_oak_door(&prepared))
-        .flatten())
+        .flatten()
+        .map(|proposal| AdmittedOakDoorProposal { owner, proposal }))
+    }
+
+    /// Revalidate the exact source identity, not merely equal old block states.
+    /// This does not install the proposal or acquire a new admission.
+    #[allow(dead_code)] // Owned proof only; no installation path.
+    fn recheck_admitted_oak_door_proposal(
+        &self,
+        coordinator: &crate::plugin_coordination::PluginCoordination,
+        approved: &AdmittedOakDoorProposal,
+    ) -> Result<(), crate::plugin_block_place::PlacementError> {
+        use crate::plugin_block_place::PlacementError;
+        let owner = approved.owner;
+        if !coordinator.may_read_region(owner.actor, owner.ticket, owner.region) {
+            return Err(PlacementError::NotAdmitted);
+        }
+        let base = approved.proposal.base;
+        let (current, _) = self
+            .loaded_plugin_view(base.dimension, base.chunk)
+            .ok_or(PlacementError::StaleSnapshot)?;
+        if current != base {
+            return Err(PlacementError::StaleSnapshot);
+        }
+        Ok(())
     }
 
     /// The stored quart-cell biome, without probing disk or clamping out-of-height positions.
@@ -1514,7 +1545,10 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-        assert_eq!(proposal.stored.chunk().block(8, 24, 8).get("half"), Some("lower"));
+        assert_eq!(
+            proposal.proposal.stored.chunk().block(8, 24, 8).get("half"),
+            Some("lower")
+        );
         assert_eq!(chunks.loaded_terrain_block(y24), Some(BlockState::AIR));
         let armed = arm(&chunks, &coordinator);
         assert!(
@@ -1595,6 +1629,7 @@ mod tests {
         };
         let y24 = BlockPos::new(8, 24, 8);
         let y25 = BlockPos::new(8, 25, 8);
+        let mut approved = None;
         for (command, strict_request, expected) in [
             ("41 allow", 41, Some(BlockPlaceDecision::Proceed)),
             ("42 cancel", 42, Some(BlockPlaceDecision::Cancelled)),
@@ -1627,8 +1662,15 @@ mod tests {
             match expected {
                 Some(BlockPlaceDecision::Proceed) => {
                     let staged = result.unwrap().unwrap();
-                    assert_eq!(staged.stored.chunk().block(8, 24, 8).get("half"), Some("lower"));
-                    assert_eq!(staged.stored.chunk().block(8, 25, 8).get("half"), Some("upper"));
+                    assert_eq!(
+                        staged.proposal.stored.chunk().block(8, 24, 8).get("half"),
+                        Some("lower")
+                    );
+                    assert_eq!(
+                        staged.proposal.stored.chunk().block(8, 25, 8).get("half"),
+                        Some("upper")
+                    );
+                    approved = Some(staged);
                 }
                 Some(BlockPlaceDecision::Cancelled) => assert!(result.unwrap().is_none()),
                 None => assert!(matches!(
@@ -1641,6 +1683,28 @@ mod tests {
             assert_eq!(chunks.loaded_terrain_block(y24), Some(BlockState::AIR));
             assert_eq!(chunks.loaded_terrain_block(y25), Some(BlockState::AIR));
         }
+
+        use crate::plugin_block_place::PlacementError;
+        let approved = approved.unwrap();
+        assert_eq!(
+            chunks.recheck_admitted_oak_door_proposal(&coordinator, &approved),
+            Ok(())
+        );
+        let base = approved.proposal.base;
+        let previous = chunks.map.remove(&chunk).unwrap();
+        assert!(chunks.load(chunk, 1, &world()));
+        let replacement = chunks.map.get_mut(&chunk).unwrap();
+        replacement.revision = previous.revision;
+        replacement.stored = previous.stored;
+        let (same_terrain_stamp, _) = chunks.loaded_plugin_view(dim, chunk).unwrap();
+        assert_eq!(same_terrain_stamp.revision, base.revision);
+        assert_ne!(same_terrain_stamp.incarnation, base.incarnation);
+        assert_eq!(chunks.loaded_terrain_block(y24), Some(BlockState::AIR));
+        assert_eq!(chunks.loaded_terrain_block(y25), Some(BlockState::AIR));
+        assert_eq!(
+            chunks.recheck_admitted_oak_door_proposal(&coordinator, &approved),
+            Err(PlacementError::StaleSnapshot)
+        );
 
         let armed = arm(&chunks, &coordinator);
         assert!(chunks.set_block(y25, stone).is_some());
@@ -1655,6 +1719,10 @@ mod tests {
         assert!(chunks.set_block(y25, BlockState::AIR).is_some());
         let armed = arm(&chunks, &coordinator);
         coordinator.release(actor, ticket).unwrap();
+        assert_eq!(
+            chunks.recheck_admitted_oak_door_proposal(&coordinator, &approved),
+            Err(PlacementError::NotAdmitted)
+        );
         assert!(matches!(
             chunks.dispatch_and_stage_oak_door::<()>(&mut coordinator, armed, &interest, |_| panic!(
                 "released ticket reached worker"
