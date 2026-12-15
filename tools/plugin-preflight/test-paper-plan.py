@@ -79,20 +79,27 @@ def run(binary, yaml, jdk):
             assert not (root / "eula.txt").exists()
             owned = root / "checked-classes"
             owned.mkdir()
-            for role in ("Entry", "Boot", "Loader"):
+            for role in ("Entry", "Boot", "Loader", "Other"):
                 src = root / f"{role}.java"
-                src.write_text(f"package fixture; public final class {role} {{}}\n")
+                src.write_text(f"package fixture; public final class {role} {{ "
+                               "static { if (System.nanoTime() != 0L) throw new AssertionError(\"entry initialized\"); } }\n")
                 subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(owned), str(src)],
                                check=True, timeout=10)
             archive = root / "checked.jar"
-            def checked_report(omit=None, multi_release=False, broken_effective=False, variants=False, modern_minor=False):
+            def checked_report(omit=None, multi_release=False, broken_effective=False, variants=False,
+                               modern_minor=False, wrong_base=False, wrong_effective=False, truncated=False):
                 with zipfile.ZipFile(archive, "w") as z:
                     z.writestr("paper-plugin.yml", "name: OwnedCheck\nmain: fixture.Entry\n"
                                "version: 1\napi-version: 1.21.11\nbootstrapper: fixture.Boot\nloader: fixture.Loader\n")
                     for role in ("Entry", "Boot", "Loader"):
                         if role != omit:
                             entry = f"fixture/{role}.class"
-                            z.write(owned / entry, entry)
+                            if role == "Boot" and wrong_base:
+                                z.write(owned / "fixture/Other.class", entry)
+                            elif role == "Boot" and truncated:
+                                z.writestr(entry, (owned / entry).read_bytes()[:8])
+                            else:
+                                z.write(owned / entry, entry)
                     if multi_release:
                         z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nMulti-Release: true\n\n")
                     if variants:
@@ -100,6 +107,8 @@ def run(binary, yaml, jdk):
                         older = source[:6] + (65).to_bytes(2, "big") + source[8:]
                         z.writestr("META-INF/versions/21/fixture/Entry.class", older)
                         selected = source[:4] + b"\x00\x01" + source[6:] if modern_minor else source
+                        if wrong_effective:
+                            selected = (owned / "fixture/Other.class").read_bytes()
                         z.writestr("META-INF/versions/25/fixture/Entry.class", b"BAD" if broken_effective else selected)
                         z.writestr("META-INF/versions/26/fixture/Entry.class", b"not examined")
 
@@ -127,6 +136,11 @@ def run(binary, yaml, jdk):
                 checked_path.write_bytes(checked.stdout.replace(needle, replacement, 1))
                 refused = bridge("--paper-checked", jdk, checked_path)
                 assert refused.returncode != 0 and not refused.stdout and refused.stderr
+            for bad, reason in [(checked_report(wrong_base=True), b"bootstrapper: checked-class-name-mismatch"),
+                                (checked_report(truncated=True), b"bootstrapper: invalid-checked-classfile"),
+                                (checked_report(multi_release=True, variants=True, wrong_effective=True),
+                                 b"main: checked-class-name-mismatch")]:
+                assert bad.returncode != 0 and not bad.stdout and reason in bad.stderr, (reason, bad.stderr)
             bad_minor = checked_report(multi_release=True, variants=True, modern_minor=True)
             assert bad_minor.returncode != 0 and not bad_minor.stdout
             assert b"main: invalid-modern-classfile-minor" in bad_minor.stderr

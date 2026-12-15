@@ -1,5 +1,6 @@
 // Offline J0 descriptor inspection, not a Bukkit loader. No classes or descriptor libraries load.
-// JDK 17+ with a trusted SnakeYAML 2.6 JAR already available:
+// JDK 17+ for descriptor/header reports; --paper-checked requires JDK 25.
+// Use a trusted SnakeYAML 2.6 JAR already available:
 // java -cp /trusted/snakeyaml-2.6.jar PluginDescriptorInspect.java /fixture/plugin.jar
 import java.io.StringReader;
 import java.io.ByteArrayInputStream;
@@ -35,6 +36,7 @@ public final class PluginDescriptorInspect {
     private static final long MAX_JAR = 32L * 1024 * 1024;
     private static final int MAX_ENTRIES = 4096;
     private static final int MAX_DESCRIPTOR = 65_536;
+    private static final int MAX_CHECKED_CLASS = 2 * 1024 * 1024;
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}");
     private static final Pattern CLASS = Pattern.compile(
         "[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)+"
@@ -160,6 +162,11 @@ public final class PluginDescriptorInspect {
     }
 
     private static ClassHeader classHeader(ZipFile jar, String name, int ceiling) throws Exception {
+        return classHeader(jar, name, ceiling, false);
+    }
+
+    private static ClassHeader classHeader(ZipFile jar, String name, int ceiling, boolean checkedName)
+            throws Exception {
         String wanted = name.replace('.', '/') + ".class";
         ZipEntry base = null;
         var versions = new ZipEntry[ceiling + 1];
@@ -189,16 +196,45 @@ public final class PluginDescriptorInspect {
         }
         require(chosen.getSize() >= 8, "truncated-main-class-header");
         byte[] bytes;
+        if (checkedName) require(chosen.getSize() <= MAX_CHECKED_CLASS, "checked-class-size");
         try (var input = jar.getInputStream(chosen)) {
-            bytes = input.readNBytes(8);
+            bytes = input.readNBytes(checkedName ? MAX_CHECKED_CLASS + 1 : 8);
         }
-        require(bytes.length == 8, "truncated-main-class-header");
+        require(bytes.length >= 8, "truncated-main-class-header");
+        if (checkedName) {
+            require(bytes.length == chosen.getSize(), "checked-class-size-mismatch");
+            var crc = new CRC32();
+            crc.update(bytes);
+            require(crc.getValue() == chosen.getCrc(), "checked-class-crc-mismatch");
+        }
         var header = ByteBuffer.wrap(bytes);
         require(header.getInt() == 0xcafebabe, "invalid-main-class-magic");
         int minor = Short.toUnsignedInt(header.getShort());
         int major = Short.toUnsignedInt(header.getShort());
         require(major >= 45, "invalid-main-class-major");
-        return new ClassHeader(major, minor, variant);
+        var result = new ClassHeader(major, minor, variant);
+        if (checkedName) {
+            checkJavaTarget(result, 25);
+            require(checkedInternalClassName(bytes).equals(name.replace('.', '/')), "checked-class-name-mismatch");
+        }
+        return result;
+    }
+
+    private static String checkedInternalClassName(byte[] bytes) throws Refused {
+        require(Runtime.version().feature() == 25, "paper-checked-requires-jdk-25");
+        // Resolve only the JDK's parser interfaces, never an archive class.
+        // Reflection keeps ordinary descriptor/header mode usable on JDK 17.
+        try {
+            var parserType = Class.forName("java.lang.classfile.ClassFile");
+            var modelType = Class.forName("java.lang.classfile.ClassModel");
+            var entryType = Class.forName("java.lang.classfile.constantpool.ClassEntry");
+            var parser = parserType.getMethod("of").invoke(null);
+            var model = parserType.getMethod("parse", byte[].class).invoke(parser, bytes);
+            var entry = modelType.getMethod("thisClass").invoke(model);
+            return (String) entryType.getMethod("asInternalName").invoke(entry);
+        } catch (ReflectiveOperationException e) {
+            throw new Refused("invalid-checked-classfile");
+        }
     }
 
     private static void checkJavaTarget(ClassHeader header, Integer release) throws Refused {
@@ -222,8 +258,13 @@ public final class PluginDescriptorInspect {
 
     private static PaperEntrypoint paperEntrypoint(ZipFile jar, String role, String name, Integer release, int ceiling)
             throws Exception {
+        return paperEntrypoint(jar, role, name, release, ceiling, false);
+    }
+
+    private static PaperEntrypoint paperEntrypoint(ZipFile jar, String role, String name, Integer release, int ceiling,
+                                                   boolean checkedName) throws Exception {
         try {
-            var header = classHeader(jar, name, ceiling);
+            var header = classHeader(jar, name, ceiling, checkedName);
             checkJavaTarget(header, release);
             return new PaperEntrypoint(role, name, header);
         } catch (Refused e) {
@@ -566,9 +607,9 @@ public final class PluginDescriptorInspect {
                     require(!descriptor.legacyPresent(), "paper-checked-requires-pure-paper");
                     int checkedCeiling = hasMultiReleaseManifest(jar) ? 25 : 0;
                     var entries = new ArrayList<PaperEntrypoint>(3);
-                    entries.add(paperEntrypoint(jar, "main", metadata.main(), 25, checkedCeiling));
-                    if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper(), 25, checkedCeiling));
-                    if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader(), 25, checkedCeiling));
+                    entries.add(paperEntrypoint(jar, "main", metadata.main(), 25, checkedCeiling, true));
+                    if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper(), 25, checkedCeiling, true));
+                    if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader(), 25, checkedCeiling, true));
                     reportPaper(descriptor, metadata, entries);
                 } else reportPaper(descriptor, metadata, null);
                 return;
