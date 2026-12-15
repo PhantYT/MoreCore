@@ -1,0 +1,186 @@
+//! Default Java 1.21.11 Nether feature dispatch schedule, without structures.
+//! A scheduled feature is not necessarily implemented; this module never runs it.
+
+use morecore_types::ChunkPos;
+
+use crate::worldgen_random::DecorationRandom;
+
+/// One native placed-feature slot. Neither modifiers nor terrain are touched.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NetherDecorationSlot {
+    pub step: i32,
+    pub index: i32,
+    pub placed: &'static str,
+    pub configured: &'static str,
+    biomes: u8,
+}
+
+impl NetherDecorationSlot {
+    /// Borrow the native-independent feature stream for this slot. The next
+    /// slot must be reseeded, regardless of RNG consumed by the feature.
+    pub fn random(self, seed: i64, pos: ChunkPos) -> Option<DecorationRandom> {
+        Some(
+            DecorationRandom::feature(
+                seed,
+                pos.x.checked_mul(16)?,
+                pos.z.checked_mul(16)?,
+                self.index,
+                self.step,
+            )
+            .1,
+        )
+    }
+}
+
+fn biome_mask(name: &str) -> u8 {
+    match name.strip_prefix("minecraft:").unwrap_or(name) {
+        "basalt_deltas" => 1,
+        "crimson_forest" => 2,
+        "nether_wastes" => 4,
+        "soul_sand_valley" => 8,
+        "warped_forest" => 16,
+        _ => 0,
+    }
+}
+
+/// Schedule the union of canonical Nether biomes present in all sections of
+/// a 3×3 neighborhood, in native step and feature index order. Unknown biome
+/// names are outside the default Nether source and do not admit any feature.
+pub fn default_nether_decoration_schedule(neighbor_biomes: [&[&str]; 9]) -> Vec<NetherDecorationSlot> {
+    let mask = neighbor_biomes
+        .into_iter()
+        .flatten()
+        .fold(0, |mask, name| mask | biome_mask(name));
+    CATALOG
+        .iter()
+        .copied()
+        .filter(|slot| slot.biomes & mask != 0)
+        .collect()
+}
+
+const fn slot(
+    step: i32,
+    index: i32,
+    placed: &'static str,
+    configured: &'static str,
+    biomes: u8,
+) -> NetherDecorationSlot {
+    NetherDecorationSlot {
+        step,
+        index,
+        placed,
+        configured,
+        biomes,
+    }
+}
+
+const CATALOG: &[NetherDecorationSlot] = &[
+    slot(2, 0, "basalt_pillar", "basalt_pillar", 8),
+    slot(4, 0, "delta", "delta", 1),
+    slot(4, 1, "small_basalt_columns", "small_basalt_columns", 1),
+    slot(4, 2, "large_basalt_columns", "large_basalt_columns", 1),
+    slot(7, 0, "basalt_blobs", "basalt_blobs", 1),
+    slot(7, 1, "blackstone_blobs", "blackstone_blobs", 1),
+    slot(7, 2, "spring_delta", "spring_lava_nether", 1),
+    slot(7, 3, "spring_open", "spring_nether_open", 30),
+    slot(7, 4, "patch_fire", "patch_fire", 31),
+    slot(7, 5, "patch_soul_fire", "patch_soul_fire", 29),
+    slot(7, 6, "glowstone_extra", "glowstone_extra", 31),
+    slot(7, 7, "glowstone", "glowstone_extra", 31),
+    slot(7, 8, "patch_crimson_roots", "patch_crimson_roots", 8),
+    slot(7, 9, "brown_mushroom_nether", "patch_brown_mushroom", 5),
+    slot(7, 10, "red_mushroom_nether", "patch_red_mushroom", 5),
+    slot(7, 11, "ore_magma", "ore_magma", 31),
+    slot(7, 12, "spring_closed_double", "spring_nether_closed", 1),
+    slot(7, 13, "ore_gold_deltas", "ore_nether_gold", 1),
+    slot(7, 14, "ore_quartz_deltas", "ore_quartz", 1),
+    slot(7, 15, "spring_closed", "spring_nether_closed", 30),
+    slot(7, 16, "ore_soul_sand", "ore_soul_sand", 8),
+    slot(7, 17, "ore_gravel_nether", "ore_gravel_nether", 30),
+    slot(7, 18, "ore_blackstone", "ore_blackstone", 30),
+    slot(7, 19, "ore_gold_nether", "ore_nether_gold", 30),
+    slot(7, 20, "ore_quartz_nether", "ore_quartz", 30),
+    slot(7, 21, "ore_ancient_debris_large", "ore_ancient_debris_large", 31),
+    slot(7, 22, "ore_debris_small", "ore_ancient_debris_small", 31),
+    slot(9, 0, "spring_lava", "spring_lava_overworld", 30),
+    slot(9, 1, "brown_mushroom_normal", "patch_brown_mushroom", 22),
+    slot(9, 2, "red_mushroom_normal", "patch_red_mushroom", 22),
+    slot(9, 3, "warped_fungi", "warped_fungus", 16),
+    slot(9, 4, "warped_forest_vegetation", "warped_forest_vegetation", 16),
+    slot(9, 5, "nether_sprouts", "nether_sprouts", 16),
+    slot(9, 6, "twisting_vines", "twisting_vines", 16),
+    slot(9, 7, "weeping_vines", "weeping_vines", 2),
+    slot(9, 8, "crimson_fungi", "crimson_fungus", 2),
+    slot(9, 9, "crimson_forest_vegetation", "crimson_forest_vegetation", 2),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write;
+
+    #[test]
+    fn native_nether_catalog_matches_all_variants_and_configured_links() {
+        let catalog = include_str!("../../../tools/datagen/worldgen-nether-decoration-catalog-1.21.11.txt");
+        let mut lines = catalog.lines().skip(1);
+        for slot in CATALOG {
+            let mask: String = (0..5)
+                .map(|i| if slot.biomes & (1 << i) != 0 { '1' } else { '0' })
+                .collect();
+            assert_eq!(
+                lines.next().unwrap(),
+                format!(
+                    "{} {} minecraft:{} minecraft:{} {mask}",
+                    slot.step, slot.index, slot.placed, slot.configured
+                )
+            );
+        }
+        assert!(lines.next().is_none());
+    }
+
+    #[test]
+    fn native_nether_decoration_dispatch_matches_union_order_and_reseeding() {
+        let w: &[&str] = &["nether_wastes"];
+        let d: &[&str] = &["minecraft:basalt_deltas"];
+        let p: &[&str] = &["plains"];
+        let s: &[&str] = &["soul_sand_valley"];
+        let all: &[&str] = &[
+            "nether_wastes",
+            "minecraft:basalt_deltas",
+            "soul_sand_valley",
+            "crimson_forest",
+            "warped_forest",
+        ];
+        let center = ChunkPos::new(-3, 4);
+        let mut actual = String::new();
+        for (i, palettes) in [
+            [w; 9],
+            [w, w, w, w, w, w, w, w, d],
+            [s, p, p, s, p, p, s, p, p],
+            [all; 9],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            writeln!(actual, "case {i}").unwrap();
+            for slot in default_nether_decoration_schedule(palettes) {
+                let mut random = slot.random(-815, center).unwrap();
+                writeln!(
+                    actual,
+                    "feature {} {} {} -48,0,64 {:016x}",
+                    slot.step,
+                    slot.index,
+                    slot.placed,
+                    random.next_u64()
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-decoration-dispatch-1.21.11.txt")
+        );
+        assert!(default_nether_decoration_schedule([p; 9]).is_empty());
+        assert_eq!(CATALOG.len(), 37);
+    }
+}

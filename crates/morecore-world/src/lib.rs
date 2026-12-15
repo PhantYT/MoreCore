@@ -17,6 +17,7 @@ pub mod sky_light;
 pub mod state;
 pub mod worldgen_carver;
 pub mod worldgen_climate;
+pub mod worldgen_decoration;
 pub mod worldgen_density;
 pub mod worldgen_features;
 pub mod worldgen_magma;
