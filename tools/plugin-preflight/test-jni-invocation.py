@@ -145,7 +145,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         lifecycle = "JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload"
         foreign_result = "Java FFM: Rust lease scopes, request budget, revocation and fresh generation"
         context = "JNI owned archive scope: private resource isolated; callback context restored on success and failure"
-        dependency = "JNI owned dependency: missing preflight, provider linkage, reverse shutdown and reload"
+        dependency = "JNI owned dependency: missing preflight, joined/isolated classpaths, reverse shutdown and reload"
         assert decision.stdout.splitlines() == [*lines, extra, scope, foreign_result, lifecycle, context, dependency], decision.stdout
         print(foreign_result)
         assert not list(root.glob("owned-archive-*")), "temporary owned archive was not removed"

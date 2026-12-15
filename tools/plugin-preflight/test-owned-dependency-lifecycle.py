@@ -37,6 +37,22 @@ public final class Consumer {
         if (fail) throw new IllegalStateException("fixed consumer failure");
         return dependency;
     }
+    public static boolean onEnableIsolated() throws Exception {
+        if (!"provider.enable".equals(System.getProperty("owned.dependency.trace")))
+            throw new IllegalStateException("dependency did not start first");
+        try {
+            Class.forName("owned.Provider", false, Consumer.class.getClassLoader());
+            return false;
+        } catch (ClassNotFoundException expected) {
+            System.setProperty("owned.dependency.trace", "provider.enable,consumer.enable");
+            return true;
+        }
+    }
+    public static void onDisableIsolated() {
+        if (!"provider.enable,consumer.enable".equals(System.getProperty("owned.dependency.trace")))
+            throw new IllegalStateException("unexpected isolated shutdown order");
+        System.setProperty("owned.dependency.trace", "provider.enable,consumer.enable,consumer.disable");
+    }
     public static void onDisable() {
         Provider.api(); // Must still be live when its dependent stops.
         System.setProperty("owned.dependency.trace",
@@ -59,11 +75,12 @@ public final class OwnedDependencyLifecycle {
         if (!valid) throw new AssertionError(System.getProperty(TRACE));
     }
 
-    private static String cycle(URL provider, URL consumer, boolean fail, boolean missing) throws Exception {
+    private static String cycle(URL provider, URL consumer, boolean fail, boolean missing,
+                                boolean joinClasspath) throws Exception {
         require(System.getProperty(TRACE) == null);
         ClassLoader platform = ClassLoader.getPlatformClassLoader();
         try (URLClassLoader parent = new URLClassLoader(new URL[] {provider}, platform);
-             URLClassLoader child = new URLClassLoader(new URL[] {consumer}, parent)) {
+             URLClassLoader child = new URLClassLoader(new URL[] {consumer}, joinClasspath ? parent : platform)) {
             Class<?> dependency;
             try {
                 dependency = Class.forName("owned.Provider", false, parent);
@@ -74,6 +91,28 @@ public final class OwnedDependencyLifecycle {
             require(!missing);
             Class<?> dependent = Class.forName("owned.Consumer", false, child);
             require(dependency.getClassLoader() == parent && dependent.getClassLoader() == child);
+            if (!joinClasspath) {
+                require(!fail);
+                try {
+                    Class.forName("owned.Provider", false, child);
+                    throw new AssertionError("an order edge must not grant class visibility");
+                } catch (ClassNotFoundException expected) {
+                    require(System.getProperty(TRACE) == null);
+                }
+                var start = dependency.getMethod("onEnable");
+                var stop = dependency.getMethod("onDisable");
+                var enter = dependent.getMethod("onEnableIsolated");
+                var exit = dependent.getMethod("onDisableIsolated");
+                require(System.getProperty(TRACE) == null);
+                start.invoke(null);
+                try {
+                    require(enter.invoke(null).equals(true));
+                    exit.invoke(null);
+                } finally {
+                    stop.invoke(null);
+                }
+                return System.getProperty(TRACE);
+            }
             require(Class.forName("owned.Provider", false, child) == dependency);
             var startProvider = dependency.getMethod("onEnable");
             var stopProvider = dependency.getMethod("onDisable");
@@ -104,10 +143,11 @@ public final class OwnedDependencyLifecycle {
         var consumer = directory.resolve("consumer.jar").toUri().toURL();
         var missing = directory.resolve("empty.jar").toUri().toURL();
         String sequence = "provider.enable,consumer.enable,consumer.disable,provider.disable";
-        require(cycle(missing, consumer, false, true).equals("missing dependency refused before callback"));
-        require(cycle(provider, consumer, false, false).equals(sequence));
-        require(cycle(provider, consumer, true, false).equals(sequence));
-        require(cycle(provider, consumer, false, false).equals(sequence));
+        require(cycle(missing, consumer, false, true, true).equals("missing dependency refused before callback"));
+        require(cycle(provider, consumer, false, false, true).equals(sequence));
+        require(cycle(provider, consumer, true, false, true).equals(sequence));
+        require(cycle(provider, consumer, false, false, false).equals(sequence));
+        require(cycle(provider, consumer, false, false, true).equals(sequence));
     }
 
     /** Only the generated fixture bytes are available to the native caller. */
@@ -126,13 +166,13 @@ public final class OwnedDependencyLifecycle {
             Files.delete(directory);
         }
         require(Files.notExists(directory) && System.getProperty(TRACE) == null);
-        return 4;
+        return 5;
     }
 
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         verify(Path.of("."));
-        System.out.println("Owned archive dependency: linkage, missing preflight, reverse unload, failure and reload");
+        System.out.println("Owned archive dependency: linkage, isolated classpath, missing preflight, reverse unload, failure and reload");
     }
 }
 """
@@ -179,7 +219,7 @@ def main(jdk):
                                 cwd=root, env=clean_environment(), capture_output=True, text=True, timeout=20, check=True)
         assert not result.stderr, result.stderr
         assert result.stdout.splitlines() == [
-            "Owned archive dependency: linkage, missing preflight, reverse unload, failure and reload"
+            "Owned archive dependency: linkage, isolated classpath, missing preflight, reverse unload, failure and reload"
         ]
         print(result.stdout.strip())
 

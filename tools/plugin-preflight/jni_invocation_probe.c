@@ -228,7 +228,7 @@ static int fixed_owned_dependency(JNIEnv *env) {
     }
     if (valid) {
         jint cycles = (*env)->CallStaticIntMethodA(env, fixture, run, args);
-        valid = !(*env)->ExceptionCheck(env) && cycles == 4;
+        valid = !(*env)->ExceptionCheck(env) && cycles == 5;
     }
     for (size_t i = 0; i < 3; ++i) {
         if (args[i].l != NULL) (*env)->DeleteLocalRef(env, args[i].l);
@@ -535,7 +535,7 @@ int main(int argc, char **argv) {
         puts("Java FFM: Rust lease scopes, request budget, revocation and fresh generation");
         puts("JNI owned archive: two isolated runs; load-enable-stop, failed-enable-abort, clean reload");
         puts("JNI owned archive scope: private resource isolated; callback context restored on success and failure");
-        puts("JNI owned dependency: missing preflight, provider linkage, reverse shutdown and reload");
+        puts("JNI owned dependency: missing preflight, joined/isolated classpaths, reverse shutdown and reload");
 #endif
     }
     return 0;
