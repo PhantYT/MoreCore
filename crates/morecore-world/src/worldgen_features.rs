@@ -139,6 +139,89 @@ fn validate_unlit_nether_neighborhood(chunks: &[crate::Chunk; 9]) -> Option<()> 
     Some(())
 }
 
+/// Preview only the closed lava spring on a carved 3×3 Nether snapshot, with
+/// native seeded biome lookup. The snapshot is borrowed and never mutated.
+pub fn preview_carved_nether_closed_spring(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<(Vec<NetherLavaSpringInvocation>, DecorationRandom)> {
+    use crate::{
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+    };
+    validate_unlit_nether_neighborhood(chunks)?;
+    let center = chunks[4].pos();
+    if !(-1_874_998..=1_874_998).contains(&center.x) || !(-1_874_998..=1_874_998).contains(&center.z) {
+        return None;
+    }
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let zoom = biome_zoom_seed(seed);
+    plan_seeded_offline_nether_lava_spring(
+        seed,
+        center,
+        NetherLavaSpringPlacement::Closed,
+        |origin| nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?),
+        |[x, y, z]| {
+            let dx = x.div_euclid(16) - center.x + 1;
+            let dz = z.div_euclid(16) - center.z + 1;
+            if !(0..3).contains(&dx) || !(0..3).contains(&dz) || !(0..128).contains(&y) {
+                return None;
+            }
+            Some(chunks[(dz * 3 + dx) as usize].block(x, y, z))
+        },
+    )
+}
+
+#[cfg(test)]
+mod natural_closed_spring_tests {
+    use super::*;
+    use crate::worldgen_carver::stage_carved_nether_chunk;
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    #[test]
+    fn natural_carved_closed_spring_preview_matches_native_java() {
+        let chunks = std::array::from_fn(|i| {
+            let pos = ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 17);
+            stage_carved_nether_chunk(0, pos).unwrap().chunk
+        });
+        let (trace, mut random) = preview_carved_nether_closed_spring(&chunks, 0).unwrap();
+        let mut actual = String::from("seed 0 0 -16\n");
+        let (mut accepted, mut writes) = (0, 0);
+        for call in &trace {
+            let [x, y, z] = call.origin;
+            writeln!(actual, "candidate {x} {y} {z}").unwrap();
+            if call.biome_accepted {
+                writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                accepted += 1;
+            }
+            if let Some(intent) = call.intent {
+                assert_eq!(intent.origin, call.origin);
+                assert_eq!(intent.lava, BlockState::parse("lava[level=0]").unwrap());
+                assert_eq!(intent.lava_tick_delay, 0);
+                assert_ne!(chunks[4].block(x, y, z), intent.lava);
+                writeln!(actual, "lava {x} {y} {z}\ntick {x} {y} {z}").unwrap();
+                writes += 1;
+            }
+        }
+        assert_eq!((trace.len(), accepted, writes), (16, 8, 6));
+        writeln!(
+            actual,
+            "end {} {accepted} {writes} {:016x}",
+            trace.len(),
+            random.next_u64()
+        )
+        .unwrap();
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-natural-closed-spring-1.21.11.txt")
+        );
+        let mut invalid = chunks;
+        invalid.swap(0, 1);
+        assert!(preview_carved_nether_closed_spring(&invalid, 0).is_none());
+    }
+}
+
 /// Java 1.21.11 default Nether placed glowstone feature variant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NetherGlowstonePlacement {
