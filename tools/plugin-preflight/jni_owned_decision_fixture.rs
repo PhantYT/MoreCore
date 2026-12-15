@@ -69,7 +69,15 @@ extern "C" fn morecore_fixture_placement_scope(
 #[path = "../../crates/morecore-server/src/plugin_host_scope.rs"]
 mod plugin_host_scope;
 use plugin_host_scope::HostScope;
-static FOREIGN_SCOPE: std::sync::Mutex<HostScope> = std::sync::Mutex::new(HostScope::new());
+struct ForeignScope {
+    scope: HostScope,
+    thread: Option<std::thread::ThreadId>,
+}
+
+static FOREIGN_SCOPE: std::sync::Mutex<ForeignScope> = std::sync::Mutex::new(ForeignScope {
+    scope: HostScope::new(),
+    thread: None,
+});
 
 // JNI/FFM carries actors as signed Java int, but identity is the full bit pattern.
 fn actor_bits(owner: i32) -> u32 {
@@ -81,7 +89,11 @@ extern "C" fn morecore_fixture_foreign_begin(owner: i32) -> i64 {
     FOREIGN_SCOPE
         .lock()
         .ok()
-        .and_then(|mut scope| scope.begin(actor_bits(owner)))
+        .and_then(|mut frame| {
+            let token = frame.scope.begin(actor_bits(owner))?;
+            frame.thread = Some(std::thread::current().id());
+            Some(token)
+        })
         .unwrap_or(0)
 }
 
@@ -90,7 +102,10 @@ extern "C" fn morecore_fixture_foreign_operation(owner: i32, token: i64, value: 
     if (0..=20).contains(&value)
         && FOREIGN_SCOPE
             .lock()
-            .is_ok_and(|mut scope| scope.consume(actor_bits(owner), token))
+            .is_ok_and(|mut frame| {
+                frame.thread == Some(std::thread::current().id())
+                    && frame.scope.consume(actor_bits(owner), token)
+            })
     {
         value * 3
     } else {
@@ -103,7 +118,15 @@ extern "C" fn morecore_fixture_foreign_end(owner: i32, token: i64) -> i32 {
     i32::from(
         FOREIGN_SCOPE
             .lock()
-            .is_ok_and(|mut scope| scope.end(actor_bits(owner), token)),
+            .is_ok_and(|mut frame| {
+                if frame.thread != Some(std::thread::current().id())
+                    || !frame.scope.end(actor_bits(owner), token)
+                {
+                    return false;
+                }
+                frame.thread = None;
+                true
+            }),
     )
 }
 

@@ -4,6 +4,7 @@ import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Closed JNI fixture. All native addresses come directly from the linked test host. */
 public final class FixedForeignCall {
@@ -20,6 +21,22 @@ public final class FixedForeignCall {
         long token = (long) begin.invokeExact(owner);
         if (token == 0) return false;
         try {
+            // This stand only admits the native platform thread that opened the scope.
+            // Copying the full owner and token must not consume or close the original.
+            var outcome = new AtomicReference<Throwable>();
+            var other = Thread.ofPlatform().daemon().start(() -> {
+                try {
+                    if ((int) operation.invokeExact(owner, token, 11) != -1
+                            || (int) end.invokeExact(owner, token) != 0) {
+                        throw new AssertionError("foreign thread changed scope");
+                    }
+                } catch (Throwable failure) {
+                    outcome.set(failure);
+                }
+            });
+            other.join(5_000);
+            if (other.isAlive()) throw new AssertionError("foreign thread probe did not finish");
+            if (outcome.get() != null) throw new AssertionError("foreign thread probe failed", outcome.get());
             if (token <= (1L << 32) || (long) begin.invokeExact(19) != 0L
                     || (int) operation.invokeExact(19, token, 11) != -1
                     || (int) operation.invokeExact(owner, token, -1) != -1
