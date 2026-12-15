@@ -186,6 +186,61 @@ public final class J0ClassIsolationFixture {
         require(Thread.currentThread().getContextClassLoader() == host);
     }
 
+    // A queued callback retains its original registration identity, not just its name.
+    private record Registration(Class<?> type, String privateConfig, int phase) {}
+
+    private static void replacedQueuedRegistration(Class<?> left, Class<?> right) throws Exception {
+        ClassLoader host = Thread.currentThread().getContextClassLoader();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        // Same logical slot, different instance identity after reload.
+        var old = new Registration(left, "mode=left", 11);
+        var replacement = new Registration(right, "mode=right", 20);
+        var current = new java.util.concurrent.atomic.AtomicReference<>(old);
+        var executor = Executors.newSingleThreadExecutor(task -> {
+            Thread worker = new Thread(task, "j0-owned-reloaded-queue");
+            worker.setContextClassLoader(host);
+            return worker;
+        });
+        try {
+            var barrier = executor.submit(() -> {
+                entered.countDown();
+                require(release.await(5, TimeUnit.SECONDS));
+                return Thread.currentThread();
+            });
+            require(entered.await(3, TimeUnit.SECONDS));
+            var stale = executor.submit(() -> dispatchRegistered(current, old, host));
+            require(current.compareAndSet(old, replacement));
+            var fresh = executor.submit(() -> dispatchRegistered(current, replacement, host));
+            release.countDown();
+            var worker = barrier.get(5, TimeUnit.SECONDS);
+            require(stale.get(5, TimeUnit.SECONDS) == -1);
+            require(fresh.get(5, TimeUnit.SECONDS) == 21);
+            require(executor.submit(() -> {
+                require(Thread.currentThread().getContextClassLoader() == host);
+                return Thread.currentThread();
+            }).get(5, TimeUnit.SECONDS) == worker);
+            // The old work must not have advanced old or replacement state.
+            require(scopedAdvance(left, 11, 12) == 12);
+            require(scopedAdvance(right, 21, 22) == 22);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            require(executor.awaitTermination(3, TimeUnit.SECONDS));
+        }
+    }
+
+    private static int dispatchRegistered(
+            java.util.concurrent.atomic.AtomicReference<Registration> current,
+            Registration expected, ClassLoader host) throws Exception {
+        require(Thread.currentThread().getContextClassLoader() == host);
+        if (current.get() != expected) return -1;
+        return scoped(expected.type(), () -> {
+            require(expected.privateConfig().equals(expected.type().getMethod("readOwnedConfig").invoke(null)));
+            return advance(expected.type(), expected.phase(), expected.phase() + 1);
+        });
+    }
+
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         byte[] image;
@@ -277,6 +332,10 @@ public final class J0ClassIsolationFixture {
 
         cancelOwnedScheduledCall(right);
         System.out.println("J0 owned scheduler cancellation: running callback interrupted, worker context restored, no stale effect");
+
+        replacedQueuedRegistration(left, right);
+        require(caller.getContextClassLoader() == original);
+        System.out.println("J0 owned scheduler replacement: queued old registration refused, replacement dispatched in its own loader");
 
         try {
             a.loadClass("morecore.bridgefixture.NotOwned");
