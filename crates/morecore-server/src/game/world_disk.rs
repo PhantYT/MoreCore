@@ -2294,9 +2294,13 @@ mod tests {
         };
         let base = BlockPos::new(pos.x * 16 + 9, 56, pos.z * 16 + 13);
         let edit = BlockPos::new(base.x, 72, base.z);
+        let rotate = BlockPos::new(base.x, 71, base.z);
+        let log_x = BlockState::parse("oak_log[axis=x]").unwrap();
+        let log_z = BlockState::parse("oak_log[axis=z]").unwrap();
         let andesite = BlockState::default_of("polished_andesite").unwrap();
         let mut terrain = Chunk::new(pos, MIN_Y, HEIGHT, biome());
         terrain.set_block(base.x, base.y, base.z, stone()).unwrap();
+        terrain.set_block(rotate.x, rotate.y, rotate.z, log_x).unwrap();
         fs::write(&image, ChunkNbt::from_chunk(terrain).encode().unwrap()).unwrap();
         run_java("write");
         let original = fs::read(&path).unwrap();
@@ -2326,6 +2330,7 @@ mod tests {
         assert!(saved.permits_terrain_edit());
         disk.save_chunk(&mut saved).unwrap();
         assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(saved.edit_block(rotate, log_z), Some(log_x));
         assert_eq!(saved.edit_block(edit, andesite), Some(BlockState::AIR));
         disk.save_chunk(&mut saved).unwrap();
         drop(disk);
@@ -2336,6 +2341,7 @@ mod tests {
         let terrain = reopened.load_chunk(pos, MIN_Y, HEIGHT, biome()).unwrap().unwrap();
         assert_eq!(terrain.chunk().block(base.x, base.y, base.z), stone());
         assert_eq!(terrain.chunk().block(edit.x, edit.y, edit.z), andesite);
+        assert_eq!(terrain.chunk().block(rotate.x, rotate.y, rotate.z), log_z);
     }
 
     #[test]

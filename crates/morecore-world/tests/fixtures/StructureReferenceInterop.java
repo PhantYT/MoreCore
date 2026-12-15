@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.Direction;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.RegistryAccess;
@@ -27,6 +28,7 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.chunk.storage.RegionFileVersion;
@@ -40,7 +42,7 @@ import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSeriali
 class StructureReferenceInterop {
     private static final long LAST_UPDATE = 8589934711L;
     private static final long INHABITED = 4294967795L;
-    private static final int X = 9, Z = 13, BASE_Y = 56, EDIT_Y = 72;
+    private static final int X = 9, Z = 13, BASE_Y = 56, AXIS_Y = 71, EDIT_Y = 72;
 
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
@@ -72,6 +74,8 @@ class StructureReferenceInterop {
         pack.setAccessible(true);
         var expectedStructures = (CompoundTag)pack.invoke(null, context, pos, Map.of(), Map.of(stronghold, references));
 
+        var logX = Blocks.OAK_LOG.defaultBlockState().setValue(BlockStateProperties.AXIS, Direction.Axis.X);
+        var logZ = Blocks.OAK_LOG.defaultBlockState().setValue(BlockStateProperties.AXIS, Direction.Axis.Z);
         var blending = new BlendingData.Packed(0, 16, Optional.empty());
         var blendingNbt = BlendingData.Packed.CODEC.encodeStart(NbtOps.INSTANCE, blending).getOrThrow();
         try (var region = new RegionFile(info, path, path.getParent(), RegionFileVersion.VERSION_DEFLATE, true)) {
@@ -84,7 +88,7 @@ class StructureReferenceInterop {
                     root.put("blending_data", blendingNbt);
                     var data = SerializableChunkData.parse(heights, factory, root);
                     if (data == null || !data.chunkPos().equals(pos) || block(data, BASE_Y) != Blocks.STONE.defaultBlockState()
-                        || !block(data, EDIT_Y).isAir() || !blending.equals(data.blendingData())
+                        || block(data, AXIS_Y) != logX || !block(data, EDIT_Y).isAir() || !blending.equals(data.blendingData())
                         || data.lastUpdateTime() != LAST_UPDATE) throw new AssertionError("incorrect fixture terrain");
                     try (var output = region.getChunkDataOutputStream(pos)) {
                         NbtIo.write(data.write(), output);
@@ -109,7 +113,7 @@ class StructureReferenceInterop {
                     if (!(refs instanceof LongSet exact) || !exact.equals(references) || decoded.size() != 1)
                         throw new AssertionError("native registry rejected the references: " + decoded);
                     if (block(data, BASE_Y) != Blocks.STONE.defaultBlockState()
-                        || block(data, EDIT_Y) != Blocks.POLISHED_ANDESITE.defaultBlockState())
+                        || block(data, AXIS_Y) != logZ || block(data, EDIT_Y) != Blocks.POLISHED_ANDESITE.defaultBlockState())
                         throw new AssertionError("native palette did not recover the untouched and edited cells");
                     var words = data.heightmaps().get(Heightmap.Types.WORLD_SURFACE);
                     if (words == null || new SimpleBitStorage(9, 256, words).get(Z * 16 + X) != EDIT_Y + 1 + 64)
