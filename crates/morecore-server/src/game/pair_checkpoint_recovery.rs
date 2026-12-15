@@ -204,16 +204,21 @@ impl CheckpointDescriptor {
 }
 
 const MAX_RETAINED_IMAGE: usize = 8 * 1024 * 1024;
+const IMAGE_FRAME_MAGIC: &[u8; 8] = b"MCIMGS01";
+const IMAGE_FRAME_HEADER: usize = 8 + DESCRIPTOR_LEN + 8;
 
 /// Decoded codec images only. Owning these bytes is not proof of durable
 /// retention, authorization to overwrite either side, or recovery readiness.
 pub(super) struct RetainedPairAfterimages {
+    descriptor: [u8; DESCRIPTOR_LEN],
     terrain: Box<[u8]>,
     player: Box<[u8]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AfterimageError {
+    Framing,
+    Descriptor(DescriptorError),
     Size,
     TerrainCodec,
     PlayerCodec,
@@ -259,9 +264,61 @@ impl RetainedPairAfterimages {
             return Err(AfterimageError::Binding);
         }
         Ok(Self {
+            descriptor: descriptor.encode(),
             terrain: terrain.into(),
             player: player.into(),
         })
+    }
+
+    /// Preserve the already-validated decoded NBT bytes verbatim. Lengths
+    /// are fixed-width big-endian; neither compression headers nor Anvil
+    /// offsets/timestamps are part of this frame or the descriptor hashes.
+    pub(super) fn encode_frame(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(IMAGE_FRAME_HEADER + self.terrain.len() + self.player.len());
+        bytes.extend_from_slice(IMAGE_FRAME_MAGIC);
+        bytes.extend_from_slice(&self.descriptor);
+        bytes.extend_from_slice(&(self.terrain.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&(self.player.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&self.terrain);
+        bytes.extend_from_slice(&self.player);
+        bytes
+    }
+
+    /// The caller still supplies a trusted world identity. A valid frame is
+    /// neither authenticated nor a proof that any durable file exists.
+    pub(super) fn decode_frame(
+        bytes: &[u8],
+        world: CheckpointWorldId,
+        default_biome: u16,
+    ) -> Result<Self, AfterimageError> {
+        if !(IMAGE_FRAME_HEADER..=IMAGE_FRAME_HEADER + MAX_RETAINED_IMAGE * 2).contains(&bytes.len())
+            || &bytes[..8] != IMAGE_FRAME_MAGIC
+        {
+            return Err(AfterimageError::Framing);
+        }
+        let length_offset = 8 + DESCRIPTOR_LEN;
+        let terrain =
+            u32::from_be_bytes(bytes[length_offset..length_offset + 4].try_into().unwrap()) as usize;
+        let player =
+            u32::from_be_bytes(bytes[length_offset + 4..IMAGE_FRAME_HEADER].try_into().unwrap()) as usize;
+        if [terrain, player]
+            .into_iter()
+            .any(|len| !(1..=MAX_RETAINED_IMAGE).contains(&len))
+        {
+            return Err(AfterimageError::Size);
+        }
+        if IMAGE_FRAME_HEADER + terrain + player != bytes.len() {
+            return Err(AfterimageError::Framing);
+        }
+        let descriptor = CheckpointDescriptor::decode(&bytes[8..length_offset], world)
+            .map_err(AfterimageError::Descriptor)?;
+        let split = IMAGE_FRAME_HEADER + terrain;
+        Self::validate(
+            &descriptor,
+            &bytes[IMAGE_FRAME_HEADER..split],
+            &bytes[split..],
+            default_biome,
+        )
     }
 
     pub(super) fn decoded_images(&self) -> (&[u8], &[u8]) {
@@ -319,6 +376,37 @@ mod tests {
         let d = descriptor(&t, &p);
         let retained = RetainedPairAfterimages::validate(&d, &t, &p, 0).ok().unwrap();
         assert_eq!(retained.decoded_images(), (t.as_slice(), p.as_slice()));
+        let frame = retained.encode_frame();
+        let owner = CheckpointWorldId::from_registered_bytes([1; 32]).unwrap();
+        let other_owner = CheckpointWorldId::from_registered_bytes([2; 32]).unwrap();
+        let decoded = RetainedPairAfterimages::decode_frame(&frame, owner, 0)
+            .ok()
+            .unwrap();
+        assert_eq!(decoded.encode_frame(), frame);
+        assert_eq!(decoded.decoded_images(), (t.as_slice(), p.as_slice()));
+        let reject = |bytes: &[u8]| RetainedPairAfterimages::decode_frame(bytes, owner, 0).err();
+        assert_eq!(
+            RetainedPairAfterimages::decode_frame(&frame, other_owner, 0).err(),
+            Some(AfterimageError::Descriptor(DescriptorError::WrongWorld))
+        );
+        assert_eq!(reject(&frame[..frame.len() - 1]), Some(AfterimageError::Framing));
+        let mut bad = frame.clone();
+        bad.push(0);
+        assert_eq!(reject(&bad), Some(AfterimageError::Framing));
+        bad.pop();
+        let length_offset = 8 + DESCRIPTOR_LEN;
+        bad[length_offset..length_offset + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(reject(&bad), Some(AfterimageError::Size));
+        bad = frame.clone();
+        bad[IMAGE_FRAME_HEADER] = 0xff;
+        assert_eq!(reject(&bad), Some(AfterimageError::TerrainCodec));
+        bad = frame.clone();
+        bad[18] ^= 1;
+        assert_eq!(
+            reject(&bad),
+            Some(AfterimageError::Descriptor(DescriptorError::Checksum))
+        );
+
         let validate = |d: &CheckpointDescriptor, t: &[u8], p: &[u8]| {
             RetainedPairAfterimages::validate(d, t, p, 0).err()
         };
