@@ -260,6 +260,134 @@ pub fn preview_carved_nether_delta(
     })
 }
 
+/// The selected stage-4 delta and stage-7 basalt/blackstone blob traces.
+#[derive(Clone, Debug)]
+pub struct NetherDeltaThenBlobsPreview {
+    pub delta: PlacedNetherDeltaPreview,
+    pub blobs: [crate::worldgen_nether_blobs::NetherPlacedBlobRun; 2],
+}
+
+/// Preview a selected subsequence of Java 1.21.11 decoration: stage-4 delta
+/// first, then stage-7 basalt and blackstone blobs. Earlier lava and magma
+/// edits are visible only in private scratch; no fluid ticks or source writes.
+pub fn preview_carved_nether_delta_then_blobs(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<NetherDeltaThenBlobsPreview> {
+    use crate::worldgen_nether_blobs::preview_carved_nether_replacement_blobs;
+    let delta = preview_carved_nether_delta(chunks, seed)?;
+    let center = chunks[4].pos();
+    let mut scratch = chunks.clone();
+    for call in &delta.attempts {
+        for write in &call.writes {
+            let [x, y, z] = write.at;
+            let dx = x.div_euclid(16) - center.x + 1;
+            let dz = z.div_euclid(16) - center.z + 1;
+            if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+                return None;
+            }
+            scratch[(dz * 3 + dx) as usize].set_block_deferred_light(x, y, z, write.state)?;
+        }
+    }
+    let blobs = preview_carved_nether_replacement_blobs(&scratch, seed)?;
+    Some(NetherDeltaThenBlobsPreview { delta, blobs })
+}
+
+#[cfg(test)]
+mod delta_blob_tests {
+    use super::*;
+    use crate::{
+        worldgen_carver::stage_carved_nether_chunk,
+        worldgen_nether_blobs::{NetherReplacementBlob, preview_carved_nether_replacement_blobs},
+    };
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    fn emit_end(
+        actual: &mut String,
+        count: [usize; 3],
+        writes: &[(i32, [i32; 3])],
+        mut random: DecorationRandom,
+    ) {
+        let [searches, candidates, accepted] = count;
+        let mut totals = [0; 4];
+        let mut seams = 0;
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for &(kind, [x, y, z]) in writes {
+            totals[kind as usize] += 1;
+            seams += usize::from(x.div_euclid(16) != -1 || z.div_euclid(16) != -16);
+            for word in [x, y, z, kind] {
+                hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        let [magma, lava, basalt, blackstone] = totals;
+        writeln!(actual,"end {} {searches} {candidates} {accepted} {magma} {lava} {basalt} {blackstone} {seams} {hash:016x} {:016x}",!writes.is_empty(),random.next_u64()).unwrap();
+    }
+
+    #[test]
+    fn natural_delta_then_blobs_matches_native_cross_stage_order() {
+        let chunks = std::array::from_fn(|i| {
+            stage_carved_nether_chunk(0, ChunkPos::new((i % 3) as i32 - 2, (i / 3) as i32 - 17))
+                .unwrap()
+                .chunk
+        });
+        let independent = preview_carved_nether_replacement_blobs(&chunks, 0).unwrap();
+        assert_eq!(
+            independent.map(|run| run.attempts.iter().map(|call| call.writes.len()).sum::<usize>()),
+            [11424, 1703]
+        );
+        let NetherDeltaThenBlobsPreview { delta, blobs } =
+            preview_carved_nether_delta_then_blobs(&chunks, 0).unwrap();
+        let mut actual = String::from("seed 0 -1 -16\nvariant delta\n");
+        let searches = delta.searches.len();
+        for scan in delta.searches {
+            writeln!(actual, "scan {} {} {}", scan.x, scan.z, scan.height).unwrap();
+        }
+        let count = delta.attempts.len();
+        let mut accepted = 0;
+        let mut writes = Vec::new();
+        for call in delta.attempts {
+            let [x, y, z] = call.origin;
+            writeln!(actual, "candidate {x} {y} {z}").unwrap();
+            if call.biome_accepted {
+                accepted += 1;
+                writeln!(actual, "accepted {x} {y} {z}").unwrap();
+            }
+            writes.extend(
+                call.writes
+                    .into_iter()
+                    .map(|w| (i32::from(w.state.block().name == "lava"), w.at)),
+            );
+        }
+        emit_end(&mut actual, [searches, count, accepted], &writes, delta.random);
+        for (run, expected_writes) in blobs.into_iter().zip([11425, 1686]) {
+            let (name, kind) = match run.kind {
+                NetherReplacementBlob::Basalt => ("basalt_blobs", 2),
+                NetherReplacementBlob::Blackstone => ("blackstone_blobs", 3),
+            };
+            writeln!(actual, "variant {name}").unwrap();
+            let count = run.attempts.len();
+            let mut accepted = 0;
+            let mut writes = Vec::new();
+            for call in run.attempts {
+                let [x, y, z] = call.origin;
+                writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                if call.biome_accepted {
+                    accepted += 1;
+                    writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                }
+                writes.extend(call.writes.into_iter().map(|pos| (kind, pos)));
+            }
+            assert_eq!(writes.len(), expected_writes);
+            emit_end(&mut actual, [0, count, accepted], &writes, run.random);
+        }
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-delta-then-blobs-1.21.11.txt")
+        );
+    }
+}
+
 #[cfg(test)]
 mod placed_delta_tests {
     use super::*;
