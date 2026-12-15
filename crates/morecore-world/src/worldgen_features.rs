@@ -547,6 +547,35 @@ fn place_seeded_offline_nether_fire_variant(
     Some((trace, random))
 }
 
+/// Trace and remaining feature RNG for one default Nether fire variant.
+pub struct NetherFireVariantRun {
+    pub invocations: Vec<NetherFireInvocation>,
+    pub random: DecorationRandom,
+}
+
+/// Run just the default normal and soul fire features, in their native step-7
+/// relative index order (4, then 5). Each has its own feature seed and shares
+/// the staged terrain. Other decoration features, runtime ticks and I/O are excluded.
+pub fn place_seeded_offline_nether_fire_pair(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<[NetherFireVariantRun; 2]> {
+    let mut staged = chunks.clone();
+    let (normal, normal_rng) = place_seeded_offline_nether_fire(&mut staged, seed)?;
+    let (soul, soul_rng) = place_seeded_offline_nether_soul_fire(&mut staged, seed)?;
+    *chunks = staged;
+    Some([
+        NetherFireVariantRun {
+            invocations: normal,
+            random: normal_rng,
+        },
+        NetherFireVariantRun {
+            invocations: soul,
+            random: soul_rng,
+        },
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1221,5 +1250,61 @@ mod tests {
             actual,
             include_str!("../../../tools/datagen/worldgen-nether-soul-fire-compose-1.21.11.txt")
         );
+    }
+    #[test]
+    fn carved_nether_fire_pair_matches_native_order_and_separate_rng() {
+        use crate::worldgen_carver::stage_carved_nether_chunk;
+        use morecore_types::ChunkPos;
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-natural-fire-pair-1.21.11.txt");
+        let mut header = vectors.lines().next().unwrap().split_ascii_whitespace();
+        assert_eq!(header.next(), Some("seed"));
+        let seed = header.next().unwrap().parse().unwrap();
+        let x = header.next().unwrap().parse::<i32>().unwrap();
+        let z = header.next().unwrap().parse::<i32>().unwrap();
+        let mut chunks = std::array::from_fn(|i| {
+            stage_carved_nether_chunk(
+                seed,
+                ChunkPos::new(x + (i % 3) as i32 - 1, z + (i / 3) as i32 - 1),
+            )
+            .unwrap()
+            .chunk
+        });
+        for bx in -3_i32..=11 {
+            for bz in -253_i32..=-239 {
+                let i = ((bz.div_euclid(16) - z + 1) * 3 + bx.div_euclid(16) - x + 1) as usize;
+                chunks[i]
+                    .set_block_deferred_light(bx, 119, bz, BlockState::default_of("soul_soil").unwrap())
+                    .unwrap();
+                chunks[i]
+                    .set_block_deferred_light(bx, 120, bz, BlockState::AIR)
+                    .unwrap();
+            }
+        }
+        let before = chunks.clone();
+        let result = place_seeded_offline_nether_fire_pair(&mut chunks, seed).unwrap();
+        let mut report = format!("seed {seed} {x} {z}\n");
+        for (mut run, name, block) in result
+            .into_iter()
+            .zip([("patch_fire", "fire"), ("patch_soul_fire", "soul_fire")])
+            .map(|(run, (name, block))| (run, name, block))
+        {
+            writeln!(report, "variant {name}").unwrap();
+            let attempts = run.invocations.len();
+            let mut writes = 0;
+            for invocation in run.invocations {
+                let [bx, by, bz] = invocation.origin;
+                writeln!(report, "origin {bx} {by} {bz} {}", invocation.placements.len()).unwrap();
+                for [bx, by, bz] in invocation.placements {
+                    let i = ((bz.div_euclid(16) - z + 1) * 3 + bx.div_euclid(16) - x + 1) as usize;
+                    assert_eq!(before[i].block(bx, by, bz).block().name, "air");
+                    assert_eq!(chunks[i].block(bx, by, bz).block().name, block);
+                    writeln!(report, "write {bx} {by} {bz}").unwrap();
+                    writes += 1;
+                }
+            }
+            assert!(writes > 0);
+            writeln!(report, "end {attempts} {writes} {:016x}", run.random.next_u64()).unwrap();
+        }
+        assert_eq!(report, vectors);
     }
 }
