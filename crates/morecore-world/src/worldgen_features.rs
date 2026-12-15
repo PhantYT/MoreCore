@@ -222,6 +222,90 @@ mod natural_closed_spring_tests {
     }
 }
 
+/// Preview the default magma ore feature over a borrowed carved Nether 3×3.
+/// Uses the snapshot's ocean-floor heightmap and native seeded biome lookup.
+/// Returns intentions only; no light, terrain, or data files are changed.
+pub fn preview_carved_nether_magma_ore(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<(
+    Vec<crate::worldgen_magma::NetherMagmaOreInvocation>,
+    DecorationRandom,
+)> {
+    use crate::{
+        HeightmapKind,
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+        worldgen_magma::plan_seeded_offline_nether_magma_ore,
+    };
+    validate_unlit_nether_neighborhood(chunks)?;
+    let center = chunks[4].pos();
+    if !(-1_874_998..=1_874_998).contains(&center.x) || !(-1_874_998..=1_874_998).contains(&center.z) {
+        return None;
+    }
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let zoom = biome_zoom_seed(seed);
+    let at = |x: i32, z: i32| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        ((0..3).contains(&dx) && (0..3).contains(&dz)).then(|| &chunks[(dz * 3 + dx) as usize])
+    };
+    plan_seeded_offline_nether_magma_ore(
+        seed,
+        center,
+        |origin| nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?),
+        |x, z| Some(at(x, z)?.height_at(HeightmapKind::OceanFloor, x, z)),
+        |[x, y, z]| at(x, z).map(|_| (0..128).contains(&y)),
+        |[x, y, z]| Some(at(x, z)?.block(x, y, z)),
+    )
+}
+
+#[cfg(test)]
+mod natural_magma_ore_tests {
+    use super::*;
+    use crate::worldgen_carver::stage_carved_nether_chunk;
+    use morecore_types::ChunkPos;
+    use std::{collections::BTreeSet, fmt::Write};
+
+    #[test]
+    fn natural_carved_magma_ore_preview_matches_native_java() {
+        let chunks = std::array::from_fn(|i| {
+            let pos = ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 17);
+            stage_carved_nether_chunk(0, pos).unwrap().chunk
+        });
+        let (trace, mut random) = preview_carved_nether_magma_ore(&chunks, 0).unwrap();
+        let mut actual = String::from("seed 0 0 -16\n");
+        let mut writes = BTreeSet::new();
+        let mut seam = false;
+        for call in &trace {
+            let [x, y, z] = call.origin;
+            writeln!(actual, "candidate {x} {y} {z}").unwrap();
+            for &[x, y, z] in &call.writes {
+                let dx = x.div_euclid(16) + 1;
+                let dz = z.div_euclid(16) + 17;
+                let slot = (dz * 3 + dx) as usize;
+                assert_eq!(chunks[slot].block(x, y, z).block().name, "netherrack");
+                assert!(writes.insert(format!("write {x} {y} {z}")));
+                seam |= slot != 4;
+            }
+        }
+        assert!(seam);
+        let count = writes.len();
+        assert_eq!((trace.len(), count), (4, 38));
+        for line in writes {
+            writeln!(actual, "{line}").unwrap();
+        }
+        writeln!(actual, "end {} {count} {:016x}", trace.len(), random.next_u64()).unwrap();
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-natural-magma-ore-1.21.11.txt")
+        );
+        let mut invalid = chunks;
+        invalid.swap(0, 1);
+        assert!(preview_carved_nether_magma_ore(&invalid, 0).is_none());
+    }
+}
+
 /// Java 1.21.11 default Nether placed glowstone feature variant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NetherGlowstonePlacement {
