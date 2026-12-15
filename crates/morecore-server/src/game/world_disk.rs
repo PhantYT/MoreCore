@@ -1410,7 +1410,7 @@ mod tests {
     fn paired_descriptor_classifies_decoded_records_after_each_disk_cut() {
         use super::super::pair_checkpoint_recovery::{
             CheckpointDescriptor, CheckpointWorldId, PairIdentity, PairImages, PairState, PlayerImage,
-            TerrainImage,
+            RetainedPairAfterimages, TerrainImage,
         };
 
         let uuid = 12;
@@ -1458,6 +1458,16 @@ mod tests {
         let after = fixture_images(&disk);
         let pair = PairImages::new((before.0, after.0), (before.1, after.1)).unwrap();
         let frame = CheckpointDescriptor::new(owner, key, pair).encode();
+        let (after_terrain, _) = disk.read_chunk_image(POS, true).unwrap().unwrap();
+        let (_, after_player) = PlayerData::load_with_image(&disk.root.join("playerdata"), uuid)
+            .unwrap()
+            .unwrap();
+        let descriptor = CheckpointDescriptor::decode(&frame, owner).ok().unwrap();
+        let retained_frame =
+            RetainedPairAfterimages::validate(&descriptor, &after_terrain, &after_player, biome())
+                .ok()
+                .unwrap()
+                .encode_frame();
 
         for terrain_first in [true, false] {
             let fixture = Fixture::new();
@@ -1502,14 +1512,85 @@ mod tests {
                 PairState::PlayerOnly
             });
 
+            let held_after_first_side = (fs::read(&path).unwrap(), fs::read(&player_path).unwrap());
+            let gate = CheckpointPairGate::default();
+            // Owned fixture oracle only: the caller holds this root exclusively
+            // and explicitly withholds permission at an unconfirmed cut. A
+            // caller-provided bool is not a real durability witness.
+            let replay = |disk: &mut WorldDisk, confirmed: bool| -> Result<bool, WorldDiskError> {
+                if !confirmed || disk.root != fixture.0 || disk.dimension != key.dimension {
+                    return Ok(false);
+                }
+                let Some(lease) = gate.try_pair(disk, POS, uuid, biome())? else {
+                    return Ok(false);
+                };
+                let (terrain, player) = fixture_images(disk);
+                let state = descriptor.classify(owner, key, Some(terrain), Some(player));
+                if !matches!(state, PairState::TerrainOnly | PairState::PlayerOnly)
+                    || !lease.still_current(disk, biome())?
+                {
+                    return Ok(false);
+                }
+                let Ok(retained) = RetainedPairAfterimages::decode_frame(&retained_frame, owner, biome())
+                else {
+                    return Ok(false);
+                };
+                let (terrain_after, player_after) = retained.decoded_images();
+                if state == PairState::TerrainOnly {
+                    let profile = PlayerData::decode(player_after)?;
+                    if profile.encode()? != player_after {
+                        return Ok(false);
+                    }
+                    disk.save_player(&profile)?;
+                } else {
+                    let Some((_, revision)) = disk.read_chunk_image(POS, false)? else {
+                        return Ok(false);
+                    };
+                    let document = ChunkNbt::decode_in_dimension(
+                        terrain_after,
+                        POS,
+                        MIN_Y,
+                        HEIGHT,
+                        biome(),
+                        key.dimension,
+                    )?;
+                    if document.encode()? != terrain_after {
+                        return Ok(false);
+                    }
+                    disk.save_chunk(&mut StoredChunk {
+                        document,
+                        revision: Some(revision),
+                    })?;
+                }
+                Ok(true)
+            };
+
             let mut disk = fixture.open();
-            if terrain_first {
-                disk.save_player(&updated).unwrap();
-            } else {
-                disk.save_chunk(&mut chunk).unwrap();
-            }
+            let held = (fs::read(&path).unwrap(), fs::read(&player_path).unwrap());
+            assert!(!replay(&mut disk, false).unwrap());
+            assert!(!replay(&mut source.open(), true).unwrap());
+            assert_eq!(held, (fs::read(&path).unwrap(), fs::read(&player_path).unwrap()));
+            assert!(replay(&mut disk, true).unwrap());
             drop(disk);
             inspect(PairState::After);
+            let held = (fs::read(&path).unwrap(), fs::read(&player_path).unwrap());
+            if terrain_first {
+                assert_eq!(fs::read(&path).unwrap(), held_after_first_side.0);
+            } else {
+                assert_eq!(fs::read(&player_path).unwrap(), held_after_first_side.1);
+            }
+            let mut disk = fixture.open();
+            assert!(!replay(&mut disk, true).unwrap());
+            assert_eq!(held, (fs::read(&path).unwrap(), fs::read(&player_path).unwrap()));
+            let mut third = saved.clone();
+            third.rotation[0] = 90.0;
+            disk.save_player(&third).unwrap();
+            drop(disk);
+            inspect(PairState::Unrecognized);
+            let mut disk = fixture.open();
+            let held = (fs::read(&path).unwrap(), fs::read(&player_path).unwrap());
+            assert!(!replay(&mut disk, true).unwrap());
+            assert_eq!(held, (fs::read(&path).unwrap(), fs::read(&player_path).unwrap()));
         }
     }
 
