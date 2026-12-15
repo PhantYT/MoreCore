@@ -11,15 +11,18 @@ PROVIDER = """
 package owned;
 public final class Provider {
     private static boolean active;
-    public static void onEnable() {
+    public static void onEnable(boolean fail) {
+        if (active) throw new IllegalStateException("dependency already active");
         active = true;
         System.setProperty("owned.dependency.trace", "provider.enable");
+        if (fail) throw new IllegalStateException("fixed provider failure");
     }
     public static Class<?> api() {
         if (!active) throw new IllegalStateException("dependency not active");
         return Provider.class;
     }
     public static void onDisable() {
+        if (!active) throw new IllegalStateException("duplicate provider teardown");
         active = false;
         System.setProperty("owned.dependency.trace",
             System.getProperty("owned.dependency.trace") + ",provider.disable");
@@ -75,7 +78,19 @@ public final class OwnedDependencyLifecycle {
         if (!valid) throw new AssertionError(System.getProperty(TRACE));
     }
 
-    private static String cycle(URL provider, URL consumer, boolean fail, boolean missing,
+    private static boolean startProvider(java.lang.reflect.Method method, boolean fail) throws Exception {
+        try {
+            method.invoke(null, fail);
+            require(!fail);
+            return true;
+        } catch (InvocationTargetException error) {
+            require(fail && error.getCause() instanceof IllegalStateException
+                    && "fixed provider failure".equals(error.getCause().getMessage()));
+            return false;
+        }
+    }
+
+    private static String cycle(URL provider, URL consumer, boolean failProvider, boolean fail, boolean missing,
                                 boolean joinClasspath) throws Exception {
         require(System.getProperty(TRACE) == null);
         ClassLoader platform = ClassLoader.getPlatformClassLoader();
@@ -99,35 +114,37 @@ public final class OwnedDependencyLifecycle {
                 } catch (ClassNotFoundException expected) {
                     require(System.getProperty(TRACE) == null);
                 }
-                var start = dependency.getMethod("onEnable");
+                var start = dependency.getMethod("onEnable", boolean.class);
                 var stop = dependency.getMethod("onDisable");
                 var enter = dependent.getMethod("onEnableIsolated");
                 var exit = dependent.getMethod("onDisableIsolated");
                 require(System.getProperty(TRACE) == null);
-                start.invoke(null);
                 try {
-                    require(enter.invoke(null).equals(true));
-                    exit.invoke(null);
+                    if (startProvider(start, failProvider)) {
+                        require(enter.invoke(null).equals(true));
+                        exit.invoke(null);
+                    }
                 } finally {
                     stop.invoke(null);
                 }
                 return System.getProperty(TRACE);
             }
             require(Class.forName("owned.Provider", false, child) == dependency);
-            var startProvider = dependency.getMethod("onEnable");
+            var startProvider = dependency.getMethod("onEnable", boolean.class);
             var stopProvider = dependency.getMethod("onDisable");
             var startConsumer = dependent.getMethod("onEnable", boolean.class);
             var stopConsumer = dependent.getMethod("onDisable");
             require(System.getProperty(TRACE) == null);
-            startProvider.invoke(null);
             try {
-                try {
-                    require(startConsumer.invoke(null, fail) == dependency && !fail);
-                } catch (InvocationTargetException error) {
-                    require(fail && error.getCause() instanceof IllegalStateException
-                            && "fixed consumer failure".equals(error.getCause().getMessage()));
-                } finally {
-                    stopConsumer.invoke(null);
+                if (startProvider(startProvider, failProvider)) {
+                    try {
+                        require(startConsumer.invoke(null, fail) == dependency && !fail);
+                    } catch (InvocationTargetException error) {
+                        require(fail && error.getCause() instanceof IllegalStateException
+                                && "fixed consumer failure".equals(error.getCause().getMessage()));
+                    } finally {
+                        stopConsumer.invoke(null);
+                    }
                 }
             } finally {
                 stopProvider.invoke(null);
@@ -143,11 +160,13 @@ public final class OwnedDependencyLifecycle {
         var consumer = directory.resolve("consumer.jar").toUri().toURL();
         var missing = directory.resolve("empty.jar").toUri().toURL();
         String sequence = "provider.enable,consumer.enable,consumer.disable,provider.disable";
-        require(cycle(missing, consumer, false, true, true).equals("missing dependency refused before callback"));
-        require(cycle(provider, consumer, false, false, true).equals(sequence));
-        require(cycle(provider, consumer, true, false, true).equals(sequence));
-        require(cycle(provider, consumer, false, false, false).equals(sequence));
-        require(cycle(provider, consumer, false, false, true).equals(sequence));
+        require(cycle(missing, consumer, false, false, true, true).equals("missing dependency refused before callback"));
+        require(cycle(provider, consumer, false, false, false, true).equals(sequence));
+        require(cycle(provider, consumer, false, true, false, true).equals(sequence));
+        require(cycle(provider, consumer, true, false, false, true).equals("provider.enable,provider.disable"));
+        require(cycle(provider, consumer, true, false, false, false).equals("provider.enable,provider.disable"));
+        require(cycle(provider, consumer, false, false, false, false).equals(sequence));
+        require(cycle(provider, consumer, false, false, false, true).equals(sequence));
     }
 
     /** Only the generated fixture bytes are available to the native caller. */
@@ -166,13 +185,13 @@ public final class OwnedDependencyLifecycle {
             Files.delete(directory);
         }
         require(Files.notExists(directory) && System.getProperty(TRACE) == null);
-        return 5;
+        return 7;
     }
 
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         verify(Path.of("."));
-        System.out.println("Owned archive dependency: linkage, isolated classpath, missing preflight, reverse unload, failure and reload");
+        System.out.println("Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup and reload");
     }
 }
 """
@@ -219,7 +238,7 @@ def main(jdk):
                                 cwd=root, env=clean_environment(), capture_output=True, text=True, timeout=20, check=True)
         assert not result.stderr, result.stderr
         assert result.stdout.splitlines() == [
-            "Owned archive dependency: linkage, isolated classpath, missing preflight, reverse unload, failure and reload"
+            "Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup and reload"
         ]
         print(result.stdout.strip())
 
