@@ -1547,6 +1547,123 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+    fn owned_java_decides_only_on_admitted_native_two_cell_snapshot() {
+        use crate::{
+            plugin_block_place::PlacementOwner,
+            plugin_coordination::{BlockPlaceDecision, PluginCoordination, ScopedBlockPlaceError},
+            plugin_event_interest::{EventInterest, EventKind},
+            plugin_gate::Actor,
+            plugin_parking::RegionId,
+        };
+        use std::{path::PathBuf, time::Duration};
+
+        let java = PathBuf::from(std::env::var_os("MC_OWNED_DISPATCH_JAVA").unwrap());
+        let classes = PathBuf::from(std::env::var_os("MC_OWNED_DISPATCH_CLASSES").unwrap());
+        let mut chunks = Chunks::default();
+        let dim = Dimension::Overworld;
+        let support = BlockPos::new(8, 23, 8);
+        let chunk = support.chunk();
+        let mut coordinator = PluginCoordination::default();
+        let actor = Actor(1);
+        let region = RegionId(1);
+        coordinator.enter(actor).unwrap();
+        let ticket = coordinator.park(actor, region, &[]).unwrap();
+        let owner = PlacementOwner {
+            actor,
+            ticket,
+            region,
+        };
+        let interest = EventInterest::default();
+        interest.publish(&[EventKind::BlockPlace]);
+        assert!(chunks.load(chunk, 0, &world()));
+        let stone = BlockState::default_of("stone").unwrap();
+        assert!(chunks.set_block(support, stone).is_some());
+        let ctx = PlaceContext {
+            clicked: support,
+            face: morecore_types::Direction::Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: dim.min_y(),
+            max_y: 100,
+        };
+        let arm = |c: &Chunks, k: &PluginCoordination| {
+            let prepared = c.prepare_loaded_oak_door(dim, &ctx).unwrap();
+            c.admit_loaded_oak_door(k, owner, prepared).unwrap()
+        };
+        let y24 = BlockPos::new(8, 24, 8);
+        let y25 = BlockPos::new(8, 25, 8);
+        for (command, strict_request, expected) in [
+            ("41 allow", 41, Some(BlockPlaceDecision::Proceed)),
+            ("42 cancel", 42, Some(BlockPlaceDecision::Cancelled)),
+            ("43 allow", 41, None),
+        ] {
+            let armed = arm(&chunks, &coordinator);
+            let stamp = armed.prepared.stamp;
+            let result = chunks.dispatch_and_stage_oak_door(&mut coordinator, armed, &interest, |read| {
+                assert!(read.read(stamp, BlockPos::new(16, 24, 8)).is_none());
+                let lower = read.read(stamp, y24).ok_or("missing lower")?;
+                let upper = read.read(stamp, y25).ok_or("missing upper")?;
+                assert!(read.read(stamp, y25).is_none());
+                let frames = format!("HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKDATA {}\nBLOCKDATA {}\nBLOCKDATA exhausted\nBLOCKPLACE {command}\nDISABLE\nSTOP\n", lower.block_data, upper.block_data);
+                let (success, output) = owned_worker_batch::run_worker(
+                    &java, &classes, frames.as_bytes(), Duration::from_secs(8), false,
+                ).map_err(|_| "worker failed")?.ok_or("worker timed out")?;
+                if !success {
+                    return Err("worker failed");
+                }
+                let output = String::from_utf8(output).map_err(|_| "invalid output")?.replace("\r\n", "\n");
+                let strict = |decision| format!("OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\nOK CONSUMED minecraft:air\nOK CONSUMED minecraft:air\nOK CONSUMED exhausted\nOK BLOCKPLACE {strict_request} {decision}\nOK DISABLE\nOK STOP\n");
+                if output == strict("proceed") {
+                    Ok(BlockPlaceDecision::Proceed)
+                } else if output == strict("cancelled") {
+                    Ok(BlockPlaceDecision::Cancelled)
+                } else {
+                    Err("uncorrelated or invalid worker transcript")
+                }
+            });
+            match expected {
+                Some(BlockPlaceDecision::Proceed) => {
+                    let staged = result.unwrap().unwrap();
+                    assert_eq!(staged.stored.chunk().block(8, 24, 8).get("half"), Some("lower"));
+                    assert_eq!(staged.stored.chunk().block(8, 25, 8).get("half"), Some("upper"));
+                }
+                Some(BlockPlaceDecision::Cancelled) => assert!(result.unwrap().is_none()),
+                None => assert!(matches!(
+                    result,
+                    Err(ScopedBlockPlaceError::Listener(
+                        "uncorrelated or invalid worker transcript"
+                    ))
+                )),
+            }
+            assert_eq!(chunks.loaded_terrain_block(y24), Some(BlockState::AIR));
+            assert_eq!(chunks.loaded_terrain_block(y25), Some(BlockState::AIR));
+        }
+
+        let armed = arm(&chunks, &coordinator);
+        assert!(chunks.set_block(y25, stone).is_some());
+        assert!(
+            chunks
+                .dispatch_and_stage_oak_door::<()>(&mut coordinator, armed, &interest, |_| panic!(
+                    "stale snapshot reached worker"
+                ))
+                .unwrap()
+                .is_none()
+        );
+        assert!(chunks.set_block(y25, BlockState::AIR).is_some());
+        let armed = arm(&chunks, &coordinator);
+        coordinator.release(actor, ticket).unwrap();
+        assert!(matches!(
+            chunks.dispatch_and_stage_oak_door::<()>(&mut coordinator, armed, &interest, |_| panic!(
+                "released ticket reached worker"
+            )),
+            Err(ScopedBlockPlaceError::NotAdmitted)
+        ));
+    }
+
+    #[test]
     fn loaded_plugin_view_borrows_one_real_holder_and_never_opens_missing_terrain() {
         let world = WorldInfo::flat_overworld(FlatSettings::default());
         let mut chunks = Chunks::default();
