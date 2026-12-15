@@ -110,6 +110,25 @@ impl PluginParking {
         }
     }
 
+    /// Revoke the coordinator-observed gate-wait state before the peer can
+    /// execute again. Its target stays pending until an actual safe point.
+    pub fn withdraw_waiting(&mut self, gate: &PluginGate, ticket: Ticket, region: RegionId) -> bool {
+        let Some(attempt) = self
+            .active
+            .as_mut()
+            .filter(|a| a.ticket == ticket && gate.generation_for(a.owner) == Some(a.generation))
+        else {
+            return false;
+        };
+        match attempt.targets.entry(region) {
+            Entry::Occupied(mut entry) if *entry.get() == Target::AlreadyWaiting => {
+                entry.insert(Target::Pending);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn ready(&self, gate: &PluginGate, owner: Actor, ticket: Ticket) -> bool {
         gate.owner() == Some(owner)
             && self.active.as_ref().is_some_and(|a| {

@@ -75,6 +75,12 @@ impl PluginCoordination {
         self.parking.acknowledge(&self.gate, ticket, region)
     }
 
+    /// The host reports that a previously gate-waiting peer is about to
+    /// resume. Revoke that acknowledgement before allowing work or callbacks.
+    pub fn waiting_peer_withdrawn(&mut self, ticket: Ticket, peer: RegionId) -> bool {
+        self.parking.withdraw_waiting(&self.gate, ticket, peer)
+    }
+
     pub fn may_call(&self, actor: Actor, ticket: Ticket) -> bool {
         self.parking.ready(&self.gate, actor, ticket)
     }
@@ -425,5 +431,48 @@ mod tests {
                 Ok(BlockPlaceDecision::Proceed)
             );
         }
+    }
+
+    #[test]
+    fn withdrawing_a_waiting_peer_revokes_admission_until_it_parks() {
+        let mut coordinator = PluginCoordination::default();
+        let owner = Actor(27);
+        let [own, waiting, parked, foreign] = [RegionId(2), RegionId(3), RegionId(4), RegionId(5)];
+        assert_eq!(coordinator.enter(owner), Some(Acquired));
+        let ticket = coordinator
+            .park(owner, own, &[(waiting, true), (parked, false)])
+            .unwrap();
+        assert!(coordinator.parked(ticket, parked));
+        assert!(coordinator.may_read_region(owner, ticket, waiting));
+        assert!(!coordinator.waiting_peer_withdrawn(ticket, foreign));
+        assert!(!coordinator.waiting_peer_withdrawn(ticket, parked));
+        assert!(coordinator.waiting_peer_withdrawn(ticket, waiting));
+        assert!(!coordinator.waiting_peer_withdrawn(ticket, waiting));
+        assert!(!coordinator.may_call(owner, ticket));
+
+        let interest = EventInterest::default();
+        interest.publish(&[EventKind::BlockPlace]);
+        assert_eq!(
+            coordinator.before_scoped_block_place(
+                owner,
+                ticket,
+                own,
+                &interest,
+                |_| -> Result<BlockPlaceDecision, ()> { panic!("pending peer allowed a listener") },
+            ),
+            Err(ScopedBlockPlaceError::NotAdmitted)
+        );
+
+        assert!(coordinator.parked(ticket, waiting));
+        assert!(coordinator.may_call(owner, ticket));
+        assert_eq!(coordinator.release(owner, ticket), Some(vec![waiting, parked]));
+        assert!(coordinator.resumed(ticket, waiting));
+        assert!(coordinator.resumed(ticket, parked));
+        assert!(coordinator.finish_release(owner, ticket));
+
+        assert_eq!(coordinator.enter(owner), Some(Acquired));
+        let fresh = coordinator.park(owner, own, &[(waiting, true)]).unwrap();
+        assert!(!coordinator.waiting_peer_withdrawn(ticket, waiting));
+        assert!(coordinator.may_call(owner, fresh));
     }
 }
