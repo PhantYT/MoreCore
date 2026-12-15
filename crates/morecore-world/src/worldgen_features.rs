@@ -260,6 +260,170 @@ pub fn preview_carved_nether_magma_ore(
     )
 }
 
+/// The selected ore features' intended changes and independent feature streams.
+#[derive(Clone, Debug)]
+pub struct NetherSelectedOrePreview {
+    pub magma: Vec<crate::worldgen_magma::NetherMagmaOreInvocation>,
+    pub magma_random: DecorationRandom,
+    pub quartz: [crate::worldgen_magma::NetherQuartzOreRun; 2],
+}
+
+/// Preview a selected subsequence of Java 1.21.11 step 7: magma (11), deltas
+/// quartz (14), then regular Nether quartz (20). The quartz planner reads the
+/// earlier magma edits through a private overlay. This omits other features
+/// between the three indices; it does not mutate the source or stage live data.
+pub fn preview_carved_nether_selected_ores(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<NetherSelectedOrePreview> {
+    use crate::{
+        HeightmapKind,
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+        worldgen_magma::plan_seeded_offline_nether_quartz_pair,
+    };
+    let (magma, magma_random) = preview_carved_nether_magma_ore(chunks, seed)?;
+    let center = chunks[4].pos();
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let zoom = biome_zoom_seed(seed);
+    let at = |x: i32, z: i32| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        ((0..3).contains(&dx) && (0..3).contains(&dz)).then(|| &chunks[(dz * 3 + dx) as usize])
+    };
+    let magma_block = BlockState::default_of("magma_block")?;
+    let placed: HashSet<_> = magma
+        .iter()
+        .flat_map(|call| call.writes.iter().copied())
+        .collect();
+    let quartz = plan_seeded_offline_nether_quartz_pair(
+        seed,
+        center,
+        |origin| nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?),
+        // Replacing motion-blocking netherrack with magma does not change ocean-floor height.
+        |x, z| Some(at(x, z)?.height_at(HeightmapKind::OceanFloor, x, z)),
+        |[x, y, z]| at(x, z).map(|_| (0..128).contains(&y)),
+        |pos @ [x, y, z]| {
+            if placed.contains(&pos) {
+                Some(magma_block)
+            } else {
+                Some(at(x, z)?.block(x, y, z))
+            }
+        },
+    )?;
+    Some(NetherSelectedOrePreview {
+        magma,
+        magma_random,
+        quartz,
+    })
+}
+
+#[cfg(test)]
+mod selected_ore_pipeline_tests {
+    use super::*;
+    use crate::worldgen_carver::stage_carved_nether_chunk;
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    #[test]
+    fn natural_selected_ore_pipeline_matches_native_shared_scratch() {
+        for (center_x, expected_counts, native) in [
+            (
+                0,
+                [38, 139, 44],
+                include_str!(
+                    "../../../tools/datagen/worldgen-nether-selected-ore-pipeline-mixed-1.21.11.txt"
+                ),
+            ),
+            (
+                4,
+                [208, 0, 172],
+                include_str!(
+                    "../../../tools/datagen/worldgen-nether-selected-ore-pipeline-overlap-1.21.11.txt"
+                ),
+            ),
+        ] {
+            let chunks = std::array::from_fn(|i| {
+                let pos = ChunkPos::new(center_x + (i % 3) as i32 - 1, (i / 3) as i32 - 17);
+                stage_carved_nether_chunk(0, pos).unwrap().chunk
+            });
+            let NetherSelectedOrePreview {
+                magma,
+                mut magma_random,
+                quartz,
+            } = preview_carved_nether_selected_ores(&chunks, 0).unwrap();
+            let mut actual = format!("seed 0 {center_x} -16\nvariant ore_magma\n");
+            let mut all_writes = HashSet::new();
+            let mut record_writes = |actual: &mut String, writes: Vec<[i32; 3]>, expected| {
+                assert_eq!(writes.len(), expected);
+                for at @ [x, y, z] in writes {
+                    let dx = x.div_euclid(16) - center_x + 1;
+                    let dz = z.div_euclid(16) + 17;
+                    assert_eq!(
+                        chunks[(dz * 3 + dx) as usize].block(x, y, z).block().name,
+                        "netherrack"
+                    );
+                    assert!(all_writes.insert(at));
+                    writeln!(actual, "write {x} {y} {z}").unwrap();
+                }
+            };
+            let mut writes = Vec::new();
+            for run in magma {
+                let [x, y, z] = run.origin;
+                writeln!(actual, "candidate {x} {y} {z}\naccepted {x} {y} {z}").unwrap();
+                writes.extend(run.writes);
+            }
+            if center_x == 4 {
+                // In the independent quartz-only run this cell is quartz; native Java
+                // also makes it quartz when the pair precedes magma. Native order
+                // gives it to magma, and the borrowed original remains netherrack.
+                let overlap = [72, 26, -252];
+                assert!(writes.contains(&overlap));
+                let independent = preview_carved_nether_quartz_pair(&chunks, 0).unwrap();
+                assert!(
+                    independent[1]
+                        .attempts
+                        .iter()
+                        .any(|call| call.writes.contains(&overlap))
+                );
+                assert!(
+                    !quartz[1]
+                        .attempts
+                        .iter()
+                        .any(|call| call.writes.contains(&overlap))
+                );
+            }
+            record_writes(&mut actual, writes, expected_counts[0]);
+            writeln!(
+                actual,
+                "end {} {:016x}",
+                expected_counts[0],
+                magma_random.next_u64()
+            )
+            .unwrap();
+            for (mut run, expected) in quartz.into_iter().zip(expected_counts.into_iter().skip(1)) {
+                let name = match run.variant {
+                    NetherQuartzOrePlacement::Deltas => "ore_quartz_deltas",
+                    NetherQuartzOrePlacement::Nether => "ore_quartz_nether",
+                };
+                writeln!(actual, "variant {name}").unwrap();
+                let mut writes = Vec::new();
+                for call in run.attempts {
+                    let [x, y, z] = call.origin;
+                    writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                    if call.biome_accepted {
+                        writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                    }
+                    writes.extend(call.writes);
+                }
+                record_writes(&mut actual, writes, expected);
+                writeln!(actual, "end {expected} {:016x}", run.random.next_u64()).unwrap();
+            }
+            assert_eq!(actual, native);
+        }
+    }
+}
+
 #[cfg(test)]
 mod natural_magma_ore_tests {
     use super::*;
