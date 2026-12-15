@@ -1201,6 +1201,7 @@ mod tests {
         assert_eq!(stored.chunk().block(0, healthy.y, 0), stone);
     }
 
+    #[cfg(unix)]
     #[test]
     fn emergency_terrain_drain_leaves_a_fenced_journal_unchanged() {
         use crate::game::chest_journal_file::{prepare_pending, read_pending};
@@ -1217,6 +1218,22 @@ mod tests {
         let error = io.finish_admitted().unwrap_err().to_string();
         assert!(error.contains("fenced chest state unreconciled"));
         assert_eq!(read_pending(&root).unwrap().as_deref(), Some(prior.as_slice()));
+    }
+
+    #[test]
+    fn emergency_terrain_drain_reports_unreconciled_fence_without_creating_journal() {
+        use crate::game::chest_journal_file::read_pending;
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let root = f.0.canonicalize().unwrap();
+        io.try_submit_chest_transfer(missing_chest_request())
+            .map_err(|error| error.why)
+            .unwrap();
+        let error = io.finish_admitted().unwrap_err().to_string();
+        assert!(error.contains("fenced chest state unreconciled"));
+        assert!(read_pending(&root).unwrap().is_none());
     }
 
     #[test]
