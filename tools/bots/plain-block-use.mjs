@@ -173,13 +173,14 @@ const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
 const stickyEmptyPistonFixture = process.env.MC_PLAIN_STICKY_EMPTY_PISTON === '1'
+const pistonTorchFixture = process.env.MC_PLAIN_PISTON_SIDE_TORCH === '1'
 const pistonRepeaterFixture = process.env.MC_PLAIN_PISTON_SIDE_REPEATER === '1'
 const pistonWeightedPlateFixture = process.env.MC_PLAIN_PISTON_SIDE_WEIGHTED_PLATE === '1'
 const pistonPlateFixture = process.env.MC_PLAIN_PISTON_SIDE_PLATE === '1'
 const pistonLeverFixture = process.env.MC_PLAIN_PISTON_SIDE_LEVER === '1'
 const pistonWoodButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_WOOD_BUTTON === '1'
 const pistonButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_BUTTON === '1' || pistonWoodButtonFixture
-const emptyPistonFixture = pistonRepeaterFixture || pistonWeightedPlateFixture || pistonPlateFixture || verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
+const emptyPistonFixture = pistonTorchFixture || pistonRepeaterFixture || pistonWeightedPlateFixture || pistonPlateFixture || verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorLeverFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_LEVER === '1'
 const trapdoorPowerFixture = trapdoorLeverFixture || process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -369,8 +370,8 @@ async function launch (label, experimental) {
       (poweredLeverSupportFixture && experimental ? 'experimental-powered-lever-support = true\n' : '') +
       (poweredButtonSupportFixture && experimental ? 'experimental-powered-button-support = true\n' : '') +
       (woodTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
-      (noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture || doorRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
-      (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
+      (pistonTorchFixture || noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture || doorRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
+      ((pistonTorchFixture || (noteTorchFixture && experimental)) ? 'experimental-redstone-torches = true\n' : '') +
       ((noteRepeaterFixture && experimental) || gateRepeaterFixture || diodeFloorFixture || pistonRepeaterFixture || woodTrapdoorRepeaterFixture || doorRepeaterFixture ? 'experimental-repeaters = true\n' : '') +
       (diodeFloorFixture ? 'experimental-comparators = true\n' : '') +
       ((pistonPlateFixture || pistonWeightedPlateFixture) ? 'experimental-pressure-plates = true\n' : '') +
@@ -4575,6 +4576,21 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
     await place(pistonName, 0, piston)
     assert.ok(resting() && prop(piston, 'facing', 'north'), 'wrong piston fixture facing')
+    if (pistonTorchFixture) {
+      await place('torch', 3, side)
+      await sendFence()
+      assert.ok(resting() && have(head, 'air'), 'ordinary torch unexpectedly drove the piston')
+      await clear(side)
+      await place('redstone_torch', 3, side)
+      assert.ok(prop(side, 'lit', true), 'adjacent redstone torch was not visibly lit')
+      await sendFence()
+      await wait(() => enabled ? extended() : resting() && have(head, 'air'),
+        'lit redstone torch did not produce the expected experimental stroke')
+      await clear(side)
+      await wait(() => resting() && have(head, 'air'), 'removing torch left a stale piston head')
+      console.log(`PASS ${actor.version}: direct redstone torch output strokes and retracts only when opted in (flag ${enabled}).`)
+      return
+    }
     if (pistonRepeaterFixture) {
       // The first powered repeater is perpendicular; its direct source is diagonal to the piston.
       const wrongInput = side.offset(0, 0, -1)

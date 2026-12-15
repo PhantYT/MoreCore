@@ -76,6 +76,7 @@ impl Pair {
         ordinary_plates: bool,
         weighted_plates: bool,
         repeaters: bool,
+        torches: bool,
         mut read: impl FnMut(BlockPos) -> Option<BlockState>,
     ) -> Option<bool> {
         let mut known = true;
@@ -91,7 +92,8 @@ impl Pair {
                         || (ordinary_plates && super::plate_state::powered(state) == Some(true))
                         || (weighted_plates
                             && super::plate_state::weighted_power(state).is_some_and(|power| power > 0))
-                        || (repeaters && super::repeater_state::powers_toward(state, side.opposite())) =>
+                        || (repeaters && super::repeater_state::powers_toward(state, side.opposite()))
+                        || (torches && super::torch_state::emits_towards(state, side.opposite())) =>
                 {
                     return Some(true);
                 }
@@ -322,6 +324,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn piston_torch_power_requires_lit_output_off_the_mount_and_front() {
+        let p = BlockPos::new(8, 70, 8);
+        let state = BlockState::parse("piston[facing=north,extended=false]").unwrap();
+        let pair = Pair::new(p, state, -64, 319, false).unwrap();
+        for (src, face, expected) in [
+            ("redstone_torch[lit=true]", Direction::East, true),
+            ("redstone_torch[lit=false]", Direction::East, false),
+            (
+                "redstone_wall_torch[facing=east,lit=true]",
+                Direction::East,
+                false,
+            ),
+            ("redstone_wall_torch[facing=west,lit=true]", Direction::East, true),
+            ("redstone_torch[lit=true]", Direction::North, false),
+            ("torch", Direction::East, false),
+        ] {
+            let read = |at| {
+                Some(if at == p.relative(face) {
+                    BlockState::parse(src).unwrap()
+                } else {
+                    BlockState::AIR
+                })
+            };
+            assert_eq!(
+                pair.power(false, false, false, true, read),
+                Some(expected),
+                "{src}"
+            );
+            assert_eq!(pair.power(false, false, false, false, read), Some(false), "{src}");
+        }
+    }
+
+    #[test]
     fn exact_piston_sample_preserves_positive_handoff_and_unknown_analog() {
         let cases = [
             (Some(false), Some(false), Some(false)),
@@ -354,11 +389,11 @@ mod tests {
             }
         };
         assert_eq!(
-            pair.power(false, false, false, src(Direction::East, aimed)),
+            pair.power(false, false, false, false, src(Direction::East, aimed)),
             Some(false)
         );
         assert_eq!(
-            pair.power(false, false, true, src(Direction::East, aimed)),
+            pair.power(false, false, true, false, src(Direction::East, aimed)),
             Some(true)
         );
         assert_eq!(
@@ -366,6 +401,7 @@ mod tests {
                 false,
                 false,
                 true,
+                false,
                 src(Direction::East, aimed.with("facing", "north").unwrap())
             ),
             Some(false)
@@ -375,6 +411,7 @@ mod tests {
                 false,
                 false,
                 true,
+                false,
                 src(Direction::East, aimed.with("powered", "false").unwrap())
             ),
             Some(false)
@@ -384,6 +421,7 @@ mod tests {
                 false,
                 false,
                 true,
+                false,
                 src(Direction::North, aimed.with("facing", "north").unwrap())
             ),
             Some(false)
@@ -409,16 +447,22 @@ mod tests {
                     }
                 };
                 assert_eq!(
-                    pair.power(false, true, false, at(Direction::East)),
+                    pair.power(false, true, false, false, at(Direction::East)),
                     Some(power != 0)
                 );
-                assert_eq!(pair.power(true, false, false, at(Direction::East)), Some(false));
-                assert_eq!(pair.power(false, true, false, at(Direction::North)), Some(false));
+                assert_eq!(
+                    pair.power(true, false, false, false, at(Direction::East)),
+                    Some(false)
+                );
+                assert_eq!(
+                    pair.power(false, true, false, false, at(Direction::North)),
+                    Some(false)
+                );
             }
         }
         let ordinary = parse("stone_pressure_plate[powered=true]");
         assert_eq!(
-            pair.power(false, true, false, |pos| Some(
+            pair.power(false, true, false, false, |pos| Some(
                 if pos == p.relative(Direction::East) {
                     ordinary
                 } else {
@@ -447,19 +491,19 @@ mod tests {
             }
         };
         assert_eq!(
-            pair.power(false, false, false, read(Direction::East, pressed)),
+            pair.power(false, false, false, false, read(Direction::East, pressed)),
             Some(false)
         );
         assert_eq!(
-            pair.power(true, false, false, read(Direction::East, pressed)),
+            pair.power(true, false, false, false, read(Direction::East, pressed)),
             Some(true)
         );
         assert_eq!(
-            pair.power(true, false, false, read(Direction::North, pressed)),
+            pair.power(true, false, false, false, read(Direction::North, pressed)),
             Some(false)
         );
         assert_eq!(
-            pair.power(true, false, false, read(Direction::East, released)),
+            pair.power(true, false, false, false, read(Direction::East, released)),
             Some(false)
         );
         assert_eq!(
@@ -467,13 +511,15 @@ mod tests {
                 true,
                 false,
                 false,
+                false,
                 read(Direction::East, parse("light_weighted_pressure_plate[power=3]"))
             ),
             Some(false)
         );
         assert_eq!(
-            pair.power(true, false, false, |at| (at == p.relative(Direction::East))
-                .then_some(released)),
+            pair.power(true, false, false, false, |at| (at
+                == p.relative(Direction::East))
+            .then_some(released)),
             None
         );
     }
@@ -653,7 +699,7 @@ mod tests {
                 let lever = parse(&format!("lever[face={face},facing=north,powered={active}]"));
                 for side in Direction::ALL {
                     assert_eq!(
-                        pair.power(false, false, false, |at| Some(if at == p.relative(side) {
+                        pair.power(false, false, false, false, |at| Some(if at == p.relative(side) {
                             lever
                         } else {
                             BlockState::AIR
@@ -666,12 +712,13 @@ mod tests {
         let source = p.relative(Direction::Up);
         let unpowered = parse("lever[powered=false]");
         assert_eq!(
-            pair.power(false, false, false, |at| (at == source).then_some(unpowered)),
+            pair.power(false, false, false, false, |at| (at == source)
+                .then_some(unpowered)),
             None
         );
         let power = unpowered.with("powered", "true").unwrap();
         assert_eq!(
-            pair.power(false, false, false, |at| (at == source).then_some(power)),
+            pair.power(false, false, false, false, |at| (at == source).then_some(power)),
             Some(true)
         );
     }
@@ -691,7 +738,7 @@ mod tests {
                 let button = parse(&format!("{name}[face=floor,powered={active}]"));
                 for side in Direction::ALL {
                     assert_eq!(
-                        pair.power(false, false, false, |at| Some(if at == p.relative(side) {
+                        pair.power(false, false, false, false, |at| Some(if at == p.relative(side) {
                             button
                         } else {
                             BlockState::AIR
@@ -703,13 +750,14 @@ mod tests {
         }
         let button = parse("stone_button[powered=true]");
         assert_eq!(
-            pair.power(false, false, false, |at| (at == p.relative(Direction::West))
-                .then_some(button)),
+            pair.power(false, false, false, false, |at| (at
+                == p.relative(Direction::West))
+            .then_some(button)),
             Some(true)
         );
         let unrelated = parse("tripwire_hook[powered=true]");
         assert_eq!(
-            pair.power(false, false, false, |at| Some(
+            pair.power(false, false, false, false, |at| Some(
                 if at == p.relative(Direction::West) {
                     unrelated
                 } else {
@@ -727,7 +775,7 @@ mod tests {
         let pair = Pair::new(p, body, -64, 319, false).unwrap();
         let redstone = BlockState::default_of("redstone_block").unwrap();
         assert_eq!(
-            pair.power(false, false, false, |at| Some(if at == pair.head {
+            pair.power(false, false, false, false, |at| Some(if at == pair.head {
                 redstone
             } else {
                 BlockState::AIR
@@ -735,10 +783,10 @@ mod tests {
             Some(false)
         );
         assert_eq!(
-            pair.power(false, false, false, |at| (at == p.relative(Direction::Up))
+            pair.power(false, false, false, false, |at| (at == p.relative(Direction::Up))
                 .then_some(redstone)),
             Some(true)
         );
-        assert_eq!(pair.power(false, false, false, |_| None), None);
+        assert_eq!(pair.power(false, false, false, false, |_| None), None);
     }
 }

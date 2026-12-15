@@ -3684,6 +3684,7 @@ impl Region {
             ctx.config.experimental_pressure_plates,
             ctx.config.experimental_weighted_plates,
             ctx.config.experimental_repeaters,
+            ctx.config.experimental_redstone_torches,
             read,
         );
         if direct == Some(true) || !ctx.config.experimental_comparators {
