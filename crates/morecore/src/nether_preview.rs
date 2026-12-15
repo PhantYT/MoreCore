@@ -6,7 +6,7 @@ use morecore_world::worldgen_density::{
     stage_bedrock_nether_chunk,
 };
 
-pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv | --fire-tsv | --soul-fire-tsv] <seed> <chunk-x> <chunk-z>";
+pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv | --fire-tsv | --soul-fire-tsv | --closed-spring-tsv] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -22,10 +22,12 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let tsv = first == "--carved-lit-tsv";
     let soul_fire = first == "--soul-fire-tsv";
     let fire = first == "--fire-tsv" || soul_fire;
+    let closed_spring = first == "--closed-spring-tsv";
     let glowstone_lit = first == "--glowstone-lit-tsv";
     let glowstone = first == "--glowstone-tsv" || glowstone_lit;
     let carved_lit = first == "--carved-lit" || tsv;
-    let seed: i64 = (if bedrock || coverage || surface || lit || carved_lit || glowstone || fire {
+    let has_mode = bedrock || coverage || surface || lit || carved_lit || glowstone || fire || closed_spring;
+    let seed: i64 = (if has_mode {
         args.next().ok_or(USAGE)?
     } else {
         first
@@ -46,6 +48,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let pos = ChunkPos::new(coord()?, coord()?);
     if args.next().is_some() {
         return Err(USAGE.into());
+    }
+    if closed_spring {
+        return closed_spring_report(seed, pos);
     }
     if fire {
         let trace = (if soul_fire {
@@ -199,6 +204,40 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     for (name, count) in blocks {
         writeln!(report, "{name}: {count}").expect("String formatting never fails");
     }
+    Ok(report)
+}
+
+fn closed_spring_report(seed: i64, pos: ChunkPos) -> Result<String, String> {
+    let (trace, mut random) = morecore_server::offline_nether_batch::stage_nether_closed_spring_preview(
+        seed, pos, 2,
+    )
+    .map_err(|error| format!("Closed spring preview unavailable for this 3x3 neighborhood: {error:?}"))?;
+    let mut report = format!(
+        "schema\tmorecore.nether-closed-spring-preview.v1\nseed\t{seed}\t{}\t{}\n",
+        pos.x, pos.z
+    );
+    let (mut accepted, mut writes) = (0, 0);
+    for call in &trace {
+        let [x, y, z] = call.origin;
+        writeln!(report, "candidate\t{x}\t{y}\t{z}").unwrap();
+        if call.biome_accepted {
+            accepted += 1;
+            writeln!(report, "accepted\t{x}\t{y}\t{z}").unwrap();
+        }
+        if let Some(intent) = call.intent {
+            writes += 1;
+            let [x, y, z] = intent.origin;
+            writeln!(report, "lava\t{x}\t{y}\t{z}").unwrap();
+            writeln!(report, "tick\t{x}\t{y}\t{z}\t{}", intent.lava_tick_delay).unwrap();
+        }
+    }
+    writeln!(
+        report,
+        "end\t{}\t{accepted}\t{writes}\t{:016x}",
+        trace.len(),
+        random.next_u64()
+    )
+    .unwrap();
     Ok(report)
 }
 
