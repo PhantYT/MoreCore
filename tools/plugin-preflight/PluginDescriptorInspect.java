@@ -161,6 +161,21 @@ public final class PluginDescriptorInspect {
         return version >= 9 && version <= ceiling ? version : 0;
     }
 
+    private static void requireUnshadowedPaperRoles(ZipFile jar, int ceiling) throws Refused {
+        var anchors = List.of(
+            "org/bukkit/plugin/java/JavaPlugin.class",
+            "io/papermc/paper/plugin/bootstrap/PluginBootstrap.class",
+            "io/papermc/paper/plugin/loader/PluginLoader.class");
+        var entries = jar.entries();
+        while (entries.hasMoreElements()) {
+            var name = entries.nextElement().getName();
+            for (var anchor : anchors) {
+                require(!name.equals(anchor) && candidateVariant(name, anchor, ceiling) == 0,
+                    "archive-defines-paper-api-role");
+            }
+        }
+    }
+
     private static ClassHeader classHeader(ZipFile jar, String name, int ceiling) throws Exception {
         return classHeader(jar, name, ceiling, null);
     }
@@ -634,6 +649,7 @@ public final class PluginDescriptorInspect {
                 else if (checkedPaper) {
                     require(!descriptor.legacyPresent(), "paper-checked-requires-pure-paper");
                     int checkedCeiling = hasMultiReleaseManifest(jar) ? 25 : 0;
+                    requireUnshadowedPaperRoles(jar, checkedCeiling);
                     var entries = new ArrayList<PaperEntrypoint>(3);
                     entries.add(paperEntrypoint(jar, "main", metadata.main(), 25, checkedCeiling, true));
                     if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper(), 25, checkedCeiling, true));

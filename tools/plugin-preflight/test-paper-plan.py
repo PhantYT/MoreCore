@@ -89,7 +89,7 @@ def run(binary, yaml, jdk):
             archive = root / "checked.jar"
             def checked_report(omit=None, multi_release=False, broken_effective=False, variants=False,
                                modern_minor=False, wrong_base=False, wrong_effective=False, truncated=False,
-                               phase_variant=None):
+                               phase_variant=None, shadow=None):
                 with zipfile.ZipFile(archive, "w") as z:
                     z.writestr("paper-plugin.yml", "name: OwnedCheck\nmain: fixture.Entry\n"
                                "version: 1\napi-version: 1.21.11\nbootstrapper: fixture.Boot\nloader: fixture.Loader\n")
@@ -104,6 +104,8 @@ def run(binary, yaml, jdk):
                                 z.write(phase_variant / entry, entry)
                             else:
                                 z.write(owned / entry, entry)
+                    if shadow is not None:
+                        z.writestr(shadow, b"this fixture only tests the reserved entry name")
                     if multi_release:
                         z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nMulti-Release: true\n\n")
                     if variants:
@@ -159,6 +161,22 @@ def run(binary, yaml, jdk):
                                check=True, timeout=10)
                 bad = checked_report(phase_variant=variant_dir)
                 assert bad.returncode != 0 and not bad.stdout and reason in bad.stderr, (reason, bad.stderr)
+            loader_anchor = "io/papermc/paper/plugin/loader/PluginLoader.class"
+            bootstrap_anchor = "io/papermc/paper/plugin/bootstrap/PluginBootstrap.class"
+            for api_entry, mr_flag in [
+                (loader_anchor, False),
+                ("META-INF/versions/25/" + bootstrap_anchor, True),
+                ("org/bukkit/plugin/java/JavaPlugin.class", False),
+            ]:
+                bad = checked_report(multi_release=mr_flag, shadow=api_entry)
+                assert bad.returncode != 0 and not bad.stdout and b"archive-defines-paper-api-role" in bad.stderr
+            # A versioned entry is outside the selected namespace without the manifest/ceiling.
+            for api_entry, mr_flag in [
+                ("META-INF/versions/25/" + bootstrap_anchor, False),
+                ("META-INF/versions/26/" + bootstrap_anchor, True),
+            ]:
+                outside = checked_report(multi_release=mr_flag, shadow=api_entry)
+                assert outside.returncode == 0 and not outside.stderr, outside.stderr
             bad_minor = checked_report(multi_release=True, variants=True, modern_minor=True)
             assert bad_minor.returncode != 0 and not bad_minor.stdout
             assert b"main: invalid-modern-classfile-minor" in bad_minor.stderr
