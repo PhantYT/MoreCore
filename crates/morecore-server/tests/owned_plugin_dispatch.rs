@@ -57,19 +57,95 @@ fn run_owned_worker(frames: &str) -> String {
     owned_worker_result(frames, None, Duration::from_secs(8)).expect("owned JDK fixture transaction")
 }
 
+const FRAME_CAP: usize = 256;
+const BATCH_CAP: usize = 4096;
+const PLACEMENT_STEPS: [(&str, &str); 7] = [
+    ("HELLO J0-1", "OK READY"),
+    ("LOAD", "OK LOAD"),
+    ("ENABLE", "OK ENABLE"),
+    ("EVENT join", "OK EVENT join"),
+    ("BLOCKPLACE 43 allow", "OK BLOCKPLACE 43 proceed"),
+    ("DISABLE", "OK DISABLE"),
+    ("STOP", "OK STOP"),
+];
+
+enum OwnedRequests {
+    Batch(String),
+    StepwisePlacement,
+}
+
 fn owned_worker_result(
     frames: &str,
     fixture: Option<&str>,
     timeout: Duration,
 ) -> Result<String, &'static str> {
-    const FRAME_CAP: usize = 256;
-    const BATCH_CAP: usize = 4096;
     if frames.len() > BATCH_CAP {
         return Err("owned worker input cap");
     }
+    run_worker_transport(OwnedRequests::Batch(frames.to_owned()), fixture, timeout)
+}
+
+fn read_owned_frame(reader: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool, &'static str> {
+    line.clear();
+    match reader.take((FRAME_CAP + 1) as u64).read_until(b'\n', line) {
+        Ok(0) => Ok(false),
+        Ok(n) if n > FRAME_CAP || line.last() != Some(&b'\n') => Err("owned worker invalid reply frame"),
+        Ok(_) => Ok(true),
+        Err(_) => Err("owned worker stdout read failed"),
+    }
+}
+
+fn collect_owned_replies(
+    out: impl Read,
+    exchange: Option<std::process::ChildStdin>,
+) -> Result<String, &'static str> {
+    let mut reader = BufReader::new(out);
+    let mut bytes = Vec::new();
+    let mut line = Vec::new();
+    if let Some(mut input) = exchange {
+        for (request, expected) in PLACEMENT_STEPS {
+            writeln!(input, "{request}")
+                .and_then(|_| input.flush())
+                .map_err(|_| "owned worker input failed")?;
+            if !read_owned_frame(&mut reader, &mut line)? {
+                return Err("owned worker missing reply");
+            }
+            let content = line
+                .strip_suffix(b"\r\n")
+                .or_else(|| line.strip_suffix(b"\n"))
+                .ok_or("owned worker invalid reply frame")?;
+            let allowed_cancel = request == "BLOCKPLACE 43 allow" && content == b"OK BLOCKPLACE 43 cancelled";
+            if content != expected.as_bytes() && !allowed_cancel {
+                return Err("owned worker unexpected step reply");
+            }
+            bytes.extend_from_slice(&line);
+        }
+        // Terminal success is not authoritative with trailing output.
+        if reader
+            .read(&mut [0_u8; 1])
+            .map_err(|_| "owned worker stdout read failed")?
+            != 0
+        {
+            return Err("owned worker trailing reply");
+        }
+    } else {
+        while read_owned_frame(&mut reader, &mut line)? {
+            if bytes.len() + line.len() > BATCH_CAP {
+                return Err("owned worker output cap");
+            }
+            bytes.extend_from_slice(&line);
+        }
+    }
+    String::from_utf8(bytes).map_err(|_| "owned worker invalid UTF-8")
+}
+
+fn run_worker_transport(
+    requests: OwnedRequests,
+    fixture: Option<&str>,
+    timeout: Duration,
+) -> Result<String, &'static str> {
     let java = std::env::var_os("MC_OWNED_DISPATCH_JAVA").unwrap();
     let classes = std::env::var_os("MC_OWNED_DISPATCH_CLASSES").unwrap();
-    let frames = frames.to_owned();
     let mut command = Command::new(java);
     command
         .env_clear()
@@ -99,32 +175,21 @@ fn owned_worker_result(
         }
         result
     });
+    let mut input = worker.stdin.take().unwrap();
+    let (writer, exchange) = match requests {
+        OwnedRequests::Batch(frames) => (
+            Some(thread::spawn(move || input.write_all(frames.as_bytes()))),
+            None,
+        ),
+        OwnedRequests::StepwisePlacement => (None, Some(input)),
+    };
     let stdout = thread::spawn(move || {
-        let mut reader = BufReader::new(out);
-        let mut bytes = Vec::new();
-        let mut line = Vec::new();
-        let result = loop {
-            line.clear();
-            let read = (&mut reader)
-                .take((FRAME_CAP + 1) as u64)
-                .read_until(b'\n', &mut line);
-            match read {
-                Ok(0) => break String::from_utf8(bytes).map_err(|_| "owned worker invalid UTF-8"),
-                Ok(n) if n > FRAME_CAP || line.last() != Some(&b'\n') => {
-                    break Err("owned worker invalid reply frame");
-                }
-                Ok(n) if bytes.len() + n > BATCH_CAP => break Err("owned worker output cap"),
-                Ok(_) => bytes.extend_from_slice(&line),
-                Err(_) => break Err("owned worker stdout read failed"),
-            }
-        };
+        let result = collect_owned_replies(out, exchange);
         if let Err(error) = &result {
             let _ = failed.send(*error);
         }
         result
     });
-    let mut input = worker.stdin.take().unwrap();
-    let writer = thread::spawn(move || input.write_all(frames.as_bytes()));
     let limit = Instant::now() + timeout;
     let status = loop {
         if let Ok(error) = errors.try_recv() {
@@ -141,7 +206,9 @@ fn owned_worker_result(
         let _ = worker.kill();
         worker.wait().map_err(|_| "owned worker reap failed")?;
     }
-    let input = writer.join().map_err(|_| "owned worker input panicked")?;
+    let input = writer
+        .map(|thread| thread.join().map_err(|_| "owned worker input panicked"))
+        .transpose()?;
     let stderr = stderr.join().map_err(|_| "owned worker stderr panicked")?;
     let stdout = stdout.join().map_err(|_| "owned worker stdout panicked")?;
     // Check early reason before interpreting I/O shortened by cancellation.
@@ -151,7 +218,9 @@ fn owned_worker_result(
     if !status.success() {
         return Err("owned worker bad exit status");
     }
-    input.map_err(|_| "owned worker input failed")?;
+    if let Some(input) = input {
+        input.map_err(|_| "owned worker input failed")?;
+    }
     Ok(stdout.replace("\r\n", "\n"))
 }
 
@@ -550,12 +619,8 @@ fn owned_placement_decision(
     fixture: Option<&str>,
     timeout: Duration,
 ) -> Result<BlockPlaceDecision, OwnedCallbackError> {
-    let output = owned_worker_result(
-        "HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKPLACE 43 allow\nDISABLE\nSTOP\n",
-        fixture,
-        timeout,
-    )
-    .map_err(OwnedCallbackError::Transport)?;
+    let output = run_worker_transport(OwnedRequests::StepwisePlacement, fixture, timeout)
+        .map_err(OwnedCallbackError::Transport)?;
     correlated_owned_reply(&output, 43).map_err(OwnedCallbackError::Protocol)
 }
 
@@ -936,4 +1001,90 @@ fn failed_owned_transport_closes_terminal_dispatch_without_a_permit() {
         .unwrap();
     assert_eq!(chunk.block(15, 10, 15), stone);
     assert_eq!(stamp.revision, 7);
+}
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn owned_stepwise_transport_does_not_send_events_past_a_bad_enable_reply() {
+    let fixture = Some("--fixture-invalid-enable-witness");
+    let started = Instant::now();
+    assert_eq!(
+        owned_placement_decision(fixture, Duration::from_secs(30)),
+        Err(OwnedCallbackError::Transport(
+            "owned worker unexpected step reply"
+        )),
+    );
+    assert!(started.elapsed() < Duration::from_secs(15));
+
+    // The witness would report stderr immediately if the host had sent even
+    // one additional request before validating the activation response.
+    let pipelined = "HELLO J0-1\nLOAD\nENABLE\nEVENT join\nBLOCKPLACE 43 allow\nDISABLE\nSTOP\n";
+    assert_eq!(
+        owned_worker_result(pipelined, fixture, Duration::from_secs(30)),
+        Err("owned worker unexpected stderr"),
+    );
+    assert_eq!(
+        owned_placement_decision(None, Duration::from_secs(8)),
+        Ok(BlockPlaceDecision::Proceed)
+    );
+}
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn loaded_owned_archive_callback_controls_a_real_scoped_placement_permit() {
+    use morecore_data::BlockState;
+    use morecore_server::{
+        plugin_block_place::{PlacementOwner, PreparedBlockPlace, TerminalPlacement},
+        plugin_block_view::ViewStamp,
+    };
+    use morecore_types::{BlockPos, Dimension};
+    use morecore_world::Chunk;
+
+    let mut coordinator = PluginCoordination::default();
+    let actor = Actor(74);
+    let region = RegionId(8);
+    let interest = EventInterest::default();
+    interest.publish(&[EventKind::BlockPlace]);
+    let pos = BlockPos::new(-1, 10, -1);
+    let mut stamp = ViewStamp {
+        dimension: Dimension::Nether,
+        chunk: pos.chunk(),
+        revision: 6,
+    };
+    let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
+    let stone = BlockState::default_of("stone").unwrap();
+    for (mode, must_commit) in [
+        ("--fixture-owned-archive-cancel", false),
+        ("--fixture-owned-archive-allow", true),
+    ] {
+        assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+        let ticket = coordinator.park(actor, region, &[]).unwrap();
+        let owner = PlacementOwner {
+            actor,
+            ticket,
+            region,
+        };
+        let request = PreparedBlockPlace::prepare(&coordinator, owner, &chunk, stamp, pos, stone).unwrap();
+        let outcome = request
+            .dispatch_terminal_scoped(&mut coordinator, &chunk, stamp, &interest, |reader| {
+                assert_eq!(reader.read(stamp, pos).unwrap().block_data, "minecraft:air");
+                owned_placement_decision(Some(mode), Duration::from_secs(8))
+            })
+            .unwrap();
+        assert_eq!(chunk.block(15, 10, 15), BlockState::AIR);
+        assert_eq!(stamp.revision, 6);
+        if must_commit {
+            let TerminalPlacement::Approved(permit) = outcome else {
+                panic!("owned archive did not approve");
+            };
+            let commit =
+                permit.compare_and_commit_then_release(&mut coordinator, owner, &mut stamp, &mut chunk);
+            assert_eq!(commit.commit, Ok(()));
+            assert_eq!(chunk.block(15, 10, 15), stone);
+            assert_eq!(stamp.revision, 7);
+        } else {
+            assert!(matches!(outcome, TerminalPlacement::Cancelled(ref peers) if peers.is_empty()));
+        }
+        assert!(coordinator.finish_release(actor, ticket));
+    }
 }

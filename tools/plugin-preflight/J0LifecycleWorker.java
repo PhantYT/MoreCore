@@ -1,4 +1,5 @@
 // Fixed repository-owned Java callback fixture. Not a Bukkit plugin or a runtime loader.
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -7,10 +8,13 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.jar.JarEntry;
+import java.util.jar.JarInputStream;
+import java.util.jar.JarOutputStream;
 
 public final class J0LifecycleWorker {
     private enum State { NEW, READY, LOADED, ENABLING, ENABLED, DISABLED, FAILED_LOAD, STOPPED }
-    private enum TransportFixture { NORMAL, HANG_AFTER_READY, OVERSIZED_READY, OVERSIZED_READY_THEN_HANG, STDERR_THEN_HANG, EXTRA_AFTER_STOP }
+    private enum TransportFixture { NORMAL, HANG_AFTER_READY, OVERSIZED_READY, OVERSIZED_READY_THEN_HANG, STDERR_THEN_HANG, INVALID_ENABLE_WITNESS, EXTRA_AFTER_STOP }
     private State state = State.NEW;
     private int due;
     private int period;
@@ -343,6 +347,14 @@ public final class J0LifecycleWorker {
                     System.err.flush();
                     Thread.sleep(60_000);
                 }
+                if (transport == TransportFixture.INVALID_ENABLE_WITNESS && output.equals("OK ENABLE")) {
+                    System.out.writeBytes("ERR OWNED ENABLE\n".getBytes(StandardCharsets.US_ASCII));
+                    System.out.flush();
+                    request(); // Report if the host sent any further framed request.
+                    System.err.write('!');
+                    System.err.flush();
+                    return 2;
+                }
                 // Protocol bytes must not depend on the JVM's default encoding.
                 System.out.writeBytes((output + "\n").getBytes(StandardCharsets.UTF_8));
                 System.out.flush();
@@ -364,7 +376,111 @@ public final class J0LifecycleWorker {
         return 2;
     }
 
+    /** Compiled by this fixture and defined again only from its fixed in-memory JAR. */
+    public static final class FixedOwnedPlacement {
+        private static int phase;
+
+        public static void load() {
+            if (phase != 0 || FixedOwnedPlacement.class.getClassLoader() == ClassLoader.getSystemClassLoader()) {
+                throw new IllegalStateException("owned archive identity not isolated");
+            }
+            phase = 1;
+        }
+
+        public static void enable() {
+            if (phase != 1) throw new IllegalStateException("owned archive not loaded");
+            phase = 2;
+        }
+
+        public static String blockPlace(boolean cancel) {
+            if (phase != 2) throw new IllegalStateException("owned archive not enabled");
+            return cancel ? "cancelled" : "proceed";
+        }
+
+        public static void disable() {
+            if (phase != 2) throw new IllegalStateException("owned archive disable out of order");
+            phase = 3;
+        }
+    }
+
+    private static final class FixedArchiveLoader extends ClassLoader {
+        FixedArchiveLoader() { super(ClassLoader.getPlatformClassLoader()); }
+
+        Class<?> definePlacement() throws IOException {
+            String name = "J0LifecycleWorker$FixedOwnedPlacement";
+            String entry = name + ".class";
+            byte[] compiled;
+            try (var source = J0LifecycleWorker.class.getResourceAsStream("/" + entry)) {
+                if (source == null) throw new IOException("missing owned class");
+                compiled = source.readNBytes(8193);
+            }
+            if (compiled.length == 0 || compiled.length > 8192) throw new IOException("owned class size");
+            var archive = new ByteArrayOutputStream();
+            try (var jar = new JarOutputStream(archive)) {
+                jar.putNextEntry(new JarEntry(entry));
+                jar.write(compiled);
+                jar.closeEntry();
+            }
+            try (var jar = new JarInputStream(new ByteArrayInputStream(archive.toByteArray()))) {
+                var member = jar.getNextJarEntry();
+                if (member == null || !entry.equals(member.getName())) throw new IOException("owned archive entry");
+                byte[] loaded = jar.readNBytes(8193);
+                if (loaded.length != compiled.length || jar.getNextJarEntry() != null)
+                    throw new IOException("owned archive shape");
+                return defineClass(name, loaded, 0, loaded.length);
+            }
+        }
+    }
+
+    private static void exchangeOwnedArchive(String request, String reply) throws IOException {
+        if (!request.equals(request())) throw new IOException("owned archive request out of order");
+        ownedArchiveReply(reply);
+    }
+
+    private static void ownedArchiveReply(String reply) {
+        System.out.writeBytes((reply + "\n").getBytes(StandardCharsets.US_ASCII));
+        System.out.flush();
+    }
+
+    private static int runOwnedArchivePlacement(boolean cancel) {
+        try {
+            exchangeOwnedArchive("HELLO J0-1", "OK READY");
+            if (!request().equals("LOAD")) return 2;
+            var loader = new FixedArchiveLoader();
+            Class<?> type = loader.definePlacement();
+            if (type.getClassLoader() != loader) return 2;
+            var load = type.getMethod("load");
+            var enable = type.getMethod("enable");
+            var decide = type.getMethod("blockPlace", boolean.class);
+            var disable = type.getMethod("disable");
+            load.invoke(null);
+            ownedArchiveReply("OK LOAD");
+            if (!request().equals("ENABLE")) return 2;
+            enable.invoke(null);
+            try {
+                ownedArchiveReply("OK ENABLE");
+                exchangeOwnedArchive("EVENT join", "OK EVENT join");
+                if (!request().equals("BLOCKPLACE 43 allow")) return 2;
+                String outcome = (String) decide.invoke(null, cancel);
+                ownedArchiveReply("OK BLOCKPLACE 43 " + outcome);
+                if (!request().equals("DISABLE")) return 2;
+            } finally {
+                disable.invoke(null);
+            }
+            ownedArchiveReply("OK DISABLE");
+            exchangeOwnedArchive("STOP", "OK STOP");
+            return 0;
+        } catch (IOException | ReflectiveOperationException error) {
+            return 2;
+        }
+    }
+
     public static void main(String[] args) throws InterruptedException {
+        if (args.length == 1 && (args[0].equals("--fixture-owned-archive-allow")
+                || args[0].equals("--fixture-owned-archive-cancel"))) {
+            System.exit(runOwnedArchivePlacement(args[0].endsWith("cancel")));
+        }
+
         // Used only by the trusted transport test to prove deadline cleanup.
         if (args.length == 1 && args[0].equals("--fixture-hang")) {
             Thread.sleep(60_000);
@@ -375,6 +491,7 @@ public final class J0LifecycleWorker {
             case "--fixture-oversized-ready" -> TransportFixture.OVERSIZED_READY;
             case "--fixture-oversized-ready-then-hang" -> TransportFixture.OVERSIZED_READY_THEN_HANG;
             case "--fixture-stderr-then-hang" -> TransportFixture.STDERR_THEN_HANG;
+            case "--fixture-invalid-enable-witness" -> TransportFixture.INVALID_ENABLE_WITNESS;
             case "--fixture-extra-after-stop" -> TransportFixture.EXTRA_AFTER_STOP;
             default -> null;
         };
