@@ -2345,6 +2345,139 @@ mod tests {
     }
 
     #[test]
+    fn owned_emergency_witness_reopens_only_healthy_pre_tick_terrain() {
+        use super::super::{region_tick_fault, world_disk::WorldDisk};
+        use morecore_world::anvil::RegionPos;
+
+        // Private terrain-only fixture. Does not authorize a live snapshot,
+        // player-dependent changes, journal writes or shared MCA updates.
+        struct Witness {
+            owner: u32,
+            tick: u64,
+            pos: ChunkPos,
+            incarnation: u64,
+            revision: u64,
+            stored: StoredChunk,
+        }
+        impl Witness {
+            fn capture(chunks: &Chunks, owner: u32, tick: u64, pos: ChunkPos, fenced: bool) -> Option<Self> {
+                let h = chunks.map.get(&pos)?;
+                if fenced || h.placeholder || h.pending.is_some() || !h.is_dirty() || h.ready_since.is_none()
+                {
+                    return None;
+                }
+                Some(Self {
+                    owner,
+                    tick,
+                    pos,
+                    incarnation: h.incarnation,
+                    revision: h.revision,
+                    stored: h.stored.clone(),
+                })
+            }
+
+            fn consider<'a>(
+                &'a self,
+                chunks: &Chunks,
+                owner: u32,
+                tick: u64,
+                faults: &[region_tick_fault::RegionTickFault],
+            ) -> Option<&'a StoredChunk> {
+                if self.owner != owner
+                    || self.tick != tick
+                    || faults
+                        .iter()
+                        .any(|f| f.tick != tick || f.dimension != Dimension::Overworld || f.region == owner)
+                {
+                    return None;
+                }
+                let h = chunks.map.get(&self.pos)?;
+                if h.incarnation != self.incarnation || h.revision < self.revision || h.pending.is_some() {
+                    return None;
+                }
+                Some(&self.stored)
+            }
+        }
+
+        let temp = TestDir::new();
+        let mut disk = WorldDisk::open(&temp.0).unwrap();
+        let w = world();
+        let bad = BlockPos::new(0, 10, 0);
+        let healthy = BlockPos::new(64 * 16, 10, 0);
+        let waiting = BlockPos::new(128 * 16, 10, 0);
+        let stone = BlockState::parse("stone").unwrap();
+        let dirt = BlockState::parse("dirt").unwrap();
+        let diamond = BlockState::parse("diamond_block").unwrap();
+        let prepare = |disk: &mut WorldDisk, pos: BlockPos| {
+            let biome = FlatSettings::default().biome;
+            let mut initial = StoredChunk::new(w.generator.generate(pos.chunk()));
+            assert_eq!(initial.edit_block(pos, stone), Some(BlockState::AIR));
+            disk.save_chunk(&mut initial).unwrap();
+            let original = disk
+                .load_chunk(pos.chunk(), OVERWORLD_MIN_Y, OVERWORLD_HEIGHT, biome)
+                .unwrap()
+                .unwrap();
+            let mut chunks = Chunks::default();
+            assert!(chunks.insert_stored(original, 0));
+            assert_eq!(chunks.set_block(pos, dirt), Some(stone));
+            chunks
+        };
+        let mut regions = [Some(prepare(&mut disk, bad)), Some(prepare(&mut disk, healthy))];
+        let mut waiting_chunks = prepare(&mut disk, waiting);
+        let submitted = waiting_chunks.prepare_saves(1).pop().unwrap();
+        assert_eq!(submitted.token.pos, waiting.chunk());
+        let tick = 4;
+        assert!(Witness::capture(&waiting_chunks, 2, tick, waiting.chunk(), false).is_none());
+        assert!(Witness::capture(regions[1].as_ref().unwrap(), 1, tick, healthy.chunk(), true).is_none());
+        let bad_witness =
+            Witness::capture(regions[0].as_ref().unwrap(), 0, tick, bad.chunk(), false).unwrap();
+        let good_witness =
+            Witness::capture(regions[1].as_ref().unwrap(), 1, tick, healthy.chunk(), false).unwrap();
+        let bad_file = disk
+            .root()
+            .join("region")
+            .join(RegionPos::from_chunk(bad.chunk()).file_name());
+        let before = std::fs::read(&bad_file).unwrap();
+
+        let faults =
+            region_tick_fault::tick_regions(&mut regions, Dimension::Overworld, tick, false, |chunks| {
+                let pos = if chunks.block(bad).is_some() { bad } else { healthy };
+                assert_eq!(chunks.set_block(pos, diamond), Some(dirt));
+                if pos == bad {
+                    panic!("owned terrain-only fault");
+                }
+            });
+        assert_eq!(faults.len(), 1);
+        assert_eq!(faults[0].region, 0);
+        let good = regions[1].as_ref().unwrap();
+        assert!(
+            bad_witness
+                .consider(regions[0].as_ref().unwrap(), 0, tick, &faults)
+                .is_none()
+        );
+        assert!(good_witness.consider(good, 3, tick, &faults).is_none());
+        assert!(good_witness.consider(good, 1, tick + 1, &faults).is_none());
+        let mut before_tick = good_witness.consider(good, 1, tick, &faults).unwrap().clone();
+        assert_eq!(good.block(healthy), Some(diamond));
+        disk.save_chunk(&mut before_tick).unwrap();
+        drop(disk);
+        assert_eq!(std::fs::read(&bad_file).unwrap(), before);
+        let mut disk = WorldDisk::open(&temp.0).unwrap();
+        for (pos, expected) in [(bad, stone), (healthy, dirt), (waiting, stone)] {
+            let reopened = disk
+                .load_chunk(
+                    pos.chunk(),
+                    OVERWORLD_MIN_Y,
+                    OVERWORLD_HEIGHT,
+                    FlatSettings::default().biome,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(reopened.chunk().block(pos.x & 15, pos.y, pos.z & 15), expected);
+        }
+    }
+
+    #[test]
     fn waiting_chunk_saves_precede_hot_retries_across_region_moves() {
         let temp = TestDir::new();
         let mut disk = super::super::world_disk::WorldDisk::open(&temp.0).unwrap();
