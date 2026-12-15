@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-drop-'))
 const binary = process.env.MC_PLAIN_DROP_BINARY
   ? resolve(process.env.MC_PLAIN_DROP_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const testSlabFall = process.env.MC_PLAIN_DROP_SLAB_FALL === '1'
+const slabFallMode = process.env.MC_PLAIN_DROP_SLAB_FALL
+const testSlabFall = ['1', 'oak_bottom', 'stone_top'].includes(slabFallMode)
 const testPlacement = process.env.MC_PLAIN_PLACEMENT_PROVENANCE === '1'
 const servers = []
 const clients = new Set()
@@ -191,17 +192,23 @@ async function check (server, state, index, enabled) {
     const Item = prismarineItem(state.bot.registry)
     const pedestal = new Vec3(Math.floor(x), 4, 5)
     const slab = new Vec3(Math.floor(x), 4, 7)
-    for (const [slot, name, cell] of [[2, 'cobblestone', pedestal], [3, 'stone_slab', slab]]) {
+    const isTop = slabFallMode === 'stone_top'
+    const slabName = slabFallMode === 'oak_bottom' ? 'oak_slab' : 'stone_slab'
+    const side = slab.offset(1, 0, 0)
+    const supports = [[2, 'cobblestone', pedestal]]
+    if (isTop) supports.push([2, 'cobblestone', side])
+    async function place (slot, name, cell, location, direction, cursorY) {
       await state.bot.creative.setInventorySlot(36 + slot, new Item(state.bot.registry.itemsByName[name].id, 1))
       state.bot._client.write('held_item_slot', { slotId: slot })
       state.bot._client.write('block_place', {
-        hand: 0, location: cell.offset(0, -1, 0), direction: 1,
-        cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+        hand: 0, location, direction, cursorX: isTop && direction === 4 ? 0 : 0.5, cursorY, cursorZ: 0.5,
         insideBlock: false, worldBorderHit: false, sequence: ++state.sequence
       })
       await wait(() => state.bot.blockAt(cell)?.name === name, 'real fixture block did not appear: ' + name)
     }
-    assert.deepEqual(state.bot.blockAt(slab).getProperties(), { type: 'bottom', waterlogged: false })
+    for (const [slot, name, cell] of supports) await place(slot, name, cell, cell.offset(0, -1, 0), 1, 1)
+    await place(3, slabName, slab, isTop ? side : slab.offset(0, -1, 0), isTop ? 4 : 1, isTop ? 0.75 : 1)
+    assert.deepEqual(state.bot.blockAt(slab).getProperties(), { type: isTop ? 'top' : 'bottom', waterlogged: false })
     state.bot._client.write('held_item_slot', { slotId: 0 })
     state.bot.chat('/gamemode survival')
     await wait(() => state.bot.game.gameMode === 'survival', 'could not restore Survival')
@@ -210,16 +217,16 @@ async function check (server, state, index, enabled) {
     drop(state, true)
     await wait(() => state.drops.length === 2 && inventoryCount(state) === 0, 'genuine elevated stack was not thrown')
     const { entityId: id } = state.drops[1]
-    const land = () => state.moves.find(p => p.entityId === id && p.onGround && p.y === 4.625)
+    const land = () => state.moves.find(p => p.entityId === id && p.onGround && p.y === (isTop ? 5.125 : 4.625))
     await wait(land, 'thrown stack did not land on the exact dry half-slab top plus clearance')
     assert.deepEqual([land().x, land().z], [x, 7.25])
     const mark = state.moves.length
     await sleep(200)
     assert.ok(state.moves.slice(mark).every(p => p.entityId !== id), 'resting item continued moving into the slab')
-    positionPacket(state, [x, 4.5, 7.25])
+    positionPacket(state, [x, isTop ? 5 : 4.5, 7.25])
     await wait(() => inventoryCount(state) === 5 && state.removals.includes(id), 'exact landed stack did not return')
     assert.equal(state.removals.filter(entityId => entityId === id).length, 1)
-    console.log(`PASS ${state.version}: thrown stack rests on dry lower slab and is reclaimed once without count loss.`)
+    console.log(`PASS ${state.version}: thrown stack rests on dry ${isTop ? 'upper' : 'lower'} ${slabName} and is reclaimed once without count loss.`)
     return
   }
   if (testPlacement) {
@@ -325,7 +332,7 @@ async function check (server, state, index, enabled) {
 }
 
 try {
-  for (const enabled of [false, true]) {
+  for (const enabled of testSlabFall && slabFallMode !== '1' ? [true] : [false, true]) {
     const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
     await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
     await stop(server, true)

@@ -71,6 +71,32 @@ fn merge_static_drops(items: &mut [GroundItem], now: u64) -> FxHashSet<i32> {
     changed
 }
 
+fn ground_item_fall_cell(state: morecore_data::BlockState) -> FallCell {
+    if !state.is_valid() {
+        return FallCell::Unknown;
+    }
+    if state.is_air() {
+        return FallCell::Air;
+    }
+    let info = morecore_world::state::StateInfo::of(state.0);
+    if info.has_fluid() {
+        return FallCell::Fluid;
+    }
+    if morecore_data::block_has_tag(state.block_id(), "slabs") {
+        return match (state.get("type"), state.get("waterlogged")) {
+            (Some("bottom"), Some("false")) => FallCell::LowerSlab,
+            (Some("top" | "double"), Some("false")) => FallCell::FullSolid,
+            (_, Some("true")) => FallCell::Fluid,
+            _ => FallCell::Unknown,
+        };
+    }
+    if info.blocks_motion() && info.light_filter() == 15 && state.block().name != "magma_block" {
+        FallCell::FullSolid
+    } else {
+        FallCell::Unknown
+    }
+}
+
 /// Ground items are visible only after a same-region viewer received their chunk.
 pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
     let merged = if ctx.config.experimental_static_item_merging
@@ -105,23 +131,7 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
             let Some(state) = region.chunks.block(pos) else {
                 return FallCell::Unknown;
             };
-            if state.is_air() {
-                return FallCell::Air;
-            }
-            let info = morecore_world::state::StateInfo::of(state.0);
-            if info.has_fluid() {
-                FallCell::Fluid
-            } else if state.block().name == "stone_slab"
-                && state.get("type") == Some("bottom")
-                && state.get("waterlogged") == Some("false")
-            {
-                FallCell::LowerSlab
-            } else if info.blocks_motion() && info.light_filter() == 15 && state.block().name != "magma_block"
-            {
-                FallCell::FullSolid
-            } else {
-                FallCell::Unknown
-            }
+            ground_item_fall_cell(state)
         });
         if fall == FallStep::ReachedWorldBottom {
             region.remove_ground_item(index);
@@ -881,6 +891,36 @@ mod tests {
             inbox: VecDeque::new(),
             removed: false,
         }
+    }
+
+    #[test]
+    fn falling_items_classify_exact_dry_slab_heights_but_not_contained_water() {
+        use morecore_data::BlockState;
+        for slab in [
+            "stone_slab",
+            "oak_slab",
+            "cobblestone_slab",
+            "waxed_cut_copper_slab",
+        ] {
+            for (kind, expected) in [
+                ("bottom", FallCell::LowerSlab),
+                ("top", FallCell::FullSolid),
+                ("double", FallCell::FullSolid),
+            ] {
+                let dry = BlockState::parse(&format!("{slab}[type={kind},waterlogged=false]")).unwrap();
+                assert_eq!(super::ground_item_fall_cell(dry), expected);
+                if kind != "double" {
+                    assert_eq!(
+                        super::ground_item_fall_cell(dry.with("waterlogged", "true").unwrap()),
+                        FallCell::Fluid
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            super::ground_item_fall_cell(BlockState(u16::MAX)),
+            FallCell::Unknown
+        );
     }
 
     #[test]
