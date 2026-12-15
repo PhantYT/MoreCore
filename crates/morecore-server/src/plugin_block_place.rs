@@ -122,6 +122,11 @@ impl PreparedBlockPlace {
         if !replacement.is_valid() || !expected.is_valid() || replacement == expected {
             return Err(PlacementError::InvalidTarget);
         }
+        // A terminal revision can never publish a change. Refuse before
+        // allocating a callback lease or letting a listener observe it.
+        if stamp.revision == u64::MAX {
+            return Err(PlacementError::RevisionExhausted);
+        }
         Ok(Self {
             owner,
             stamp,
@@ -424,19 +429,14 @@ mod tests {
         assert_eq!(chunk.block(15, -64, 0), dirt);
         assert_eq!(current.revision, 6);
 
-        let mut maxed = ViewStamp {
+        let maxed = ViewStamp {
             revision: u64::MAX,
             ..baseline
         };
-        assert_eq!(
-            approve(&coordinator, &chunk, maxed).compare_and_commit(
-                &coordinator,
-                owner,
-                &mut maxed,
-                &mut chunk
-            ),
+        assert!(matches!(
+            build(&coordinator, &chunk, maxed),
             Err(PlacementError::RevisionExhausted)
-        );
+        ));
         assert_eq!(chunk.block(15, -64, 0), dirt);
 
         let stale_permit = approve(&coordinator, &chunk, current);
@@ -611,5 +611,47 @@ mod tests {
         assert_eq!(stamp.revision, 3);
         assert!(!coordinator.may_read_region(next, ticket, region));
         assert!(coordinator.finish_release(next, ticket));
+    }
+
+    #[test]
+    fn last_placement_revision_commits_once_without_opening_another_callback() {
+        let mut coordinator = PluginCoordination::default();
+        let actor = Actor(51);
+        let region = RegionId(10);
+        assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+        let ticket = coordinator.park(actor, region, &[]).unwrap();
+        let owner = PlacementOwner {
+            actor,
+            ticket,
+            region,
+        };
+        let pos = BlockPos::new(0, 1, 0);
+        let mut stamp = ViewStamp {
+            dimension: Dimension::Overworld,
+            chunk: pos.chunk(),
+            revision: u64::MAX - 1,
+        };
+        let mut chunk = Chunk::new(stamp.chunk, -64, 384, 0);
+        let stone = BlockState::default_of("stone").unwrap();
+        let interest = EventInterest::default();
+        interest.publish(&[EventKind::BlockPlace]);
+        let prepared = PreparedBlockPlace::prepare(&coordinator, owner, &chunk, stamp, pos, stone).unwrap();
+        let permit = prepared
+            .dispatch_scoped(&mut coordinator, &chunk, stamp, &interest, |reader| {
+                assert_eq!(reader.read(stamp, pos).unwrap().block_data, "minecraft:air");
+                Ok::<_, ()>(BlockPlaceDecision::Proceed)
+            })
+            .unwrap()
+            .unwrap();
+        permit
+            .compare_and_commit(&coordinator, owner, &mut stamp, &mut chunk)
+            .unwrap();
+        assert_eq!(stamp.revision, u64::MAX);
+        assert_eq!(chunk.block(0, 1, 0), stone);
+        assert!(matches!(
+            PreparedBlockPlace::prepare(&coordinator, owner, &chunk, stamp, pos, BlockState::AIR),
+            Err(PlacementError::RevisionExhausted)
+        ));
+        assert_eq!(chunk.block(0, 1, 0), stone);
     }
 }
