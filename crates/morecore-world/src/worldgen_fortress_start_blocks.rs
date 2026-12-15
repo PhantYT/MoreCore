@@ -1,10 +1,14 @@
 //! Offline StartPiece in-box writes only. Terrain-dependent supports are excluded.
-use crate::worldgen_structure_candidates::{FortressFacing, FortressFirstPiece};
+use crate::worldgen_structure_candidates::{
+    FortressBridgePiece, FortressBridgePieceKind, FortressFacing, FortressFirstPiece,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartBlock {
     Air,
     NetherBricks,
+    /// Dry fence with NESW connection bits. Each placement requires the native shape check.
+    DryFence(u8),
 }
 
 use StartBlock::{Air, NetherBricks};
@@ -31,6 +35,40 @@ const BOXES: [([i32; 6], StartBlock); 20] = [
     ([15, 0, 7, 18, 1, 11], NetherBricks),
 ];
 
+const STRAIGHT_BOXES: [([i32; 6], StartBlock); 16] = [
+    ([0, 3, 0, 4, 4, 18], NetherBricks),
+    ([1, 5, 0, 3, 7, 18], Air),
+    ([0, 5, 0, 0, 5, 18], NetherBricks),
+    ([4, 5, 0, 4, 5, 18], NetherBricks),
+    ([0, 2, 0, 4, 2, 5], NetherBricks),
+    ([0, 2, 13, 4, 2, 18], NetherBricks),
+    ([0, 0, 0, 4, 1, 3], NetherBricks),
+    ([0, 0, 15, 4, 1, 18], NetherBricks),
+    ([0, 1, 1, 0, 4, 1], StartBlock::DryFence(7)),
+    ([0, 3, 4, 0, 4, 4], StartBlock::DryFence(7)),
+    ([0, 3, 14, 0, 4, 14], StartBlock::DryFence(7)),
+    ([0, 1, 17, 0, 4, 17], StartBlock::DryFence(7)),
+    ([4, 1, 1, 4, 4, 1], StartBlock::DryFence(13)),
+    ([4, 3, 4, 4, 4, 4], StartBlock::DryFence(13)),
+    ([4, 3, 14, 4, 4, 14], StartBlock::DryFence(13)),
+    ([4, 1, 17, 4, 4, 17], StartBlock::DryFence(13)),
+];
+
+impl StartBlock {
+    pub fn needs_shape_recheck(self) -> bool {
+        matches!(self, Self::DryFence(_))
+    }
+
+    fn orient(self, facing: FortressFacing) -> Self {
+        match (self, facing) {
+            (Self::DryFence(bits), FortressFacing::East | FortressFacing::West) => {
+                Self::DryFence(((bits << 1) & 15) | (bits >> 3))
+            }
+            _ => self,
+        }
+    }
+}
+
 /// Return ordered block-state intents within the piece and an inclusive clip.
 /// No terrain reads, downward supports, block updates, or world writes.
 pub fn fortress_start_block_intents(
@@ -38,7 +76,7 @@ pub fn fortress_start_block_intents(
     clip_min: [i32; 3],
     clip_max: [i32; 3],
 ) -> Option<Vec<([i32; 3], StartBlock)>> {
-    start_intents(piece, clip_min, clip_max, None, |_| Some(false))
+    start_intents(piece, false, clip_min, clip_max, None, |_| Some(false))
 }
 
 /// Compose in-box writes and downward support writes in native order. The
@@ -56,17 +94,60 @@ pub fn fortress_start_intents_with_supports(
     if !(1..=384).contains(&descent) {
         return None;
     }
-    start_intents(piece, clip_min, clip_max, Some(world_min_y + 1), replaceable)
+    start_intents(
+        piece,
+        false,
+        clip_min,
+        clip_max,
+        Some(world_min_y + 1),
+        replaceable,
+    )
+}
+
+/// Ordered writes for the straight bridge, including downward supports
+/// and rotated dry fence states. Shape rechecks are separate world work.
+pub fn fortress_straight_intents_with_supports(
+    piece: FortressBridgePiece,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    world_min_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    if piece.kind != FortressBridgePieceKind::Straight
+        || !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?)
+    {
+        return None;
+    }
+    start_intents(
+        FortressFirstPiece {
+            facing: piece.facing,
+            min: piece.min,
+            max: piece.max,
+        },
+        true,
+        clip_min,
+        clip_max,
+        Some(world_min_y + 1),
+        replaceable,
+    )
 }
 
 fn start_intents(
     piece: FortressFirstPiece,
+    straight: bool,
     clip_min: [i32; 3],
     clip_max: [i32; 3],
     floor: Option<i32>,
     mut replaceable: impl FnMut([i32; 3]) -> Option<bool>,
 ) -> Option<Vec<([i32; 3], StartBlock)>> {
-    for (i, extent) in [18, 9, 18].into_iter().enumerate() {
+    let extents = if !straight {
+        [18, 9, 18]
+    } else if matches!(piece.facing, FortressFacing::East | FortressFacing::West) {
+        [18, 9, 4]
+    } else {
+        [4, 9, 18]
+    };
+    for (i, extent) in extents.into_iter().enumerate() {
         if piece.min[i].checked_add(extent)? != piece.max[i] || clip_min[i] > clip_max[i] {
             return None;
         }
@@ -93,19 +174,20 @@ fn start_intents(
             Some(())
         };
     let mut result = Vec::new();
-    for (index, ([x0, y0, z0, x1, y1, z1], kind)) in BOXES.into_iter().enumerate() {
+    let boxes = if straight { &STRAIGHT_BOXES[..] } else { &BOXES[..] };
+    for (index, &([x0, y0, z0, x1, y1, z1], unrotated)) in boxes.iter().enumerate() {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 for z in z0..=z1 {
                     let pos = at(x, y, z);
                     if inside(pos) {
-                        result.push((pos, kind));
+                        result.push((pos, unrotated.orient(piece.facing)));
                     }
                 }
             }
         }
-        if index == 15 {
-            for x in 7..=11 {
+        if (straight && index == 7) || (!straight && index == 15) {
+            for x in if straight { 0..=4 } else { 7..=11 } {
                 for z in 0..=2 {
                     support(at(x, -1, z), &mut result, &mut replaceable)?;
                     support(at(x, -1, 18 - z), &mut result, &mut replaceable)?;
@@ -126,6 +208,85 @@ fn start_intents(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_fortress_straight_matches_supports_and_fence_states() {
+        use FortressFacing::*;
+        let rows = include_str!("../../../tools/datagen/nether-fortress-straight-blocks-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 20);
+        for line in rows.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let facing = match f[0] {
+                "north" => North,
+                "south" => South,
+                "west" => West,
+                "east" => East,
+                _ => panic!("unknown native orientation"),
+            };
+            let min = std::array::from_fn(|i| f[i + 2].parse::<i32>().unwrap());
+            let extent = if matches!(facing, East | West) {
+                [18, 9, 4]
+            } else {
+                [4, 9, 18]
+            };
+            let max = std::array::from_fn(|i| min[i] + extent[i]);
+            let (lo, hi) = match f[1] {
+                "0" | "4" => ([min[0], 0, min[2]], max),
+                "1" => ([-16, min[1] - 1, 32], [-1, max[1], 47]),
+                "2" => (min, max),
+                "3" => ([100, min[1], 100], [115, max[1], 115]),
+                _ => panic!("unknown native clip"),
+            };
+            let piece = FortressBridgePiece {
+                kind: FortressBridgePieceKind::Straight,
+                facing,
+                min,
+                max,
+            };
+            let mut reads = 0;
+            let extend = |hash: u64, word: i32| (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            let initial = 0xcbf2_9ce4_8422_2325_u64;
+            let mut read_hash = initial;
+            let writes = fortress_straight_intents_with_supports(piece, lo, hi, 0, |[x, y, z]| {
+                reads += 1;
+                read_hash = [x, y, z].into_iter().fold(read_hash, extend);
+                // Mixed native profile progresses through air, lava, water,
+                // glow lichen, seagrass and tall seagrass to solid netherrack.
+                Some(f[1] == "4" || (x + z).rem_euclid(7) + min[1] - 1 - y < 6)
+            })
+            .unwrap();
+            let hash = writes.iter().fold(initial, |digest, &([x, y, z], kind)| {
+                [
+                    x,
+                    y,
+                    z,
+                    match kind {
+                        Air => 0,
+                        NetherBricks => 1,
+                        StartBlock::DryFence(bits) => 16 + i32::from(bits),
+                    },
+                ]
+                .into_iter()
+                .fold(digest, extend)
+            });
+            assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[6], 16).unwrap(), "{line}");
+            assert_eq!(
+                writes.iter().filter(|(_, s)| s.needs_shape_recheck()).count(),
+                f[9].parse::<usize>().unwrap(),
+                "{line}"
+            );
+            assert_eq!(reads, f[7].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(read_hash, u64::from_str_radix(f[8], 16).unwrap(), "{line}");
+            assert!(
+                fortress_straight_intents_with_supports(piece, lo, hi, -400, |_| panic!("over budget"))
+                    .is_none()
+            );
+            if reads > 0 {
+                assert!(fortress_straight_intents_with_supports(piece, lo, hi, 0, |_| None).is_none());
+            }
+        }
+    }
 
     #[test]
     fn native_fortress_supports_match_order_stops_and_clip() {
