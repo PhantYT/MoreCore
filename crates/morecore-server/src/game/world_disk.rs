@@ -2493,7 +2493,41 @@ mod tests {
             disk.save_chunk(&mut stored),
             Err(WorldDiskError::ExternalWrite(POS))
         ));
-        assert_eq!(fs::read(sidecar).unwrap(), &encoded[..size]);
+        assert_eq!(fs::read(&sidecar).unwrap(), &encoded[..size]);
+
+        // External and inline records share the region header and sector allocator.
+        // A legitimate neighboring save must not alter the external entry or sidecar.
+        let previous_mca = fs::read(&path).unwrap();
+        let previous_external = RegionFile::open(&path, region).unwrap().read_chunk(POS).unwrap();
+        let neighbor = ChunkPos::new(POS.x, POS.z + 1);
+        assert_eq!(RegionPos::from_chunk(neighbor), region);
+        let mut inline = StoredChunk::new(Chunk::new(neighbor, MIN_Y, HEIGHT, biome()));
+        disk.save_chunk(&mut inline).unwrap();
+        let edit = BlockPos::new(neighbor.x * 16, 80, neighbor.z * 16);
+        assert_eq!(inline.edit_block(edit, stone()), Some(BlockState::AIR));
+        disk.save_chunk(&mut inline).unwrap();
+        drop(disk);
+
+        let new_mca = fs::read(&path).unwrap();
+        let slot = 4 * (POS.x.rem_euclid(32) + 32 * POS.z.rem_euclid(32)) as usize;
+        assert_eq!(&new_mca[slot..slot + 4], &previous_mca[slot..slot + 4]);
+        let stamp = slot + 4096;
+        assert_eq!(&new_mca[stamp..stamp + 4], &previous_mca[stamp..stamp + 4]);
+        assert_eq!(&new_mca[8192..12288], &previous_mca[8192..12288]);
+        assert_eq!(
+            RegionFile::open(&path, region).unwrap().read_chunk(POS).unwrap(),
+            previous_external
+        );
+        assert_eq!(fs::read(&sidecar).unwrap(), &encoded[..size]);
+
+        let mut reopened = f.open();
+        let external = load(&mut reopened).unwrap().unwrap();
+        assert_eq!(external.document.encode().unwrap(), raw);
+        let inline = reopened
+            .load_chunk(neighbor, MIN_Y, HEIGHT, biome())
+            .unwrap()
+            .unwrap();
+        assert_eq!(inline.chunk().block(edit.x, edit.y, edit.z), stone());
     }
 
     #[cfg(unix)]
