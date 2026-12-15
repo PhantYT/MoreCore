@@ -1014,69 +1014,11 @@ fn unix_millis() -> i64 {
         .map_or(0, |time| i64::try_from(time.as_millis()).unwrap_or(i64::MAX))
 }
 
-#[cfg(windows)]
-fn create_windows_session_file(path: &Path, token: &[u8]) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-
-    const GENERIC_WRITE: u32 = 0x4000_0000;
-    const DELETE: u32 = 0x0001_0000;
-    const SHARE_READ_WRITE_DELETE: u32 = 0x0000_0007;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .access_mode(GENERIC_WRITE | DELETE)
-        .share_mode(SHARE_READ_WRITE_DELETE)
-        .open(path)?;
-    if let Err(error) = file.write_all(token).and_then(|()| file.sync_all()) {
-        let _ = delete_windows_session_on_close(&file);
-        return Err(error);
-    }
-    Ok(file)
-}
-
-#[cfg(windows)]
-fn delete_windows_session_on_close(file: &File) -> io::Result<()> {
-    use std::ffi::c_void;
-    use std::os::windows::io::AsRawHandle as _;
-
-    const FILE_DISPOSITION_INFO_CLASS: i32 = 4;
-    #[repr(C)]
-    struct FileDispositionInfo {
-        // Win32 FILE_DISPOSITION_INFO uses BOOLEAN, not BOOL.
-        delete_file: u8,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn SetFileInformationByHandle(
-            file: *mut c_void,
-            information_class: i32,
-            information: *const c_void,
-            length: u32,
-        ) -> i32;
-    }
-    let disposition = FileDispositionInfo { delete_file: 1 };
-    // SAFETY: this is an open File handle created with DELETE access. The
-    // structure and length match FILE_DISPOSITION_INFO and live for the call.
-    let result = unsafe {
-        SetFileInformationByHandle(
-            file.as_raw_handle(),
-            FILE_DISPOSITION_INFO_CLASS,
-            std::ptr::from_ref(&disposition).cast(),
-            std::mem::size_of::<FileDispositionInfo>() as u32,
-        )
-    };
-    if result == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
 struct WorldSession {
     path: PathBuf,
     token: String,
-    // Preserve the claimed file identity while this lease is alive.
-    #[cfg(any(unix, windows))]
+    // Preserve the claimed inode while this lease is alive, even if its name disappears.
+    #[cfg(unix)]
     claimed: File,
 }
 
@@ -1084,19 +1026,15 @@ impl WorldSession {
     fn acquire(root: &Path) -> Result<Self, PersistentLevelError> {
         let path = root.join(SESSION_FILE);
         let token = format!("{} {:032x}\n", std::process::id(), rand::random::<u128>());
-        #[cfg(windows)]
-        let creation = create_windows_session_file(&path, token.as_bytes());
-        #[cfg(not(windows))]
-        let creation = create_owned_file_handle(&path, token.as_bytes());
-        match creation {
+        match create_owned_file_handle(&path, token.as_bytes()) {
             Ok(claimed) => {
                 sync_dir(root);
-                #[cfg(not(any(unix, windows)))]
+                #[cfg(not(unix))]
                 drop(claimed);
                 Ok(Self {
                     path,
                     token,
-                    #[cfg(any(unix, windows))]
+                    #[cfg(unix)]
                     claimed,
                 })
             }
@@ -1111,9 +1049,6 @@ impl WorldSession {
         if !path.is_file() || import_path_is_reparse_point(&path) {
             return Err(PersistentLevelError::LostSession);
         }
-        #[cfg(windows)]
-        let file = open_ordinary_source_read_handle(&self.path).map_err(lost)?;
-        #[cfg(not(windows))]
         let file = File::open(&self.path).map_err(lost)?;
         let mut current = Vec::new();
         (&file).take(128).read_to_end(&mut current).map_err(lost)?;
@@ -1133,18 +1068,6 @@ impl WorldSession {
                 return Err(PersistentLevelError::LostSession);
             }
         }
-        #[cfg(windows)]
-        {
-            fn key(file: &File) -> io::Result<(u64, u64)> {
-                let info = winapi_util::file::information(file)?;
-                Ok((info.volume_serial_number(), info.file_index()))
-            }
-            let claimed = key(&self.claimed).map_err(lost)?;
-            let final_path = open_ordinary_source_read_handle(&self.path).map_err(lost)?;
-            if key(&file).map_err(lost)? != claimed || key(&final_path).map_err(lost)? != claimed {
-                return Err(PersistentLevelError::LostSession);
-            }
-        }
         Ok(())
     }
 }
@@ -1153,11 +1076,7 @@ impl Drop for WorldSession {
     fn drop(&mut self) {
         // Never unlink a different owner's lock if a human intervened while the server ran.
         if self.verify().is_ok() {
-            #[cfg(windows)]
-            let removed = delete_windows_session_on_close(&self.claimed);
-            #[cfg(not(windows))]
-            let removed = fs::remove_file(&self.path);
-            if let Err(error) = removed {
+            if let Err(error) = fs::remove_file(&self.path) {
                 tracing::warn!(%error, "cannot remove MoreCore's world session lock");
             } else if let Some(parent) = self.path.parent() {
                 sync_dir(parent);
@@ -5293,28 +5212,6 @@ mod tests {
         assert!(matches!(lease.verify(), Err(PersistentLevelError::LostSession)));
         drop(lease);
         assert_eq!(fs::read(&lock).unwrap(), token);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_session_rejects_and_keeps_a_byte_identical_replacement_lock() {
-        let f = Fixture::new();
-        let lease = WorldSession::acquire(&f.0).unwrap();
-        let lock = f.0.join(SESSION_FILE);
-        let token = fs::read(&lock).unwrap();
-        let original = f.0.join("original.lock");
-        lease.verify().unwrap();
-        // Keep the original open; avoid replacing a delete-pending name.
-        fs::rename(&lock, &original).unwrap();
-        fs::write(&lock, &token).unwrap();
-        assert!(matches!(lease.verify(), Err(PersistentLevelError::LostSession)));
-        drop(lease);
-        assert_eq!(fs::read(&lock).unwrap(), token);
-        assert_eq!(fs::read(&original).unwrap(), token);
-        fs::remove_file(&lock).unwrap();
-        let next = WorldSession::acquire(&f.0).unwrap();
-        drop(next);
-        assert!(!lock.exists());
     }
 
     #[cfg(unix)]
