@@ -228,12 +228,18 @@ def run(binary, yaml, jdk):
                     }
                     public String enable(boolean f) throws Exception {
                       scoped(); if (!loaded || enabled || finished) throw new AssertionError("bad enable");
-                      if (f) { failed = true; throw new IllegalStateException("owned startup failure"); }
+                      if (f) {
+                        failed = true;
+                        throw new IllegalStateException("owned "
+                            + ("Provider".equals(OWNER) ? "postworld" : "startup") + " failure");
+                      }
                       enabled = true; return OWNER + ":enable";
                     }
                     public String abort(boolean f) throws Exception {
                       scoped(); if (!failed || enabled || finished) throw new AssertionError("bad abort");
-                      finished = true; return OWNER + ":abort";
+                      finished = true;
+                      if (f) throw new IllegalStateException("owned abort failure");
+                      return OWNER + ":abort";
                     }
                     public String disable(boolean f) throws Exception {
                       scoped(); if (!enabled || finished) throw new AssertionError("bad disable");
@@ -253,6 +259,13 @@ def run(binary, yaml, jdk):
             assert negative.returncode == 0 and not negative.stderr, negative.stderr
             assert negative.stdout.decode().splitlines() == plan[:4] + [
                 "startup:Consumer:failed", "abort:Consumer", "archives-closed"]
+            for mode, abort in [("provider-fails", "abort:Provider"),
+                                ("provider-abort-fails", "abort:Provider:failed")]:
+                postworld_failure = subprocess.run(callbacks + [mode] + plan, cwd=root,
+                                                   capture_output=True, timeout=10)
+                assert postworld_failure.returncode == 0 and not postworld_failure.stderr, postworld_failure.stderr
+                assert postworld_failure.stdout.decode().splitlines() == plan[:-1] + [
+                    "postworld:Provider:failed", abort, "disable:Consumer", "archives-closed"]
             malformed = subprocess.run(callbacks + ["success"] + plan[:-1], cwd=root, capture_output=True, timeout=10)
             assert malformed.returncode != 0 and not malformed.stdout
             assert b"before opening either archive" in malformed.stderr

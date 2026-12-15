@@ -62,12 +62,15 @@ public final class J0OwnedPaperPhaseArchives {
 
     public static void main(String[] args) throws Exception {
         if (args.length != EXPECTED_PLAN.size() + 1
-                || !List.of("success", "consumer-fails").contains(args[0])
+                || !List.of("success", "consumer-fails", "provider-fails",
+                            "provider-abort-fails").contains(args[0])
                 || !List.of(args).subList(1, args.length).equals(EXPECTED_PLAN)) {
             System.err.println("Owned archive phase plan refused before opening either archive.");
             System.exit(2);
         }
-        boolean fail = args[0].equals("consumer-fails");
+        boolean failStartup = args[0].equals("consumer-fails");
+        boolean failAbort = args[0].equals("provider-abort-fails");
+        boolean failPostworld = args[0].equals("provider-fails") || failAbort;
         var thread = Thread.currentThread();
         var host = thread.getContextClassLoader();
         var trace = new ArrayList<String>();
@@ -91,23 +94,41 @@ public final class J0OwnedPaperPhaseArchives {
                     if (archive == consumer) require(enabled.isEmpty());
                     if (archive == provider) require(enabled.contains("Consumer"));
                     try {
-                        archive.callback("enable", archive == consumer && fail);
+                        archive.callback("enable", archive == consumer ? failStartup : failPostworld);
                         require(enabled.add(archive.name));
                     } catch (InvocationTargetException error) {
-                        require(fail && archive == consumer && enabled.isEmpty());
-                        require(error.getCause() instanceof IllegalStateException
-                            && error.getCause().getMessage().equals("owned startup failure"));
+                        require(archive == consumer ? failStartup && enabled.isEmpty()
+                            : failPostworld && enabled.equals(java.util.Set.of("Consumer")));
+                        var primary = error.getCause();
+                        require(primary instanceof IllegalStateException
+                            && primary.getMessage().equals("owned " + phase + " failure"));
                         require(thread.getContextClassLoader() == host);
-                        trace.add("startup:Consumer:failed");
-                        consumer.callback("abort", false);
-                        trace.add("abort:Consumer");
+                        trace.add(step + ":failed");
+                        try {
+                            archive.callback("abort", failAbort);
+                            trace.add("abort:" + archive.name);
+                        } catch (InvocationTargetException cleanup) {
+                            require(failAbort && archive == provider
+                                && cleanup.getCause() instanceof IllegalStateException
+                                && cleanup.getCause().getMessage().equals("owned abort failure"));
+                            primary.addSuppressed(cleanup.getCause());
+                            trace.add("abort:" + archive.name + ":failed");
+                        }
+                        require(thread.getContextClassLoader() == host);
+                        if (archive == provider) {
+                            consumer.callback("disable", false);
+                            require(enabled.remove("Consumer"));
+                            trace.add("disable:Consumer");
+                        }
+                        require(primary.getMessage().equals("owned " + phase + " failure")
+                            && primary.getSuppressed().length == (failAbort ? 1 : 0));
                         break;
                     }
                 }
                 require(thread.getContextClassLoader() == host);
                 trace.add(step);
             }
-            if (!fail) {
+            if (!failStartup && !failPostworld) {
                 require(enabled.size() == 2);
                 provider.callback("disable", false);
                 consumer.callback("disable", false);
