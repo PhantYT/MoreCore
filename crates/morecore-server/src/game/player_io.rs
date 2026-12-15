@@ -208,6 +208,33 @@ impl PlayerIo {
         }
     }
 
+    /// Emergency drain. Do not admit coordinator-only queued saves, newer
+    /// snapshots, or login continuations; observe just the submitted work.
+    pub(super) fn finish_admitted(self) -> io::Result<()> {
+        let Self { io, mut pending, .. } = self;
+        let mut first_error = None;
+        for completion in io.finish()? {
+            let error = match (pending.remove(&completion.ticket), completion.result) {
+                (Some(Pending::Save(_)), Ok(DiskReply::Saved))
+                | (Some(Pending::Load(_)), Ok(DiskReply::Player(_))) => continue,
+                (Some(Pending::Save(uuid)), Err(fail)) => io::Error::other(format!(
+                    "admitted player save {uuid:032x} was not confirmed: {}",
+                    fail.error
+                )),
+                (Some(Pending::Load(_)), Err(fail)) => {
+                    io::Error::other(format!("admitted player read failed: {}", fail.error))
+                }
+                _ => io::Error::other("unexpected admitted player storage reply"),
+            };
+            tracing::error!(ticket = completion.ticket, %error, "Emergency player disk reply");
+            first_error.get_or_insert(error);
+        }
+        if !pending.is_empty() {
+            first_error.get_or_insert_with(|| io::Error::other("admitted player replies are missing"));
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
     pub fn finish(mut self) -> io::Result<()> {
         self.waiting.clear();
         // Drain all other accounts even if a single save failed. Errors remain visible and no
@@ -333,6 +360,50 @@ mod tests {
         assert!(disk.load_player(43).unwrap().is_none());
         io.finish().unwrap();
         assert_eq!(disk.load_player(43).unwrap().unwrap().position, [3.0, 4.0, 0.0]);
+    }
+
+    #[test]
+    fn emergency_player_drain_keeps_only_admitted_work_and_reports_failure() {
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "morecore-player-emergency-{:016x}",
+            rand::random::<u64>()
+        )));
+        let disk = WorldDisk::open(&fixture.0).unwrap();
+        let data_dir = disk.root().join("playerdata");
+        std::fs::create_dir(&data_dir).unwrap();
+        let invalid = data_dir.join(format!("{}.dat", crate::profile::uuid_string(42)));
+        std::fs::write(&invalid, b"preserve corrupt original").unwrap();
+        drop(disk);
+        let mut io = PlayerIo::start(&fixture.0).unwrap();
+        let checkpoint = |uuid, x| {
+            PlayerData::new(
+                uuid,
+                [x, 4.0, 0.0],
+                [0.0; 2],
+                GameMode::Creative,
+                "minecraft:overworld",
+            )
+        };
+        io.queue_save(checkpoint(42, 2.0));
+        io.queue_save(checkpoint(43, 3.0));
+        io.submit_writes(2).unwrap();
+        io.queue_save(checkpoint(43, 9.0)); // Not submitted.
+        io.queue_save(checkpoint(44, 4.0)); // Never admitted.
+        let error = io.finish_admitted().unwrap_err().to_string();
+        assert!(error.contains("admitted player save 0000000000000000000000000000002a was not confirmed"));
+        let reopened = WorldDisk::open(&fixture.0).unwrap();
+        assert_eq!(std::fs::read(&invalid).unwrap(), b"preserve corrupt original");
+        assert_eq!(
+            reopened.load_player(43).unwrap().unwrap().position,
+            [3.0, 4.0, 0.0]
+        );
+        assert!(reopened.load_player(44).unwrap().is_none());
     }
 
     #[test]

@@ -1064,7 +1064,11 @@ impl Game {
             // and join: submitted worker jobs drain, coordinator-only pending
             // snapshots are discarded. Keep world locks through worker joins.
             let _ = self.shutdown.send(true);
-            drop(self.player_io.take());
+            if let Some(players) = self.player_io.take() {
+                if let Err(error) = players.finish_admitted() {
+                    tracing::error!(%error, "Admitted player disk work was not confirmed during emergency drain");
+                }
+            }
             for world in self.worlds.iter_mut().flatten() {
                 Self::finish_admitted_world_storage(world);
             }
@@ -1079,7 +1083,11 @@ impl Game {
         if self.live_chest.poisoned {
             // Drop drains only work already admitted before the fence; avoid final stale
             // level, terrain and player snapshots. Workers release before the world lock.
-            drop(self.player_io.take());
+            if let Some(players) = self.player_io.take() {
+                if let Err(error) = players.finish_admitted() {
+                    tracing::error!(%error, "Admitted player disk work was not confirmed during emergency drain");
+                }
+            }
             for world in self.worlds.iter_mut().flatten() {
                 Self::finish_admitted_world_storage(world);
             }
