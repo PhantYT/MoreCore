@@ -160,7 +160,7 @@ async function absent (path) {
   await assert.rejects(readFile(path), { code: 'ENOENT' })
 }
 
-async function savedTerrainLogin () {
+async function savedTerrainLogin (version, corruptControl = false) {
   const name = 'SavedTerrain'
   const uuid = createHash('md5').update(`OfflinePlayer:${name}`).digest()
   uuid[6] = (uuid[6] & 15) | 48
@@ -175,7 +175,7 @@ async function savedTerrainLogin () {
     Rotation: nbt.list(nbt.float([0, 0])),
     Dimension: nbt.string('minecraft:overworld')
   })))
-  const out = join(root, 'saved-terrain-login')
+  const out = join(root, `saved-terrain-login-${version}`)
   run(at(3, 80, 3, out), 0)
   const base = join(out, 'morecore-world')
   const players = join(base, 'playerdata')
@@ -219,14 +219,16 @@ async function savedTerrainLogin () {
     }
     try {
       await wait(() => done && port, 'did not bind')
-      bot = openClient(port, '1.21.11', name)
-      if (expected) {
+      bot = openClient(port, version, name)
+      if (expected === 'restored') {
         await wait(() => bot.joined && bot.centerChunkReady, 'saved player did not join the restored terrain')
         assert.deepEqual([bot.x, bot.z], [pos[0], pos[2]])
       } else {
         await wait(() => bot.ended, 'saved player was not disconnected')
         assert.equal(bot.joined, false)
-        assert.match(bot.error, /The chunk at your saved position is not imported/)
+        assert.match(bot.error, expected === 'corrupt'
+          ? /Could not read the terrain at your saved position/
+          : /The chunk at your saved position is not imported/)
       }
     } finally {
       if (bot && !bot.ended) bot.client.end('fixture complete')
@@ -243,20 +245,33 @@ async function savedTerrainLogin () {
     }
   }
 
-  await check(false)
+  await check('missing')
   assert.deepEqual(await readFile(join(players, file)), record)
   await absent(target)
+  if (corruptControl) {
+    const broken = Buffer.from('broken region header')
+    await writeFile(target, broken)
+    await check('corrupt')
+    assert.deepEqual(await readFile(target), broken)
+    assert.deepEqual(await readFile(join(players, file)), record)
+    console.log(`Saved terrain login ${version}: corrupt region refused without terrain or playerdata rewrite.`)
+  }
   // Reintroduce the exact imported record offline, then retry with the same UUID.
   await writeFile(target, syntheticRegion(-4, 'minecraft:deepslate', 33, 0, 1))
-  await check(true)
-  console.log('Saved terrain login: absent exact chunk refused without playerdata write; same UUID restored exact coordinates after offline terrain recovery.')
+  await check('restored')
+  console.log(`Saved terrain login ${version}: absent exact chunk refused without playerdata write; same UUID restored exact coordinates after offline terrain recovery.`)
 }
 
 try {
   await mkdir(join(source, 'region'), { recursive: true })
   await writeFile(join(source, 'level.dat'), level)
   await writeFile(join(source, 'region', 'r.0.0.mca'), region)
-  if (process.env.MC_PREGEN_SAVED_TERRAIN_LOGIN === '1') await savedTerrainLogin()
+  if (process.env.MC_PREGEN_SAVED_TERRAIN_LOGIN === '1') await savedTerrainLogin('1.21.11')
+  if (process.env.MC_PREGEN_SAVED_TERRAIN_LOGIN === 'all') {
+    for (const version of ['1.16.5', '1.21.4', '1.21.11']) {
+      await savedTerrainLogin(version, version === '1.21.11')
+    }
+  }
   const initial = run(['world-inspect', '--deep', source], 0).stdout
   assert.match(initial, /Pregen-only level metadata: prerequisite passed/)
   assert.match(initial, /chunk records: 1; deep: 1 valid payloads, 0 skipped/)
