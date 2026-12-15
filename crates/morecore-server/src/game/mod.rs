@@ -55,6 +55,7 @@ mod portal;
 mod portal_exit;
 mod pregen;
 mod region;
+mod region_tick_fault;
 mod regions;
 mod respawn;
 mod scoreboard;
@@ -849,6 +850,9 @@ pub struct Game {
     player_io: Option<PlayerIo>,
     worlds: [Option<WorldRuntime>; 3],
     storage_error: Option<std::io::Error>,
+    region_tick_faults: Vec<region_tick_fault::RegionTickFault>,
+    #[cfg(test)]
+    inject_region_tick_fault: Option<fn(&mut Region, &Shared<'_>)>,
     player_records: FxHashMap<PlayerId, OnlineRecord>,
     autosave: autosave::Autosave,
     manual_checkpoint: Option<ManualCheckpoint>,
@@ -952,6 +956,9 @@ impl Game {
             shutdown,
             worlds,
             storage_error: None,
+            region_tick_faults: Vec::new(),
+            #[cfg(test)]
+            inject_region_tick_fault: None,
             player_io,
             player_records: FxHashMap::default(),
             autosave: autosave::Autosave::default(),
@@ -994,6 +1001,9 @@ impl Game {
             let mut timing = (timing_reports > 0).then(|| TickTiming::new(start));
             self.timing_ownership = timing.as_ref().map(|_| OwnershipTiming::default());
             self.tick_once(timing.as_mut());
+            if !self.region_tick_faults.is_empty() {
+                break;
+            }
             let end = Instant::now();
             let elapsed = end.duration_since(start);
             self.stats.record(elapsed);
@@ -1026,6 +1036,28 @@ impl Game {
                 );
                 next = now;
             }
+        }
+        if !self.region_tick_faults.is_empty() {
+            for fault in &self.region_tick_faults {
+                tracing::error!(
+                    tick = fault.tick,
+                    dimension = fault.dimension.key(),
+                    region = fault.region,
+                    "Region tick panicked; closing without new snapshots"
+                );
+            }
+            // Normal stop walks player/region state and stages logout saves.
+            // Close transport directly instead. The storage drops only close
+            // and join: submitted worker jobs drain, coordinator-only pending
+            // snapshots are discarded. Keep world locks through worker joins.
+            let _ = self.shutdown.send(true);
+            drop(self.player_io.take());
+            for world in self.worlds.iter_mut().flatten() {
+                drop(world.storage.take());
+            }
+            return Err(std::io::Error::other(region_tick_fault::RegionTickFailure(
+                std::mem::take(&mut self.region_tick_faults),
+            )));
         }
         self.stop();
         if let Some(budget) = &self.net.command_timing {
@@ -2099,6 +2131,8 @@ impl Game {
         );
         let difficulty = self.difficulty;
         let passive_target = self.passive_chicken.as_ref().map(|entity| entity.id);
+        #[cfg(test)]
+        let inject_region_tick_fault = self.inject_region_tick_fault;
         let tick_world = |world: &mut WorldRuntime, parallel| {
             let passive_target = if world.info.dimension == Dimension::Overworld {
                 passive_target
@@ -2113,18 +2147,20 @@ impl Game {
                 has_ops,
                 ground_drop_id: None,
             };
-            if parallel && world.regions.len() > 1 {
-                world
-                    .regions
-                    .slots_mut()
-                    .par_iter_mut()
-                    .flatten()
-                    .for_each(|r| r.tick(&ctx, difficulty, passive_target));
-            } else {
-                for (_, r) in world.regions.iter_mut() {
+            let use_parallel = parallel && world.regions.len() > 1;
+            region_tick_fault::tick_regions(
+                world.regions.slots_mut(),
+                world.info.dimension,
+                tick,
+                use_parallel,
+                |r| {
+                    #[cfg(test)]
+                    if let Some(inject) = inject_region_tick_fault {
+                        inject(r, &ctx);
+                    }
                     r.tick(&ctx, difficulty, passive_target);
-                }
-            }
+                },
+            )
         };
         // One active region still bypasses Rayon. Multiple worlds share, not multiply, the tick pool.
         let active_regions: usize = self
@@ -2133,17 +2169,25 @@ impl Game {
             .flatten()
             .map(|world| world.regions.len())
             .sum();
-        if let Some(pool) = self.pool.as_ref().filter(|_| active_regions > 1) {
+        let faults: Vec<_> = if let Some(pool) = self.pool.as_ref().filter(|_| active_regions > 1) {
             pool.install(|| {
                 self.worlds
                     .par_iter_mut()
                     .flatten()
-                    .for_each(|w| tick_world(w, true))
-            });
+                    .flat_map_iter(|w| tick_world(w, true))
+                    .collect()
+            })
         } else {
-            for world in self.worlds.iter_mut().flatten() {
-                tick_world(world, false);
-            }
+            self.worlds
+                .iter_mut()
+                .flatten()
+                .flat_map(|w| tick_world(w, false))
+                .collect()
+        };
+        if !faults.is_empty() {
+            self.region_tick_faults = faults;
+            self.stopping = true;
+            return;
         }
 
         TickTiming::advance(&mut timing, TickPhase::CollectTasks);
@@ -3558,6 +3602,95 @@ fn info_entry(p: &Player) -> PlayerInfoEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn region_tick_fault_shuts_down_without_persisting_partially_edited_region() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static MUTATED: AtomicBool = AtomicBool::new(false);
+        MUTATED.store(false, Ordering::Relaxed);
+
+        let dir = std::env::temp_dir().join(format!("morecore-fault-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let properties = Properties::default();
+        let mut config = ServerConfig::from_parts(&dir, &properties, &CoreFile::default()).unwrap();
+        config.online_mode = false;
+        config.persistent_world = true;
+        config.dimension = Dimension::Overworld;
+        let config = Arc::new(config);
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+        let net = NetShared::new(
+            config.clone(),
+            events_tx,
+            StatusStatic {
+                motd: Text::literal("test"),
+                max_players: 0,
+                hide_online_players: true,
+                favicon: None,
+            },
+            access,
+        )
+        .unwrap();
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let mut game = Game::new(config, Arc::new(net), events_rx, shutdown, &dir).unwrap();
+        let root = dir.join(persistent_level::WORLD_DIRECTORY);
+        let level = std::fs::read(root.join("level.dat")).unwrap();
+        let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+        let id = world.regions.create();
+        let region = world.regions.get_mut(id).unwrap();
+        let pos = BlockPos::new(8, 24, 8);
+        region.sections.add_ref(SectionPos::of(pos.chunk()));
+        assert!(region.chunks.load(pos.chunk(), 0, &world.info));
+        game.inject_region_tick_fault = Some(|r, ctx| {
+            let pos = BlockPos::new(8, 24, 8);
+            let stone = morecore_data::BlockState::parse("stone").unwrap();
+            assert!(r.set_block(pos, stone, ctx).is_some());
+            assert_eq!(r.chunks.loaded_terrain_block(pos), Some(stone));
+            MUTATED.store(true, Ordering::Relaxed);
+            std::panic::panic_any("injected partial terrain mutation");
+        });
+        let error = game.run().unwrap_err();
+        assert!(
+            MUTATED.load(Ordering::Relaxed),
+            "fixture must mutate before panicking"
+        );
+        let fault = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<region_tick_fault::RegionTickFailure>()
+            .unwrap();
+        assert_eq!(
+            fault.0,
+            [region_tick_fault::RegionTickFault {
+                tick: 1,
+                dimension: Dimension::Overworld,
+                region: id,
+            }]
+        );
+        assert!(*shutdown_rx.borrow());
+        assert_eq!(std::fs::read(root.join("level.dat")).unwrap(), level);
+        let mut disk = world_disk::WorldDisk::open(&root).unwrap();
+        assert!(
+            disk.load_chunk(
+                pos.chunk(),
+                Dimension::Overworld.min_y(),
+                Dimension::Overworld.height(),
+                morecore_world::FlatSettings::default().biome
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
 
     #[test]
     fn internal_gravity_routes_committed_neighbor_changes_through_coordinator() {
