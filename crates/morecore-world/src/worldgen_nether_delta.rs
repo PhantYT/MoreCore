@@ -3,7 +3,7 @@
 use morecore_data::BlockState;
 use std::collections::HashMap;
 
-use crate::worldgen_random::LegacyRandom;
+use crate::worldgen_random::{DecorationRandom, LegacyRandom};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NetherDeltaWrite {
@@ -54,7 +54,25 @@ pub fn plan_nether_delta(
     [x, y, z]: [i32; 3],
     random: &mut LegacyRandom,
     writable: impl FnOnce([i32; 3]) -> Option<bool>,
+    read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<Vec<NetherDeltaWrite>> {
+    plan_delta(
+        [x, y, z],
+        random,
+        writable,
+        read,
+        (LegacyRandom::next_f64, LegacyRandom::next_bounded),
+    )
+}
+
+type DeltaDraws<R> = (fn(&mut R) -> f64, fn(&mut R, i32) -> Option<i32>);
+
+fn plan_delta<R: Clone>(
+    [x, y, z]: [i32; 3],
+    random: &mut R,
+    writable: impl FnOnce([i32; 3]) -> Option<bool>,
     mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+    draws: DeltaDraws<R>,
 ) -> Option<Vec<NetherDeltaWrite>> {
     if !(0..256).contains(&y) {
         return None;
@@ -67,15 +85,15 @@ pub fn plan_nether_delta(
         return Some(Vec::new());
     }
     let mut rng = random.clone();
-    let chance = rng.next_f64() < 0.9;
+    let chance = (draws.0)(&mut rng) < 0.9;
     let (shift_x, shift_z) = if chance {
-        (rng.next_bounded(3)?, rng.next_bounded(3)?)
+        ((draws.1)(&mut rng, 3)?, (draws.1)(&mut rng, 3)?)
     } else {
         (0, 0)
     };
     let rim = shift_x != 0 && shift_z != 0;
-    let rx = 3 + rng.next_bounded(5)?;
-    let rz = 3 + rng.next_bounded(5)?;
+    let rx = 3 + (draws.1)(&mut rng, 5)?;
+    let rz = 3 + (draws.1)(&mut rng, 5)?;
     let magma = BlockState::default_of("magma_block")?;
     let lava = BlockState::parse("lava[level=0]")?;
     let mut overlay = HashMap::new();
@@ -106,6 +124,225 @@ pub fn plan_nether_delta(
     }
     *random = rng;
     Some(writes)
+}
+
+/// One complete top-down placement search, in native eager iteration order.
+#[derive(Clone, Copy, Debug)]
+pub struct DeltaLayerSearch {
+    pub x: i32,
+    pub z: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlacedDeltaAttempt {
+    pub origin: [i32; 3],
+    pub biome_accepted: bool,
+    pub writes: Vec<NetherDeltaWrite>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlacedNetherDeltaPreview {
+    pub searches: Vec<DeltaLayerSearch>,
+    pub attempts: Vec<PlacedDeltaAttempt>,
+    pub random: DecorationRandom,
+}
+
+fn empty_for_layer(state: BlockState) -> bool {
+    state.is_air() || matches!(state.block().name, "water" | "lava")
+}
+
+fn find_layer(
+    x: i32,
+    height: i32,
+    z: i32,
+    target: usize,
+    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<Option<i32>> {
+    if !(0..=128).contains(&height) {
+        return None;
+    }
+    let mut above = read([x, height, z])?;
+    let mut layer = 0;
+    for y in (1..=height).rev() {
+        let below = read([x, y - 1, z])?;
+        if empty_for_layer(above) && !empty_for_layer(below) && below.block().name != "bedrock" {
+            if layer == target {
+                return Some(Some(y));
+            }
+            layer += 1;
+        }
+        above = below;
+    }
+    Some(None)
+}
+
+/// Preview the stage-4 index-0 placed delta on borrowed carved terrain. Native
+/// CountOnEveryLayer completes all 40 searches per layer (including the first
+/// empty layer) before the biome filter or configured feature sees an origin.
+pub fn preview_carved_nether_delta(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<PlacedNetherDeltaPreview> {
+    use crate::{
+        HeightmapKind,
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+        worldgen_features::validate_unlit_nether_neighborhood,
+    };
+    validate_unlit_nether_neighborhood(chunks)?;
+    let center = chunks[4].pos();
+    if !(-1_874_998..=1_874_998).contains(&center.x) || !(-1_874_998..=1_874_998).contains(&center.z) {
+        return None;
+    }
+    let x = center.x.checked_mul(16)?;
+    let z = center.z.checked_mul(16)?;
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let zoom = biome_zoom_seed(seed);
+    let at = |x: i32, z: i32| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        ((0..3).contains(&dx) && (0..3).contains(&dz)).then(|| &chunks[(dz * 3 + dx) as usize])
+    };
+    let (_, mut random) = DecorationRandom::feature(seed, x, z, 0, 4);
+    let mut searches = Vec::new();
+    let mut candidates = Vec::new();
+    for layer in 0..=128 {
+        let mut found = false;
+        for _ in 0..40 {
+            let px = x + random.next_bounded(16)?;
+            let pz = z + random.next_bounded(16)?;
+            let height = chunks[4].height_at(HeightmapKind::MotionBlocking, px, pz);
+            searches.push(DeltaLayerSearch { x: px, z: pz, height });
+            if let Some(y) = find_layer(px, height, pz, layer, |[x, y, z]| Some(chunks[4].block(x, y, z)))? {
+                found = true;
+                candidates.push([px, y, pz]);
+            }
+        }
+        if !found {
+            break;
+        }
+    }
+    let mut overlay = HashMap::new();
+    let mut attempts = Vec::new();
+    for origin in candidates {
+        let name = nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?)?;
+        let biome_accepted = name.strip_prefix("minecraft:").unwrap_or(name) == "basalt_deltas";
+        let writes = if biome_accepted {
+            let writes = plan_delta(
+                origin,
+                &mut random,
+                |_| Some(true),
+                |pos @ [x, y, z]| {
+                    if let Some(state) = overlay.get(&pos) {
+                        Some(*state)
+                    } else {
+                        Some(at(x, z)?.block(x, y, z))
+                    }
+                },
+                (DecorationRandom::next_f64, DecorationRandom::next_bounded),
+            )?;
+            overlay.extend(writes.iter().map(|w| (w.at, w.state)));
+            writes
+        } else {
+            Vec::new()
+        };
+        attempts.push(PlacedDeltaAttempt {
+            origin,
+            biome_accepted,
+            writes,
+        });
+    }
+    Some(PlacedNetherDeltaPreview {
+        searches,
+        attempts,
+        random,
+    })
+}
+
+#[cfg(test)]
+mod placed_delta_tests {
+    use super::*;
+    use crate::worldgen_carver::stage_carved_nether_chunk;
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    #[test]
+    fn natural_placed_delta_matches_java_eager_layers_biomes_and_writes() {
+        let cases = [
+            (
+                -1,
+                include_str!("../../../tools/datagen/worldgen-nether-placed-delta-1.21.11.txt"),
+            ),
+            (
+                4,
+                include_str!("../../../tools/datagen/worldgen-nether-placed-delta-rejected-1.21.11.txt"),
+            ),
+        ];
+        for (center_x, expected) in cases {
+            let chunks = std::array::from_fn(|i| {
+                stage_carved_nether_chunk(
+                    0,
+                    ChunkPos::new(center_x + (i % 3) as i32 - 1, (i / 3) as i32 - 17),
+                )
+                .unwrap()
+                .chunk
+            });
+            let PlacedNetherDeltaPreview {
+                searches,
+                attempts,
+                mut random,
+            } = preview_carved_nether_delta(&chunks, 0).unwrap();
+            let mut actual = format!("seed 0 {center_x} -16\n");
+            let search_count = searches.len();
+            assert_eq!(search_count % 40, 0);
+            for search in searches {
+                writeln!(actual, "scan {} {} {}", search.x, search.z, search.height).unwrap();
+            }
+            let count = attempts.len();
+            let (mut accepted, mut magma, mut lava, mut seam) = (0, 0, 0, 0);
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for call in attempts {
+                let [x, y, z] = call.origin;
+                writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                if call.biome_accepted {
+                    accepted += 1;
+                    writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                }
+                for w in call.writes {
+                    let [x, y, z] = w.at;
+                    let is_lava = w.state == BlockState::parse("lava[level=0]").unwrap();
+                    if is_lava {
+                        lava += 1;
+                    } else {
+                        assert_eq!(w.state.block().name, "magma_block");
+                        magma += 1;
+                    }
+                    seam += usize::from(x.div_euclid(16) != center_x || z.div_euclid(16) != -16);
+                    for word in [x, y, z, i32::from(is_lava)] {
+                        hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+            }
+            if center_x == -1 {
+                assert_eq!(
+                    (search_count, count, accepted, magma, lava, seam),
+                    (240, 133, 133, 149, 125, 65)
+                );
+            } else {
+                assert!(count > 0);
+                assert_eq!((accepted, magma, lava, seam), (0, 0, 0, 0));
+            }
+            writeln!(
+                actual,
+                "end {} {search_count} {count} {accepted} {magma} {lava} {seam} {hash:016x} {:016x}",
+                magma + lava > 0,
+                random.next_u64()
+            )
+            .unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
 }
 
 #[cfg(test)]
