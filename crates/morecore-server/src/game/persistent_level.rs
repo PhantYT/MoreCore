@@ -316,6 +316,116 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    #[derive(Debug, PartialEq, Eq)]
+    enum PublicationFixtureResult {
+        Unpublished,
+        Published,
+        VisibleUnconfirmed,
+    }
+
+    /// Synthetic fixed marker only. There are no images, journals, or startup readers.
+    #[cfg(test)]
+    fn publish_owned_descriptor_fixture(
+        proof: &Proof<'_>,
+        descriptor: &[u8],
+        before_link: impl FnOnce() -> io::Result<()>,
+        after_link: impl FnOnce() -> io::Result<()>,
+    ) -> PublicationFixtureResult {
+        use crate::game::pair_checkpoint_recovery::CheckpointDescriptor;
+
+        let verified_root = || -> bool {
+            proof._level._session.verify().is_ok()
+                && proof
+                    ._level
+                    .root
+                    .symlink_metadata()
+                    .ok()
+                    .zip(proof._directory.metadata().ok())
+                    .is_some_and(|(path, file)| path.is_dir() && key(&path) == key(&file))
+        };
+        if !verified_root() || CheckpointDescriptor::decode(descriptor, proof.id).is_err() {
+            return PublicationFixtureResult::Unpublished;
+        }
+        let held = PathBuf::from(format!("/proc/self/fd/{}", proof._directory.as_raw_fd()));
+        let staged = held.join(".morecore-pair-descriptor-fixture-stage");
+        let visible = held.join(".morecore-pair-descriptor-fixture-visible");
+        if create_owned_file(&staged, descriptor).is_err() {
+            return PublicationFixtureResult::Unpublished;
+        }
+        let linked = before_link().is_ok() && verified_root() && fs::hard_link(&staged, &visible).is_ok();
+        // Cleanup is stage-only. Even a failed post-link sync never removes
+        // or overwrites the final entry visible to an observer.
+        let cleaned = fs::remove_file(&staged).is_ok();
+        if !linked {
+            return PublicationFixtureResult::Unpublished;
+        }
+        if cleaned && after_link().is_ok() && proof._directory.sync_all().is_ok() {
+            PublicationFixtureResult::Published
+        } else {
+            PublicationFixtureResult::VisibleUnconfirmed
+        }
+    }
+
+    #[cfg(test)]
+    fn descriptor_fixture_publication_boundaries(proof: &Proof<'_>, root: &Path) {
+        use crate::game::pair_checkpoint_recovery::{
+            CheckpointDescriptor, PairIdentity, PairImages, PlayerImage, TerrainImage,
+        };
+        use PublicationFixtureResult::*;
+
+        let key = PairIdentity {
+            dimension: Dimension::Overworld,
+            chunk: morecore_types::ChunkPos::new(-33, 7),
+            player: 12,
+        };
+        let images = PairImages::new(
+            (TerrainImage::digest(b"before"), TerrainImage::digest(b"after")),
+            (PlayerImage::digest(b"old"), PlayerImage::digest(b"new")),
+        )
+        .unwrap();
+        let data = CheckpointDescriptor::new(proof.id, key, images).encode();
+        let visible = root.join(".morecore-pair-descriptor-fixture-visible");
+        let stage = root.join(".morecore-pair-descriptor-fixture-stage");
+        let ok = || Ok(());
+        let cut = || Err(io::Error::other("owned fixture interruption"));
+
+        assert_eq!(
+            publish_owned_descriptor_fixture(proof, &data[..40], ok, ok),
+            Unpublished
+        );
+        assert_eq!(
+            publish_owned_descriptor_fixture(proof, &data, cut, ok),
+            Unpublished
+        );
+        assert!(!visible.exists() && !stage.exists());
+        fs::write(&visible, b"foreign completed marker").unwrap();
+        assert_eq!(
+            publish_owned_descriptor_fixture(proof, &data, ok, ok),
+            Unpublished
+        );
+        assert_eq!(fs::read(&visible).unwrap(), b"foreign completed marker");
+        assert!(!stage.exists());
+        fs::remove_file(&visible).unwrap();
+
+        assert_eq!(
+            publish_owned_descriptor_fixture(proof, &data, ok, cut),
+            VisibleUnconfirmed
+        );
+        assert_eq!(fs::read(&visible).unwrap(), data);
+        assert!(!stage.exists());
+        assert_eq!(
+            publish_owned_descriptor_fixture(proof, &data, ok, ok),
+            Unpublished
+        );
+        assert_eq!(fs::read(&visible).unwrap(), data);
+        fs::remove_file(&visible).unwrap();
+
+        assert_eq!(publish_owned_descriptor_fixture(proof, &data, ok, ok), Published);
+        assert_eq!(fs::read(&visible).unwrap(), data);
+        assert!(!stage.exists());
+    }
+
+    #[cfg(test)]
     #[test]
     fn held_registered_pair_root_refuses_copies_links_and_replacements() {
         use std::os::unix::fs::symlink;
@@ -370,6 +480,7 @@ mod paired_root_witness {
         let original_level = fs::read(root.join(LEVEL_FILE)).unwrap();
         let valid = prove(&world, &trusted).unwrap();
         assert!(valid.id == CheckpointWorldId::from_registered_bytes(trusted.world).unwrap());
+        descriptor_fixture_publication_boundaries(&valid, root);
         drop(valid);
         assert_eq!(fs::read(&marker).unwrap(), mark);
         assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), original_level);
