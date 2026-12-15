@@ -1,10 +1,27 @@
 //! Pure state for a bounded, single-coordinator parking handshake. No game,
 //! Java calls, waiting, or worker suspension occur in this module.
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use crate::plugin_gate::{Actor, PluginGate};
 
 const MAX_TARGETS: usize = 64;
+// Coordination instances can coexist or be replaced. A ticket only names
+// one attempt for this process lifetime, not a per-instance ordinal.
+static NEWEST_TICKET: AtomicU64 = AtomicU64::new(0);
+
+fn next_ticket(sequence: &AtomicU64) -> Option<Ticket> {
+    let mut previous = sequence.load(Ordering::Relaxed);
+    loop {
+        let next = previous.checked_add(1)?;
+        match sequence.compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Some(Ticket(next)),
+            Err(actual) => previous = actual,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct RegionId(pub u32);
@@ -29,7 +46,6 @@ struct Attempt {
 
 #[derive(Default)]
 pub struct PluginParking {
-    newest: u64,
     active: Option<Attempt>,
 }
 
@@ -64,16 +80,15 @@ impl PluginParking {
                 return None;
             }
         }
-        let id = self.newest.checked_add(1)?;
-        self.newest = id;
+        let ticket = next_ticket(&NEWEST_TICKET)?;
         self.active = Some(Attempt {
             own_region,
             owner,
             generation,
-            ticket: Ticket(id),
+            ticket,
             targets: plan,
         });
-        Some(Ticket(id))
+        Some(ticket)
     }
 
     /// Called only at a safe point by a requested region. A stale or wrong
@@ -195,5 +210,32 @@ mod tests {
         assert_ne!(first, next);
         assert!(!parking.acknowledge(&gate, first, RegionId(2)));
         assert!(!parking.ready(&gate, a, next));
+    }
+
+    #[test]
+    fn separate_parking_instances_issue_distinct_tickets() {
+        let owner = Actor(15);
+        let [own, peer] = [RegionId(2), RegionId(3)];
+        let mut first_gate = PluginGate::default();
+        let mut second_gate = PluginGate::default();
+        assert_eq!(first_gate.enter(owner), crate::plugin_gate::Admission::Acquired);
+        assert_eq!(second_gate.enter(owner), crate::plugin_gate::Admission::Acquired);
+        let mut first = PluginParking::default();
+        let mut second = PluginParking::default();
+        let first_ticket = first.begin(&first_gate, owner, own, &[(peer, false)]).unwrap();
+        let second_ticket = second.begin(&second_gate, owner, own, &[(peer, false)]).unwrap();
+        assert_ne!(first_ticket, second_ticket);
+        assert!(first.acknowledge(&first_gate, first_ticket, peer));
+        assert!(second.acknowledge(&second_gate, second_ticket, peer));
+        assert!(first.allows_region(&first_gate, owner, first_ticket, peer));
+        assert!(second.allows_region(&second_gate, owner, second_ticket, peer));
+    }
+
+    #[test]
+    fn ticket_sequence_fails_closed_at_exhaustion() {
+        let local = AtomicU64::new(u64::MAX - 1);
+        assert_eq!(next_ticket(&local), Some(Ticket(u64::MAX)));
+        assert_eq!(next_ticket(&local), None);
+        assert_eq!(next_ticket(&local), None);
     }
 }
