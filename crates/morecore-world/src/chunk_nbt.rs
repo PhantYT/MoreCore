@@ -401,6 +401,21 @@ fn known_terrain_edit_blocker(
             Some(_) => Some("Heightmaps"),
         })
         .or_else(|| {
+            document
+                .get("isLightOn")
+                .is_some_and(|tag| !matches!(tag, Tag::Byte(_)))
+                .then_some("isLightOn")
+        })
+        .or_else(|| {
+            ["SkyLight", "BlockLight"].into_iter().find(|key| {
+                sections.iter().any(|section| {
+                    section
+                        .get(key)
+                        .is_some_and(|tag| !matches!(tag, Tag::ByteArray(_)))
+                })
+            })
+        })
+        .or_else(|| {
             sections
                 .iter()
                 .any(has_opaque_block_palette_metadata)
@@ -1589,7 +1604,8 @@ mod tests {
                     Compound::new()
                         .with("Y", -4_i8)
                         .with("foreign_section", 47_i32)
-                        .with("SkyLight", Tag::ByteArray(vec![0; 2048])),
+                        .with("SkyLight", Tag::ByteArray(vec![0; 2048]))
+                        .with("BlockLight", Tag::ByteArray(vec![0; 2048])),
                 ]),
             );
         let original = serialized(&root);
@@ -1605,6 +1621,7 @@ mod tests {
         };
         assert_eq!(sections[0].get_i64("foreign_section"), Some(47));
         assert!(sections[0].get("SkyLight").is_none());
+        assert!(sections[0].get("BlockLight").is_none());
     }
 
     #[test]
@@ -1785,6 +1802,38 @@ mod tests {
         let reopened = decode(&edited).unwrap();
         assert_eq!(reopened.chunk().block(pos.x, pos.y, pos.z), stone);
         assert_eq!(reopened.chunk().block(pos.x, 96, pos.z), BlockState::AIR);
+    }
+
+    #[test]
+    fn terrain_checkpoint_never_discards_opaque_light_fields() {
+        let pos = BlockPos::new(-33 * 16 + 5, 80, 31 * 16 + 14);
+        let stone = BlockState::default_of("stone").unwrap();
+        let opaque = Compound::new().with("value", i64::MAX);
+        let flag = header()
+            .with("sections", List::End)
+            .with("isLightOn", opaque.clone());
+        let section = |y: i8, field| {
+            header().with(
+                "sections",
+                List::Compound(vec![Compound::new().with("Y", y).with(field, opaque.clone())]),
+            )
+        };
+        for (root, field) in [
+            (flag, "isLightOn"),
+            (section(20, "SkyLight"), "SkyLight"),
+            (section(5, "BlockLight"), "BlockLight"),
+        ] {
+            let bytes = serialized(&root);
+            let mut document = decode(&bytes).unwrap();
+            assert_eq!(terrain_edit_blocker(&root), Ok(Some(field)));
+            assert_eq!(document.edit_block(pos, stone, true), None);
+            assert_eq!(document.encode().unwrap(), bytes);
+            document
+                .chunk_mut()
+                .set_block(pos.x, pos.y, pos.z, stone)
+                .unwrap();
+            assert!(matches!(document.encode(), Err(ChunkNbtError::UnsafeEdit(key)) if key == field));
+        }
     }
 
     fn block_tick_fixture() -> (Compound, Compound, BlockPos) {
