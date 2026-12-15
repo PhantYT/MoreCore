@@ -332,7 +332,22 @@ mod paired_root_witness {
         after_link: impl FnOnce() -> io::Result<()>,
     ) -> PublicationFixtureResult {
         use crate::game::pair_checkpoint_recovery::CheckpointDescriptor;
+        if CheckpointDescriptor::decode(descriptor, proof.id).is_err() {
+            return PublicationFixtureResult::Unpublished;
+        }
+        publish_owned_frame_fixture(proof, descriptor, "descriptor", before_link, after_link)
+    }
 
+    /// The caller validates the fixture's format before transferring bytes.
+    /// No production journal marker is created.
+    #[cfg(test)]
+    fn publish_owned_frame_fixture(
+        proof: &Proof<'_>,
+        bytes: &[u8],
+        kind: &'static str,
+        before_link: impl FnOnce() -> io::Result<()>,
+        after_link: impl FnOnce() -> io::Result<()>,
+    ) -> PublicationFixtureResult {
         let verified_root = || -> bool {
             proof._level._session.verify().is_ok()
                 && proof
@@ -343,13 +358,13 @@ mod paired_root_witness {
                     .zip(proof._directory.metadata().ok())
                     .is_some_and(|(path, file)| path.is_dir() && key(&path) == key(&file))
         };
-        if !verified_root() || CheckpointDescriptor::decode(descriptor, proof.id).is_err() {
+        if !verified_root() {
             return PublicationFixtureResult::Unpublished;
         }
         let held = PathBuf::from(format!("/proc/self/fd/{}", proof._directory.as_raw_fd()));
-        let staged = held.join(".morecore-pair-descriptor-fixture-stage");
-        let visible = held.join(".morecore-pair-descriptor-fixture-visible");
-        if create_owned_file(&staged, descriptor).is_err() {
+        let staged = held.join(format!(".morecore-pair-{kind}-fixture-stage"));
+        let visible = held.join(format!(".morecore-pair-{kind}-fixture-visible"));
+        if create_owned_file(&staged, bytes).is_err() {
             return PublicationFixtureResult::Unpublished;
         }
         let linked = before_link().is_ok() && verified_root() && fs::hard_link(&staged, &visible).is_ok();
@@ -426,6 +441,123 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    fn afterimage_frame_publication_boundaries(server: &Path) {
+        use crate::game::{
+            pair_checkpoint_recovery::{
+                CheckpointDescriptor, PairIdentity, PairImages, PlayerImage, RetainedPairAfterimages,
+                TerrainImage,
+            },
+            playerdata::PlayerData,
+        };
+        use PublicationFixtureResult::*;
+        use morecore_types::ChunkPos;
+        use morecore_world::{chunk::Chunk, chunk_nbt::ChunkNbt};
+
+        let open = || {
+            PersistentLevel::open(
+                server,
+                &FlatSettings::default(),
+                "Paired images",
+                GameMode::Survival,
+            )
+            .unwrap()
+        };
+        let world = open();
+        let root = world.world_root().to_owned();
+        let trusted = Registration {
+            directory: key(&root.metadata().unwrap()),
+            world: [9; 32],
+            owner: fs::read(root.join(OWNER_FILE)).unwrap().try_into().unwrap(),
+        };
+        let marker = [MARKER_MAGIC.as_slice(), &trusted.world, &trusted.owner].concat();
+        fs::write(root.join(MARKER), marker).unwrap();
+
+        let key = PairIdentity {
+            dimension: Dimension::Overworld,
+            chunk: ChunkPos::new(-33, 7),
+            player: 12,
+        };
+        let biome = morecore_data::biome_by_name("plains").unwrap();
+        let terrain = ChunkNbt::from_chunk(Chunk::new(
+            key.chunk,
+            key.dimension.min_y(),
+            key.dimension.height(),
+            biome,
+        ))
+        .encode()
+        .unwrap();
+        let player = PlayerData::new(
+            key.player,
+            [0.0, 64.0, 0.0],
+            [0.0, 0.0],
+            GameMode::Survival,
+            key.dimension.key(),
+        )
+        .encode()
+        .unwrap();
+        let images = PairImages::new(
+            (TerrainImage::digest(b"before"), TerrainImage::digest(&terrain)),
+            (PlayerImage::digest(b"old"), PlayerImage::digest(&player)),
+        )
+        .unwrap();
+        let owner = CheckpointWorldId::from_registered_bytes(trusted.world).unwrap();
+        let descriptor = CheckpointDescriptor::new(owner, key, images);
+        let frame = RetainedPairAfterimages::validate(&descriptor, &terrain, &player, biome)
+            .ok()
+            .unwrap()
+            .encode_frame();
+        let visible = root.join(".morecore-pair-images-fixture-visible");
+        let stage = root.join(".morecore-pair-images-fixture-stage");
+        let ok = || Ok(());
+        let cut = || Err(io::Error::other("owned fixture interruption"));
+        let publish = |proof: &Proof<'_>, bytes: &[u8], cut_after| {
+            if RetainedPairAfterimages::decode_frame(bytes, proof.id, biome).is_err() {
+                return Unpublished;
+            }
+            publish_owned_frame_fixture(
+                proof,
+                bytes,
+                "images",
+                ok,
+                || if cut_after { cut() } else { ok() },
+            )
+        };
+
+        {
+            let proof = prove(&world, &trusted).unwrap();
+            assert_eq!(publish(&proof, &frame[..frame.len() - 1], false), Unpublished);
+            assert!(!visible.exists() && !stage.exists());
+            assert_eq!(publish(&proof, &frame, true), VisibleUnconfirmed);
+        }
+        // Real handle teardown and reopen with a newly acquired session. This
+        // checks retained bytes, not whether an OS crash would persist them.
+        drop(world);
+        let world = open();
+        let proof = prove(&world, &trusted).unwrap();
+        let found = fs::read(&visible).unwrap();
+        assert_eq!(found, frame);
+        let decoded = RetainedPairAfterimages::decode_frame(&found, proof.id, biome)
+            .ok()
+            .unwrap();
+        assert_eq!(decoded.decoded_images(), (terrain.as_slice(), player.as_slice()));
+
+        // Simulate corrupt media in the owned fixture only. Another attempt
+        // must never replace a visible but invalid image frame.
+        let mut corrupt = found;
+        corrupt.pop();
+        fs::write(&visible, &corrupt).unwrap();
+        assert!(
+            RetainedPairAfterimages::decode_frame(&fs::read(&visible).unwrap(), proof.id, biome).is_err()
+        );
+        assert_eq!(publish(&proof, &frame, false), Unpublished);
+        assert_eq!(fs::read(&visible).unwrap(), corrupt);
+        assert!(!stage.exists());
+        fs::remove_file(&visible).unwrap();
+        assert_eq!(publish(&proof, &frame, false), Published);
+        assert_eq!(fs::read(&visible).unwrap(), frame);
+    }
+
+    #[cfg(test)]
     #[test]
     fn held_registered_pair_root_refuses_copies_links_and_replacements() {
         use std::os::unix::fs::symlink;
@@ -454,6 +586,8 @@ mod paired_root_witness {
         }
 
         let f = Fixture::new();
+        let frame_fixture = Fixture::new();
+        afterimage_frame_publication_boundaries(&frame_fixture.0);
         let world = f.open().unwrap();
         let root = world.world_root();
         let owner: [u8; 32] = fs::read(root.join(OWNER_FILE)).unwrap().try_into().unwrap();
