@@ -318,6 +318,175 @@ pub fn preview_carved_nether_selected_ores(
     })
 }
 
+/// The selected ore features' intended changes and independent feature streams.
+#[derive(Clone, Debug)]
+pub struct NetherGoldQuartzOrePreview {
+    pub magma: Vec<crate::worldgen_magma::NetherMagmaOreInvocation>,
+    pub magma_random: DecorationRandom,
+    pub banded:
+        [crate::worldgen_magma::NetherPairedOreRun<crate::worldgen_magma::NetherSelectedBandedOre>; 4],
+}
+
+/// Preview selected Java 1.21.11 step 7 ores: magma (11), deltas gold (13),
+/// deltas quartz (14), regular gold (19), regular quartz (20). Later runs see
+/// earlier ore edits through a private overlay. This omits other features
+/// between the five indices; it does not mutate the source or stage live data.
+pub fn preview_carved_nether_selected_ores_with_gold(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<NetherGoldQuartzOrePreview> {
+    use crate::{
+        HeightmapKind,
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+        worldgen_magma::plan_seeded_offline_nether_selected_banded_ores,
+    };
+    let (magma, magma_random) = preview_carved_nether_magma_ore(chunks, seed)?;
+    let center = chunks[4].pos();
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let zoom = biome_zoom_seed(seed);
+    let at = |x: i32, z: i32| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        ((0..3).contains(&dx) && (0..3).contains(&dz)).then(|| &chunks[(dz * 3 + dx) as usize])
+    };
+    let magma_block = BlockState::default_of("magma_block")?;
+    let placed: HashSet<_> = magma
+        .iter()
+        .flat_map(|call| call.writes.iter().copied())
+        .collect();
+    let banded = plan_seeded_offline_nether_selected_banded_ores(
+        seed,
+        center,
+        |origin| nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?),
+        // Replacing motion-blocking netherrack with magma does not change ocean-floor height.
+        |x, z| Some(at(x, z)?.height_at(HeightmapKind::OceanFloor, x, z)),
+        |[x, y, z]| at(x, z).map(|_| (0..128).contains(&y)),
+        |pos @ [x, y, z]| {
+            if placed.contains(&pos) {
+                Some(magma_block)
+            } else {
+                Some(at(x, z)?.block(x, y, z))
+            }
+        },
+    )?;
+    Some(NetherGoldQuartzOrePreview {
+        magma,
+        magma_random,
+        banded,
+    })
+}
+
+#[cfg(test)]
+mod gold_ore_pipeline_tests {
+    use super::*;
+    use crate::worldgen_carver::stage_carved_nether_chunk;
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    #[test]
+    fn natural_gold_ore_pipeline_matches_native_shared_scratch() {
+        for (center_x, expected_counts, native) in [
+            (
+                0,
+                [38, 27, 139, 19, 44],
+                include_str!("../../../tools/datagen/worldgen-nether-gold-pipeline-mixed-1.21.11.txt"),
+            ),
+            (
+                4,
+                [208, 0, 0, 64, 170],
+                include_str!("../../../tools/datagen/worldgen-nether-gold-pipeline-overlap-1.21.11.txt"),
+            ),
+        ] {
+            let chunks = std::array::from_fn(|i| {
+                let pos = ChunkPos::new(center_x + (i % 3) as i32 - 1, (i / 3) as i32 - 17);
+                stage_carved_nether_chunk(0, pos).unwrap().chunk
+            });
+            let NetherGoldQuartzOrePreview {
+                magma,
+                mut magma_random,
+                banded,
+            } = preview_carved_nether_selected_ores_with_gold(&chunks, 0).unwrap();
+            let mut actual = format!("seed 0 {center_x} -16\nvariant ore_magma\n");
+            let mut all_writes = HashSet::new();
+            let mut record_writes = |actual: &mut String, writes: Vec<[i32; 3]>, expected| {
+                assert_eq!(writes.len(), expected);
+                for at @ [x, y, z] in writes {
+                    let dx = x.div_euclid(16) - center_x + 1;
+                    let dz = z.div_euclid(16) + 17;
+                    assert_eq!(
+                        chunks[(dz * 3 + dx) as usize].block(x, y, z).block().name,
+                        "netherrack"
+                    );
+                    assert!(all_writes.insert(at));
+                    writeln!(actual, "write {x} {y} {z}").unwrap();
+                }
+            };
+            let mut writes = Vec::new();
+            for run in magma {
+                let [x, y, z] = run.origin;
+                writeln!(actual, "candidate {x} {y} {z}\naccepted {x} {y} {z}").unwrap();
+                writes.extend(run.writes);
+            }
+            if center_x == 4 {
+                // Both of these cells become quartz when placed ahead of gold.
+                // With native relative order, gold reserves them before quartz.
+                let independent = preview_carved_nether_selected_ores(&chunks, 0).unwrap();
+                for overlap in [[65, 48, -257], [66, 48, -257]] {
+                    assert!(
+                        independent.quartz[1]
+                            .attempts
+                            .iter()
+                            .any(|call| call.writes.contains(&overlap))
+                    );
+                    assert!(
+                        banded[2]
+                            .attempts
+                            .iter()
+                            .any(|call| call.writes.contains(&overlap))
+                    );
+                    assert!(
+                        !banded[3]
+                            .attempts
+                            .iter()
+                            .any(|call| call.writes.contains(&overlap))
+                    );
+                }
+            }
+            record_writes(&mut actual, writes, expected_counts[0]);
+            writeln!(
+                actual,
+                "end {} {:016x}",
+                expected_counts[0],
+                magma_random.next_u64()
+            )
+            .unwrap();
+            for (mut run, expected) in banded.into_iter().zip(expected_counts.into_iter().skip(1)) {
+                use crate::worldgen_magma::{NetherGoldOrePlacement, NetherSelectedBandedOre};
+                let name = match run.variant {
+                    NetherSelectedBandedOre::Gold(NetherGoldOrePlacement::Deltas) => "ore_gold_deltas",
+                    NetherSelectedBandedOre::Gold(NetherGoldOrePlacement::Nether) => "ore_gold_nether",
+                    NetherSelectedBandedOre::Quartz(NetherQuartzOrePlacement::Deltas) => "ore_quartz_deltas",
+                    NetherSelectedBandedOre::Quartz(NetherQuartzOrePlacement::Nether) => "ore_quartz_nether",
+                };
+                writeln!(actual, "variant {name}").unwrap();
+                let mut writes = Vec::new();
+                for call in run.attempts {
+                    let [x, y, z] = call.origin;
+                    writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                    if call.biome_accepted {
+                        writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                    }
+                    writes.extend(call.writes);
+                }
+                record_writes(&mut actual, writes, expected);
+                writeln!(actual, "end {expected} {:016x}", run.random.next_u64()).unwrap();
+            }
+            assert_eq!(actual, native);
+        }
+    }
+}
+
 #[cfg(test)]
 mod selected_ore_pipeline_tests {
     use super::*;
@@ -561,6 +730,100 @@ mod natural_quartz_ore_tests {
         let mut invalid = chunks;
         invalid.swap(0, 1);
         assert!(preview_carved_nether_quartz_pair(&invalid, 0).is_none());
+    }
+}
+
+/// Preview the two gold variants over a borrowed carved Nether 3×3. Uses
+/// native seeded biome lookup and the snapshot's ocean-floor heightmaps;
+/// only returns intended changes and never mutates terrain or light.
+pub fn preview_carved_nether_gold_pair(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<[crate::worldgen_magma::NetherGoldOreRun; 2]> {
+    use crate::{
+        HeightmapKind,
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+        worldgen_magma::plan_seeded_offline_nether_gold_pair,
+    };
+    validate_unlit_nether_neighborhood(chunks)?;
+    let center = chunks[4].pos();
+    if !(-1_874_998..=1_874_998).contains(&center.x) || !(-1_874_998..=1_874_998).contains(&center.z) {
+        return None;
+    }
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let zoom = biome_zoom_seed(seed);
+    let at = |x: i32, z: i32| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        ((0..3).contains(&dx) && (0..3).contains(&dz)).then(|| &chunks[(dz * 3 + dx) as usize])
+    };
+    plan_seeded_offline_nether_gold_pair(
+        seed,
+        center,
+        |origin| nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?),
+        |x, z| Some(at(x, z)?.height_at(HeightmapKind::OceanFloor, x, z)),
+        |[x, y, z]| at(x, z).map(|_| (0..128).contains(&y)),
+        |[x, y, z]| Some(at(x, z)?.block(x, y, z)),
+    )
+}
+
+#[cfg(test)]
+mod natural_gold_ore_tests {
+    use super::*;
+    use crate::worldgen_carver::stage_carved_nether_chunk;
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    #[test]
+    fn natural_carved_gold_pair_preview_matches_native_java() {
+        let chunks = std::array::from_fn(|i| {
+            let pos = ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 17);
+            stage_carved_nether_chunk(0, pos).unwrap().chunk
+        });
+        let runs = preview_carved_nether_gold_pair(&chunks, 0).unwrap();
+        let mut actual = String::from("seed 0 0 -16\n");
+        let (mut seam, mut accepted) = (0, 0);
+        let mut all_writes = HashSet::new();
+        for (mut run, (expected_attempts, expected_writes)) in runs.into_iter().zip([(20, 27), (10, 19)]) {
+            let name = match run.variant {
+                crate::worldgen_magma::NetherGoldOrePlacement::Deltas => "ore_gold_deltas",
+                crate::worldgen_magma::NetherGoldOrePlacement::Nether => "ore_gold_nether",
+            };
+            writeln!(actual, "variant {name}").unwrap();
+            assert_eq!(run.attempts.len(), expected_attempts);
+            let mut writes = Vec::new();
+            for call in run.attempts {
+                let [x, y, z] = call.origin;
+                writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                if call.biome_accepted {
+                    writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                    accepted += 1;
+                }
+                for at @ [x, y, z] in call.writes {
+                    let dx = x.div_euclid(16) + 1;
+                    let dz = z.div_euclid(16) + 17;
+                    let slot = (dz * 3 + dx) as usize;
+                    assert_eq!(chunks[slot].block(x, y, z).block().name, "netherrack");
+                    assert!(all_writes.insert(at));
+                    seam += usize::from(slot != 4);
+                    writes.push(at);
+                }
+            }
+            assert_eq!(writes.len(), expected_writes);
+            for [x, y, z] in writes {
+                writeln!(actual, "write {x} {y} {z}").unwrap();
+            }
+            writeln!(actual, "end {expected_writes} {:016x}", run.random.next_u64()).unwrap();
+        }
+        assert_eq!((all_writes.len(), accepted, seam), (46, 14, 3));
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-natural-gold-ore-1.21.11.txt")
+        );
+        let mut invalid = chunks;
+        invalid.swap(0, 1);
+        assert!(preview_carved_nether_gold_pair(&invalid, 0).is_none());
     }
 }
 
@@ -963,7 +1226,7 @@ pub const NETHER_QUARTZ_ORE_ORDER: [NetherQuartzOrePlacement; 2] =
     [NetherQuartzOrePlacement::Deltas, NetherQuartzOrePlacement::Nether];
 
 impl NetherQuartzOrePlacement {
-    const fn placement(self) -> (i32, i32) {
+    pub(crate) const fn placement(self) -> (i32, i32) {
         match self {
             Self::Deltas => (14, 32),
             Self::Nether => (20, 16),
@@ -987,9 +1250,19 @@ pub fn seeded_nether_quartz_ore_origins(
     seed: i64,
     chunk: morecore_types::ChunkPos,
     variant: NetherQuartzOrePlacement,
-    mut visit: impl FnMut([i32; 3], &mut DecorationRandom),
+    visit: impl FnMut([i32; 3], &mut DecorationRandom),
 ) -> Option<(i64, DecorationRandom)> {
     let (index, count) = variant.placement();
+    seeded_nether_banded_ore_origins(seed, chunk, index, count, visit)
+}
+
+pub(crate) fn seeded_nether_banded_ore_origins(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    index: i32,
+    count: i32,
+    mut visit: impl FnMut([i32; 3], &mut DecorationRandom),
+) -> Option<(i64, DecorationRandom)> {
     let x = chunk.x.checked_mul(16)?;
     let z = chunk.z.checked_mul(16)?;
     x.checked_add(15)?;

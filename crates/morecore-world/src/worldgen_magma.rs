@@ -7,7 +7,7 @@ use morecore_data::BlockState;
 use crate::{
     worldgen_features::{
         NETHER_QUARTZ_ORE_ORDER, NetherQuartzOrePlacement, default_nether_quartz_ore_biome,
-        seeded_nether_magma_ore_origins, seeded_nether_quartz_ore_origins,
+        seeded_nether_banded_ore_origins, seeded_nether_magma_ore_origins,
     },
     worldgen_random::{DecorationRandom, LegacyRandom},
 };
@@ -261,21 +261,24 @@ pub fn plan_seeded_offline_nether_magma_ore<'a>(
     Some((trace?, random))
 }
 
-/// One attempted quartz origin; rejected biomes consume no configured RNG.
+/// One attempted ore origin; rejected biomes consume no configured RNG.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NetherQuartzOreInvocation {
+pub struct NetherPairedOreInvocation {
     pub origin: [i32; 3],
     pub biome_accepted: bool,
     pub writes: Vec<[i32; 3]>,
 }
 
-/// A single quartz variant's trace and its final feature stream.
+/// A single ore variant's trace and its final feature stream.
 #[derive(Clone, Debug)]
-pub struct NetherQuartzOreRun {
-    pub variant: NetherQuartzOrePlacement,
-    pub attempts: Vec<NetherQuartzOreInvocation>,
+pub struct NetherPairedOreRun<V> {
+    pub variant: V,
+    pub attempts: Vec<NetherPairedOreInvocation>,
     pub random: DecorationRandom,
 }
+
+pub type NetherQuartzOreInvocation = NetherPairedOreInvocation;
+pub type NetherQuartzOreRun = NetherPairedOreRun<NetherQuartzOrePlacement>;
 
 /// Preview the two quartz variants in native relative order, with independent
 /// seeded streams and a shared in-memory overlay. Other step 7 features are
@@ -283,63 +286,184 @@ pub struct NetherQuartzOreRun {
 pub fn plan_seeded_offline_nether_quartz_pair<'a>(
     seed: i64,
     chunk: morecore_types::ChunkPos,
+    biome: impl FnMut([i32; 3]) -> Option<&'a str>,
+    ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
+    writable: impl FnMut([i32; 3]) -> Option<bool>,
+    read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<[NetherQuartzOreRun; 2]> {
+    let bands = NETHER_QUARTZ_ORE_ORDER.map(|variant| {
+        let (index, count) = variant.placement();
+        OreBand(variant, index, count)
+    });
+    plan_nether_ore_pair::<14, _>(
+        seed,
+        chunk,
+        bands,
+        "nether_quartz_ore",
+        (biome, ocean_floor, writable, read),
+    )
+}
+
+/// The native gold variants share the size-10 configured ore.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetherGoldOrePlacement {
+    Deltas,
+    Nether,
+}
+
+pub type NetherGoldOreRun = NetherPairedOreRun<NetherGoldOrePlacement>;
+
+/// Plan the two default gold variants in relative native order (13 then 19).
+/// No edits to the caller's snapshot, intervening features, or live writes.
+pub fn plan_seeded_offline_nether_gold_pair<'a>(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    biome: impl FnMut([i32; 3]) -> Option<&'a str>,
+    ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
+    writable: impl FnMut([i32; 3]) -> Option<bool>,
+    read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<[NetherGoldOreRun; 2]> {
+    plan_nether_ore_pair::<10, _>(
+        seed,
+        chunk,
+        [
+            OreBand(NetherGoldOrePlacement::Deltas, 13, 20),
+            OreBand(NetherGoldOrePlacement::Nether, 19, 10),
+        ],
+        "nether_gold_ore",
+        (biome, ocean_floor, writable, read),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct OreBand<V>(V, i32, i32);
+
+fn plan_nether_ore_pair<'a, const SIZE: usize, V: Copy>(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    [first, second]: [OreBand<V>; 2],
+    block: &str,
+    readers: (
+        impl FnMut([i32; 3]) -> Option<&'a str>,
+        impl FnMut(i32, i32) -> Option<i32>,
+        impl FnMut([i32; 3]) -> Option<bool>,
+        impl FnMut([i32; 3]) -> Option<BlockState>,
+    ),
+) -> Option<[NetherPairedOreRun<V>; 2]> {
+    let (mut biome, mut ocean_floor, mut writable, mut read) = readers;
+    let ore = BlockState::default_of(block)?;
+    let mut previous = std::collections::HashMap::new();
+    let mut run = |band, membership| {
+        plan_nether_ore_band::<SIZE, _>(
+            (seed, chunk, band, membership),
+            ore,
+            (&mut biome, &mut ocean_floor, &mut writable, &mut read),
+            &mut previous,
+        )
+    };
+    Some([
+        run(first, NetherQuartzOrePlacement::Deltas)?,
+        run(second, NetherQuartzOrePlacement::Nether)?,
+    ])
+}
+
+fn plan_nether_ore_band<'a, const SIZE: usize, V: Copy>(
+    (seed, chunk, OreBand(variant, index, count), membership): (
+        i64,
+        morecore_types::ChunkPos,
+        OreBand<V>,
+        NetherQuartzOrePlacement,
+    ),
+    ore: BlockState,
+    (mut biome, mut ocean_floor, mut writable, mut read): (
+        impl FnMut([i32; 3]) -> Option<&'a str>,
+        impl FnMut(i32, i32) -> Option<i32>,
+        impl FnMut([i32; 3]) -> Option<bool>,
+        impl FnMut([i32; 3]) -> Option<BlockState>,
+    ),
+    previous: &mut std::collections::HashMap<[i32; 3], BlockState>,
+) -> Option<NetherPairedOreRun<V>> {
+    let mut trace = Some(Vec::new());
+    let (_, random) = seeded_nether_banded_ore_origins(seed, chunk, index, count, |origin, rng| {
+        let Some(mut visits) = trace.take() else {
+            return;
+        };
+        let mut attempt = || {
+            let biome_accepted = default_nether_quartz_ore_biome(membership, biome(origin)?)?;
+            let writes = if biome_accepted {
+                plan_ore::<SIZE, _>(
+                    origin,
+                    rng,
+                    &mut ocean_floor,
+                    &mut writable,
+                    |at| previous.get(&at).copied().or_else(|| read(at)),
+                    (
+                        DecorationRandom::next_f32,
+                        DecorationRandom::next_bounded,
+                        DecorationRandom::next_f64,
+                    ),
+                )?
+            } else {
+                Vec::new()
+            };
+            Some(NetherPairedOreInvocation {
+                origin,
+                biome_accepted,
+                writes,
+            })
+        };
+        if let Some(result) = attempt() {
+            previous.extend(result.writes.iter().copied().map(|pos| (pos, ore)));
+            visits.push(result);
+            trace = Some(visits);
+        }
+    })?;
+    Some(NetherPairedOreRun {
+        variant,
+        attempts: trace?,
+        random,
+    })
+}
+
+/// The selected banded ore features in Java's relative step-7 order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetherSelectedBandedOre {
+    Gold(NetherGoldOrePlacement),
+    Quartz(NetherQuartzOrePlacement),
+}
+
+/// Runs gold and quartz in relative native order over a private overlay.
+/// The reader can include earlier magma intents; no cells are committed.
+pub(crate) fn plan_seeded_offline_nether_selected_banded_ores<'a>(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
     mut biome: impl FnMut([i32; 3]) -> Option<&'a str>,
     mut ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
     mut writable: impl FnMut([i32; 3]) -> Option<bool>,
     mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
-) -> Option<[NetherQuartzOreRun; 2]> {
+) -> Option<[NetherPairedOreRun<NetherSelectedBandedOre>; 4]> {
+    use NetherGoldOrePlacement::{Deltas as GoldDeltas, Nether as GoldNether};
+    use NetherQuartzOrePlacement::{Deltas, Nether};
+    use NetherSelectedBandedOre::{Gold, Quartz};
+    let gold = BlockState::default_of("nether_gold_ore")?;
     let quartz = BlockState::default_of("nether_quartz_ore")?;
-    let mut previous = HashSet::new();
-    let mut run = |variant| {
-        let mut trace = Some(Vec::new());
-        let (_, random) = seeded_nether_quartz_ore_origins(seed, chunk, variant, |origin, rng| {
-            let Some(mut visits) = trace.take() else {
-                return;
-            };
-            let mut attempt = || {
-                let biome_accepted = default_nether_quartz_ore_biome(variant, biome(origin)?)?;
-                let writes = if biome_accepted {
-                    plan_ore::<14, _>(
-                        origin,
-                        rng,
-                        &mut ocean_floor,
-                        &mut writable,
-                        |at| {
-                            if previous.contains(&at) {
-                                Some(quartz)
-                            } else {
-                                read(at)
-                            }
-                        },
-                        (
-                            DecorationRandom::next_f32,
-                            DecorationRandom::next_bounded,
-                            DecorationRandom::next_f64,
-                        ),
-                    )?
-                } else {
-                    Vec::new()
-                };
-                Some(NetherQuartzOreInvocation {
-                    origin,
-                    biome_accepted,
-                    writes,
-                })
-            };
-            if let Some(result) = attempt() {
-                previous.extend(result.writes.iter().copied());
-                visits.push(result);
-                trace = Some(visits);
-            }
-        })?;
-        Some(NetherQuartzOreRun {
-            variant,
-            attempts: trace?,
-            random,
-        })
-    };
-    let [first, second] = NETHER_QUARTZ_ORE_ORDER;
-    Some([run(first)?, run(second)?])
+    let mut previous = std::collections::HashMap::new();
+    macro_rules! plan {
+        ($size:literal, $variant:expr, $index:literal, $count:literal, $membership:expr, $ore:expr) => {
+            plan_nether_ore_band::<$size, _>(
+                (seed, chunk, OreBand($variant, $index, $count), $membership),
+                $ore,
+                (&mut biome, &mut ocean_floor, &mut writable, &mut read),
+                &mut previous,
+            )?
+        };
+    }
+    Some([
+        plan!(10, Gold(GoldDeltas), 13, 20, Deltas, gold),
+        plan!(14, Quartz(Deltas), 14, 32, Deltas, quartz),
+        plan!(10, Gold(GoldNether), 19, 10, Nether, gold),
+        plan!(14, Quartz(Nether), 20, 16, Nether, quartz),
+    ])
 }
 
 #[cfg(test)]
