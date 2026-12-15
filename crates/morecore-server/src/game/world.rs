@@ -19,6 +19,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::world_disk::{PreparedChestAdoption, StoredChunk};
 
 use crate::net::outbound::ChunkFrames;
+use crate::plugin_block_view::{BlockView, ViewStamp};
 
 pub const OVERWORLD_MIN_Y: i32 = Dimension::Overworld.min_y();
 pub const OVERWORLD_HEIGHT: u32 = Dimension::Overworld.height();
@@ -388,6 +389,26 @@ impl Chunks {
     pub(super) fn loaded_terrain_block(&self, pos: BlockPos) -> Option<BlockState> {
         let holder = self.map.get(&pos.chunk()).filter(|h| !h.placeholder)?;
         Some(holder.stored.chunk().block(pos.x & 15, pos.y, pos.z & 15))
+    }
+
+    /// Borrow the current host terrain view and both holder stamps in one
+    /// lookup; missing or placeholder terrain stays unavailable. The region
+    /// owner, not this storage helper, controls future bridge admission.
+    #[allow(dead_code)] // Owned bridge adapter; intentionally not called by gameplay.
+    pub(super) fn loaded_plugin_view(
+        &self,
+        dimension: Dimension,
+        pos: ChunkPos,
+    ) -> Option<(ViewStamp, BlockView<'_>)> {
+        let holder = self.map.get(&pos).filter(|holder| !holder.placeholder)?;
+        let stamp = ViewStamp {
+            dimension,
+            chunk: pos,
+            incarnation: holder.incarnation,
+            revision: holder.revision,
+        };
+        let view = BlockView::from_snapshot(holder.stored.chunk(), stamp)?;
+        Some((stamp, view))
     }
 
     /// The stored quart-cell biome, without probing disk or clamping out-of-height positions.
@@ -968,6 +989,48 @@ mod tests {
         assert!(chunks.load(chunk, 1, &world));
         assert!(!chunks.furnace_stamp_is_current(pos, Some(before_unload)));
         assert!(chunks.furnace_stamp_is_current(pos, None));
+    }
+
+    #[test]
+    fn loaded_plugin_view_borrows_one_real_holder_and_never_opens_missing_terrain() {
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let mut chunks = Chunks::default();
+        let pos = BlockPos::new(-1, 25, -1);
+        let chunk = pos.chunk();
+        let foreign = ChunkPos::new(0, -1);
+        assert!(chunks.loaded_plugin_view(Dimension::Overworld, chunk).is_none());
+        assert_eq!(chunks.len(), 0);
+        assert!(chunks.insert_placeholder(foreign, 0, &world));
+        assert!(chunks.loaded_plugin_view(Dimension::Overworld, foreign).is_none());
+        assert_eq!(chunks.len(), 1);
+        assert!(chunks.load(chunk, 0, &world));
+        assert!(chunks.loaded_plugin_view(Dimension::Nether, chunk).is_none());
+        let (original, view) = chunks.loaded_plugin_view(Dimension::Overworld, chunk).unwrap();
+        assert_eq!(
+            chunks.light_status(chunk).unwrap().stamp,
+            TerrainStamp(original.incarnation, original.revision)
+        );
+        assert_eq!(view.read(original, pos).unwrap().block_data, "minecraft:air");
+        assert!(view.read(original, BlockPos::new(0, 25, -1)).is_none());
+
+        let stone = BlockState::default_of("stone").unwrap();
+        assert!(chunks.set_block(pos, stone).is_some());
+        let (edited, view) = chunks.loaded_plugin_view(Dimension::Overworld, chunk).unwrap();
+        assert_eq!(edited.incarnation, original.incarnation);
+        assert_ne!(edited.revision, original.revision);
+        assert!(view.read(original, pos).is_none());
+        assert_eq!(view.read(edited, pos).unwrap().block_data, "minecraft:stone");
+
+        chunks.map.remove(&chunk);
+        assert!(chunks.loaded_plugin_view(Dimension::Overworld, chunk).is_none());
+        assert_eq!(chunks.len(), 1);
+        assert!(chunks.load(chunk, 1, &world));
+        let (replacement, view) = chunks.loaded_plugin_view(Dimension::Overworld, chunk).unwrap();
+        assert_ne!(replacement.incarnation, original.incarnation);
+        assert_eq!(replacement.revision, original.revision);
+        assert!(view.read(original, pos).is_none());
+        assert_eq!(view.read(replacement, pos).unwrap().block_data, "minecraft:air");
+        assert_eq!(chunks.len(), 2);
     }
 
     #[test]
