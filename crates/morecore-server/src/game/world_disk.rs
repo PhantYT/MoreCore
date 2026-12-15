@@ -1406,6 +1406,113 @@ mod tests {
         }
     }
 
+    #[test]
+    fn paired_descriptor_classifies_decoded_records_after_each_disk_cut() {
+        use super::super::pair_checkpoint_recovery::{
+            CheckpointDescriptor, CheckpointWorldId, PairIdentity, PairImages, PairState, PlayerImage,
+            TerrainImage,
+        };
+
+        let uuid = 12;
+        let key = PairIdentity {
+            dimension: Dimension::Overworld,
+            chunk: POS,
+            player: uuid,
+        };
+        let owner = CheckpointWorldId::from_registered_bytes([1; 32]).unwrap();
+        let changed = BlockPos::new(POS.x * 16 + 1, MIN_Y + 2, POS.z * 16 + 1);
+        let saved = PlayerData::new(
+            uuid,
+            [f64::from(changed.x), f64::from(changed.y), f64::from(changed.z)],
+            [0.0, 0.0],
+            GameMode::Survival,
+            key.dimension.key(),
+        );
+        let mut updated = saved.clone();
+        updated.rotation[0] = 45.0;
+        let fixture_images = |disk: &WorldDisk| {
+            let (raw, revision) = disk.read_chunk_image(POS, true).unwrap().unwrap();
+            assert!(!revision.external);
+            let doc =
+                ChunkNbt::decode_in_dimension(&raw, POS, MIN_Y, HEIGHT, biome(), key.dimension).unwrap();
+            assert!(doc.permits_terrain_edit());
+            let (profile, bytes) = PlayerData::load_with_image(&disk.root.join("playerdata"), uuid)
+                .unwrap()
+                .unwrap();
+            assert!(profile.inventory_supported());
+            assert_eq!(profile.dimension, key.dimension.key());
+            (TerrainImage::digest(&raw), PlayerImage::digest(&bytes))
+        };
+
+        // Produce every endpoint with the real storage codecs, before framing
+        // the descriptor. Only the isolated fixture paths below are written.
+        let source = Fixture::new();
+        let mut disk = source.open();
+        let mut chunk = fresh();
+        disk.save_chunk(&mut chunk).unwrap();
+        disk.save_player(&saved).unwrap();
+        let before = fixture_images(&disk);
+        assert_eq!(chunk.edit_block(changed, stone()), Some(BlockState::AIR));
+        disk.save_chunk(&mut chunk).unwrap();
+        disk.save_player(&updated).unwrap();
+        let after = fixture_images(&disk);
+        let pair = PairImages::new((before.0, after.0), (before.1, after.1)).unwrap();
+        let frame = CheckpointDescriptor::new(owner, key, pair).encode();
+
+        for terrain_first in [true, false] {
+            let fixture = Fixture::new();
+            let (_, path) = fixture.region(POS);
+            let player_path = fixture
+                .0
+                .join("playerdata")
+                .join(format!("{}.dat", crate::profile::uuid_string(uuid)));
+            let mut disk = fixture.open();
+            let mut chunk = fresh();
+            disk.save_chunk(&mut chunk).unwrap();
+            disk.save_player(&saved).unwrap();
+            drop(disk);
+
+            let inspect = |state| {
+                let physical = (fs::read(&path).unwrap(), fs::read(&player_path).unwrap());
+                let reopened = fixture.open();
+                let descriptor = CheckpointDescriptor::decode(&frame, owner).ok().unwrap();
+                let (terrain, player) = fixture_images(&reopened);
+                assert_eq!(
+                    descriptor.classify(owner, key, Some(terrain), Some(player)),
+                    state
+                );
+                assert_eq!(
+                    physical,
+                    (fs::read(&path).unwrap(), fs::read(&player_path).unwrap())
+                );
+            };
+            inspect(PairState::Before);
+
+            let mut disk = fixture.open();
+            assert_eq!(chunk.edit_block(changed, stone()), Some(BlockState::AIR));
+            if terrain_first {
+                disk.save_chunk(&mut chunk).unwrap();
+            } else {
+                disk.save_player(&updated).unwrap();
+            }
+            drop(disk);
+            inspect(if terrain_first {
+                PairState::TerrainOnly
+            } else {
+                PairState::PlayerOnly
+            });
+
+            let mut disk = fixture.open();
+            if terrain_first {
+                disk.save_player(&updated).unwrap();
+            } else {
+                disk.save_chunk(&mut chunk).unwrap();
+            }
+            drop(disk);
+            inspect(PairState::After);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn missing_region_slot_stays_unpublished_when_parent_fence_fails() {
