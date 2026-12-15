@@ -47,6 +47,7 @@ pub enum PlacementError {
 pub enum PreparedDispatchError<E> {
     Snapshot(PlacementError),
     Dispatch(ScopedBlockPlaceError<E>),
+    ListenerPanicked,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -179,7 +180,7 @@ impl PreparedBlockPlace {
         Ok((decision == BlockPlaceDecision::Proceed).then_some(ApprovedBlockPlace(self)))
     }
 
-    /// Start releasing the owning attempt on an admitted listener error.
+    /// Start releasing the owning attempt on an admitted listener error or unwind.
     /// Ordinary cancellation and rejected input do not affect ownership.
     pub fn dispatch_scoped_or_release<E>(
         self,
@@ -189,21 +190,38 @@ impl PreparedBlockPlace {
         interest: &EventInterest,
         listener: impl FnOnce(&mut ScopedBlockReader<'_, '_>) -> Result<BlockPlaceDecision, E>,
     ) -> Result<Option<ApprovedBlockPlace>, PreparedReleaseError<E>> {
+        enum ListenerExit<E> {
+            Error(E),
+            Unwound,
+        }
         let owner = self.owner;
-        self.dispatch_scoped(coordinator, chunk, stamp, interest, listener)
-            .map_err(|cause| {
-                let release = if matches!(
-                    &cause,
-                    PreparedDispatchError::Dispatch(ScopedBlockPlaceError::Listener(_))
-                ) {
-                    coordinator
-                        .release(owner.actor, owner.ticket)
-                        .map_or(FailureRelease::Unavailable, FailureRelease::Started)
-                } else {
-                    FailureRelease::NotNeeded
-                };
-                PreparedReleaseError { cause, release }
-            })
+        self.dispatch_scoped(coordinator, chunk, stamp, interest, |reader| {
+            // The owned host boundary does not unwind through its coordinator.
+            // Catch only while this particular listener is running.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(reader)))
+                .map_err(|_| ListenerExit::Unwound)?
+                .map_err(ListenerExit::Error)
+        })
+        .map_err(|cause| {
+            use PreparedDispatchError::{Dispatch, ListenerPanicked, Snapshot};
+            use ScopedBlockPlaceError::{HostUnavailable, Listener, NotAdmitted};
+
+            let cause = match cause {
+                Snapshot(error) => Snapshot(error),
+                Dispatch(NotAdmitted) => Dispatch(NotAdmitted),
+                Dispatch(HostUnavailable) => Dispatch(HostUnavailable),
+                Dispatch(Listener(ListenerExit::Error(error))) => Dispatch(Listener(error)),
+                Dispatch(Listener(ListenerExit::Unwound)) | ListenerPanicked => ListenerPanicked,
+            };
+            let release = if matches!(&cause, Dispatch(Listener(_)) | ListenerPanicked) {
+                coordinator
+                    .release(owner.actor, owner.ticket)
+                    .map_or(FailureRelease::Unavailable, FailureRelease::Started)
+            } else {
+                FailureRelease::NotNeeded
+            };
+            PreparedReleaseError { cause, release }
+        })
     }
 
     /// Dispatch the final placement callback for this attempt. Cancellation
@@ -653,5 +671,71 @@ mod tests {
             Err(PlacementError::RevisionExhausted)
         ));
         assert_eq!(chunk.block(0, 1, 0), stone);
+    }
+
+    #[test]
+    fn terminal_listener_unwind_revokes_the_scope_before_fifo_handoff() {
+        let mut coordinator = PluginCoordination::default();
+        let [actor, next] = [Actor(50), Actor(51)];
+        let [own, peer] = [RegionId(1), RegionId(2)];
+        assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+        assert_eq!(coordinator.enter(next), Some(Admission::Queued));
+        let ticket = coordinator.park(actor, own, &[(peer, false)]).unwrap();
+        assert!(coordinator.parked(ticket, peer));
+        let owner = PlacementOwner {
+            actor,
+            ticket,
+            region: peer,
+        };
+        let pos = BlockPos::new(0, 1, 0);
+        let stamp = ViewStamp {
+            dimension: Dimension::Overworld,
+            chunk: pos.chunk(),
+            revision: 1,
+        };
+        let chunk = Chunk::new(stamp.chunk, -64, 384, 0);
+        let stone = BlockState::default_of("stone").unwrap();
+        let interest = EventInterest::default();
+        interest.publish(&[EventKind::BlockPlace]);
+        let prepared = PreparedBlockPlace::prepare(&coordinator, owner, &chunk, stamp, pos, stone).unwrap();
+        let failed = prepared.dispatch_terminal_scoped(
+            &mut coordinator,
+            &chunk,
+            stamp,
+            &interest,
+            |reader| -> Result<BlockPlaceDecision, ()> {
+                assert!(reader.read(stamp, pos).is_some());
+                panic!("fixed owned listener unwind");
+            },
+        );
+        assert!(matches!(failed, Err(PreparedReleaseError {
+            cause: PreparedDispatchError::ListenerPanicked,
+            release: FailureRelease::Started(ref peers),
+        }) if peers.as_slice() == [peer]));
+        assert_eq!(chunk.block(0, 1, 0), BlockState::AIR);
+        assert!(!coordinator.may_read_region(actor, ticket, peer));
+        assert_eq!(coordinator.enter(next), Some(Admission::Queued));
+        assert!(!coordinator.finish_release(actor, ticket));
+        assert!(coordinator.resumed(ticket, peer));
+        assert!(coordinator.finish_release(actor, ticket));
+
+        assert_eq!(coordinator.enter(next), Some(Admission::Acquired));
+        let fresh = coordinator.park(next, peer, &[]).unwrap();
+        let successor = PlacementOwner {
+            actor: next,
+            ticket: fresh,
+            region: peer,
+        };
+        let prepared =
+            PreparedBlockPlace::prepare(&coordinator, successor, &chunk, stamp, pos, stone).unwrap();
+        let decision =
+            prepared.dispatch_terminal_scoped(&mut coordinator, &chunk, stamp, &interest, |reader| {
+                assert!(reader.read(stamp, pos).is_some());
+                assert!(reader.read(stamp, pos).is_some());
+                assert!(reader.read(stamp, pos).is_none());
+                Ok::<_, ()>(BlockPlaceDecision::Cancelled)
+            });
+        assert!(matches!(decision, Ok(TerminalPlacement::Cancelled(ref peers)) if peers.is_empty()));
+        assert!(coordinator.finish_release(next, fresh));
     }
 }
