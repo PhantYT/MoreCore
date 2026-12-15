@@ -1,0 +1,42 @@
+spring_nether_open 0000000 false
+spring_nether_open 1001000 true lava:0 lava_tick:0
+spring_nether_open 2002000 true lava:0 lava_tick:0
+spring_nether_open 0000001 true lava:0 lava_tick:0
+spring_nether_open 0010000 true lava:0 lava_tick:0
+spring_nether_open 0001001 false
+spring_nether_open 0101000 false
+spring_nether_open 8001000 false
+spring_nether_open 0031456 false
+spring_nether_open 0301456 false
+spring_nether_open 0037456 false
+spring_nether_open 4001000 false
+spring_nether_open 0036456 false
+spring_nether_open 0007000 false
+spring_nether_closed 0000000 true lava:0 lava_tick:0
+spring_nether_closed 1001000 false
+spring_nether_closed 2002000 false
+spring_nether_closed 0000001 false
+spring_nether_closed 0010000 false
+spring_nether_closed 0001001 false
+spring_nether_closed 0101000 false
+spring_nether_closed 8001000 false
+spring_nether_closed 0031456 false
+spring_nether_closed 0301456 false
+spring_nether_closed 0037456 false
+spring_nether_closed 4001000 false
+spring_nether_closed 0036456 false
+spring_nether_closed 0007000 false
+spring_lava_nether 0000000 false
+spring_lava_nether 1001000 true lava:0 lava_tick:0
+spring_lava_nether 2002000 true lava:0 lava_tick:0
+spring_lava_nether 0000001 true lava:0 lava_tick:0
+spring_lava_nether 0010000 false
+spring_lava_nether 0001001 false
+spring_lava_nether 0101000 false
+spring_lava_nether 8001000 false
+spring_lava_nether 0031456 true lava:0 lava_tick:0
+spring_lava_nether 0301456 true lava:0 lava_tick:0
+spring_lava_nether 0037456 false
+spring_lava_nether 4001000 true lava:0 lava_tick:0
+spring_lava_nether 0036456 false
+spring_lava_nether 0007000 false

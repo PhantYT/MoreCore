@@ -1308,3 +1308,137 @@ mod tests {
         assert_eq!(report, vectors);
     }
 }
+
+/// Only the three default 1.21.11 configured Nether lava spring rules.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetherLavaSpring {
+    Open,
+    Closed,
+    MixedRock,
+}
+
+/// An offline spring proposal. The delay records what Java would schedule;
+/// this type neither writes a block nor schedules a live tick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NetherLavaSpringPlan {
+    pub origin: [i32; 3],
+    pub lava: BlockState,
+    pub lava_tick_delay: u32,
+}
+
+/// Check a seven-cell spring candidate. `None` is missing/out-of-scope input;
+/// `Some(None)` is a fully determined native refusal. No RNG is consumed.
+pub fn plan_nether_lava_spring(
+    origin: [i32; 3],
+    variant: NetherLavaSpring,
+    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<Option<NetherLavaSpringPlan>> {
+    let [x, y, z] = origin;
+    if !(1..=126).contains(&y) {
+        return None;
+    }
+    let rock = |state: BlockState| {
+        let name = state.block().name;
+        name == "netherrack"
+            || (variant == NetherLavaSpring::MixedRock
+                && matches!(name, "soul_sand" | "gravel" | "magma_block" | "blackstone"))
+    };
+    let center = read(origin)?;
+    let roof = read([x, y + 1, z])?;
+    let below = read([x, y - 1, z])?;
+    let side = [
+        read([x.checked_sub(1)?, y, z])?,
+        read([x.checked_add(1)?, y, z])?,
+        read([x, y, z.checked_sub(1)?])?,
+        read([x, y, z.checked_add(1)?])?,
+        below,
+    ];
+    let (need_rock, need_air) = if variant == NetherLavaSpring::Closed {
+        (5, 0)
+    } else {
+        (4, 1)
+    };
+    if !rock(roof)
+        || (variant == NetherLavaSpring::MixedRock && !rock(below))
+        || (!center.is_air() && !rock(center))
+        || side.iter().filter(|&&state| rock(state)).count() != need_rock
+        || side.iter().filter(|state| state.is_air()).count() != need_air
+    {
+        return Some(None);
+    }
+    Some(Some(NetherLavaSpringPlan {
+        origin,
+        lava: BlockState::parse("lava[level=0]")?,
+        lava_tick_delay: 0,
+    }))
+}
+
+#[cfg(test)]
+mod spring_tests {
+    use super::*;
+
+    #[test]
+    fn configured_nether_lava_springs_match_native_blocks_and_tick_intent() {
+        let origin = [-16, 40, 15];
+        let positions = [
+            origin,
+            [-16, 41, 15],
+            [-16, 39, 15],
+            [-17, 40, 15],
+            [-15, 40, 15],
+            [-16, 40, 14],
+            [-16, 40, 16],
+        ];
+        let states = [
+            "netherrack",
+            "air",
+            "cave_air",
+            "soul_sand",
+            "gravel",
+            "magma_block",
+            "blackstone",
+            "basalt",
+            "lava",
+        ]
+        .map(|name| BlockState::default_of(name).unwrap());
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-lava-spring-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 42);
+        let mut accepted = 0;
+        for row in vectors.lines() {
+            let mut fields = row.split_ascii_whitespace();
+            let kind = match fields.next() {
+                Some("spring_nether_open") => NetherLavaSpring::Open,
+                Some("spring_nether_closed") => NetherLavaSpring::Closed,
+                Some("spring_lava_nether") => NetherLavaSpring::MixedRock,
+                _ => panic!("spring kind"),
+            };
+            let mut materials = fields
+                .next()
+                .unwrap()
+                .bytes()
+                .map(|b| states[usize::from(b - b'0')]);
+            let cells: [_; 7] = std::array::from_fn(|_| materials.next().unwrap());
+            let expected = fields.next().unwrap().parse::<bool>().unwrap();
+            let result = plan_nether_lava_spring(origin, kind, |p| {
+                positions.iter().position(|&at| at == p).map(|i| cells[i])
+            })
+            .unwrap();
+            assert_eq!(result.is_some(), expected, "{row}");
+            if let Some(plan) = result {
+                accepted += 1;
+                assert_eq!(fields.next(), Some("lava:0"));
+                assert_eq!(fields.next(), Some("lava_tick:0"));
+                assert_eq!(plan.origin, origin);
+                assert_eq!(plan.lava, BlockState::parse("lava[level=0]").unwrap());
+                assert_eq!(plan.lava_tick_delay, 0);
+            }
+            assert!(fields.next().is_none());
+        }
+        assert_eq!(accepted, 11);
+        assert!(
+            plan_nether_lava_spring(origin, NetherLavaSpring::Open, |p| (p != positions[6])
+                .then_some(states[0]))
+            .is_none()
+        );
+    }
+}
