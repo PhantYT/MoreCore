@@ -1,0 +1,957 @@
+seed 0
+variant ore_quartz_deltas
+candidate -13 91 18 warped_forest
+candidate -16 57 30 warped_forest
+candidate -3 109 23 crimson_forest
+candidate -4 105 27 basalt_deltas
+accepted -4 105 27
+candidate -13 61 25 basalt_deltas
+accepted -13 61 25
+candidate -8 54 19 nether_wastes
+candidate -1 115 18 soul_sand_valley
+candidate -10 51 26 soul_sand_valley
+candidate -7 74 16 basalt_deltas
+accepted -7 74 16
+candidate -9 53 24 basalt_deltas
+accepted -9 53 24
+candidate -2 113 20 warped_forest
+candidate -6 85 19 basalt_deltas
+accepted -6 85 19
+candidate -6 35 25 crimson_forest
+candidate -10 60 26 warped_forest
+candidate -16 57 27 basalt_deltas
+accepted -16 57 27
+candidate -3 94 30 warped_forest
+candidate -14 108 23 soul_sand_valley
+candidate -8 75 20 soul_sand_valley
+candidate -9 59 23 basalt_deltas
+accepted -9 59 23
+candidate -4 61 29 warped_forest
+candidate -3 74 21 soul_sand_valley
+candidate -14 43 26 nether_wastes
+candidate -14 45 26 soul_sand_valley
+candidate -15 105 18 basalt_deltas
+accepted -15 105 18
+candidate -11 75 31 nether_wastes
+candidate -7 97 16 warped_forest
+candidate -6 115 20 crimson_forest
+candidate -11 97 30 warped_forest
+candidate -6 56 28 basalt_deltas
+accepted -6 56 28
+candidate -8 35 26 basalt_deltas
+accepted -8 35 26
+candidate -8 96 22 nether_wastes
+candidate -14 87 19 soul_sand_valley
+write -3 103 27
+write -3 104 26
+write -3 104 27
+write -4 103 26
+write -4 103 27
+write -4 104 26
+write -5 103 26
+write -5 103 27
+write -5 104 26
+write -5 104 27
+write -13 60 26
+write -13 61 26
+write -14 60 26
+write -14 61 25
+write -13 60 25
+write -13 61 25
+write -13 60 24
+write -14 59 24
+write -13 59 24
+write -13 61 24
+write -14 59 23
+write -14 60 23
+write -13 60 23
+write -6 71 15
+write -6 72 15
+write -7 71 15
+write -7 71 16
+write -7 72 15
+write -7 72 16
+write -8 71 15
+write -8 73 16
+write -7 73 15
+write -7 73 16
+write -9 72 15
+write -9 72 16
+write -9 73 16
+write -9 73 15
+write -9 50 25
+write -8 50 25
+write -8 51 25
+write -9 51 24
+write -9 50 24
+write -10 51 24
+write -9 51 23
+write -10 51 23
+write -11 51 23
+write -10 52 22
+write -10 52 23
+write -11 51 22
+write -11 52 22
+write -5 83 19
+write -5 83 20
+write -5 84 19
+write -5 84 20
+write -7 83 19
+write -6 83 18
+write -7 83 18
+write -6 82 19
+write -7 82 18
+write -7 83 17
+write -8 82 18
+write -8 83 17
+write -16 57 28
+write -17 56 27
+write -17 56 28
+write -17 56 26
+write -16 56 26
+write -17 55 26
+write -17 55 27
+write -17 56 25
+write -17 57 26
+write -16 55 26
+write -16 55 27
+write -16 56 25
+write -9 58 21
+write -9 59 21
+write -9 58 22
+write -10 58 23
+write -9 57 22
+write -9 57 23
+write -9 58 23
+write -10 57 24
+write -9 57 24
+write -9 56 24
+write -15 104 16
+write -15 105 16
+write -15 104 17
+write -16 104 17
+write -16 105 17
+write -16 104 18
+write -16 105 18
+write -16 104 19
+write -16 105 19
+write -15 105 19
+write -6 53 26
+write -6 54 26
+write -5 54 26
+write -6 53 27
+write -7 54 27
+write -5 54 27
+write -7 54 28
+write -7 55 28
+write -7 54 29
+write -8 54 29
+write -8 55 29
+write -7 33 25
+write -8 33 25
+write -8 32 25
+write -9 33 25
+write -9 33 26
+write -9 32 26
+write -9 34 25
+write -9 34 26
+write -10 34 26
+write -10 33 27
+end 115 2aab53096200cd63
+variant ore_quartz_nether
+candidate -6 54 21 crimson_forest
+accepted -6 54 21
+candidate -13 83 18 basalt_deltas
+candidate -11 35 24 basalt_deltas
+candidate -8 63 21 warped_forest
+accepted -8 63 21
+candidate -9 77 22 nether_wastes
+accepted -9 77 22
+candidate -3 19 21 soul_sand_valley
+accepted -3 19 21
+candidate -14 63 24 basalt_deltas
+candidate -2 107 23 basalt_deltas
+candidate -5 101 26 soul_sand_valley
+accepted -5 101 26
+candidate -12 61 29 basalt_deltas
+candidate -2 113 23 crimson_forest
+accepted -2 113 23
+candidate -16 14 24 soul_sand_valley
+accepted -16 14 24
+candidate -8 108 27 soul_sand_valley
+accepted -8 108 27
+candidate -3 24 19 nether_wastes
+accepted -3 24 19
+candidate -5 39 27 warped_forest
+accepted -5 39 27
+candidate -16 50 19 basalt_deltas
+write -5 53 20
+write -5 54 20
+write -6 53 20
+write -5 53 21
+write -6 52 20
+write -7 53 20
+write -7 53 21
+write -6 52 21
+write -7 52 20
+write -7 52 21
+write -8 51 21
+write -7 60 20
+write -7 61 20
+write -7 60 21
+write -7 61 21
+write -8 61 21
+write -9 61 20
+write -9 61 21
+write -10 61 21
+write -10 61 20
+write -10 62 21
+write -10 62 20
+write -8 74 22
+write -8 75 22
+write -8 75 21
+write -9 75 21
+write -10 75 22
+write -10 75 21
+write -10 76 21
+write -10 76 22
+write -11 76 22
+write -10 77 21
+write -11 77 21
+write -3 18 22
+write -3 19 22
+write -3 18 21
+write -4 18 21
+write -4 17 21
+write -4 17 20
+write -4 18 20
+write -4 17 19
+write -4 16 19
+write -3 17 19
+write -5 98 24
+write -5 99 24
+write -4 98 24
+write -4 99 24
+write -5 98 25
+write -5 99 25
+write -4 98 25
+write -6 99 26
+write -5 98 26
+write -5 99 26
+write -7 98 26
+write -7 99 26
+write -6 98 27
+write -6 99 27
+write -1 110 23
+write -1 111 23
+write -2 111 23
+write -3 110 23
+write -3 111 23
+write -3 110 22
+write -3 111 22
+write -4 111 22
+write -16 12 25
+write -16 13 25
+write -16 12 24
+write -16 13 24
+write -17 12 23
+write -17 12 24
+write -17 11 23
+write -17 12 22
+write -17 11 22
+write -8 107 25
+write -8 108 25
+write -9 107 27
+write -9 108 26
+write -8 106 26
+write -8 107 26
+write -8 107 27
+write -8 108 26
+write -8 106 27
+write -9 106 28
+write -9 107 28
+write -8 107 28
+write -3 21 19
+write -3 22 18
+write -3 22 19
+write -3 22 20
+write -3 23 19
+write -5 22 18
+write -4 21 18
+write -4 22 17
+write -6 36 28
+write -6 37 27
+write -6 37 28
+write -6 38 27
+write -5 36 27
+write -6 37 26
+write -5 37 26
+write -6 38 26
+write -6 38 25
+write -6 39 25
+write -6 39 26
+write -5 38 25
+end 106 edcd5993b887d103
+seed -1
+variant ore_quartz_deltas
+candidate -11 102 21 soul_sand_valley
+candidate -8 19 20 warped_forest
+candidate -7 36 20 crimson_forest
+candidate -14 104 31 warped_forest
+candidate -15 74 18 soul_sand_valley
+candidate -12 110 25 basalt_deltas
+accepted -12 110 25
+candidate -7 58 29 nether_wastes
+candidate -8 31 31 crimson_forest
+candidate -9 35 23 crimson_forest
+candidate -3 75 31 basalt_deltas
+accepted -3 75 31
+candidate -13 69 28 crimson_forest
+candidate -7 108 16 soul_sand_valley
+candidate -16 21 24 crimson_forest
+candidate -4 15 25 warped_forest
+candidate -6 109 22 nether_wastes
+candidate -5 41 20 warped_forest
+candidate -5 44 21 nether_wastes
+candidate -12 76 19 basalt_deltas
+accepted -12 76 19
+candidate -6 62 18 crimson_forest
+candidate -16 42 29 nether_wastes
+candidate -12 107 18 basalt_deltas
+accepted -12 107 18
+candidate -6 11 23 basalt_deltas
+accepted -6 11 23
+candidate -1 95 20 crimson_forest
+candidate -8 80 31 basalt_deltas
+accepted -8 80 31
+candidate -9 21 25 soul_sand_valley
+candidate -4 40 22 basalt_deltas
+accepted -4 40 22
+candidate -4 32 24 soul_sand_valley
+candidate -8 37 31 nether_wastes
+candidate -13 90 27 crimson_forest
+candidate -13 117 27 warped_forest
+candidate -14 97 19 soul_sand_valley
+candidate -14 102 16 crimson_forest
+write -12 107 26
+write -11 107 26
+write -11 108 26
+write -12 107 25
+write -12 108 25
+write -11 108 25
+write -13 107 25
+write -13 108 24
+write -13 108 25
+write -13 109 25
+write -12 107 24
+write -12 108 24
+write -13 109 24
+write -12 109 24
+write -14 108 24
+write -13 109 23
+write -14 108 23
+write -2 72 31
+write -3 72 31
+write -3 73 30
+write -3 73 31
+write -3 73 32
+write -3 74 31
+write -4 74 31
+write -3 74 30
+write -5 74 30
+write -5 74 31
+write -4 75 30
+write -5 75 30
+write -12 75 20
+write -12 76 20
+write -12 75 19
+write -12 76 19
+write -13 75 19
+write -13 75 18
+write -13 76 18
+write -12 76 18
+write -13 75 17
+write -13 76 17
+write -11 104 19
+write -12 104 19
+write -12 105 19
+write -11 104 18
+write -11 105 18
+write -12 104 18
+write -12 105 18
+write -13 104 18
+write -12 105 17
+write -13 104 17
+write -13 105 17
+write -14 104 17
+write -14 105 17
+write -13 104 16
+write -13 105 16
+write -14 105 16
+write -6 8 23
+write -5 9 23
+write -5 9 24
+write -7 9 23
+write -6 9 22
+write -7 9 22
+write -7 10 22
+write -7 10 23
+write -7 10 21
+write -7 11 22
+write -7 11 21
+write -7 79 32
+write -7 79 31
+write -8 79 31
+write -8 79 32
+write -8 80 31
+write -8 80 32
+write -7 80 31
+write -9 79 31
+write -9 78 30
+write -9 79 30
+write -10 79 30
+write -9 78 31
+write -9 79 29
+write -9 80 30
+write -9 78 29
+write -3 39 21
+write -4 38 21
+write -4 39 21
+write -4 38 20
+write -4 38 22
+write -4 39 20
+write -5 38 22
+write -5 39 22
+end 89 cd3b23335e9ad139
+variant ore_quartz_nether
+candidate -14 46 17 crimson_forest
+accepted -14 46 17
+candidate -13 40 29 warped_forest
+accepted -13 40 29
+candidate -13 34 29 nether_wastes
+accepted -13 34 29
+candidate -15 66 17 basalt_deltas
+candidate -3 12 17 warped_forest
+accepted -3 12 17
+candidate -11 97 30 warped_forest
+accepted -11 97 30
+candidate -6 81 29 crimson_forest
+accepted -6 81 29
+candidate -8 71 24 soul_sand_valley
+accepted -8 71 24
+candidate -13 37 29 basalt_deltas
+candidate -4 27 16 crimson_forest
+accepted -4 27 16
+candidate -12 51 27 warped_forest
+accepted -12 51 27
+candidate -9 49 17 soul_sand_valley
+accepted -9 49 17
+candidate -3 18 20 nether_wastes
+accepted -3 18 20
+candidate -6 111 27 soul_sand_valley
+accepted -6 111 27
+candidate -10 51 19 nether_wastes
+accepted -10 51 19
+candidate -1 71 17 soul_sand_valley
+accepted -1 71 17
+write -14 44 18
+write -15 44 17
+write -15 45 16
+write -15 45 17
+write -15 45 18
+write -14 44 17
+write -14 45 16
+write -14 45 17
+write -15 46 16
+write -15 46 17
+write -14 44 16
+write -14 46 16
+write -15 46 15
+write -12 39 28
+write -12 40 28
+write -13 38 28
+write -14 38 28
+write -14 38 29
+write -14 39 28
+write -14 39 29
+write -15 39 29
+write -14 37 29
+write -14 38 30
+write -13 32 30
+write -14 32 29
+write -14 32 30
+write -14 33 29
+write -13 33 29
+write -13 33 30
+write -14 32 28
+write -14 33 28
+write -14 33 27
+write -14 34 27
+write -3 10 15
+write -3 11 15
+write -3 10 16
+write -3 11 16
+write -3 10 17
+write -4 10 18
+write -10 95 30
+write -10 95 31
+write -10 96 30
+write -10 96 31
+write -11 95 31
+write -11 96 30
+write -11 96 31
+write -12 95 29
+write -12 95 30
+write -12 96 29
+write -12 96 30
+write -13 96 29
+write -5 79 29
+write -6 79 29
+write -6 78 29
+write -6 79 28
+write -7 79 28
+write -7 79 29
+write -6 78 28
+write -8 79 28
+write -7 80 28
+write -7 80 29
+write -9 69 25
+write -9 70 25
+write -9 70 24
+write -9 69 23
+write -9 70 23
+write -9 71 23
+write -8 69 23
+write -8 70 23
+write -9 70 22
+write -9 71 22
+write -8 70 22
+write -8 71 22
+write -4 27 15
+write -5 26 15
+write -5 27 15
+write -5 26 16
+write -4 26 16
+write -4 27 16
+write -12 48 26
+write -12 49 26
+write -11 48 26
+write -13 49 27
+write -12 48 25
+write -12 48 27
+write -12 49 25
+write -12 49 27
+write -14 48 27
+write -14 48 28
+write -14 49 27
+write -13 48 28
+write -13 49 28
+write -9 48 17
+write -9 48 16
+write -9 48 18
+write -9 49 17
+write -8 48 17
+write -10 48 16
+write -9 47 17
+write -10 47 16
+write -11 47 16
+write -11 48 15
+write -11 48 16
+write -10 47 15
+write -10 48 15
+write -4 17 18
+write -3 16 18
+write -3 17 18
+write -4 16 19
+write -3 16 19
+write -4 17 19
+write -3 17 19
+write -4 16 20
+write -3 16 20
+write -4 15 20
+write -3 15 20
+write -4 15 21
+write -4 16 21
+write -3 15 21
+write -5 109 27
+write -6 109 26
+write -6 109 27
+write -7 109 26
+write -7 109 27
+write -6 108 26
+write -6 108 27
+write -8 109 26
+write -7 110 26
+write -7 110 27
+write -10 50 20
+write -10 51 20
+write -11 50 20
+write -10 49 19
+write -10 50 18
+write -10 50 19
+write -10 51 19
+write -11 49 18
+write -10 49 18
+write -11 49 17
+write -11 48 17
+write -1 68 15
+write -1 69 15
+write -1 68 16
+write -1 69 16
+write -2 69 16
+write -2 68 17
+write -2 69 17
+write -1 68 17
+write -1 69 17
+write -2 68 18
+write -2 69 18
+end 151 e16034a1594b9bdc
+seed 42
+variant ore_quartz_deltas
+candidate -6 84 25 basalt_deltas
+accepted -6 84 25
+candidate -13 48 17 soul_sand_valley
+candidate -8 39 26 soul_sand_valley
+candidate -16 117 19 nether_wastes
+candidate -5 107 23 nether_wastes
+candidate -13 85 27 crimson_forest
+candidate -6 30 24 basalt_deltas
+accepted -6 30 24
+candidate -3 62 29 basalt_deltas
+accepted -3 62 29
+candidate -10 65 26 warped_forest
+candidate -13 110 16 basalt_deltas
+accepted -13 110 16
+candidate -6 19 20 basalt_deltas
+accepted -6 19 20
+candidate -14 45 31 soul_sand_valley
+candidate -12 48 17 basalt_deltas
+accepted -12 48 17
+candidate -7 54 19 warped_forest
+candidate -14 71 17 crimson_forest
+candidate -12 44 28 nether_wastes
+candidate -4 24 22 soul_sand_valley
+candidate -8 83 22 soul_sand_valley
+candidate -13 46 26 crimson_forest
+candidate -8 11 31 crimson_forest
+candidate -15 105 18 basalt_deltas
+accepted -15 105 18
+candidate -11 81 20 nether_wastes
+candidate -13 103 31 warped_forest
+candidate -6 35 21 nether_wastes
+candidate -14 117 21 crimson_forest
+candidate -2 103 26 soul_sand_valley
+candidate -9 94 19 crimson_forest
+candidate -13 43 28 basalt_deltas
+accepted -13 43 28
+candidate -14 75 23 crimson_forest
+candidate -8 33 18 basalt_deltas
+accepted -8 33 18
+candidate -1 34 25 basalt_deltas
+accepted -1 34 25
+candidate -15 64 21 nether_wastes
+write -5 81 24
+write -6 82 25
+write -6 82 24
+write -6 83 24
+write -6 83 25
+write -7 82 25
+write -7 83 24
+write -7 83 25
+write -8 83 24
+write -7 84 24
+write -6 27 23
+write -6 28 23
+write -6 28 24
+write -7 28 23
+write -7 27 24
+write -7 28 24
+write -7 29 23
+write -7 29 24
+write -2 61 27
+write -2 62 27
+write -3 61 27
+write -3 61 28
+write -3 62 27
+write -3 62 28
+write -2 61 28
+write -4 60 28
+write -4 62 29
+write -3 60 28
+write -3 60 29
+write -3 61 29
+write -3 62 29
+write -5 60 29
+write -5 61 29
+write -4 61 30
+write -12 109 16
+write -12 110 16
+write -13 109 16
+write -13 110 16
+write -12 109 15
+write -12 110 15
+write -13 110 15
+write -14 109 15
+write -14 109 16
+write -14 110 15
+write -15 109 15
+write -15 109 16
+write -15 110 15
+write -15 110 16
+write -5 19 19
+write -6 18 18
+write -6 18 19
+write -6 19 19
+write -6 18 20
+write -7 18 19
+write -7 18 20
+write -8 17 20
+write -12 47 15
+write -12 48 15
+write -11 48 15
+write -12 47 16
+write -13 47 16
+write -13 48 16
+write -11 47 16
+write -13 46 17
+write -13 47 17
+write -13 47 18
+write -13 46 18
+write -14 47 18
+write -16 103 19
+write -16 104 19
+write -16 103 18
+write -16 104 18
+write -15 103 18
+write -16 103 17
+write -16 104 17
+write -15 103 17
+write -15 104 17
+write -16 104 16
+write -15 103 16
+write -15 104 16
+write -13 40 26
+write -14 40 27
+write -14 41 27
+write -14 40 28
+write -14 41 28
+write -13 41 28
+write -14 40 29
+write -7 30 17
+write -7 31 17
+write -8 30 17
+write -8 31 17
+write -8 30 18
+write -8 31 18
+write -9 30 17
+write -10 30 18
+write -10 31 18
+write 0 33 26
+write 0 34 26
+write 0 33 25
+write 0 34 25
+write -2 33 25
+write -2 34 25
+write -1 33 24
+write -1 33 25
+write -1 34 24
+write -2 33 24
+write -2 34 24
+write -3 33 23
+write -3 33 24
+write -3 34 23
+write -2 34 23
+end 111 49dedb2a239b232d
+variant ore_quartz_nether
+candidate -13 48 26 warped_forest
+accepted -13 48 26
+candidate -7 83 21 soul_sand_valley
+accepted -7 83 21
+candidate -16 40 29 basalt_deltas
+candidate -2 74 29 warped_forest
+accepted -2 74 29
+candidate -2 107 31 warped_forest
+accepted -2 107 31
+candidate -4 54 27 soul_sand_valley
+accepted -4 54 27
+candidate -7 18 30 warped_forest
+accepted -7 18 30
+candidate -8 98 16 warped_forest
+accepted -8 98 16
+candidate -9 73 20 crimson_forest
+accepted -9 73 20
+candidate -12 41 20 crimson_forest
+accepted -12 41 20
+candidate -15 41 28 crimson_forest
+accepted -15 41 28
+candidate -5 83 24 soul_sand_valley
+accepted -5 83 24
+candidate -4 54 24 crimson_forest
+accepted -4 54 24
+candidate -12 112 29 crimson_forest
+accepted -12 112 29
+candidate -2 23 20 warped_forest
+accepted -2 23 20
+candidate -3 65 24 warped_forest
+accepted -3 65 24
+write -13 47 26
+write -14 46 26
+write -14 47 25
+write -13 46 25
+write -15 46 25
+write -15 45 24
+write -15 45 25
+write -15 46 24
+write -6 80 21
+write -7 81 21
+write -8 82 21
+write -7 81 20
+write -7 82 20
+write -7 82 21
+write -9 82 20
+write -9 83 20
+write -2 71 30
+write -2 72 29
+write -2 72 30
+write -3 72 30
+write -2 71 29
+write -3 73 29
+write -2 72 28
+write -2 73 29
+write -2 73 28
+write -3 74 28
+write -2 73 27
+write -2 106 30
+write -2 107 30
+write -1 107 31
+write -2 106 31
+write -2 107 31
+write -3 106 31
+write -3 107 30
+write -3 107 31
+write -4 106 30
+write -4 106 31
+write -4 107 30
+write -4 53 28
+write -3 53 28
+write -3 54 28
+write -4 53 27
+write -5 53 27
+write -4 52 27
+write -4 52 26
+write -4 53 26
+write -5 52 25
+write -5 51 26
+write -6 52 25
+write -5 51 25
+write -6 18 30
+write -7 17 30
+write -7 18 30
+write -7 17 29
+write -8 17 30
+write -9 17 29
+write -9 16 29
+write -8 96 14
+write -9 96 14
+write -8 95 15
+write -8 96 15
+write -9 95 14
+write -9 95 15
+write -8 96 16
+write -9 97 16
+write -9 96 17
+write -9 97 17
+write -8 96 17
+write -9 70 19
+write -8 70 19
+write -8 70 20
+write -8 71 19
+write -8 71 20
+write -10 70 19
+write -10 70 20
+write -10 71 19
+write -10 71 20
+write -11 71 20
+write -11 39 19
+write -11 40 19
+write -12 39 20
+write -12 40 19
+write -13 39 19
+write -13 39 20
+write -14 39 20
+write -13 38 20
+write -14 38 20
+write -15 40 29
+write -16 39 28
+write -16 40 28
+write -15 40 28
+write -16 39 27
+write -16 40 27
+write -16 41 27
+write -15 41 27
+write -15 41 28
+write -16 40 26
+write -16 41 26
+write -4 82 23
+write -4 82 24
+write -4 83 23
+write -4 83 24
+write -5 82 23
+write -6 81 23
+write -6 81 24
+write -6 82 23
+write -5 81 23
+write -7 81 23
+write -6 80 24
+write -7 80 24
+write -7 80 23
+write -4 51 22
+write -4 52 22
+write -5 52 23
+write -5 53 23
+write -5 52 24
+write -4 53 24
+write -5 53 24
+write -4 53 25
+write -12 109 27
+write -12 110 27
+write -11 109 27
+write -11 110 27
+write -12 109 28
+write -12 109 29
+write -12 110 28
+write -12 110 29
+write -11 109 28
+write -13 110 29
+write -13 109 30
+write -13 110 30
+write -14 109 30
+write -2 22 21
+write -2 23 21
+write -3 22 20
+write -3 22 21
+write -2 23 20
+write -3 21 19
+write -3 21 20
+write -3 22 19
+write -3 23 19
+write -2 21 19
+write -3 22 18
+write -3 21 18
+write -2 22 18
+write -2 21 18
+write -3 62 22
+write -3 63 22
+write -4 62 23
+write -4 63 22
+write -4 63 23
+write -3 62 23
+write -2 63 23
+write -4 63 24
+write -4 62 24
+write -4 64 23
+write -4 64 24
+write -3 64 24
+write -4 63 25
+write -5 63 24
+end 160 abe84b93922f67d6

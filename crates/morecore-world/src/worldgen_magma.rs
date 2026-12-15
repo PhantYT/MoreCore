@@ -5,7 +5,10 @@ use std::collections::HashSet;
 use morecore_data::BlockState;
 
 use crate::{
-    worldgen_features::seeded_nether_magma_ore_origins,
+    worldgen_features::{
+        NETHER_QUARTZ_ORE_ORDER, NetherQuartzOrePlacement, default_nether_quartz_ore_biome,
+        seeded_nether_magma_ore_origins, seeded_nether_quartz_ore_origins,
+    },
     worldgen_random::{DecorationRandom, LegacyRandom},
 };
 
@@ -256,6 +259,172 @@ pub fn plan_seeded_offline_nether_magma_ore<'a>(
         }
     })?;
     Some((trace?, random))
+}
+
+/// One attempted quartz origin; rejected biomes consume no configured RNG.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NetherQuartzOreInvocation {
+    pub origin: [i32; 3],
+    pub biome_accepted: bool,
+    pub writes: Vec<[i32; 3]>,
+}
+
+/// A single quartz variant's trace and its final feature stream.
+#[derive(Clone, Debug)]
+pub struct NetherQuartzOreRun {
+    pub variant: NetherQuartzOrePlacement,
+    pub attempts: Vec<NetherQuartzOreInvocation>,
+    pub random: DecorationRandom,
+}
+
+/// Preview the two quartz variants in native relative order, with independent
+/// seeded streams and a shared in-memory overlay. Other step 7 features are
+/// out of scope. No blocks are committed; any unsupported input yields no plan.
+pub fn plan_seeded_offline_nether_quartz_pair<'a>(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    mut biome: impl FnMut([i32; 3]) -> Option<&'a str>,
+    mut ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
+    mut writable: impl FnMut([i32; 3]) -> Option<bool>,
+    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<[NetherQuartzOreRun; 2]> {
+    let quartz = BlockState::default_of("nether_quartz_ore")?;
+    let mut previous = HashSet::new();
+    let mut run = |variant| {
+        let mut trace = Some(Vec::new());
+        let (_, random) = seeded_nether_quartz_ore_origins(seed, chunk, variant, |origin, rng| {
+            let Some(mut visits) = trace.take() else {
+                return;
+            };
+            let mut attempt = || {
+                let biome_accepted = default_nether_quartz_ore_biome(variant, biome(origin)?)?;
+                let writes = if biome_accepted {
+                    plan_ore::<14, _>(
+                        origin,
+                        rng,
+                        &mut ocean_floor,
+                        &mut writable,
+                        |at| {
+                            if previous.contains(&at) {
+                                Some(quartz)
+                            } else {
+                                read(at)
+                            }
+                        },
+                        (
+                            DecorationRandom::next_f32,
+                            DecorationRandom::next_bounded,
+                            DecorationRandom::next_f64,
+                        ),
+                    )?
+                } else {
+                    Vec::new()
+                };
+                Some(NetherQuartzOreInvocation {
+                    origin,
+                    biome_accepted,
+                    writes,
+                })
+            };
+            if let Some(result) = attempt() {
+                previous.extend(result.writes.iter().copied());
+                visits.push(result);
+                trace = Some(visits);
+            }
+        })?;
+        Some(NetherQuartzOreRun {
+            variant,
+            attempts: trace?,
+            random,
+        })
+    };
+    let [first, second] = NETHER_QUARTZ_ORE_ORDER;
+    Some([run(first)?, run(second)?])
+}
+
+#[cfg(test)]
+mod quartz_compose_tests {
+    use super::*;
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    #[test]
+    fn seeded_nether_quartz_pair_matches_native_order_writes_and_rng() {
+        let names = [
+            "nether_wastes",
+            "warped_forest",
+            "soul_sand_valley",
+            "basalt_deltas",
+            "crimson_forest",
+        ];
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let basalt = BlockState::default_of("basalt").unwrap();
+        let chunk = ChunkPos::new(-1, 1);
+        let mut actual = String::new();
+        let mut total = 0;
+        for seed in [0, -1, 42] {
+            writeln!(actual, "seed {seed}").unwrap();
+            let biome = |[x, y, z]: [i32; 3]| Some(names[(x + y + z).rem_euclid(5) as usize]);
+            let runs = plan_seeded_offline_nether_quartz_pair(
+                seed,
+                chunk,
+                biome,
+                |_, _| Some(128),
+                |_| Some(true),
+                |[x, y, z]| {
+                    Some(match (x * 17 + y * 71 + z * 29).rem_euclid(7) {
+                        0 => BlockState::AIR,
+                        1 => basalt,
+                        _ => rock,
+                    })
+                },
+            )
+            .unwrap();
+            let mut previous = HashSet::new();
+            for (mut run, origin_count) in runs.into_iter().zip([32, 16]) {
+                let name = match run.variant {
+                    NetherQuartzOrePlacement::Deltas => "ore_quartz_deltas",
+                    NetherQuartzOrePlacement::Nether => "ore_quartz_nether",
+                };
+                writeln!(actual, "variant {name}").unwrap();
+                assert_eq!(run.attempts.len(), origin_count);
+                let mut writes = Vec::new();
+                for call in run.attempts {
+                    let [x, y, z] = call.origin;
+                    writeln!(actual, "candidate {x} {y} {z} {}", biome(call.origin).unwrap()).unwrap();
+                    if call.biome_accepted {
+                        writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                    }
+                    for at in call.writes {
+                        assert!(previous.insert(at));
+                        writes.push(at);
+                    }
+                }
+                assert!(!writes.is_empty());
+                for [x, y, z] in &writes {
+                    writeln!(actual, "write {x} {y} {z}").unwrap();
+                }
+                total += writes.len();
+                writeln!(actual, "end {} {:016x}", writes.len(), run.random.next_u64()).unwrap();
+            }
+        }
+        assert_eq!(total, 732);
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-quartz-ore-compose-1.21.11.txt")
+        );
+        assert!(
+            plan_seeded_offline_nether_quartz_pair(
+                0,
+                chunk,
+                |_| Some("unknown"),
+                |_, _| panic!("unknown biome must not access the world"),
+                |_| None,
+                |_| None
+            )
+            .is_none()
+        );
+    }
 }
 
 #[cfg(test)]
