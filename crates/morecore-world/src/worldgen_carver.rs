@@ -127,7 +127,7 @@ fn mth_trig_table() -> &'static [f32] {
     })
 }
 
-fn mth_trig(angle: f32, offset: f64) -> f32 {
+pub(crate) fn mth_trig(angle: f32, offset: f64) -> f32 {
     let index = (f64::from(angle) * MTH_TRIG_INDEX_SCALE + offset) as i64;
     mth_trig_table()[(index & 65_535) as usize]
 }
