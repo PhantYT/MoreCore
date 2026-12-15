@@ -1787,22 +1787,47 @@ impl ImportRegionRevision {
 struct ImportRegionDirectory {
     #[cfg(unix)]
     device_and_inode: (u64, u64),
+    #[cfg(windows)]
+    identity: (u64, u64),
 }
 
 impl ImportRegionDirectory {
     fn capture(path: &Path) -> io::Result<Self> {
-        let meta = path.symlink_metadata()?;
-        if !meta.is_dir() || import_path_is_reparse_point(&meta) {
-            return Err(io::Error::other(
-                "source region path is not an ordinary directory",
-            ));
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?;
+            let meta = file.metadata()?;
+            if !meta.is_dir() || import_path_is_reparse_point(&meta) {
+                return Err(io::Error::other(
+                    "source region path is not an ordinary directory",
+                ));
+            }
+            let info = winapi_util::file::information(&file)?;
+            Ok(Self {
+                identity: (info.volume_serial_number(), info.file_index()),
+            })
         }
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt as _;
-        Ok(Self {
+        #[cfg(not(windows))]
+        {
+            let meta = path.symlink_metadata()?;
+            if !meta.is_dir() || import_path_is_reparse_point(&meta) {
+                return Err(io::Error::other(
+                    "source region path is not an ordinary directory",
+                ));
+            }
             #[cfg(unix)]
-            device_and_inode: (meta.dev(), meta.ino()),
-        })
+            use std::os::unix::fs::MetadataExt as _;
+            Ok(Self {
+                #[cfg(unix)]
+                device_and_inode: (meta.dev(), meta.ino()),
+            })
+        }
     }
 
     fn verify(&self, path: &Path) -> io::Result<()> {
@@ -3176,6 +3201,35 @@ mod tests {
         fs::remove_dir(&region).unwrap();
         fs::rename(&moved, &region).unwrap();
         verify().unwrap();
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn import_region_directory_replacement_cannot_reuse_the_same_member() {
+        let fixture = Fixture::new();
+        let region = fixture.0.join("region");
+        let moved = fixture.0.join("moved");
+        let member = region.join("r.0.0.mca");
+        let moved_member = moved.join("r.0.0.mca");
+        fs::create_dir(&region).unwrap();
+        fs::write(&member, b"unchanged region bytes").unwrap();
+        let snapshot = ImportRegionDirectory::capture(&region).unwrap();
+        let verify = || {
+            // Moving the file may change its revision metadata. Re-capture
+            // deliberately, so only the retained directory identity differs.
+            let revision = ImportRegionRevision::capture(&member).unwrap();
+            verify_import_region_set(&region, &snapshot, [(member.as_path(), &revision)])
+        };
+        verify().unwrap();
+        fs::rename(&region, &moved).unwrap();
+        fs::create_dir(&region).unwrap();
+        fs::rename(&moved_member, &member).unwrap();
+        assert!(verify().unwrap_err().to_string().contains("directory changed"));
+        fs::rename(&member, &moved_member).unwrap();
+        fs::remove_dir(&region).unwrap();
+        fs::rename(&moved, &region).unwrap();
+        verify().unwrap();
+        assert_eq!(fs::read(&member).unwrap(), b"unchanged region bytes");
     }
 
     #[test]
