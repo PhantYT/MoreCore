@@ -14,7 +14,8 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
-const waterLandingFixture = process.env.MC_FALLING_WATER_SOURCE_LANDING === '1'
+const waterStartFixture = process.env.MC_FALLING_WATER_SOURCE_START === '1'
+const waterLandingFixture = waterStartFixture || process.env.MC_FALLING_WATER_SOURCE_LANDING === '1'
 const waterLandingFlowing = process.env.MC_FALLING_WATER_SOURCE_FLOWING_CONTROL === '1'
 const powderContactFixture = process.env.MC_FALLING_POWDER_WATER === '1'
 const contactFlowing = process.env.MC_FALLING_POWDER_FLOWING_WATER === '1'
@@ -250,6 +251,37 @@ async function check (server, actor, viewer, enabled) {
   const second = first.offset(1, 0, 0)
   const slab = first.offset(-1, 0, 0)
   const wall = slab.offset(-1, 0, 0)
+  if (waterStartFixture) {
+    const source = first
+    const target = first.offset(0, -1, 0)
+    const side = target.offset(1, 0, 0)
+    const level = waterLandingFlowing ? '3' : '0'
+    const exactWater = pos => has(pos, 'water') && participants.every(state =>
+      String(state.bot.blockAt(pos)?.getProperties()?.level) === level)
+    assert.ok(has(source, 'air') && exactWater(target) && exactWater(side))
+    const scaffold = source.offset(1, 0, 0)
+    actor.bot.chat(`/setblock ${scaffold.x} ${scaffold.y} ${scaffold.z} stone`)
+    await wait(() => has(scaffold, 'stone'), 'side support for real placement was not installed')
+    provision('sand')
+    use(scaffold, 4)
+    await wait(() => has(source, 'sand') || participants.every(state => observed(state, 'flight', source).length === 1),
+      'sand directly above water was not set')
+    const landed = enabled && !waterLandingFlowing
+    if (landed) {
+      await wait(() => has(target, 'sand') && has(source, 'air') && participants.every(state =>
+        observed(state, 'flight', source).length === 1 && logs.get(state).some(e =>
+          e.event === 'remove' && e.packet.entityId === observed(state, 'flight', source)[0].packet.entityId)),
+      'direct-water start did not spawn, land and retire')
+    } else {
+      await sleep(350)
+      assert.ok(has(source, 'sand') && exactWater(target), 'unsupported start changed sand or water')
+      assert.ok(participants.every(state => observed(state, 'flight', source).length === 0))
+    }
+    await fence()
+    assert.ok(exactWater(side) && participants.every(state => observed(state, 'item', source).length === 0))
+    console.log(`PASS ${actor.version}: direct sand start above water level ${level}, opted in ${enabled}, settled ${landed}.`)
+    return
+  }
   if (waterLandingFixture) {
     const target = first.offset(0, -1, 0)
     const scaffold = first.offset(0, 1, 0)

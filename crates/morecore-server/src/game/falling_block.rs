@@ -247,9 +247,10 @@ impl Region {
         {
             return false;
         }
-        let Some(start) = intent.revalidate(
+        let Some(start) = intent.revalidate_with_water_sources(
             ctx.world.min_y(),
             ctx.world.max_y(),
+            ctx.config.falling_water_sources,
             |pos| self.chunks.loaded_terrain_block(pos),
             |pos| {
                 cell_clear(
@@ -276,7 +277,9 @@ impl Region {
                 return false;
             }
         }
-        let Some(flight) = GravityFlight::from_start(start) else {
+        let Some(flight) =
+            GravityFlight::from_start_with_water_sources(start, ctx.config.falling_water_sources)
+        else {
             return false;
         };
         let Some(item_id) = item_by_name(start.source_state.block().name) else {

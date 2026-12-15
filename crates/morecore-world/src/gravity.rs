@@ -32,6 +32,15 @@ fn supported_material(state: BlockState) -> bool {
     is_ordinary_gravity(state) || is_concrete_powder(state)
 }
 
+fn ordinary_flight_cell(material: BlockState, state: BlockState, water_sources: bool) -> bool {
+    state.is_valid()
+        && (state.is_air()
+            || (water_sources
+                && is_ordinary_gravity(material)
+                && state.block().name == "water"
+                && state.get("level") == Some("0")))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GravityIntent {
     pub source: BlockPos,
@@ -57,6 +66,17 @@ impl GravityIntent {
         self,
         min_y: i32,
         max_y: i32,
+        loaded_state: impl FnMut(BlockPos) -> Option<BlockState>,
+        known_entity_clear: impl FnMut(BlockPos) -> bool,
+    ) -> Option<GravityStart> {
+        self.revalidate_with_water_sources(min_y, max_y, false, loaded_state, known_entity_clear)
+    }
+
+    pub fn revalidate_with_water_sources(
+        self,
+        min_y: i32,
+        max_y: i32,
+        water_sources: bool,
         mut loaded_state: impl FnMut(BlockPos) -> Option<BlockState>,
         mut known_entity_clear: impl FnMut(BlockPos) -> bool,
     ) -> Option<GravityStart> {
@@ -70,7 +90,7 @@ impl GravityIntent {
         }
         let below = BlockPos::new(self.source.x, self.source.y.checked_sub(1)?, self.source.z);
         let below_state = loaded_state(below)?;
-        if !below_state.is_valid() || !below_state.is_air() || !known_entity_clear(below) {
+        if !ordinary_flight_cell(self.expected, below_state, water_sources) || !known_entity_clear(below) {
             return None;
         }
         Some(GravityStart {
@@ -146,12 +166,15 @@ pub enum GravityStep {
 
 impl GravityFlight {
     pub fn from_start(start: GravityStart) -> Option<Self> {
+        Self::from_start_with_water_sources(start, false)
+    }
+
+    pub fn from_start_with_water_sources(start: GravityStart, water_sources: bool) -> Option<Self> {
         if !supported_material(start.source_state)
             || start.source.y.checked_sub(1)? != start.below.y
             || start.below.x != start.source.x
             || start.below.z != start.source.z
-            || !start.below_state.is_valid()
-            || !start.below_state.is_air()
+            || !ordinary_flight_cell(start.source_state, start.below_state, water_sources)
         {
             return None;
         }
@@ -204,11 +227,7 @@ impl GravityFlight {
         mut loaded_state: impl FnMut(BlockPos) -> Option<BlockState>,
         mut known_entity_clear: impl FnMut(BlockPos) -> bool,
     ) -> GravityStep {
-        let allow_sources = water_sources && is_ordinary_gravity(self.state);
-        let traversable = |state: BlockState| {
-            state.is_air()
-                || (allow_sources && state.block().name == "water" && state.get("level") == Some("0"))
-        };
+        let traversable = |state| ordinary_flight_cell(self.state, state, water_sources);
         let moving_y = self.velocity_y - FALL_ACCELERATION;
         let next_feet = self.feet + moving_y;
         let mut y = (self.feet + FALL_HEIGHT).ceil() as i64 - 1;
@@ -266,6 +285,7 @@ impl GravityFlight {
 #[derive(Default)]
 pub struct GravityQueue {
     allow_powder: bool,
+    allow_water_sources: bool,
     ordered: BTreeMap<Deadline, GravityIntent>,
     by_cell: BTreeMap<CellKey, Deadline>,
 }
@@ -276,6 +296,11 @@ impl GravityQueue {
             allow_powder,
             ..Self::default()
         }
+    }
+
+    pub fn with_water_sources(mut self, enabled: bool) -> Self {
+        self.allow_water_sources = enabled;
+        self
     }
 
     fn remove(&mut self, cell: CellKey) {
@@ -305,7 +330,9 @@ impl GravityQueue {
             return false;
         };
         let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-        if !loaded_state(below).is_some_and(|state| state.is_valid() && state.is_air()) {
+        if !loaded_state(below)
+            .is_some_and(|state| ordinary_flight_cell(expected, state, self.allow_water_sources))
+        {
             self.remove(cell);
             return false;
         }
@@ -425,6 +452,69 @@ mod tests {
         assert_eq!(reads[2].1, block("stone"));
         assert_eq!(f.step(0, 100, terrain, |p| p.y != 8), GravityStep::Deferred);
         assert_eq!(f.step(0, 100, terrain, |p| p.y != 9), GravityStep::Deferred);
+    }
+
+    #[test]
+    fn exact_water_source_is_consistent_across_schedule_and_admission() {
+        let source = BlockPos::new(0, 8, 0);
+        let below = BlockPos::new(0, 7, 0);
+        let read = |material, liquid| {
+            move |pos| {
+                Some(if pos == source {
+                    material
+                } else if pos == below {
+                    liquid
+                } else {
+                    BlockState::AIR
+                })
+            }
+        };
+        let sand = block("sand");
+        let water = block("water[level=0]");
+        let terrain = read(sand, water);
+        let mut off = GravityQueue::new(true);
+        assert_eq!(off.note_change(source, 10, 0, 30, terrain), 0);
+        let mut on = GravityQueue::new(true).with_water_sources(true);
+        assert_eq!(on.note_change(source, 10, 0, 30, terrain), 1);
+        assert!(on.take_due(11).into_iter().all(|due| due.is_none()));
+        let intent = on.take_due(12).into_iter().flatten().next().unwrap();
+        assert_eq!(intent.revalidate(0, 30, terrain, |_| true), None);
+        let start = intent
+            .revalidate_with_water_sources(0, 30, true, terrain, |_| true)
+            .unwrap();
+        assert!(GravityFlight::from_start(start).is_none());
+        assert!(GravityFlight::from_start_with_water_sources(start, true).is_some());
+        assert_eq!(
+            intent.revalidate_with_water_sources(0, 30, true, terrain, |pos| pos != below),
+            None
+        );
+        assert_eq!(
+            intent.revalidate_with_water_sources(
+                0,
+                30,
+                true,
+                |pos| (pos != below).then(|| terrain(pos).unwrap()),
+                |_| true
+            ),
+            None
+        );
+        for liquid in [
+            "water[level=3]",
+            "water[level=8]",
+            "lava",
+            "oak_slab[type=top,waterlogged=true]",
+        ] {
+            let replaced = read(sand, block(liquid));
+            assert_eq!(on.note_change(source, 14, 0, 30, replaced), 0);
+            assert_eq!(
+                intent.revalidate_with_water_sources(0, 30, true, replaced, |_| true),
+                None
+            );
+        }
+        assert_eq!(
+            on.note_change(source, 14, 0, 30, read(block("lime_concrete_powder"), water)),
+            0
+        );
     }
 
     #[test]

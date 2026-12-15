@@ -568,9 +568,10 @@ impl WorldRuntime {
                 storage,
                 gravity: (config.gravity_integration && !config.persistent_world && !config.pregen_only)
                     .then(|| {
-                        Box::new(morecore_world::gravity::GravityQueue::new(
-                            config.falling_concrete_powder,
-                        ))
+                        Box::new(
+                            morecore_world::gravity::GravityQueue::new(config.falling_concrete_powder)
+                                .with_water_sources(config.falling_water_sources),
+                        )
                     }),
             },
             root,
