@@ -1,4 +1,21 @@
 //! Bounded host-call lease for a future bridge. No JNI, I/O, or game dispatch.
+use std::sync::atomic::{AtomicI64, Ordering};
+
+// Generations identify one callback attempt across this process, even
+// when separate coordinators are active. They are not credentials.
+static NEWEST_GENERATION: AtomicI64 = AtomicI64::new(1_i64 << 32);
+
+fn next_generation(sequence: &AtomicI64) -> Option<i64> {
+    let mut previous = sequence.load(Ordering::Relaxed);
+    loop {
+        let next = previous.checked_add(1)?;
+        match sequence.compare_exchange_weak(previous, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Some(next),
+            Err(actual) => previous = actual,
+        }
+    }
+}
+
 pub struct HostScope {
     generation: i64,
     active: Option<(i32, u8)>,
@@ -30,7 +47,7 @@ impl Drop for HostLease<'_> {
 impl HostScope {
     pub const fn new() -> Self {
         Self {
-            generation: 1_i64 << 32,
+            generation: 0,
             active: None,
         }
     }
@@ -50,7 +67,7 @@ impl HostScope {
         if owner <= 0 || self.active.is_some() {
             return None;
         }
-        self.generation = self.generation.checked_add(1)?;
+        self.generation = next_generation(&NEWEST_GENERATION)?;
         self.active = Some((owner, 2));
         Some(self.generation)
     }
@@ -93,12 +110,22 @@ mod tests {
     fn host_scope_rejects_generation_overflow_and_keeps_instance_state_independent() {
         let mut left = HostScope::new();
         let mut right = HostScope::new();
-        let generation = left.begin(3).unwrap();
+        let (generation, other) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| left.begin(3).unwrap());
+            let second = scope.spawn(|| right.begin(3).unwrap());
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_ne!(generation, other);
         assert!(!right.consume(3, generation));
+        assert!(!left.end(3, other));
         assert!(left.consume(3, generation));
         assert!(left.end(3, generation));
-        right.generation = i64::MAX;
-        assert_eq!(right.begin(10), None);
-        assert!(!right.consume(10, i64::MAX));
+        assert!(right.consume(3, other));
+        assert!(right.end(3, other));
+
+        let local = AtomicI64::new(i64::MAX - 1);
+        assert_eq!(next_generation(&local), Some(i64::MAX));
+        assert_eq!(next_generation(&local), None);
+        assert_eq!(next_generation(&local), None);
     }
 }
