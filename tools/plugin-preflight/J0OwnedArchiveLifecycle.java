@@ -1,10 +1,13 @@
 // Repository-owned archive test, not a production plugin loader.
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.jar.Attributes;
+import java.util.jar.JarFile;
 
 public final class J0OwnedArchiveLifecycle {
     private static final String MARKER = "morecore.owned.lifecycle";
@@ -24,8 +27,33 @@ public final class J0OwnedArchiveLifecycle {
         }
     }
 
+    private static void requireOnlyOwnedArchive(Path path) throws IOException {
+        long size = Files.size(path);
+        if (size == 0 || size > 8192) throw new IOException("invalid owned archive size");
+        try (var jar = new JarFile(path.toFile(), false)) {
+            if (jar.size() > 64) throw new IOException("too many entries in owned archive");
+            int manifests = 0;
+            var entries = jar.entries();
+            while (entries.hasMoreElements()) {
+                var entry = entries.nextElement();
+                var name = entry.getName();
+                if (name.equalsIgnoreCase(JarFile.MANIFEST_NAME)) {
+                    if (++manifests > 1) throw new IOException("duplicate owned archive manifest");
+                    if (entry.isDirectory() || entry.getSize() < 0 || entry.getSize() > 4096)
+                        throw new IOException("invalid owned archive manifest size");
+                }
+                if (name.equalsIgnoreCase("META-INF/INDEX.LIST"))
+                    throw new IOException("owned archive cannot declare an index");
+            }
+            var manifest = jar.getManifest();
+            if (manifest != null && manifest.getMainAttributes().containsKey(Attributes.Name.CLASS_PATH))
+                throw new IOException("owned archive cannot declare Class-Path");
+        }
+    }
+
     private static void run(Path path, boolean failEnable, boolean checkResource) throws Exception {
         require(System.getProperty(MARKER) == null);
+        requireOnlyOwnedArchive(path);
         URL[] archive = {path.toUri().toURL()};
         ClassLoader host = Thread.currentThread().getContextClassLoader();
         String resource = "owned/lifecycle-context.fixture";

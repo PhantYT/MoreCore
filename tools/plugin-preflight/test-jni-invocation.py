@@ -114,6 +114,21 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         standalone = run(java_home / "bin/java", "-cp", root / "archive-loader", "J0OwnedArchiveLifecycle", owned_jar)
         assert standalone.returncode == 0 and not standalone.stderr, standalone.stderr
         assert standalone.stdout == "Owned archive: reflection is inert; load, enable, stop run in order.\n"
+        # A single-archive fixture must never resolve paths named by that archive.
+        for hidden_entry, contents, reason in [
+            ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\nClass-Path: side.jar\n\n",
+             "owned archive cannot declare Class-Path"),
+            ("META-INF/INDEX.LIST", b"JarIndex-Version: 1.0\n\nside.jar\nowned\n",
+             "owned archive cannot declare an index"),
+        ]:
+            refusal_jar = root / "owned-refusal.jar"
+            with zipfile.ZipFile(refusal_jar, "w") as packed:
+                packed.writestr(entry, callback_class)
+                packed.writestr(hidden_entry, contents)
+            refused = run(java_home / "bin/java", "-cp", root / "archive-loader",
+                          "J0OwnedArchiveLifecycle", refusal_jar)
+            assert refused.returncode != 0 and not refused.stdout and reason in refused.stderr
+            refusal_jar.unlink()
         write_header(owned_jar.read_bytes(), "owned_archive", "fixed_jni_archive_bytes.h")
         # Neither original JAR nor the standalone loader's classpath is needed by JNI.
         owned_jar.unlink()
