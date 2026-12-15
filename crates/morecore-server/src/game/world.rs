@@ -345,8 +345,25 @@ struct AdmittedOakDoor {
 /// A positive scoped callback binds the staged copy to the originating ticket.
 #[allow(dead_code)] // Owned proof only; no installation path.
 struct AdmittedOakDoorProposal {
+    parts: [(BlockPos, BlockState, BlockState); 2],
     owner: crate::plugin_block_place::PlacementOwner,
     proposal: OakDoorProposal,
+}
+
+/// A read-only reservation of one attested door item, tied to the exact plan.
+#[allow(dead_code)] // Owned proof only; no gameplay adapter.
+struct OakDoorDebitWitness {
+    owner: crate::plugin_block_place::PlacementOwner,
+    base: ViewStamp,
+    parts: [(BlockPos, BlockState, BlockState); 2],
+    debit: super::inventory::PlainDropPlan,
+}
+
+/// Matched terrain and debit witnesses. Neither is installed or consumed.
+#[allow(dead_code)] // Owned proof only; no commit entrypoint.
+struct OakDoorCommitPreparation {
+    approved: AdmittedOakDoorProposal,
+    debit: super::inventory::PlainDropPlan,
 }
 
 struct PlacementSnapshot<'a> {
@@ -598,7 +615,11 @@ impl Chunks {
             && coordinator.may_read_region(owner.actor, owner.ticket, owner.region))
         .then(|| self.stage_loaded_oak_door(&prepared))
         .flatten()
-        .map(|proposal| AdmittedOakDoorProposal { owner, proposal }))
+        .map(|proposal| AdmittedOakDoorProposal {
+            owner,
+            proposal,
+            parts: prepared.parts,
+        }))
     }
 
     /// Revalidate the exact source identity, not merely equal old block states.
@@ -622,6 +643,58 @@ impl Chunks {
             return Err(PlacementError::StaleSnapshot);
         }
         Ok(())
+    }
+
+    #[allow(dead_code)] // Owned proof only; host supplies the owned inventory.
+    fn reserve_oak_door_debit(
+        &self,
+        coordinator: &crate::plugin_coordination::PluginCoordination,
+        armed: &AdmittedOakDoor,
+        inventory: &super::inventory::Inventory,
+    ) -> Option<OakDoorDebitWitness> {
+        use morecore_protocol::packets::play::Hand;
+        let owner = armed.owner;
+        if !coordinator.may_read_region(owner.actor, owner.ticket, owner.region)
+            || !self.loaded_oak_door_is_current(&armed.prepared)
+        {
+            return None;
+        }
+        let debit = inventory.plan_plain_hand_unit(Hand::Main)?;
+        if debit.stack().item != morecore_data::item_by_name("oak_door")? {
+            return None;
+        }
+        Some(OakDoorDebitWitness {
+            owner,
+            base: armed.prepared.stamp,
+            parts: armed.prepared.parts,
+            debit,
+        })
+    }
+
+    /// Assemble both witnesses only after a positive callback and exact live
+    /// revalidation. The module deliberately has no consuming game operation.
+    #[allow(dead_code)] // Owned proof only; no commit entrypoint.
+    fn prepare_oak_door_commit(
+        &self,
+        coordinator: &crate::plugin_coordination::PluginCoordination,
+        approved: AdmittedOakDoorProposal,
+        witness: OakDoorDebitWitness,
+        inventory: &super::inventory::Inventory,
+    ) -> Option<OakDoorCommitPreparation> {
+        use morecore_protocol::packets::play::Hand;
+        self.recheck_admitted_oak_door_proposal(coordinator, &approved)
+            .ok()?;
+        if witness.owner != approved.owner
+            || witness.base != approved.proposal.base
+            || witness.parts != approved.parts
+            || inventory.plan_plain_hand_unit(Hand::Main) != Some(witness.debit)
+        {
+            return None;
+        }
+        Some(OakDoorCommitPreparation {
+            approved,
+            debit: witness.debit,
+        })
     }
 
     /// The stored quart-cell biome, without probing disk or clamping out-of-height positions.
@@ -1536,6 +1609,15 @@ mod tests {
         let stamp = armed.prepared.stamp;
         let y24 = BlockPos::new(8, 24, 8);
         let y25 = BlockPos::new(8, 25, 8);
+        use super::super::inventory::Inventory;
+        use morecore_protocol::packets::play::{Hand, ItemStack};
+        let item = morecore_data::item_by_name("oak_door").unwrap();
+        let held = ItemStack::new(item, 2);
+        let mut inventory = Inventory::default();
+        assert_eq!(inventory.insert_plain(held), None);
+        let debit = chunks
+            .reserve_oak_door_debit(&coordinator, &armed, &inventory)
+            .unwrap();
         let proposal = chunks
             .dispatch_and_stage_oak_door(&mut coordinator, armed, &interest, |read| {
                 assert!(read.read(stamp, y24).is_some());
@@ -1550,6 +1632,43 @@ mod tests {
             Some("lower")
         );
         assert_eq!(chunks.loaded_terrain_block(y24), Some(BlockState::AIR));
+        let preparation = chunks
+            .prepare_oak_door_commit(&coordinator, proposal, debit, &inventory)
+            .unwrap();
+        assert_eq!(preparation.debit.stack(), ItemStack::new(item, 1));
+        assert_eq!(
+            preparation
+                .approved
+                .proposal
+                .stored
+                .chunk()
+                .block(8, 25, 8)
+                .get("half"),
+            Some("upper")
+        );
+        assert_eq!(inventory.get(inventory.selected_slot()), Some(held));
+        let armed = arm(&chunks, &coordinator);
+        let debit = chunks
+            .reserve_oak_door_debit(&coordinator, &armed, &inventory)
+            .unwrap();
+        let proposal = chunks
+            .dispatch_and_stage_oak_door(&mut coordinator, armed, &interest, |_| {
+                Ok::<_, ()>(BlockPlaceDecision::Proceed)
+            })
+            .unwrap()
+            .unwrap();
+        // Recreate the same count and type after a real debit; generation differs.
+        inventory.consume(Hand::Main);
+        assert_eq!(inventory.insert_plain(ItemStack::new(item, 1)), None);
+        assert_eq!(inventory.get(inventory.selected_slot()), Some(held));
+        assert!(
+            chunks
+                .prepare_oak_door_commit(&coordinator, proposal, debit, &inventory)
+                .is_none()
+        );
+        assert_eq!(inventory.get(inventory.selected_slot()), Some(held));
+        assert_eq!(chunks.loaded_terrain_block(y24), Some(BlockState::AIR));
+        assert_eq!(chunks.loaded_terrain_block(y25), Some(BlockState::AIR));
         let armed = arm(&chunks, &coordinator);
         assert!(
             chunks
