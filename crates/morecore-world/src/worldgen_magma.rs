@@ -355,7 +355,7 @@ fn plan_nether_ore_pair<'a, const SIZE: usize, V: Copy>(
     let mut previous = std::collections::HashMap::new();
     let mut run = |band, membership| {
         plan_nether_ore_band::<SIZE, _>(
-            (seed, chunk, band, membership),
+            (seed, chunk, band, OreBandFilter::GoldOrQuartz(membership)),
             ore,
             (&mut biome, &mut ocean_floor, &mut writable, &mut read),
             &mut previous,
@@ -367,12 +367,56 @@ fn plan_nether_ore_pair<'a, const SIZE: usize, V: Copy>(
     ])
 }
 
+#[derive(Clone, Copy)]
+enum OreBandFilter {
+    GoldOrQuartz(NetherQuartzOrePlacement),
+    SoulSandValley,
+}
+
+impl OreBandFilter {
+    fn includes(self, biome: &str) -> Option<bool> {
+        match self {
+            Self::GoldOrQuartz(variant) => default_nether_quartz_ore_biome(variant, biome),
+            Self::SoulSandValley => {
+                let name = biome.strip_prefix("minecraft:").unwrap_or(biome);
+                match name {
+                    "soul_sand_valley" => Some(true),
+                    "basalt_deltas" | "crimson_forest" | "nether_wastes" | "warped_forest" => Some(false),
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+pub type NetherSoulSandOreRun = NetherPairedOreRun<()>;
+
+/// Plan the default soul-sand ore feature, relative step-7 index 16:
+/// 12 candidates, uniform Y0..31, only the canonical Soul Sand Valley biome.
+/// The actual configured feature is size-12 ore with netherrack-only targets
+/// and zero air-exposure discard. Nothing is written; this isn't a live path.
+pub fn plan_seeded_offline_nether_soul_sand_ore<'a>(
+    seed: i64,
+    chunk: morecore_types::ChunkPos,
+    biome: impl FnMut([i32; 3]) -> Option<&'a str>,
+    ocean_floor: impl FnMut(i32, i32) -> Option<i32>,
+    writable: impl FnMut([i32; 3]) -> Option<bool>,
+    read: impl FnMut([i32; 3]) -> Option<BlockState>,
+) -> Option<NetherSoulSandOreRun> {
+    plan_nether_ore_band::<12, _>(
+        (seed, chunk, OreBand((), 16, 12), OreBandFilter::SoulSandValley),
+        BlockState::default_of("soul_sand")?,
+        (biome, ocean_floor, writable, read),
+        &mut std::collections::HashMap::new(),
+    )
+}
+
 fn plan_nether_ore_band<'a, const SIZE: usize, V: Copy>(
     (seed, chunk, OreBand(variant, index, count), membership): (
         i64,
         morecore_types::ChunkPos,
         OreBand<V>,
-        NetherQuartzOrePlacement,
+        OreBandFilter,
     ),
     ore: BlockState,
     (mut biome, mut ocean_floor, mut writable, mut read): (
@@ -384,12 +428,16 @@ fn plan_nether_ore_band<'a, const SIZE: usize, V: Copy>(
     previous: &mut std::collections::HashMap<[i32; 3], BlockState>,
 ) -> Option<NetherPairedOreRun<V>> {
     let mut trace = Some(Vec::new());
-    let (_, random) = seeded_nether_banded_ore_origins(seed, chunk, index, count, |origin, rng| {
+    let height = match membership {
+        OreBandFilter::GoldOrQuartz(_) => (10, 108),
+        OreBandFilter::SoulSandValley => (0, 32),
+    };
+    let (_, random) = seeded_nether_banded_ore_origins(seed, chunk, index, count, height, |origin, rng| {
         let Some(mut visits) = trace.take() else {
             return;
         };
         let mut attempt = || {
-            let biome_accepted = default_nether_quartz_ore_biome(membership, biome(origin)?)?;
+            let biome_accepted = membership.includes(biome(origin)?)?;
             let writes = if biome_accepted {
                 plan_ore::<SIZE, _>(
                     origin,
@@ -451,7 +499,12 @@ pub(crate) fn plan_seeded_offline_nether_selected_banded_ores<'a>(
     macro_rules! plan {
         ($size:literal, $variant:expr, $index:literal, $count:literal, $membership:expr, $ore:expr) => {
             plan_nether_ore_band::<$size, _>(
-                (seed, chunk, OreBand($variant, $index, $count), $membership),
+                (
+                    seed,
+                    chunk,
+                    OreBand($variant, $index, $count),
+                    OreBandFilter::GoldOrQuartz($membership),
+                ),
                 $ore,
                 (&mut biome, &mut ocean_floor, &mut writable, &mut read),
                 &mut previous,

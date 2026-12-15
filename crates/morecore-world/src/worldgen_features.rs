@@ -827,6 +827,110 @@ mod natural_gold_ore_tests {
     }
 }
 
+/// Preview only the soul-sand ore feature over a borrowed natural carved
+/// Nether 3×3. No terrain, lighting, or world files are changed.
+pub fn preview_carved_nether_soul_sand_ore(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<crate::worldgen_magma::NetherSoulSandOreRun> {
+    use crate::{
+        HeightmapKind,
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+        worldgen_density::{biome_zoom_seed, nearest_biome_quart},
+        worldgen_magma::plan_seeded_offline_nether_soul_sand_ore,
+    };
+    validate_unlit_nether_neighborhood(chunks)?;
+    let center = chunks[4].pos();
+    if !(-1_874_998..=1_874_998).contains(&center.x) || !(-1_874_998..=1_874_998).contains(&center.z) {
+        return None;
+    }
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let zoom = biome_zoom_seed(seed);
+    let at = |x: i32, z: i32| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        ((0..3).contains(&dx) && (0..3).contains(&dz)).then(|| &chunks[(dz * 3 + dx) as usize])
+    };
+    plan_seeded_offline_nether_soul_sand_ore(
+        seed,
+        center,
+        |origin| nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?),
+        |x, z| Some(at(x, z)?.height_at(HeightmapKind::OceanFloor, x, z)),
+        |[x, y, z]| at(x, z).map(|_| (0..128).contains(&y)),
+        |[x, y, z]| Some(at(x, z)?.block(x, y, z)),
+    )
+}
+
+#[cfg(test)]
+mod natural_soul_sand_ore_tests {
+    use super::*;
+    use crate::worldgen_carver::stage_carved_nether_chunk;
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    #[test]
+    fn natural_soul_sand_ore_preview_matches_native_writes_and_biome_rejection() {
+        for (seed, x_center, z_center, count, native) in [
+            (
+                -1,
+                31,
+                18,
+                78,
+                include_str!("../../../tools/datagen/worldgen-nether-natural-soul-sand-ore-1.21.11.txt"),
+            ),
+            (
+                0,
+                0,
+                -16,
+                0,
+                include_str!(
+                    "../../../tools/datagen/worldgen-nether-natural-soul-sand-ore-rejected-1.21.11.txt"
+                ),
+            ),
+        ] {
+            let chunks = std::array::from_fn(|i| {
+                let pos = ChunkPos::new(x_center + (i % 3) as i32 - 1, z_center + (i / 3) as i32 - 1);
+                stage_carved_nether_chunk(seed, pos).unwrap().chunk
+            });
+            let mut trace = preview_carved_nether_soul_sand_ore(&chunks, seed).unwrap();
+            let mut actual = format!("seed {seed} {x_center} {z_center}\nvariant ore_soul_sand\n");
+            let mut changed = Vec::new();
+            let mut seams = 0;
+            assert_eq!(trace.attempts.len(), 12);
+            for call in trace.attempts {
+                let [x, y, z] = call.origin;
+                writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                if call.biome_accepted {
+                    assert!(count > 0);
+                    writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                }
+                for at @ [x, y, z] in call.writes {
+                    let dx = x.div_euclid(16) - x_center;
+                    let dz = z.div_euclid(16) - z_center;
+                    assert_eq!(
+                        chunks[((dz + 1) * 3 + dx + 1) as usize]
+                            .block(x, y, z)
+                            .block()
+                            .name,
+                        "netherrack"
+                    );
+                    seams += usize::from(dx != 0 || dz != 0);
+                    changed.push(at);
+                }
+            }
+            assert_eq!(changed.len(), count);
+            if count > 0 {
+                assert!(seams > 0);
+            }
+            for [x, y, z] in changed {
+                writeln!(actual, "write {x} {y} {z}").unwrap();
+            }
+            writeln!(actual, "end {count} {:016x}", trace.random.next_u64()).unwrap();
+            assert_eq!(actual, native);
+        }
+    }
+}
+
 /// Java 1.21.11 default Nether placed glowstone feature variant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NetherGlowstonePlacement {
@@ -1253,7 +1357,7 @@ pub fn seeded_nether_quartz_ore_origins(
     visit: impl FnMut([i32; 3], &mut DecorationRandom),
 ) -> Option<(i64, DecorationRandom)> {
     let (index, count) = variant.placement();
-    seeded_nether_banded_ore_origins(seed, chunk, index, count, visit)
+    seeded_nether_banded_ore_origins(seed, chunk, index, count, (10, 108), visit)
 }
 
 pub(crate) fn seeded_nether_banded_ore_origins(
@@ -1261,6 +1365,7 @@ pub(crate) fn seeded_nether_banded_ore_origins(
     chunk: morecore_types::ChunkPos,
     index: i32,
     count: i32,
+    (min_y, y_count): (i32, i32),
     mut visit: impl FnMut([i32; 3], &mut DecorationRandom),
 ) -> Option<(i64, DecorationRandom)> {
     let x = chunk.x.checked_mul(16)?;
@@ -1271,8 +1376,7 @@ pub(crate) fn seeded_nether_banded_ore_origins(
     for _ in 0..count {
         let px = x + random.next_bounded(16)?;
         let pz = z + random.next_bounded(16)?;
-        // Generation depth 128, inclusive anchors 10 above bottom and below top.
-        let py = 10 + random.next_bounded(108)?;
+        let py = min_y + random.next_bounded(y_count)?;
         visit([px, py, pz], &mut random);
     }
     Some((decoration, random))

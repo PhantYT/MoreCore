@@ -1,0 +1,15 @@
+seed 0 0 -16
+variant ore_soul_sand
+candidate 8 24 -255
+candidate 5 10 -252
+candidate 2 14 -251
+candidate 2 20 -241
+candidate 11 8 -246
+candidate 2 0 -243
+candidate 3 1 -243
+candidate 8 29 -244
+candidate 13 19 -248
+candidate 11 23 -252
+candidate 3 27 -256
+candidate 15 11 -246
+end 0 87e4d107854ddd86
