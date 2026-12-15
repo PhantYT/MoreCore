@@ -1,0 +1,11 @@
+schema	morecore.nether-fire-preview.v1
+stage	carved_then_soul_fire_offline
+seed	-1
+chunk_x	31
+chunk_z	18
+origin	502	72	296	0
+origin	500	85	294	3
+soul_fire	496	87	293
+soul_fire	496	87	295
+soul_fire	494	87	293
+summary	2	3

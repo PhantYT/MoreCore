@@ -183,12 +183,27 @@ pub fn stage_nether_fire_preview(
     center: ChunkPos,
     workers: usize,
 ) -> Result<Vec<morecore_world::worldgen_features::NetherFireInvocation>, BatchError> {
+    stage_nether_fire_variant_preview(seed, center, workers, false)
+}
+
+/// Stage only the normal or soul-fire variant on the natural carved scratch neighborhood.
+pub fn stage_nether_fire_variant_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+    soul: bool,
+) -> Result<Vec<morecore_world::worldgen_features::NetherFireInvocation>, BatchError> {
     let positions = neighborhood(center)?;
     let snapshots = stage_nether_batch(seed, &positions, workers, true)?;
     let mut chunks: [Chunk; 9] = snapshots
         .try_into()
         .map_err(|_| BatchError::FireUnavailable(center))?;
-    morecore_world::worldgen_features::place_seeded_offline_nether_fire(&mut chunks, seed)
+    let place = if soul {
+        morecore_world::worldgen_features::place_seeded_offline_nether_soul_fire
+    } else {
+        morecore_world::worldgen_features::place_seeded_offline_nether_fire
+    };
+    place(&mut chunks, seed)
         .map(|(trace, _)| trace)
         .ok_or(BatchError::FireUnavailable(center))
 }

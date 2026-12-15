@@ -6,7 +6,7 @@ use morecore_world::worldgen_density::{
     stage_bedrock_nether_chunk,
 };
 
-pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv | --fire-tsv] <seed> <chunk-x> <chunk-z>";
+pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv | --fire-tsv | --soul-fire-tsv] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -20,7 +20,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let surface = first == "--surface";
     let lit = first == "--lit";
     let tsv = first == "--carved-lit-tsv";
-    let fire = first == "--fire-tsv";
+    let soul_fire = first == "--soul-fire-tsv";
+    let fire = first == "--fire-tsv" || soul_fire;
     let glowstone_lit = first == "--glowstone-lit-tsv";
     let glowstone = first == "--glowstone-tsv" || glowstone_lit;
     let carved_lit = first == "--carved-lit" || tsv;
@@ -47,17 +48,23 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         return Err(USAGE.into());
     }
     if fire {
-        let trace = morecore_server::offline_nether_batch::stage_nether_fire_preview(seed, pos, 2)
-            .map_err(|error| format!("Fire preview unavailable for this 3x3 neighborhood: {error:?}"))?;
+        let trace = (if soul_fire {
+            morecore_server::offline_nether_batch::stage_nether_fire_variant_preview(seed, pos, 2, true)
+        } else {
+            morecore_server::offline_nether_batch::stage_nether_fire_preview(seed, pos, 2)
+        })
+        .map_err(|error| format!("Fire preview unavailable for this 3x3 neighborhood: {error:?}"))?;
+        let kind = if soul_fire { "soul_fire" } else { "fire" };
+        let stage = if soul_fire { "soul_fire" } else { "normal_fire" };
         let mut report = format!(
-            "schema\tmorecore.nether-fire-preview.v1\nstage\tcarved_then_normal_fire_offline\nseed\t{seed}\nchunk_x\t{}\nchunk_z\t{}\n",
+            "schema\tmorecore.nether-fire-preview.v1\nstage\tcarved_then_{stage}_offline\nseed\t{seed}\nchunk_x\t{}\nchunk_z\t{}\n",
             pos.x, pos.z
         );
         for call in &trace {
             let [x, y, z] = call.origin;
             writeln!(report, "origin\t{x}\t{y}\t{z}\t{}", call.placements.len()).unwrap();
             for [x, y, z] in &call.placements {
-                writeln!(report, "fire\t{x}\t{y}\t{z}").unwrap();
+                writeln!(report, "{kind}\t{x}\t{y}\t{z}").unwrap();
             }
         }
         let writes = trace.iter().map(|call| call.placements.len()).sum::<usize>();
