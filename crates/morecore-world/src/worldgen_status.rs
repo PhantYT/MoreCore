@@ -125,6 +125,33 @@ impl GenerationStage {
         }
     }
 
+    /// Accumulated minima, folded from every earlier step's direct
+    /// requirements. Combining two Chebyshev rings of radii d and r reaches
+    /// every radius from |d-r| through d+r.
+    pub fn accumulated(self) -> Vec<Self> {
+        fn merge(out: &mut Vec<GenerationStage>, ring: usize, stage: GenerationStage) {
+            if out.len() <= ring {
+                out.resize(ring + 1, GenerationStage::Empty);
+            }
+            out[ring] = out[ring].max(stage);
+        }
+
+        let mut earlier = Vec::<Vec<Self>>::new();
+        for target in Self::ALL.into_iter().take(self as usize + 1) {
+            let mut required = Vec::new();
+            for (outer, &direct) in target.direct().iter().enumerate() {
+                merge(&mut required, outer, direct);
+                for (inner, &dependency) in earlier[direct as usize].iter().enumerate() {
+                    for ring in outer.abs_diff(inner)..=outer + inner {
+                        merge(&mut required, ring, dependency);
+                    }
+                }
+            }
+            earlier.push(required);
+        }
+        earlier.pop().expect("requested generation stage was evaluated")
+    }
+
     pub const fn block_write_radius(self) -> Option<u8> {
         match self {
             Self::Noise | Self::Surface | Self::Carvers => Some(0),
@@ -135,7 +162,7 @@ impl GenerationStage {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DirectDependencyError {
+pub enum GenerationDependencyError {
     CoordinateOverflow,
     Unsatisfied {
         pos: ChunkPos,
@@ -144,12 +171,31 @@ pub enum DirectDependencyError {
     },
 }
 
+pub type DirectDependencyError = GenerationDependencyError;
+
 pub fn check_direct_dependencies(
     target: GenerationStage,
     center: ChunkPos,
-    mut observed: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+    observed: impl FnMut(ChunkPos) -> Option<GenerationStage>,
 ) -> Result<(), DirectDependencyError> {
-    let dependencies = target.direct();
+    check_observed_rings(target.direct(), center, observed)
+}
+
+/// Check the full accumulated footprint from explicit observations, without
+/// inferring earlier stages or planning/executing writes to fill holes.
+pub fn check_accumulated_dependencies(
+    target: GenerationStage,
+    center: ChunkPos,
+    observed: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<(), GenerationDependencyError> {
+    check_observed_rings(&target.accumulated(), center, observed)
+}
+
+fn check_observed_rings(
+    dependencies: &[GenerationStage],
+    center: ChunkPos,
+    mut observed: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<(), GenerationDependencyError> {
     if dependencies.is_empty() {
         return Ok(());
     }
@@ -186,6 +232,45 @@ pub fn check_direct_dependencies(
 mod tests {
     use super::*;
     use GenerationStage::*;
+
+    #[test]
+    fn accumulated_generation_dependencies_match_java_and_refuse_missing_outer_starts() {
+        let native = include_str!("../../../tools/datagen/chunk-status-dependencies-1.21.11.txt");
+        for (status, line) in GenerationStage::ALL.into_iter().zip(native.lines()) {
+            let observed = line
+                .split(' ')
+                .nth(3)
+                .unwrap()
+                .strip_prefix("accumulated=")
+                .unwrap();
+            let stages = observed
+                .split(',')
+                .filter(|name| !name.is_empty())
+                .map(|name| GenerationStage::from_name(name).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(status.accumulated(), stages, "{status:?}");
+        }
+        assert_eq!(native.lines().count(), GenerationStage::ALL.len());
+        let center = ChunkPos::new(-8, -9);
+        let edge = ChunkPos::new(center.x + 11, center.z + 11);
+        let observe = |pos| (pos != edge).then_some(Full);
+        assert!(check_direct_dependencies(Full, center, observe).is_ok());
+        assert_eq!(
+            check_accumulated_dependencies(Full, center, observe),
+            Err(GenerationDependencyError::Unsatisfied {
+                pos: edge,
+                required: StructureStarts,
+                actual: None
+            })
+        );
+        let mut visited = 0;
+        check_accumulated_dependencies(Full, center, |_| {
+            visited += 1;
+            Some(Full)
+        })
+        .unwrap();
+        assert_eq!(visited, 23 * 23);
+    }
 
     #[test]
     fn native_generation_direct_dependencies_match_java_radii() {
