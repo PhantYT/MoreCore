@@ -104,6 +104,31 @@ pub fn fortress_start_intents_with_supports(
     )
 }
 
+/// Non-start crossing uses the same native body and support program as
+/// the inherited StartPiece. Refuse all other bridge variants.
+pub fn fortress_crossing_intents_with_supports(
+    piece: FortressBridgePiece,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    world_min_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    if piece.kind != FortressBridgePieceKind::Crossing {
+        return None;
+    }
+    fortress_start_intents_with_supports(
+        FortressFirstPiece {
+            facing: piece.facing,
+            min: piece.min,
+            max: piece.max,
+        },
+        clip_min,
+        clip_max,
+        world_min_y,
+        replaceable,
+    )
+}
+
 /// Ordered writes for the straight bridge, including downward supports
 /// and rotated dry fence states. Shape rechecks are separate world work.
 pub fn fortress_straight_intents_with_supports(
@@ -284,6 +309,76 @@ mod tests {
             );
             if reads > 0 {
                 assert!(fortress_straight_intents_with_supports(piece, lo, hi, 0, |_| None).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn native_non_start_crossing_matches_inherited_support_program() {
+        use FortressFacing::*;
+        let rows = include_str!("../../../tools/datagen/nether-fortress-crossing-blocks-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 20);
+        for line in rows.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let facing = match f[0] {
+                "north" => North,
+                "south" => South,
+                "west" => West,
+                "east" => East,
+                _ => panic!("unknown native orientation"),
+            };
+            let min = std::array::from_fn(|i| f[i + 2].parse::<i32>().unwrap());
+            let max = std::array::from_fn(|i| min[i] + [18, 9, 18][i]);
+            let (lo, hi) = match f[1] {
+                "0" | "4" => ([min[0], 0, min[2]], max),
+                "1" => ([-16, min[1] - 1, 32], [-1, max[1], 47]),
+                "2" => (min, max),
+                "3" => ([100, min[1], 100], [115, max[1], 115]),
+                _ => panic!("unknown native clip"),
+            };
+            let piece = FortressBridgePiece {
+                kind: FortressBridgePieceKind::Crossing,
+                facing,
+                min,
+                max,
+            };
+            let mut reads = 0;
+            let extend = |hash: u64, word: i32| (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            let initial = 0xcbf2_9ce4_8422_2325_u64;
+            let mut read_hash = initial;
+            let writes = fortress_crossing_intents_with_supports(piece, lo, hi, 0, |[x, y, z]| {
+                reads += 1;
+                read_hash = [x, y, z].into_iter().fold(read_hash, extend);
+                // Mixed native profile progresses through air, lava, water,
+                // glow lichen, seagrass and tall seagrass to solid netherrack.
+                Some(f[1] == "4" || (x + z).rem_euclid(7) + min[1] - 1 - y < 6)
+            })
+            .unwrap();
+            let hash = writes.iter().fold(initial, |digest, &([x, y, z], kind)| {
+                [x, y, z, i32::from(kind == NetherBricks)]
+                    .into_iter()
+                    .fold(digest, extend)
+            });
+            assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[6], 16).unwrap(), "{line}");
+            assert_eq!(reads, f[7].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(read_hash, u64::from_str_radix(f[8], 16).unwrap(), "{line}");
+            assert!(
+                fortress_crossing_intents_with_supports(piece, lo, hi, -400, |_| panic!("over budget"))
+                    .is_none()
+            );
+            let wrong_kind = FortressBridgePiece {
+                kind: FortressBridgePieceKind::Straight,
+                ..piece
+            };
+            assert!(
+                fortress_crossing_intents_with_supports(wrong_kind, lo, hi, 0, |_| panic!(
+                    "unexpected terrain read"
+                ))
+                .is_none()
+            );
+            if reads > 0 {
+                assert!(fortress_crossing_intents_with_supports(piece, lo, hi, 0, |_| None).is_none());
             }
         }
     }
