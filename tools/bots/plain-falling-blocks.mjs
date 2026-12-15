@@ -14,6 +14,8 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const waterLandingFixture = process.env.MC_FALLING_WATER_SOURCE_LANDING === '1'
+const waterLandingFlowing = process.env.MC_FALLING_WATER_SOURCE_FLOWING_CONTROL === '1'
 const powderContactFixture = process.env.MC_FALLING_POWDER_WATER === '1'
 const contactFlowing = process.env.MC_FALLING_POWDER_FLOWING_WATER === '1'
 const powderFixture = process.env.MC_FALLING_CONCRETE_POWDER === '1'
@@ -60,8 +62,9 @@ async function launch (label, experimental, persistent, baseY = 0, dimension = '
   await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (experimental ? 'experimental-falling-blocks = true\n' : '') +
     (powder ? 'experimental-falling-concrete-powder = true\n' : '') +
-    (wetPowder ? 'experimental-falling-powder-water-contact = true\n' : '') +
-    (powderContactFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${contactFlowing ? 3 : 0}]"\n` : '') +
+    (wetPowder && !waterLandingFixture ? 'experimental-falling-powder-water-contact = true\n' : '') +
+    (wetPowder && waterLandingFixture ? 'experimental-falling-water-sources = true\n' : '') +
+    ((powderContactFixture || waterLandingFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${contactFlowing || waterLandingFlowing ? 3 : 0}]"\n` : '') +
     (persistent ? 'persistent = true\n' : '') + `flat-base-y = ${baseY}\ndimension = "${dimension}"\n`)
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -155,7 +158,7 @@ async function check (server, actor, viewer, enabled) {
     const previous = state.positions
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), 'fixture teleport missing')
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(at[0]), 3, Math.floor(at[2])))?.name === (powderContactFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(at[0]), 3, Math.floor(at[2])))?.name === ((powderContactFixture || waterLandingFixture) ? 'water' : 'grass_block'),
       'flat terrain not loaded')
     positionPacket(state, at, true)
     await fence(state)
@@ -247,6 +250,49 @@ async function check (server, actor, viewer, enabled) {
   const second = first.offset(1, 0, 0)
   const slab = first.offset(-1, 0, 0)
   const wall = slab.offset(-1, 0, 0)
+  if (waterLandingFixture) {
+    const target = first.offset(0, -1, 0)
+    const scaffold = first.offset(0, 1, 0)
+    const source = scaffold.offset(0, 1, 0)
+    const side = target.offset(1, 0, 0)
+    const waterLevel = waterLandingFlowing ? '3' : '0'
+    const exactWater = (pos) => has(pos, 'water') && participants.every(state =>
+      String(state.bot.blockAt(pos)?.getProperties()?.level) === waterLevel)
+    assert.ok(exactWater(side) && exactWater(target))
+    actor.bot.chat(`/setblock ${scaffold.x} ${scaffold.y} ${scaffold.z} stone`)
+    await wait(() => has(scaffold, 'stone'), 'dry raised support not installed')
+    await place('sand', scaffold, source)
+    dig(scaffold)
+    await wait(() => has(source, 'air') && participants.every(state => observed(state, 'flight', first).length === 1),
+      'dry-start falling sand did not enter the real entity path')
+    const landed = enabled && !waterLandingFlowing
+    if (landed) {
+      await wait(() => has(target, 'sand'), 'falling sand did not replace its exact source above the floor')
+    } else {
+      await wait(() => participants.every(state => observed(state, 'item', first).length === 1),
+        'unsupported descent did not recover its sand item')
+    }
+    await fence()
+    for (const state of participants) {
+      const [flight] = observed(state, 'flight', first)
+      assert.equal(state.bot.registry.blocksByStateId[flight.packet.objectData]?.name, 'sand')
+      assert.equal(logs.get(state).filter(e => e.event === 'remove' && e.packet.entityId === flight.packet.entityId).length, 1)
+      const drops = observed(state, 'item', first)
+      assert.equal(drops.length, landed ? 0 : 1)
+      if (!landed) {
+        const [item] = drops
+        await wait(() => logs.get(state).some(e => e.event === 'metadata' &&
+          e.packet.entityId === item.packet.entityId &&
+          e.packet.metadata?.some(m => m.key === (state.legacy ? 7 : 8) &&
+            m.value?.itemCount === 1 && m.value?.itemId === state.bot.registry.itemsByName.sand.id)),
+        'recovered item was not one sand')
+      }
+    }
+    assert.ok(exactWater(side) && (landed ? has(target, 'sand') : exactWater(target)))
+    assert.ok(has(target.offset(0, -1, 0), 'dirt') && has(source, 'air'))
+    console.log(`PASS ${actor.version}: dry-start sand water level ${waterLevel}, opted in ${enabled}, settled ${landed} without duplicate.`)
+    return
+  }
   if (powderContactFixture) {
     const powder = 'lime_concrete_powder'
     const contact = first.offset(0, -1, 0)
@@ -914,7 +960,10 @@ async function checkDimensionFloor (server, dimension, ground) {
 }
 
 try {
-  for (const [label, feature, persistent, powder, wetPowder] of (powderContactFixture ? [
+  for (const [label, feature, persistent, powder, wetPowder] of (waterLandingFixture ? [
+    ['water-source-off', true, false, false, false],
+    ['water-source-on', true, false, false, true]
+  ] : powderContactFixture ? [
     ['dry-only-powder', true, false, true, false],
     ['wet-powder-opt-in', true, false, true, true]
   ] : powderFixture ? [
@@ -928,10 +977,10 @@ try {
   ])) {
     const server = await launch(label, feature, persistent, 0, 'overworld', powder, wetPowder)
     await Promise.all(versions.map((_, i) => check(server,
-      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), (powderContactFixture ? wetPowder : feature && !persistent && (!powderFixture || powder)))))
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), ((powderContactFixture || waterLandingFixture) ? wetPowder : feature && !persistent && (!powderFixture || powder)))))
     await stop(server, true)
   }
-  if (!powderFixture && !powderContactFixture) {
+  if (!powderFixture && !powderContactFixture && !waterLandingFixture) {
     const elevated = await launch('legacy-height-boundary', true, false, 250)
     await checkLegacyHeightBoundary(elevated)
     await stop(elevated, true)

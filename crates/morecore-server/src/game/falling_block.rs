@@ -316,9 +316,10 @@ impl Region {
             let column = entity.column;
             let [x, y, z] = entity.flight.position().map(|value| value.floor() as i32);
             let plan = if clearance_owned(self, BlockPos::new(x, y, z)) {
-                entity.flight.step(
+                entity.flight.step_with_water_sources(
                     ctx.world.min_y(),
                     ctx.world.max_y(),
+                    ctx.config.falling_water_sources,
                     |pos| self.chunks.loaded_terrain_block(pos),
                     |pos| {
                         cell_clear(

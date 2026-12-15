@@ -188,9 +188,27 @@ impl GravityFlight {
         self,
         min_y: i32,
         max_y: i32,
+        loaded_state: impl FnMut(BlockPos) -> Option<BlockState>,
+        known_entity_clear: impl FnMut(BlockPos) -> bool,
+    ) -> GravityStep {
+        self.step_with_water_sources(min_y, max_y, false, loaded_state, known_entity_clear)
+    }
+
+    /// The bounded extension permits only free, exact water sources under
+    /// already-active ordinary sand/gravel. No flowing or waterlogged state.
+    pub fn step_with_water_sources(
+        self,
+        min_y: i32,
+        max_y: i32,
+        water_sources: bool,
         mut loaded_state: impl FnMut(BlockPos) -> Option<BlockState>,
         mut known_entity_clear: impl FnMut(BlockPos) -> bool,
     ) -> GravityStep {
+        let allow_sources = water_sources && is_ordinary_gravity(self.state);
+        let traversable = |state: BlockState| {
+            state.is_air()
+                || (allow_sources && state.block().name == "water" && state.get("level") == Some("0"))
+        };
         let moving_y = self.velocity_y - FALL_ACCELERATION;
         let next_feet = self.feet + moving_y;
         let mut y = (self.feet + FALL_HEIGHT).ceil() as i64 - 1;
@@ -207,7 +225,7 @@ impl GravityFlight {
                 return GravityStep::Deferred;
             };
             reads.push((pos, state));
-            if state.is_air() {
+            if traversable(state) {
                 if !known_entity_clear(pos) {
                     return GravityStep::Deferred;
                 }
@@ -221,7 +239,7 @@ impl GravityFlight {
                 let Some(&(target, target_state)) = reads.get(reads.len().saturating_sub(2)) else {
                     return GravityStep::Deferred;
                 };
-                if i64::from(target.y) != y + 1 || !target_state.is_air() {
+                if i64::from(target.y) != y + 1 || !traversable(target_state) {
                     return GravityStep::Deferred;
                 }
                 return GravityStep::Land {
@@ -407,6 +425,58 @@ mod tests {
         assert_eq!(reads[2].1, block("stone"));
         assert_eq!(f.step(0, 100, terrain, |p| p.y != 8), GravityStep::Deferred);
         assert_eq!(f.step(0, 100, terrain, |p| p.y != 9), GravityStep::Deferred);
+    }
+
+    #[test]
+    fn ordinary_flight_lands_in_exact_water_source_only_when_opted_in() {
+        let flight = GravityFlight {
+            feet: 8.3,
+            velocity_y: -1.5,
+            ..flight(10)
+        };
+        let terrain = |fluid| {
+            move |pos: BlockPos| {
+                Some(match pos.y {
+                    7 => block("stone"),
+                    8 => fluid,
+                    _ => BlockState::AIR,
+                })
+            }
+        };
+        let source = block("water[level=0]");
+        let wet = terrain(source);
+        let GravityStep::Land { target, state, reads } =
+            flight.step_with_water_sources(0, 100, true, wet, |_| true)
+        else {
+            panic!("ordinary flight should replace one source on known floor");
+        };
+        assert_eq!((target, state), (BlockPos::new(-3, 8, 4), block("red_sand")));
+        assert!(reads.contains(&(target, source)));
+        assert_eq!(flight.step(0, 100, wet, |_| true), GravityStep::Deferred);
+        assert_eq!(
+            flight.step_with_water_sources(0, 100, true, wet, |p| p.y != 8),
+            GravityStep::Deferred
+        );
+        let powder = GravityFlight {
+            state: block("lime_concrete_powder"),
+            ..flight
+        };
+        assert_eq!(
+            powder.step_with_water_sources(0, 100, true, wet, |_| true),
+            GravityStep::Deferred
+        );
+        for unknown in [
+            "water[level=3]",
+            "water[level=8]",
+            "lava[level=0]",
+            "oak_slab[type=top,waterlogged=true]",
+        ] {
+            assert_eq!(
+                flight.step_with_water_sources(0, 100, true, terrain(block(unknown)), |_| true),
+                GravityStep::Deferred,
+                "{unknown}"
+            );
+        }
     }
 
     #[test]
