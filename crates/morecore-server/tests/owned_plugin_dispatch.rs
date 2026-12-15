@@ -1,8 +1,9 @@
 //! Only the repository-owned fixed J0LifecycleWorker is compiled for this test.
 //! It is an offline Java subprocess, not a loaded Bukkit plugin or a live server.
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     process::{Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -53,10 +54,24 @@ fn guarded_owned_java_dispatch_observes_only_permitted_events() {
 }
 
 fn run_owned_worker(frames: &str) -> String {
+    owned_worker_result(frames, None, Duration::from_secs(8)).expect("owned JDK fixture transaction")
+}
+
+fn owned_worker_result(
+    frames: &str,
+    fixture: Option<&str>,
+    timeout: Duration,
+) -> Result<String, &'static str> {
+    const FRAME_CAP: usize = 256;
+    const BATCH_CAP: usize = 4096;
+    if frames.len() > BATCH_CAP {
+        return Err("owned worker input cap");
+    }
     let java = std::env::var_os("MC_OWNED_DISPATCH_JAVA").unwrap();
     let classes = std::env::var_os("MC_OWNED_DISPATCH_CLASSES").unwrap();
     let frames = frames.to_owned();
-    let mut worker = Command::new(java)
+    let mut command = Command::new(java);
+    command
         .env_clear()
         .current_dir(&classes)
         .arg("-cp")
@@ -64,40 +79,99 @@ fn run_owned_worker(frames: &str) -> String {
         .arg("J0LifecycleWorker")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stdout = worker.stdout.take().unwrap();
-    let stderr = worker.stderr.take().unwrap();
-    let reader = |stream: Box<dyn Read + Send>| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stream.take(4097).read_to_end(&mut bytes).unwrap();
-            bytes
-        })
-    };
-    let stdout = reader(Box::new(stdout));
-    let stderr = reader(Box::new(stderr));
+        .stderr(Stdio::piped());
+    if let Some(flag) = fixture {
+        command.arg(flag);
+    }
+    let mut worker = command.spawn().map_err(|_| "owned worker spawn failed")?;
+    let out = worker.stdout.take().unwrap();
+    let mut err = worker.stderr.take().unwrap();
+    let (failed, errors) = mpsc::channel();
+    let stderr_signal = failed.clone();
+    let stderr = thread::spawn(move || {
+        let result = match err.read(&mut [0_u8; 1]) {
+            Ok(0) => Ok(()),
+            Ok(_) => Err("owned worker unexpected stderr"),
+            Err(_) => Err("owned worker stderr read failed"),
+        };
+        if let Err(error) = result {
+            let _ = stderr_signal.send(error);
+        }
+        result
+    });
+    let stdout = thread::spawn(move || {
+        let mut reader = BufReader::new(out);
+        let mut bytes = Vec::new();
+        let mut line = Vec::new();
+        let result = loop {
+            line.clear();
+            let read = (&mut reader)
+                .take((FRAME_CAP + 1) as u64)
+                .read_until(b'\n', &mut line);
+            match read {
+                Ok(0) => break String::from_utf8(bytes).map_err(|_| "owned worker invalid UTF-8"),
+                Ok(n) if n > FRAME_CAP || line.last() != Some(&b'\n') => {
+                    break Err("owned worker invalid reply frame");
+                }
+                Ok(n) if bytes.len() + n > BATCH_CAP => break Err("owned worker output cap"),
+                Ok(_) => bytes.extend_from_slice(&line),
+                Err(_) => break Err("owned worker stdout read failed"),
+            }
+        };
+        if let Err(error) = &result {
+            let _ = failed.send(*error);
+        }
+        result
+    });
     let mut input = worker.stdin.take().unwrap();
     let writer = thread::spawn(move || input.write_all(frames.as_bytes()));
-    let limit = Instant::now() + Duration::from_secs(8);
+    let limit = Instant::now() + timeout;
     let status = loop {
-        if let Some(status) = worker.try_wait().unwrap() {
-            break status;
+        if let Ok(error) = errors.try_recv() {
+            break Err(error);
         }
-        if Instant::now() >= limit {
-            let _ = worker.kill();
-            let _ = worker.wait();
-            panic!("owned worker did not stop in time");
+        match worker.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() < limit => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => break Err("owned worker deadline"),
+            Err(_) => break Err("owned worker wait failed"),
         }
-        thread::sleep(Duration::from_millis(5));
     };
-    writer.join().unwrap().unwrap();
-    assert!(status.success());
-    assert!(stderr.join().unwrap().is_empty());
-    String::from_utf8(stdout.join().unwrap())
-        .unwrap()
-        .replace("\r\n", "\n")
+    if status.is_err() {
+        let _ = worker.kill();
+        worker.wait().map_err(|_| "owned worker reap failed")?;
+    }
+    let input = writer.join().map_err(|_| "owned worker input panicked")?;
+    let stderr = stderr.join().map_err(|_| "owned worker stderr panicked")?;
+    let stdout = stdout.join().map_err(|_| "owned worker stdout panicked")?;
+    // Check early reason before interpreting I/O shortened by cancellation.
+    let status = status?;
+    stderr?;
+    let stdout = stdout?;
+    if !status.success() {
+        return Err("owned worker bad exit status");
+    }
+    input.map_err(|_| "owned worker input failed")?;
+    Ok(stdout.replace("\r\n", "\n"))
+}
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn dispatch_owned_transport_reaps_stalled_workers_on_invalid_output() {
+    for (fixture, reason) in [
+        (
+            "--fixture-oversized-ready-then-hang",
+            "owned worker invalid reply frame",
+        ),
+        ("--fixture-stderr-then-hang", "owned worker unexpected stderr"),
+    ] {
+        let started = Instant::now();
+        assert_eq!(
+            owned_worker_result("HELLO J0-1\n", Some(fixture), Duration::from_secs(30)),
+            Err(reason),
+        );
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
 }
 
 #[test]
