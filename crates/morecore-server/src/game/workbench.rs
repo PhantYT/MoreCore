@@ -141,6 +141,9 @@ const HOPPER_V: u16 = CAULDRON_U ^ ((1 << 4) | (1 << 6) | (1 << 8));
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
 const BUCKET_UPPER: u16 = (1 << 0) | (1 << 2) | (1 << 4);
 const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
+const BOW_RIGHT: u16 = 0b110_101_110;
+const BOW_LEFT: u16 = 0b011_101_011;
+const CROSSBOW_FRAME: u16 = 0b010_111_111;
 const TRIPWIRE_COLUMN: u16 = (1 << 0) | (1 << 3) | (1 << 6);
 const TRIPWIRE_MIDDLE: u16 = TRIPWIRE_COLUMN << 1;
 const TRIPWIRE_RIGHT: u16 = TRIPWIRE_COLUMN << 2;
@@ -271,6 +274,7 @@ enum Ingredient {
     String,
     Bamboo,
     Flint,
+    Feather,
     Paper,
     Compass,
     Leather,
@@ -487,6 +491,7 @@ impl Ingredient {
             "lapis_block" => Some(Self::LapisBlock),
             "leather" => Some(Self::Leather),
             "flint" => Some(Self::Flint),
+            "feather" => Some(Self::Feather),
             "paper" => Some(Self::Paper),
             "compass" => Some(Self::Compass),
             "string" => Some(Self::String),
@@ -1336,6 +1341,36 @@ impl Workbench {
                     },
                     1,
                 )
+            }
+            BOW_RIGHT | BOW_LEFT
+                if [1, if mask == BOW_RIGHT { 3 } else { 5 }, 7]
+                    .into_iter()
+                    .all(|cell| materials[cell] == Some(Stick))
+                    && (if mask == BOW_RIGHT { [2, 5, 8] } else { [0, 3, 6] })
+                        .into_iter()
+                        .all(|cell| materials[cell] == Some(Ingredient::String)) =>
+            {
+                ("bow", 1)
+            }
+            CROSSBOW_FRAME
+                if [0, 2, 7].into_iter().all(|cell| materials[cell] == Some(Stick))
+                    && [3, 5]
+                        .into_iter()
+                        .all(|cell| materials[cell] == Some(Ingredient::String))
+                    && materials[1] == Some(Iron)
+                    && materials[4] == Some(Ingredient::TripwireHook) =>
+            {
+                ("crossbow", 1)
+            }
+            TRIPWIRE_COLUMN | TRIPWIRE_MIDDLE | TRIPWIRE_RIGHT
+                if {
+                    let top = mask.trailing_zeros() as usize;
+                    materials[top] == Some(Ingredient::Flint)
+                        && materials[top + 3] == Some(Stick)
+                        && materials[top + 6] == Some(Ingredient::Feather)
+                } =>
+            {
+                ("arrow", 4)
             }
             TRIPWIRE_COLUMN | TRIPWIRE_MIDDLE | TRIPWIRE_RIGHT if uniform(Ingredient::Copper) => {
                 ("lightning_rod", 1)
@@ -5645,6 +5680,102 @@ mod tests {
         assert_eq!(bench.contents().0[1], None);
         assert_eq!(bench.contents().0[37], Some(item("cobblestone", 9)));
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_ranged_workbench_recipes_and_rejected_material_substitutions() {
+        type RangedCase = (
+            &'static str,
+            &'static [(&'static str, &'static [i16])],
+            Option<(&'static str, i32)>,
+        );
+        let cases: &[RangedCase] = &[
+            (
+                "right bow",
+                &[("stick", &[2, 4, 8]), ("string", &[3, 6, 9])],
+                Some(("bow", 1)),
+            ),
+            (
+                "left bow",
+                &[("stick", &[2, 6, 8]), ("string", &[1, 4, 7])],
+                Some(("bow", 1)),
+            ),
+            (
+                "row reversed",
+                &[("stick", &[2, 4, 8]), ("string", &[1, 6, 9])],
+                None,
+            ),
+            (
+                "crossbow",
+                &[
+                    ("stick", &[1, 3, 8]),
+                    ("string", &[4, 6]),
+                    ("iron_ingot", &[2]),
+                    ("tripwire_hook", &[5]),
+                ],
+                Some(("crossbow", 1)),
+            ),
+            (
+                "crossbow gold",
+                &[
+                    ("stick", &[1, 3, 8]),
+                    ("string", &[4, 6]),
+                    ("gold_ingot", &[2]),
+                    ("tripwire_hook", &[5]),
+                ],
+                None,
+            ),
+            (
+                "left arrows",
+                &[("flint", &[1]), ("stick", &[4]), ("feather", &[7])],
+                Some(("arrow", 4)),
+            ),
+            (
+                "middle arrows",
+                &[("flint", &[2]), ("stick", &[5]), ("feather", &[8])],
+                Some(("arrow", 4)),
+            ),
+            (
+                "right arrows",
+                &[("flint", &[3]), ("stick", &[6]), ("feather", &[9])],
+                Some(("arrow", 4)),
+            ),
+            (
+                "inverted arrows",
+                &[("flint", &[9]), ("stick", &[6]), ("feather", &[3])],
+                None,
+            ),
+        ];
+        for &(name, ingredients, expected) in cases {
+            let mut backpack = [None; BACKPACK];
+            for (index, &(material, cells)) in ingredients.iter().enumerate() {
+                backpack[27 + index] = Some(item(material, cells.len() as i32 + 1));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (index, &(_, cells)) in ingredients.iter().enumerate() {
+                let source = 37 + index as i16;
+                assert!(bench.pickup(source, 0));
+                for &cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            assert_eq!(bench.backpack, backpack, "{name}");
+            assert_eq!(
+                bench.result(),
+                expected.map(|(id, count)| item(id, count)),
+                "{name}"
+            );
+            if let Some((id, count)) = expected {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(id, count)));
+                for (index, &(material, _)) in ingredients.iter().enumerate() {
+                    assert_eq!(plan.backpack[27 + index], Some(item(material, 1)));
+                }
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+        }
     }
 
     #[test]
