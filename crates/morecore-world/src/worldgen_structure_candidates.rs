@@ -25,9 +25,78 @@ pub fn nether_complex_candidate(seed: i64, query: ChunkPos) -> Option<ChunkPos> 
     Some(ChunkPos::new(i32::try_from(x).ok()?, i32::try_from(z).ok()?))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetherComplexStructure {
+    Fortress,
+    BastionRemnant,
+}
+
+impl NetherComplexStructure {
+    /// Canonical Java 1.21.11 Nether biome tag membership, not a weighted
+    /// draw, biome sampling or structure start. An unknown biome stays unknown.
+    pub fn allows_biome(self, name: &str) -> Option<bool> {
+        match name {
+            "minecraft:basalt_deltas" => Some(self == Self::Fortress),
+            "minecraft:crimson_forest"
+            | "minecraft:nether_wastes"
+            | "minecraft:soul_sand_valley"
+            | "minecraft:warped_forest" => Some(true),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_nether_complex_tags_match_direct_fortress_observations() {
+        let native = include_str!("../../../tools/datagen/nether-fortress-start-1.21.11.txt");
+        let mut lines = native.lines();
+        let fortress = lines.next().unwrap().strip_prefix("fortress=").unwrap();
+        let bastion = lines.next().unwrap().strip_prefix("bastion_remnant=").unwrap();
+        assert_eq!(fortress.split(',').count(), 5);
+        assert_eq!(bastion.split(',').count(), 4);
+        for biome in fortress.split(',') {
+            assert_eq!(NetherComplexStructure::Fortress.allows_biome(biome), Some(true));
+            assert_eq!(
+                NetherComplexStructure::BastionRemnant.allows_biome(biome),
+                Some(bastion.split(',').any(|allowed| allowed == biome))
+            );
+        }
+        assert_eq!(
+            NetherComplexStructure::BastionRemnant.allows_biome("minecraft:basalt_deltas"),
+            Some(false)
+        );
+        assert_eq!(NetherComplexStructure::Fortress.allows_biome("unknown"), None);
+        assert_eq!(lines.clone().count(), 9);
+        let mut basalt_start_seen = false;
+        for line in lines {
+            let fields = line.split(' ').collect::<Vec<_>>();
+            assert_eq!(fields.len(), 13);
+            let parse = |at: usize| fields[at].parse::<i32>().unwrap();
+            let seed = fields[0].parse().unwrap();
+            let query = ChunkPos::new(parse(1), parse(2));
+            assert_eq!(
+                nether_complex_candidate(seed, query),
+                Some(ChunkPos::new(parse(3), parse(4)))
+            );
+            assert_eq!(
+                NetherComplexStructure::Fortress.allows_biome(fields[5]),
+                Some(true)
+            );
+            if fields[5] == "minecraft:basalt_deltas" {
+                assert_eq!(
+                    NetherComplexStructure::BastionRemnant.allows_biome(fields[5]),
+                    Some(false)
+                );
+                basalt_start_seen = true;
+            }
+        }
+        assert!(basalt_start_seen);
+        // Fixture geometry is supplied by Java only; Rust does not place fortress pieces here.
+    }
 
     #[test]
     fn native_nether_complex_candidates_match_region_seed_and_negative_coordinates() {

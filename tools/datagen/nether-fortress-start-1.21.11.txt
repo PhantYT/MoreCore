@@ -1,0 +1,11 @@
+fortress=minecraft:basalt_deltas,minecraft:crimson_forest,minecraft:nether_wastes,minecraft:soul_sand_valley,minecraft:warped_forest
+bastion_remnant=minecraft:crimson_forest,minecraft:nether_wastes,minecraft:soul_sand_valley,minecraft:warped_forest
+0 0 0 15 2 minecraft:nether_wastes 129 157 48 26 356 81 154
+0 -1 -1 -27 -10 minecraft:nether_wastes 44 -508 49 -224 -317 64 -87
+0 27 -27 45 -15 minecraft:nether_wastes 118 607 48 -336 799 84 -129
+1 0 0 12 0 minecraft:soul_sand_valley 132 109 48 -83 233 73 113
+1 -1 -1 -16 -27 minecraft:nether_wastes 63 -299 48 -528 -141 73 -366
+1 27 -27 33 -9 minecraft:nether_wastes 100 510 48 -198 656 82 -58
+915884948 0 0 20 17 minecraft:soul_sand_valley 159 231 48 247 435 76 377
+915884948 -1 -1 -25 -26 minecraft:basalt_deltas 107 -512 48 -479 -278 68 -290
+915884948 27 -27 32 -13 minecraft:nether_wastes 112 431 48 -260 640 77 -130
