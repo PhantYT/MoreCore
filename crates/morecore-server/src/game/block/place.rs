@@ -579,6 +579,9 @@ fn block_state(
         || wall.is_some()
         || prop_values(s, "face").contains(&"wall")
         || matches!(name, "ladder" | "tripwire_hook" | "cocoa");
+    if crop_soil && name == "bamboo_sapling" {
+        return isolated_bamboo_planting(world, target).then_some(s);
+    }
     if crop_soil && name == "cactus" {
         return cactus_supported(world, target).then_some(s);
     }
@@ -1750,6 +1753,18 @@ pub(in crate::game) fn pressure_plate_uses_support(
     let base = support.block().name;
     (matches!(base, "stone" | "chain" | "iron_chain") || is_slab(support) || base.ends_with("_stairs"))
         && lantern_support(support, face)
+}
+
+/// Place only a standalone dry sapling on known substrate.
+fn isolated_bamboo_planting(world: &impl BlockGetter, target: BlockPos) -> bool {
+    world.loaded_block(target) == Some(BlockState::AIR)
+        && world.loaded_block(target.relative(Up)) == Some(BlockState::AIR)
+        && world.loaded_block(target.relative(Down)).is_some_and(|soil| {
+            soil.is_valid()
+                && (morecore_data::block_has_tag(soil.block_id(), "sand")
+                    || morecore_data::block_has_tag(soil.block_id(), "dirt")
+                    || matches!(soil.block().name, "gravel" | "suspicious_gravel"))
+        })
 }
 
 /// Sugar cane may stack on itself; a base needs a dirt/sand substrate and
@@ -4919,6 +4934,38 @@ mod soil_tests {
             }
         }
         assert!(!sugar_cane_supported(&Unloaded, target));
+    }
+
+    #[test]
+    fn creative_bamboo_planting_requires_known_dry_space_on_native_soil() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        let clicked = BlockPos::new(8, 4, 8);
+        let target = clicked.relative(Up);
+        let ctx = PlaceContext {
+            clicked,
+            face: Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 45.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 255,
+        };
+        let item = super::super::item_block(item_by_name("bamboo").unwrap()).unwrap();
+        let mut world = rustc_hash::FxHashMap::default();
+        for soil in ["dirt", "grass_block", "moss_block", "mud", "red_sand", "gravel"] {
+            world.insert(clicked, block(soil));
+            let result = place_with_crop_soil(&mut world, item, &ctx).unwrap();
+            assert_eq!(result.parts.as_slice(), &[(target, block("bamboo_sapling"))]);
+        }
+        world.insert(clicked, block("stone"));
+        assert!(place_with_crop_soil(&mut world, item, &ctx).is_none());
+        world.insert(clicked, block("sand"));
+        world.insert(target, block("water"));
+        assert!(place_with_crop_soil(&mut world, item, &ctx).is_none());
+        world.remove(&target);
+        world.insert(target.relative(Up), block("bamboo"));
+        assert!(place_with_crop_soil(&mut world, item, &ctx).is_none());
     }
 
     #[test]
