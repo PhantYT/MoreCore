@@ -1288,6 +1288,100 @@ mod tests {
     }
 
     #[test]
+    fn native_door_proposal_preserves_durable_source_and_retained_metadata() {
+        use super::super::world_disk::WorldDisk;
+        use morecore_nbt::{ReadLimits, read_named, write_named};
+        use morecore_world::{HeightmapKind, chunk_nbt::ChunkNbt};
+
+        let temp = TestDir::new();
+        let dim = Dimension::Overworld;
+        let home = ChunkPos::new(0, 0);
+        let biome = FlatSettings::default().biome;
+        let bottom = BlockPos::new(8, 24, 8);
+        let support = BlockPos::new(8, 23, 8);
+        let ctx = PlaceContext {
+            clicked: support,
+            face: morecore_types::Direction::Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: dim.min_y(),
+            max_y: dim.min_y() + dim.height() as i32 - 1,
+        };
+        let mut initial = world().generator.generate(home);
+        initial.set_block(
+            support.x,
+            support.y,
+            support.z,
+            BlockState::default_of("stone").unwrap(),
+        );
+        let encoded = ChunkNbt::from_chunk(initial).encode().unwrap();
+        let (name, mut nbt) = read_named(&mut encoded.as_slice(), ReadLimits::default()).unwrap();
+        nbt.insert("MoreCoreFixtureOpaque", "preserve");
+        let mut tagged = Vec::new();
+        write_named(&mut tagged, &name, &nbt).unwrap();
+        let doc =
+            ChunkNbt::decode_in_dimension(&tagged, home, dim.min_y(), dim.height(), biome, dim).unwrap();
+
+        let mut disk = WorldDisk::open(&temp.0).unwrap();
+        disk.save_chunk(&mut StoredChunk::from_fixture_document(doc))
+            .unwrap();
+        let region = temp.0.join("region/r.0.0.mca");
+        let durable = std::fs::read(&region).unwrap();
+        let retained = disk
+            .load_chunk(home, dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+        let old_encoded = retained.fixture_document().encode().unwrap();
+        let before = retained.snapshot();
+        let mut holders = Chunks::default();
+        assert!(holders.insert_stored(retained, 0));
+        holders.take_light_changes().for_each(drop);
+        let prepared = holders.prepare_loaded_oak_door(dim, &ctx).unwrap();
+        let proposal = holders.stage_loaded_oak_door(&prepared).unwrap();
+        let edited = proposal.stored.fixture_document().encode().unwrap();
+        let (_, new_nbt) = read_named(&mut edited.as_slice(), ReadLimits::default()).unwrap();
+        assert_eq!(
+            new_nbt.get("MoreCoreFixtureOpaque"),
+            nbt.get("MoreCoreFixtureOpaque")
+        );
+        let decoded =
+            ChunkNbt::decode_in_dimension(&edited, home, dim.min_y(), dim.height(), biome, dim).unwrap();
+        for kind in HeightmapKind::ALL {
+            assert_eq!(
+                decoded.chunk().heightmap(kind),
+                proposal.stored.chunk().heightmap(kind)
+            );
+            for column in 0..256 {
+                if column != 8 + 8 * 16 {
+                    assert_eq!(
+                        decoded.chunk().heightmap(kind)[column],
+                        before.heightmap(kind)[column]
+                    );
+                }
+            }
+        }
+        assert_eq!(decoded.chunk().height_at(HeightmapKind::WorldSurface, 8, 8), 26);
+        for (pos, _, next) in prepared.parts {
+            assert_eq!(decoded.chunk().block(pos.x, pos.y, pos.z), next);
+        }
+        let mut bad = prepared;
+        bad.parts[1].1 = BlockState::default_of("stone").unwrap();
+        assert!(holders.stage_loaded_oak_door(&bad).is_none());
+        assert_eq!(
+            holders.map[&home].stored.fixture_document().encode().unwrap(),
+            old_encoded
+        );
+        assert!(Arc::ptr_eq(&before, &holders.map[&home].stored.snapshot()));
+        assert!(holders.take_light_changes().next().is_none());
+        assert!(!holders.has_unsaved());
+        assert!(holders.prepare_saves(1).is_empty());
+        assert_eq!(std::fs::read(region).unwrap(), durable);
+        assert_eq!(holders.loaded_terrain_block(bottom), Some(BlockState::AIR));
+    }
+
+    #[test]
     fn loaded_plugin_view_borrows_one_real_holder_and_never_opens_missing_terrain() {
         let world = WorldInfo::flat_overworld(FlatSettings::default());
         let mut chunks = Chunks::default();

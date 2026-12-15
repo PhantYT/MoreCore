@@ -99,6 +99,19 @@ impl StoredChunk {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn from_fixture_document(document: ChunkNbt) -> Self {
+        Self {
+            document,
+            revision: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_document(&self) -> &ChunkNbt {
+        &self.document
+    }
+
     pub fn chunk(&self) -> &Chunk {
         self.document.chunk()
     }
