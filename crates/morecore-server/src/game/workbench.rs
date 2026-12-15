@@ -269,6 +269,7 @@ enum Ingredient {
     WoodenSlab,
     Book,
     String,
+    Bamboo,
     Flint,
     Paper,
     Compass,
@@ -488,6 +489,7 @@ impl Ingredient {
             "paper" => Some(Self::Paper),
             "compass" => Some(Self::Compass),
             "string" => Some(Self::String),
+            "bamboo" => Some(Self::Bamboo),
             "book" => Some(Self::Book),
             "bookshelf" => Some(Self::Bookshelf),
             "chest" => Some(Self::Chest),
@@ -954,6 +956,14 @@ impl Workbench {
                 ("loom", 1)
             }
             CAULDRON_U if uniform(Iron) => ("cauldron", 1),
+            0b101_101_111
+                if materials[1] == Some(Ingredient::String)
+                    && [0, 2, 3, 5, 6, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::Bamboo)) =>
+            {
+                ("scaffolding", 6)
+            }
             HOPPER_V
                 if materials[4] == Some(Ingredient::Chest)
                     && [0, 2, 3, 5, 7]
@@ -3568,6 +3578,39 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_scaffolding_reserves_six_bamboo_and_only_one_top_string() {
+        for (vertical, tie, tie_slot, expected) in [
+            ("bamboo", "string", 2, true),
+            ("stick", "string", 2, false),
+            ("bamboo", "stick", 2, false),
+            ("bamboo", "string", 5, false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(vertical, 8));
+            backpack[28] = Some(item(tie, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for slot in [1, 3, 4, 6, 7, 9] {
+                assert!(bench.pickup(slot, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(tie_slot, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.backpack, backpack);
+            assert_eq!(bench.result(), expected.then(|| item("scaffolding", 6)));
+            if expected {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item("scaffolding", 6)));
+                assert_eq!(plan.backpack[27], Some(item(vertical, 2)));
+                assert_eq!(plan.backpack[28], Some(item(tie, 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
             }
         }
     }
