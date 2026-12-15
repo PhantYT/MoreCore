@@ -260,6 +260,174 @@ pub fn preview_carved_nether_magma_ore(
     )
 }
 
+/// The selected blob-to-ore pipeline's intended writes. This subsequence
+/// omits all other decoration steps and stage-7 features.
+#[derive(Clone, Debug)]
+pub struct NetherBlobsThenOresPreview {
+    pub blobs: [crate::worldgen_nether_blobs::NetherPlacedBlobRun; 2],
+    pub ores: NetherSelectedOrePreview,
+}
+
+/// Preview the Java 1.21.11 relative order 0 basalt, 1 blackstone, 11 magma,
+/// 14 delta quartz, 20 regular quartz. Earlier blob replacements are staged in
+/// private scratch chunks before subsequent features inspect the snapshot.
+pub fn preview_carved_nether_blobs_then_ores(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<NetherBlobsThenOresPreview> {
+    use crate::worldgen_nether_blobs::{NetherReplacementBlob, preview_carved_nether_replacement_blobs};
+    let blobs = preview_carved_nether_replacement_blobs(chunks, seed)?;
+    let center = chunks[4].pos();
+    let mut scratch = chunks.clone();
+    for run in &blobs {
+        let state = match run.kind {
+            NetherReplacementBlob::Basalt => BlockState::parse("basalt[axis=y]")?,
+            NetherReplacementBlob::Blackstone => BlockState::default_of("blackstone")?,
+        };
+        for call in &run.attempts {
+            for &[x, y, z] in &call.writes {
+                let dx = x.div_euclid(16) - center.x + 1;
+                let dz = z.div_euclid(16) - center.z + 1;
+                if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+                    return None;
+                }
+                scratch[(dz * 3 + dx) as usize].set_block_deferred_light(x, y, z, state)?;
+            }
+        }
+    }
+    let ores = preview_carved_nether_selected_ores(&scratch, seed)?;
+    Some(NetherBlobsThenOresPreview { blobs, ores })
+}
+
+#[cfg(test)]
+mod blobs_then_ores_tests {
+    use super::*;
+    use crate::{worldgen_carver::stage_carved_nether_chunk, worldgen_nether_blobs::NetherReplacementBlob};
+    use morecore_types::ChunkPos;
+    use std::fmt::Write;
+
+    fn end(
+        out: &mut String,
+        count: usize,
+        accepted: usize,
+        writes: &[[i32; 3]],
+        mut random: DecorationRandom,
+        list: bool,
+    ) {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for &[x, y, z] in writes {
+            if list {
+                writeln!(out, "write {x} {y} {z}").unwrap();
+            }
+            for word in [x, y, z] {
+                hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        writeln!(
+            out,
+            "end {} {count} {accepted} {} {hash:016x} {:016x}",
+            !writes.is_empty(),
+            writes.len(),
+            random.next_u64()
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn natural_blobs_then_ores_match_native_read_after_write() {
+        let chunks = std::array::from_fn(|i| {
+            stage_carved_nether_chunk(0, ChunkPos::new((i % 3) as i32 - 2, (i / 3) as i32 - 17))
+                .unwrap()
+                .chunk
+        });
+        let independent = preview_carved_nether_selected_ores(&chunks, 0).unwrap();
+        assert_eq!(
+            independent
+                .magma
+                .iter()
+                .map(|call| call.writes.len())
+                .sum::<usize>(),
+            249
+        );
+        assert_eq!(
+            independent.quartz[0]
+                .attempts
+                .iter()
+                .map(|call| call.writes.len())
+                .sum::<usize>(),
+            176
+        );
+        let NetherBlobsThenOresPreview { blobs, ores } =
+            preview_carved_nether_blobs_then_ores(&chunks, 0).unwrap();
+        let mut actual = String::from("seed 0 -1 -16\n");
+        let mut count_by_variant = Vec::new();
+        for run in blobs {
+            let name = match run.kind {
+                NetherReplacementBlob::Basalt => "basalt_blobs",
+                NetherReplacementBlob::Blackstone => "blackstone_blobs",
+            };
+            writeln!(actual, "variant {name}").unwrap();
+            let count = run.attempts.len();
+            let mut accepted = 0;
+            let mut writes = Vec::new();
+            for attempt in run.attempts {
+                let [x, y, z] = attempt.origin;
+                writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                if attempt.biome_accepted {
+                    accepted += 1;
+                    writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                }
+                writes.extend(attempt.writes);
+            }
+            count_by_variant.push(writes.len());
+            end(&mut actual, count, accepted, &writes, run.random, false);
+        }
+        writeln!(actual, "variant ore_magma").unwrap();
+        let magma_count = ores.magma.len();
+        let mut writes = Vec::new();
+        for call in ores.magma {
+            let [x, y, z] = call.origin;
+            writeln!(actual, "candidate {x} {y} {z}\naccepted {x} {y} {z}").unwrap();
+            writes.extend(call.writes);
+        }
+        count_by_variant.push(writes.len());
+        end(
+            &mut actual,
+            magma_count,
+            magma_count,
+            &writes,
+            ores.magma_random,
+            true,
+        );
+        for run in ores.quartz {
+            let name = match run.variant {
+                NetherQuartzOrePlacement::Deltas => "ore_quartz_deltas",
+                NetherQuartzOrePlacement::Nether => "ore_quartz_nether",
+            };
+            writeln!(actual, "variant {name}").unwrap();
+            let count = run.attempts.len();
+            let mut accepted = 0;
+            let mut writes = Vec::new();
+            for attempt in run.attempts {
+                let [x, y, z] = attempt.origin;
+                writeln!(actual, "candidate {x} {y} {z}").unwrap();
+                if attempt.biome_accepted {
+                    accepted += 1;
+                    writeln!(actual, "accepted {x} {y} {z}").unwrap();
+                }
+                writes.extend(attempt.writes);
+            }
+            count_by_variant.push(writes.len());
+            end(&mut actual, count, accepted, &writes, run.random, true);
+        }
+        assert_eq!(count_by_variant, [11424, 1703, 13, 37, 0]);
+        assert_eq!(
+            actual,
+            include_str!("../../../tools/datagen/worldgen-nether-blobs-then-ores-1.21.11.txt")
+        );
+    }
+}
+
 /// The selected ore features' intended changes and independent feature streams.
 #[derive(Clone, Debug)]
 pub struct NetherSelectedOrePreview {
