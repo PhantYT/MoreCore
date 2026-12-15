@@ -548,6 +548,84 @@ mod tests {
     }
 
     #[test]
+    fn pregen_restore_probe_distinguishes_exact_saved_chunk_from_adjacent_and_other_dimension() {
+        let f = Fixture::new();
+        let uuid = 123;
+        // Just west of the boundary: truncating the coordinate would probe the wrong chunk.
+        let position = [-16.125, 64.0, 0.25];
+        let exact = ChunkPos::new(-2, 0);
+        let adjacent = ChunkPos::new(-1, 0);
+        let saved = PlayerData::new(
+            uuid,
+            position,
+            [0.0, 0.0],
+            morecore_types::GameMode::Survival,
+            Dimension::Overworld.key(),
+        );
+        let mut world = WorldDisk::open(&f.0).unwrap();
+        world.save_player(&saved).unwrap();
+        assert!(pregen_chunk(&mut world, adjacent, &generator()).unwrap());
+        drop(world);
+        let nether_generator = FlatGenerator::new_in_dimension(
+            morecore_world::FlatSettings::default(),
+            Dimension::Nether.min_y(),
+            Dimension::Nether.height(),
+            Dimension::Nether,
+        );
+        let mut nether = WorldDisk::open_in_dimension(&f.0, Dimension::Nether).unwrap();
+        assert!(pregen_chunk(&mut nether, exact, &nether_generator).unwrap());
+        drop(nether);
+        let player_path =
+            f.0.join(format!("playerdata/{}.dat", crate::profile::uuid_string(uuid)));
+        let terrain_path = f.0.join("region/r.-1.0.mca");
+        let before = fs::read(&player_path).unwrap();
+        let terrain_before = fs::read(&terrain_path).unwrap();
+
+        // Both actual reads use the existing bounded worker and return typed tickets.
+        let mut io = StorageIo::start(f.0.clone(), 1).unwrap();
+        let ticket = io.submit(DiskWork::LoadPlayer(uuid)).map_err(|e| e.why).unwrap();
+        let got = io.wait().unwrap();
+        assert_eq!(got.ticket, ticket);
+        let Ok(DiskReply::Player(Some(record))) = got.result else {
+            panic!("saved player missing");
+        };
+        assert_eq!(record.position, position);
+        assert_eq!(record.dimension, Dimension::Overworld.key());
+        let target = ChunkPos::from_block_coords(record.position[0], record.position[2]);
+        assert_eq!(target, exact);
+        let probe = |io: &mut StorageIo, pos| {
+            let ticket = io
+                .submit(DiskWork::LoadChunk {
+                    pos,
+                    min_y: OVERWORLD_MIN_Y,
+                    height: OVERWORLD_HEIGHT,
+                    default_biome: generator().settings().biome,
+                })
+                .map_err(|e| e.why)
+                .unwrap();
+            let done = io.wait().unwrap();
+            assert_eq!(done.ticket, ticket);
+            let Ok(DiskReply::Chunk(record)) = done.result else {
+                panic!("unexpected terrain reply");
+            };
+            record.is_some()
+        };
+        assert!(probe(&mut io, adjacent));
+        assert!(!probe(&mut io, target));
+        assert!(io.finish().unwrap().is_empty());
+        assert_eq!(fs::read(&player_path).unwrap(), before);
+        assert_eq!(fs::read(&terrain_path).unwrap(), terrain_before);
+
+        let mut world = WorldDisk::open(&f.0).unwrap();
+        assert!(pregen_chunk(&mut world, exact, &generator()).unwrap());
+        drop(world);
+        let mut io = StorageIo::start(f.0.clone(), 1).unwrap();
+        assert!(probe(&mut io, target));
+        assert!(io.finish().unwrap().is_empty());
+        assert_eq!(fs::read(&player_path).unwrap(), before);
+    }
+
+    #[test]
     fn pregen_checks_generator_geometry_before_reporting_an_existing_slot() {
         let f = Fixture::new();
         let pos = ChunkPos::new(0, 0);
