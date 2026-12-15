@@ -58,7 +58,7 @@ public final class PluginDescriptorInspect {
     private static final Set<String> PERMISSION_FIELDS = Set.of("description", "default", "children");
 
     private static final Set<String> PAPER_FIELDS = Set.of(
-        "name", "main", "version", "api-version", "bootstrapper", "loader", "dependencies",
+        "name", "main", "version", "api-version", "bootstrapper", "loader", "dependencies", "load",
         "description", "prefix", "author", "authors", "contributors", "website"
     );
     private static final Set<String> PAPER_PHASES = Set.of("bootstrap", "server");
@@ -78,7 +78,7 @@ public final class PluginDescriptorInspect {
     private record DescriptorText(String text, boolean legacyPresent) { }
     private record PaperDependency(String phase, String name, String order, boolean required, boolean joinClasspath) { }
     private record PaperMetadata(String name, String main, String version, String api, String bootstrapper,
-                                 String loader, List<PaperDependency> dependencies) { }
+                                 String loader, String load, List<PaperDependency> dependencies) { }
     private record ClassHeader(int major, int minor, int variant) {
         String variantLabel() { return variant == 0 ? "base" : Integer.toString(variant); }
     }
@@ -588,6 +588,8 @@ public final class PluginDescriptorInspect {
         String api = scalar(values.get("api-version"), API, 16, true);
         String bootstrapper = optionalClass(values.get("bootstrapper"));
         String loader = optionalClass(values.get("loader"));
+        String load = values.get("load") == null ? "POSTWORLD" : scalar(values.get("load"), NAME, 16, false);
+        require(Set.of("STARTUP", "POSTWORLD").contains(load), "invalid-paper-enable-phase");
         var deps = new ArrayList<PaperDependency>();
         if (values.containsKey("dependencies")) {
             var phases = map(values.get("dependencies"), PAPER_PHASES, 2);
@@ -606,14 +608,16 @@ public final class PluginDescriptorInspect {
                 }
             }
         }
-        return new PaperMetadata(name, main, version, api, bootstrapper, loader, deps);
+        return new PaperMetadata(name, main, version, api, bootstrapper, loader, load, deps);
     }
 
-    private static void reportPaper(DescriptorText descriptor, PaperMetadata metadata, List<PaperEntrypoint> checked) {
+    private static void reportPaper(DescriptorText descriptor, PaperMetadata metadata, List<PaperEntrypoint> checked,
+                                    boolean lifecycle) {
         // Separate report prefix: the legacy Rust planner must reject this format.
         System.out.printf("format=%s%nlegacy-descriptor-present=%s%nname=%s%nmain=%s%nversion=%s%napi-version=%s%nbootstrapper=%s%nloader=%s%n",
-            checked == null ? "paper-report" : "paper-checked-report", descriptor.legacyPresent(), metadata.name(), metadata.main(), metadata.version(),
+            lifecycle ? "paper-lifecycle-report-v1" : (checked == null ? "paper-report" : "paper-checked-report"), descriptor.legacyPresent(), metadata.name(), metadata.main(), metadata.version(),
             metadata.api(), metadata.bootstrapper(), metadata.loader());
+        if (lifecycle) System.out.printf("enable-phase=%s%n", metadata.load());
         if (checked != null) {
             System.out.println("checked-target-java=25");
             for (var entry : checked) {
@@ -758,7 +762,8 @@ public final class PluginDescriptorInspect {
 
     public static void main(String[] args) {
         boolean checkedBukkit = args.length == 2 && args[0].equals("--bukkit-checked");
-        boolean checkedPaper = args.length == 2 && args[0].equals("--paper-checked");
+        boolean lifecyclePaper = args.length == 2 && args[0].equals("--paper-lifecycle");
+        boolean checkedPaper = lifecyclePaper || (args.length == 2 && args[0].equals("--paper-checked"));
         boolean ancestryPaper = args.length == 2 && args[0].equals("--paper-role-ancestry");
         boolean reportPaper = checkedPaper || ancestryPaper || (args.length == 2 && args[0].equals("--paper"));
         boolean entrypoint = args.length >= 2 && args[0].equals("--entrypoint");
@@ -769,7 +774,7 @@ public final class PluginDescriptorInspect {
         boolean singleArchive = args.length == 1 && !args[0].startsWith("--");
         boolean plainHeader = readHeaders && args.length == 2 && !Set.of("--target-java", "--effective-java").contains(args[1]);
         if (!(singleArchive || reportPaper || checkedBukkit || plainHeader || target)) {
-            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --paper-checked | --paper-role-ancestry | --bukkit-checked | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
+            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --paper-checked | --paper-lifecycle | --paper-role-ancestry | --bukkit-checked | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
             System.exit(2);
         }
         Integer release = null;
@@ -797,8 +802,8 @@ public final class PluginDescriptorInspect {
                     entries.add(paperEntrypoint(jar, "main", metadata.main(), 25, checkedCeiling, true));
                     if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper(), 25, checkedCeiling, true));
                     if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader(), 25, checkedCeiling, true));
-                    reportPaper(descriptor, metadata, entries);
-                } else reportPaper(descriptor, metadata, null);
+                    reportPaper(descriptor, metadata, entries, lifecyclePaper);
+                } else reportPaper(descriptor, metadata, null, false);
                 return;
             }
             var m = parse(descriptor.text());

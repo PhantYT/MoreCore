@@ -29,8 +29,15 @@ struct CheckedEntry<'a> {
     variant: Option<u16>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnablePhase {
+    Startup,
+    Postworld,
+}
+
 struct PaperExport<'a> {
     identity: &'a str,
+    enable_phase: Option<EnablePhase>,
     checked_entries: Vec<CheckedEntry<'a>>,
     api: &'a str,
     bootstrapper: bool,
@@ -94,7 +101,7 @@ fn parse_dependency(line: &str) -> Result<(PaperPhase, PaperDependency<'_>), &'s
     ))
 }
 
-fn parse_for(text: &str, checked: bool) -> Result<PaperExport<'_>, &'static str> {
+fn parse_for(text: &str, checked: bool, lifecycle: bool) -> Result<PaperExport<'_>, &'static str> {
     if !text.ends_with('\n') || text.len() as u64 > MAX_EXPORT {
         return Err("incomplete or oversized report");
     }
@@ -118,7 +125,9 @@ fn parse_for(text: &str, checked: bool) -> Result<PaperExport<'_>, &'static str>
         *out = value;
     }
     let [format, dual, identity, main, version, api, bootstrapper, loader] = values;
-    let expected_format = if checked {
+    let expected_format = if lifecycle {
+        "paper-lifecycle-report-v1"
+    } else if checked {
         "paper-checked-report"
     } else {
         "paper-report"
@@ -136,6 +145,15 @@ fn parse_for(text: &str, checked: bool) -> Result<PaperExport<'_>, &'static str>
     {
         return Err("invalid Paper identity, class or version");
     }
+    let enable_phase = if lifecycle {
+        Some(match lines.next() {
+            Some("enable-phase=STARTUP") => EnablePhase::Startup,
+            Some("enable-phase=POSTWORLD") => EnablePhase::Postworld,
+            _ => return Err("invalid or missing Paper enable phase"),
+        })
+    } else {
+        None
+    };
     let mut checked_entries = Vec::new();
     if checked {
         if lines.next() != Some("checked-target-java=25") {
@@ -187,6 +205,7 @@ fn parse_for(text: &str, checked: bool) -> Result<PaperExport<'_>, &'static str>
     }
     let mut report = PaperExport {
         identity,
+        enable_phase,
         checked_entries,
         api,
         bootstrapper: !bootstrapper.is_empty(),
@@ -234,14 +253,18 @@ fn graphviz(plan: &PaperPreflight<'_>) -> String {
 }
 
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
-    run_for(args, false)
+    run_for(args, false, false)
 }
 
 pub(crate) fn run_checked(args: impl Iterator<Item = OsString>) -> Result<String, String> {
-    run_for(args, true)
+    run_for(args, true, false)
 }
 
-fn run_for(args: impl Iterator<Item = OsString>, checked: bool) -> Result<String, String> {
+pub(crate) fn run_lifecycle(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    run_for(args, true, true)
+}
+
+fn run_for(args: impl Iterator<Item = OsString>, checked: bool, lifecycle: bool) -> Result<String, String> {
     let mut args = args.peekable();
     let mut explain = false;
     let mut dot = false;
@@ -283,7 +306,7 @@ fn run_for(args: impl Iterator<Item = OsString>, checked: bool) -> Result<String
     let reports = pages
         .iter()
         .enumerate()
-        .map(|(i, s)| parse_for(s, checked).map_err(|e| format!("Paper report {}: {e}", i + 1)))
+        .map(|(i, s)| parse_for(s, checked, lifecycle).map_err(|e| format!("Paper report {}: {e}", i + 1)))
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((number, target)) = target_api {
         if let Some(plugin) = reports
@@ -326,8 +349,42 @@ fn run_for(args: impl Iterator<Item = OsString>, checked: bool) -> Result<String
         out.push_str(&format!("{name}\n"));
     }
     out.push_str("Server:\n");
-    for name in plan.server {
+    for name in &plan.server {
         out.push_str(&format!("{name}\n"));
+    }
+    if lifecycle {
+        let phase_of = |name| {
+            reports
+                .iter()
+                .find(|p| p.identity == name)
+                .and_then(|p| p.enable_phase)
+        };
+        out.push_str("Enable phases (offline prediction only):\n");
+        for (phase, title) in [
+            (EnablePhase::Startup, "STARTUP"),
+            (EnablePhase::Postworld, "POSTWORLD"),
+        ] {
+            out.push_str(&format!("{title}:\n"));
+            for &name in &plan.server {
+                if phase_of(name) == Some(phase) {
+                    out.push_str(&format!("{name}\n"));
+                }
+            }
+        }
+        for edge in plan
+            .ordering
+            .iter()
+            .filter(|edge| edge.phase == PaperPhase::Server)
+        {
+            if phase_of(edge.before) == Some(EnablePhase::Postworld)
+                && phase_of(edge.after) == Some(EnablePhase::Startup)
+            {
+                out.push_str(&format!(
+                    "Construction edge is not an enable guarantee: {} (POSTWORLD) -> {} (STARTUP)\n",
+                    edge.before, edge.after
+                ));
+            }
+        }
     }
     for (phase, owner, target) in plan.absent_optional {
         out.push_str(&format!(
@@ -372,13 +429,13 @@ mod tests {
 
     #[test]
     fn report_accepts_exact_phase_fields_and_crlf() {
-        let parsed = parse_for(PAPER, false).unwrap();
+        let parsed = parse_for(PAPER, false, false).unwrap();
         assert!(parsed.bootstrapper);
         assert!(parsed.server.is_empty());
         assert_eq!(parsed.bootstrap[0].name, "Other");
         assert_eq!(parsed.bootstrap[0].order, PaperOrder::Before);
         assert!(parsed.bootstrap[0].required && !parsed.bootstrap[0].join_classpath);
-        assert!(parse_for(&PAPER.replace('\n', "\r\n"), false).is_ok());
+        assert!(parse_for(&PAPER.replace('\n', "\r\n"), false, false).is_ok());
     }
 
     #[test]
@@ -396,7 +453,7 @@ mod tests {
             PAPER.replace("dependency.bootstrap", "dependency.startup"),
             PAPER.replacen('\n', "\r\n", 1),
         ] {
-            assert!(parse_for(&raw, false).is_err(), "{raw:?}");
+            assert!(parse_for(&raw, false, false).is_err(), "{raw:?}");
         }
     }
 }

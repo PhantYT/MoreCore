@@ -2,7 +2,7 @@
 //! The caller supplies both inputs. No JAVA_HOME, network, JVM or plugin load.
 use std::{ffi::OsString, path::Path};
 
-const USAGE: &str = "Usage: morecore bridge-preflight [--paper | --paper-checked | --bukkit-checked] <trusted-jdk-25> <descriptor-export> [<descriptor-export> ...]";
+const USAGE: &str = "Usage: morecore bridge-preflight [--paper | --paper-checked | --paper-lifecycle | --bukkit-checked] <trusted-jdk-25> <descriptor-export> [<descriptor-export> ...]";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let home = args.next().ok_or(USAGE)?;
@@ -14,7 +14,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let paper = home == "--paper";
     let checked = home == "--paper-checked";
     let bukkit_checked = home == "--bukkit-checked";
-    let home = if paper || checked || bukkit_checked {
+    let lifecycle = home == "--paper-lifecycle";
+    let home = if paper || checked || bukkit_checked || lifecycle {
         args.next().ok_or(USAGE)?
     } else {
         home
@@ -29,7 +30,14 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     {
         return Err(USAGE.into());
     }
-    inspect(Path::new(&home), inputs, paper, checked, bukkit_checked)
+    inspect(
+        Path::new(&home),
+        inputs,
+        paper,
+        checked,
+        bukkit_checked,
+        lifecycle,
+    )
 }
 
 fn inspect(
@@ -38,6 +46,7 @@ fn inspect(
     paper: bool,
     checked: bool,
     bukkit_checked: bool,
+    lifecycle: bool,
 ) -> Result<String, String> {
     let jdk = crate::bridge_doctor::inspect(home).map_err(|why| format!("JDK layout refused: {why}"))?;
     let args = ["--target-api", "1.21.11"]
@@ -46,6 +55,8 @@ fn inspect(
         .chain(exports);
     let order = if bukkit_checked {
         crate::plugin_plan::run_checked(args)?
+    } else if lifecycle {
+        crate::paper_plan::run_lifecycle(args)?
     } else if checked {
         crate::paper_plan::run_checked(args)?
     } else if paper {

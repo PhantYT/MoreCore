@@ -148,6 +148,39 @@ def run(binary, yaml, jdk):
             assert b"loader=symbolic-match\n" in ancestry(("Loader", "Parent", "Mid", "Extra"))
             assert b"loader=symbolic-match-with-external-edges" in ancestry(("Loader", "Parent", "Mid"))
             assert b"loader=unresolved-external" in ancestry(("Loader", "Mid", "Extra"))
+            def lifecycle_report(name, load="", dependency=""):
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("paper-plugin.yml", f"name: {name}\nmain: fixture.Entry\n"
+                               "version: 1\napi-version: 1.21.11\n" + load + dependency)
+                    z.write(owned / "fixture/Entry.class", "fixture/Entry.class")
+                result = subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", "--paper-lifecycle",
+                                         str(archive)], capture_output=True, timeout=10)
+                return result
+            provider = lifecycle_report("Provider", "load: POSTWORLD\n")
+            default = lifecycle_report("ZZDefault")
+            consumer = lifecycle_report("Consumer", "load: STARTUP\n",
+                                        "dependencies:\n  server:\n    Provider:\n      load: BEFORE\n")
+            lifecycle_paths = []
+            for name, result in [("Provider", provider), ("ZZDefault", default), ("Consumer", consumer)]:
+                assert result.returncode == 0 and not result.stderr, result.stderr
+                path = root / (name + "-lifecycle.txt")
+                path.write_bytes(result.stdout)
+                lifecycle_paths.append(path)
+            assert b"enable-phase=POSTWORLD" in default.stdout
+            assert b"enable-phase=STARTUP" in consumer.stdout
+            lifecycle = bridge("--paper-lifecycle", jdk, *reversed(lifecycle_paths))
+            assert lifecycle.returncode == 0 and not lifecycle.stderr, lifecycle.stderr
+            assert ("Server:\nProvider\nConsumer\nZZDefault\n"
+                    "Enable phases (offline prediction only):\nSTARTUP:\nConsumer\n"
+                    "POSTWORLD:\nProvider\nZZDefault\n") in lifecycle.stdout, lifecycle.stdout
+            assert "Construction edge is not an enable guarantee: Provider (POSTWORLD) -> Consumer (STARTUP)" in lifecycle.stdout
+            assert bridge("--paper-checked", jdk, *lifecycle_paths).returncode != 0
+            assert bridge("--paper-lifecycle", jdk, lifecycle_paths[2]).returncode != 0
+            wrong_load = lifecycle_report("WrongLoad", "load: EARLY\n")
+            assert wrong_load.returncode != 0 and not wrong_load.stdout
+            lifecycle_paths[0].write_bytes(provider.stdout.replace(b"enable-phase=POSTWORLD\n", b""))
+            refused = bridge("--paper-lifecycle", jdk, *lifecycle_paths)
+            assert refused.returncode != 0 and not refused.stdout
             checked = checked_report()
             assert checked.returncode == 0 and not checked.stderr, checked.stderr
             checked_path = root / "checked.txt"
