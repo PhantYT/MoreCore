@@ -352,6 +352,8 @@ enum Ingredient {
     SpiderEye,
     MelonSlice,
     Wheat,
+    CocoaBeans,
+    Beetroot,
     HayBale,
     CarvedPumpkin,
     Coal,
@@ -468,6 +470,8 @@ impl Ingredient {
             "spider_eye" => Some(Self::SpiderEye),
             "melon_slice" => Some(Self::MelonSlice),
             "wheat" => Some(Self::Wheat),
+            "cocoa_beans" => Some(Self::CocoaBeans),
+            "beetroot" => Some(Self::Beetroot),
             "hay_block" => Some(Self::HayBale),
             "carved_pumpkin" => Some(Self::CarvedPumpkin),
             "coal" => Some(Self::Coal),
@@ -807,6 +811,25 @@ impl Workbench {
                     .any(|item| matches!(item, Some(Ingredient::Coal | Ingredient::Charcoal))) =>
             {
                 ("fire_charge", 3)
+            }
+            m if m.count_ones() == 7
+                && materials
+                    .iter()
+                    .filter(|&&m| m == Some(Ingredient::Beetroot))
+                    .count()
+                    == 6
+                && materials.contains(&Some(Ingredient::Bowl)) =>
+            {
+                ("beetroot_soup", 1)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM
+                if {
+                    let top = mask.trailing_zeros() as usize;
+                    materials[top..top + 3]
+                        == [Ingredient::Wheat, Ingredient::CocoaBeans, Ingredient::Wheat].map(Some)
+                } =>
+            {
+                ("cookie", 8)
             }
             m if m.count_ones() == 1 && uniform(Ingredient::BlazeRod) => ("blaze_powder", 2),
             m if m.count_ones() == 2
@@ -5970,6 +5993,101 @@ mod tests {
             assert_eq!(plan.backpack[27], Some(item("gold_nugget", 1)));
             assert_eq!(plan.backpack[28], Some(item("carrot", 1)));
             assert_eq!(plan.backpack[35], Some(item("golden_carrot", 1)));
+        }
+    }
+
+    #[test]
+    fn exact_cookie_and_beetroot_soup_debit_only_their_native_ingredients() {
+        type Case = (&'static str, i32, &'static [(&'static str, i16)], bool);
+        let cases: &[Case] = &[
+            (
+                "cookie",
+                8,
+                &[("wheat", 1), ("cocoa_beans", 2), ("wheat", 3)],
+                true,
+            ),
+            (
+                "cookie",
+                8,
+                &[("wheat", 4), ("cocoa_beans", 5), ("wheat", 6)],
+                true,
+            ),
+            (
+                "cookie",
+                8,
+                &[("wheat", 7), ("cocoa_beans", 8), ("wheat", 9)],
+                true,
+            ),
+            (
+                "cookie",
+                8,
+                &[("wheat", 1), ("cocoa_beans", 4), ("wheat", 7)],
+                false,
+            ),
+            (
+                "cookie",
+                8,
+                &[("wheat", 1), ("wheat", 2), ("cocoa_beans", 3)],
+                false,
+            ),
+            (
+                "cookie",
+                8,
+                &[("wheat", 1), ("cocoa_beans", 2), ("wheat", 3), ("beetroot", 5)],
+                false,
+            ),
+            (
+                "beetroot_soup",
+                1,
+                &[
+                    ("beetroot", 9),
+                    ("bowl", 6),
+                    ("beetroot", 1),
+                    ("beetroot", 3),
+                    ("beetroot", 5),
+                    ("beetroot", 2),
+                    ("beetroot", 8),
+                ],
+                true,
+            ),
+            (
+                "beetroot_soup",
+                1,
+                &[
+                    ("bowl", 2),
+                    ("beetroot", 1),
+                    ("beetroot", 4),
+                    ("beetroot", 9),
+                    ("beetroot", 5),
+                    ("beetroot", 7),
+                    ("carrot", 6),
+                ],
+                false,
+            ),
+        ];
+        for &(output, count, cells, valid) in cases {
+            let mut backpack = [None; BACKPACK];
+            for (index, &(name, _)) in cells.iter().enumerate() {
+                backpack[27 + index] = Some(item(name, 2));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (index, &(_, cell)) in cells.iter().enumerate() {
+                let source = 37 + index as i16;
+                assert!(bench.pickup(source, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(source, 0));
+            }
+            assert_eq!(bench.result(), valid.then(|| item(output, count)));
+            if valid {
+                let plan = bench.craft_plan(false).unwrap();
+                for (index, &(name, _)) in cells.iter().enumerate() {
+                    assert_eq!(plan.backpack[27 + index], Some(item(name, 1)));
+                }
+                assert_eq!(plan.backpack[35], Some(item(output, count)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
         }
     }
 
