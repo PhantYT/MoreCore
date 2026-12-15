@@ -46,6 +46,44 @@ impl NetherComplexStructure {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NetherComplexAttemptOrder {
+    pub first_roll: i32,
+    pub first: NetherComplexStructure,
+    /// The remaining entry if the caller's independent first-start attempt fails.
+    pub fallback: NetherComplexStructure,
+}
+
+/// First weighted draw and remaining entry for the selected candidate only.
+/// This does not attempt a start or decide whether the first one succeeds.
+pub fn nether_complex_attempt_order(seed: i64, pos: ChunkPos) -> Option<NetherComplexAttemptOrder> {
+    if nether_complex_candidate(seed, pos) != Some(pos) {
+        return None;
+    }
+    let mut random = LegacyRandom::from_seed(seed);
+    let x = random.next_u64() as i64;
+    let z = random.next_u64() as i64;
+    let salted = x.wrapping_mul(i64::from(pos.x)) ^ z.wrapping_mul(i64::from(pos.z)) ^ seed;
+    let mut selection = LegacyRandom::from_seed(salted);
+    let first_roll = selection.next_bounded(5)?;
+    let (first, fallback) = if first_roll < 2 {
+        (
+            NetherComplexStructure::Fortress,
+            NetherComplexStructure::BastionRemnant,
+        )
+    } else {
+        (
+            NetherComplexStructure::BastionRemnant,
+            NetherComplexStructure::Fortress,
+        )
+    };
+    Some(NetherComplexAttemptOrder {
+        first_roll,
+        first,
+        fallback,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +168,38 @@ mod tests {
         }
         assert_eq!((admitted, refused), (14, 1));
         // The Java witness, not Rust, loads the Jigsaw templates and creates pieces.
+    }
+
+    #[test]
+    fn native_weighted_nether_attempt_order_preserves_bastion_biome_fallback_witness() {
+        let native = include_str!("../../../tools/datagen/nether-weighted-starts-1.21.11.txt");
+        assert_eq!(native.lines().count(), 4);
+        let mut fallback_witness = false;
+        for line in native.lines() {
+            let fields = line.split(' ').collect::<Vec<_>>();
+            assert_eq!(fields.len(), 9);
+            let parse = |at: usize| fields[at].parse::<i32>().unwrap();
+            let seed = fields[0].parse().unwrap();
+            let query = ChunkPos::new(parse(1), parse(2));
+            let pos = ChunkPos::new(parse(3), parse(4));
+            assert_eq!(nether_complex_candidate(seed, query), Some(pos));
+            let order = nether_complex_attempt_order(seed, pos).unwrap();
+            assert_eq!(order.first_roll, parse(5));
+            let winner = match fields[7] {
+                "fortress" => NetherComplexStructure::Fortress,
+                "bastion_remnant" => NetherComplexStructure::BastionRemnant,
+                _ => panic!("unexpected native fixture structure"),
+            };
+            if order.first.allows_biome(fields[6]) == Some(false) {
+                assert_eq!(order.first, NetherComplexStructure::BastionRemnant);
+                assert_eq!(order.fallback, winner);
+                fallback_witness = true;
+            } else {
+                assert_eq!(order.first, winner);
+            }
+            assert!(nether_complex_attempt_order(seed, ChunkPos::new(pos.x + 1, pos.z)).is_none());
+        }
+        assert!(fallback_witness);
     }
 
     #[test]

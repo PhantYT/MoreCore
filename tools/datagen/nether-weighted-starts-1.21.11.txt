@@ -1,0 +1,4 @@
+0 0 0 15 2 1 minecraft:nether_wastes fortress 129
+0 -1 -1 -27 -10 3 minecraft:nether_wastes bastion_remnant 98
+915884948 -1 -1 -25 -26 4 minecraft:basalt_deltas fortress 107
+1 -27 27 -13 35 1 minecraft:crimson_forest fortress 137
