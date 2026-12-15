@@ -28,6 +28,7 @@ pub mod worldgen_nether_delta;
 pub mod worldgen_noise;
 pub mod worldgen_octaves;
 pub mod worldgen_random;
+pub mod worldgen_structure_candidates;
 
 pub use chunk::nbt as chunk_nbt;
 pub use chunk::{Chunk, HeightmapKind};
