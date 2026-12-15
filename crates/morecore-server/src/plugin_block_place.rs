@@ -335,6 +335,7 @@ mod tests {
         let baseline = ViewStamp {
             dimension: Dimension::Overworld,
             chunk: pos.chunk(),
+            incarnation: 1,
             revision: 5,
         };
         let mut chunk = Chunk::new(baseline.chunk, -64, 384, 0);
@@ -508,6 +509,7 @@ mod tests {
         let mut stamp = ViewStamp {
             dimension: Dimension::Overworld,
             chunk: pos.chunk(),
+            incarnation: 1,
             revision: 1,
         };
         let mut chunk = Chunk::new(stamp.chunk, -64, 384, 0);
@@ -570,6 +572,7 @@ mod tests {
         let mut stamp = ViewStamp {
             dimension: Dimension::Overworld,
             chunk: pos.chunk(),
+            incarnation: 1,
             revision: 1,
         };
         let mut chunk = Chunk::new(stamp.chunk, -64, 384, 0);
@@ -647,6 +650,7 @@ mod tests {
         let mut stamp = ViewStamp {
             dimension: Dimension::Overworld,
             chunk: pos.chunk(),
+            incarnation: 1,
             revision: u64::MAX - 1,
         };
         let mut chunk = Chunk::new(stamp.chunk, -64, 384, 0);
@@ -691,6 +695,7 @@ mod tests {
         let stamp = ViewStamp {
             dimension: Dimension::Overworld,
             chunk: pos.chunk(),
+            incarnation: 1,
             revision: 1,
         };
         let chunk = Chunk::new(stamp.chunk, -64, 384, 0);

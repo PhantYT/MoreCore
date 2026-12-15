@@ -9,6 +9,8 @@ use morecore_world::Chunk;
 pub struct ViewStamp {
     pub dimension: Dimension,
     pub chunk: ChunkPos,
+    /// Host-assigned identity of this loaded chunk instance, not its position.
+    pub incarnation: u64,
     pub revision: u64,
 }
 
@@ -163,6 +165,7 @@ mod tests {
         let stamp = ViewStamp {
             dimension: Dimension::Nether,
             chunk: cp,
+            incarnation: 1,
             revision: 12,
         };
         let pos = BlockPos::new(-17, 127, -16);
@@ -192,6 +195,16 @@ mod tests {
             view.read(
                 ViewStamp {
                     dimension: Dimension::End,
+                    ..stamp
+                },
+                pos
+            )
+            .is_none()
+        );
+        assert!(
+            view.read(
+                ViewStamp {
+                    incarnation: 2,
                     ..stamp
                 },
                 pos
@@ -236,6 +249,7 @@ mod tests {
         let stamp = ViewStamp {
             dimension: Dimension::Nether,
             chunk: cp,
+            incarnation: 1,
             revision: 1,
         };
         let pos = BlockPos::new(0, 10, -1);

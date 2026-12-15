@@ -358,6 +358,7 @@ fn approved_jdk_reply_cannot_commit_a_stale_chunk_snapshot() {
     let mut stamp = ViewStamp {
         dimension: Dimension::Nether,
         chunk: pos.chunk(),
+        incarnation: 1,
         revision: 12,
     };
     let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
@@ -388,11 +389,25 @@ fn approved_jdk_reply_cannot_commit_a_stale_chunk_snapshot() {
     assert_eq!(chunk.block(15, 10, 15), BlockState::AIR);
     assert_eq!(chunk.block(14, 10, 15), stone);
     assert_eq!(stamp.revision, 13);
+
+    // A replacement holder can have the same location, revision and target
+    // block. Only its host-assigned loaded identity distinguishes it.
+    let approved_before_replacement = approve(&chunk, stamp);
+    let mut replacement = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
+    stamp.incarnation = 2;
+    assert_eq!(
+        approved_before_replacement.compare_and_commit(&coordinator, owner, &mut stamp, &mut replacement),
+        Err(PlacementError::StaleSnapshot)
+    );
+    assert_eq!(replacement.block(15, 10, 15), BlockState::AIR);
+    assert_eq!(stamp.revision, 13);
+    chunk = replacement;
     approve(&chunk, stamp)
         .compare_and_commit(&coordinator, owner, &mut stamp, &mut chunk)
         .unwrap();
     assert_eq!(chunk.block(15, 10, 15), stone);
     assert_eq!(stamp.revision, 14);
+    assert_eq!(stamp.incarnation, 2);
 }
 
 #[test]
@@ -450,6 +465,7 @@ fn owned_jdk_listener_has_only_budgeted_block_data_from_its_admitted_snapshot() 
     let stamp = ViewStamp {
         dimension: Dimension::Nether,
         chunk: pos.chunk(),
+        incarnation: 1,
         revision: 9,
     };
     let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
@@ -671,6 +687,7 @@ fn owned_jdk_correlated_decision_refuses_replay_duplicate_and_misframing_before_
     let mut stamp = ViewStamp {
         dimension: Dimension::Nether,
         chunk: pos.chunk(),
+        incarnation: 1,
         revision: 6,
     };
     let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
@@ -741,6 +758,7 @@ fn prepared_place_rejects_stale_snapshot_before_granting_its_scoped_reader() {
     let mut stamp = ViewStamp {
         dimension: Dimension::Nether,
         chunk: pos.chunk(),
+        incarnation: 1,
         revision: 6,
     };
     let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
@@ -823,6 +841,7 @@ fn owned_placement_callback_failure_releases_scope_before_fifo_successor() {
     let mut stamp = ViewStamp {
         dimension: Dimension::Nether,
         chunk: pos.chunk(),
+        incarnation: 1,
         revision: 3,
     };
     let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
@@ -952,6 +971,7 @@ fn failed_owned_transport_closes_terminal_dispatch_without_a_permit() {
     let mut stamp = ViewStamp {
         dimension: Dimension::Nether,
         chunk: pos.chunk(),
+        incarnation: 1,
         revision: 6,
     };
     let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
@@ -1049,6 +1069,7 @@ fn loaded_owned_archive_callback_controls_a_real_scoped_placement_permit() {
     let mut stamp = ViewStamp {
         dimension: Dimension::Nether,
         chunk: pos.chunk(),
+        incarnation: 1,
         revision: 6,
     };
     let mut chunk = Chunk::new_in_dimension(stamp.chunk, 0, 256, 0, stamp.dimension);
