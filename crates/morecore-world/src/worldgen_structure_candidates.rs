@@ -209,6 +209,53 @@ pub struct FortressBridgePiece {
     pub max: [i32; 3],
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FortressChildPort {
+    pub port: FortressPort,
+    pub castle_pool: bool,
+}
+
+/// Geometry-only exit ports from a bridge piece. Does not select, collide,
+/// enqueue or place the next piece.
+pub fn nether_fortress_bridge_child_ports(piece: FortressBridgePiece) -> Option<Vec<FortressChildPort>> {
+    use FortressBridgePieceKind::*;
+    // (side, horizontal, vertical, pool); side -1/+1 are native Left/Right.
+    let spec: &[(i8, i32, i32, bool)] = match piece.kind {
+        Straight => &[(0, 1, 3, false)],
+        Crossing => &[(0, 8, 3, false), (-1, 8, 3, false), (1, 8, 3, false)],
+        Room => &[(0, 2, 0, false), (-1, 2, 0, false), (1, 2, 0, false)],
+        Stairs => &[(1, 2, 6, false)],
+        Entrance => &[(0, 5, 3, true)],
+        Throne | EndFiller => &[],
+    };
+    let [x0, y0, z0] = piece.min;
+    let [x1, _, z1] = piece.max;
+    spec.iter()
+        .map(|&(side, horizontal, vertical, castle_pool)| {
+            use FortressFacing::*;
+            let y = y0.checked_add(vertical)?;
+            let (x, z, toward) = match (side, piece.facing) {
+                (0, North) => (x0.checked_add(horizontal)?, z0.checked_sub(1)?, North),
+                (0, South) => (x0.checked_add(horizontal)?, z1.checked_add(1)?, South),
+                (0, West) => (x0.checked_sub(1)?, z0.checked_add(horizontal)?, West),
+                (0, East) => (x1.checked_add(1)?, z0.checked_add(horizontal)?, East),
+                (-1, North | South) => (x0.checked_sub(1)?, z0.checked_add(horizontal)?, West),
+                (1, North | South) => (x1.checked_add(1)?, z0.checked_add(horizontal)?, East),
+                (-1, West | East) => (x0.checked_add(horizontal)?, z0.checked_sub(1)?, North),
+                (1, West | East) => (x0.checked_add(horizontal)?, z1.checked_add(1)?, South),
+                _ => unreachable!("fixed port side"),
+            };
+            Some(FortressChildPort {
+                port: FortressPort {
+                    position: [x, y, z],
+                    toward,
+                },
+                castle_pool,
+            })
+        })
+        .collect()
+}
+
 fn bridge_piece(kind: FortressBridgePieceKind, port: FortressPort) -> Option<FortressBridgePiece> {
     let [x, y, z] = port.position.map(i64::from);
     let ([ox, oy, oz], [w, h, d]) = kind.geometry();
@@ -554,6 +601,72 @@ mod tests {
     }
 
     #[test]
+    fn native_fortress_child_ports_match_every_bridge_kind_and_facing() {
+        use FortressBridgePieceKind::*;
+        let cases = include_str!("../../../tools/datagen/nether-fortress-child-ports-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 28);
+        let mut observed = 0;
+        for line in cases.lines() {
+            let f = line.split(' ').collect::<Vec<_>>();
+            let parse = |at: usize| f[at].parse::<i32>().unwrap();
+            let facing = |at: usize| match f[at] {
+                "north" => FortressFacing::North,
+                "south" => FortressFacing::South,
+                "west" => FortressFacing::West,
+                "east" => FortressFacing::East,
+                _ => panic!("unexpected native facing"),
+            };
+            let kind = [Straight, Crossing, Room, Stairs, Throne, Entrance, EndFiller]
+                .into_iter()
+                .find(|k| k.name() == f[0])
+                .unwrap();
+            let parent = FortressBridgePiece {
+                kind,
+                facing: facing(1),
+                min: [parse(2), parse(3), parse(4)],
+                max: [parse(5), parse(6), parse(7)],
+            };
+            let ports = nether_fortress_bridge_child_ports(parent).unwrap();
+            assert_eq!(ports.len(), parse(8) as usize, "{line}");
+            assert_eq!(f.len(), 9 + ports.len() * 8);
+            for (i, p) in ports.into_iter().enumerate() {
+                let b = 9 + i * 8;
+                let [x0, y0, z0] = [parse(b + 2), parse(b + 3), parse(b + 4)];
+                let [x1, z1] = [parse(b + 5), parse(b + 7)];
+                let direction = facing(b + 1);
+                // The native zero-draw piece has transverse offset -1.
+                // Bridge first entry has Y offset -3; castle first entry has 0.
+                let y = y0 + if p.castle_pool { 0 } else { 3 };
+                let expected = match direction {
+                    FortressFacing::North => [x0 + 1, y, z1],
+                    FortressFacing::South => [x0 + 1, y, z0],
+                    FortressFacing::West => [x1, y, z0 + 1],
+                    FortressFacing::East => [x0, y, z0 + 1],
+                };
+                assert_eq!(
+                    p.port,
+                    FortressPort {
+                        position: expected,
+                        toward: direction
+                    },
+                    "{line}"
+                );
+                assert_eq!(
+                    f[b],
+                    if p.castle_pool {
+                        "minecraft:nesc"
+                    } else {
+                        "minecraft:nebs"
+                    },
+                    "{line}"
+                );
+                observed += 1;
+            }
+        }
+        assert_eq!(observed, 36);
+    }
+
+    #[test]
     fn native_fortress_initial_ports_match_three_owned_child_boxes_in_order() {
         let cases = include_str!("../../../tools/datagen/nether-fortress-initial-ports-1.21.11.txt");
         assert_eq!(cases.lines().count(), 30);
@@ -628,7 +741,8 @@ mod tests {
             }
         }
         assert!(
-            (0..32).any(|seed| nether_complex_candidate(seed, ChunkPos::new(i32::MAX, i32::MIN)).is_none())
+            (0..32)
+                .any(|seed| { nether_complex_candidate(seed, ChunkPos::new(i32::MAX, i32::MIN)).is_none() })
         );
     }
 }
