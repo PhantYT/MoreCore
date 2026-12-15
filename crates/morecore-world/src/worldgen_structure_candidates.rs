@@ -251,6 +251,26 @@ pub fn nether_fortress_first_children(seed: i64, pos: ChunkPos) -> Option<Vec<Fo
     fortress_first_children_with(seed, pos, || false).map(|(pieces, _)| pieces)
 }
 
+/// Removes the first pending bridge child using the same RNG stream as the
+/// initial bridge draws. Returns it and the remaining children in insertion
+/// order. This does not expand the selected child or perform final Y placement.
+pub fn nether_fortress_first_pending_child(
+    seed: i64,
+    pos: ChunkPos,
+) -> Option<(FortressBridgePiece, Vec<FortressBridgePiece>)> {
+    let (mut pending, mut random) = fortress_first_children_with(seed, pos, || false)?;
+    let next = pop_fortress_pending(&mut pending, &mut random)?;
+    Some((next, pending))
+}
+
+fn pop_fortress_pending<T>(pending: &mut Vec<T>, random: &mut LegacyRandom) -> Option<T> {
+    if pending.is_empty() {
+        return None;
+    }
+    let index = random.next_bounded(i32::try_from(pending.len()).ok()?)? as usize;
+    Some(pending.remove(index))
+}
+
 fn fortress_first_children_with(
     seed: i64,
     pos: ChunkPos,
@@ -488,6 +508,49 @@ mod tests {
                 assert_eq!(nether_fortress_first_children(seed, pos), Some(pieces));
             }
         }
+    }
+
+    #[test]
+    fn native_fortress_pending_remove_preserves_order_and_rng() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-pending-order-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 45);
+        let mut first_indices = [0; 3];
+        for line in cases.lines() {
+            let f = line.split(' ').collect::<Vec<_>>();
+            let parse = |at: usize| f[at].parse::<i32>().unwrap();
+            let seed = f[1].parse().unwrap();
+            let query = ChunkPos::new(parse(2), parse(3));
+            let pos = ChunkPos::new(parse(4), parse(5));
+            assert_eq!(nether_complex_candidate(seed, query), Some(pos));
+            let mut probes = 0;
+            let (pieces, mut rng) = fortress_first_children_with(seed, pos, || {
+                probes += 1;
+                f[0] == "all-blocked" || f[0] == "first-blocked" && probes == 1
+            })
+            .unwrap();
+            let mut pending = (0..pieces.len()).collect::<Vec<_>>();
+            if f[0] == "normal" {
+                let first = parse(7) as usize;
+                first_indices[first] += 1;
+                let mut expected = pieces.clone();
+                let next = expected.remove(first);
+                assert_eq!(
+                    nether_fortress_first_pending_child(seed, pos),
+                    Some((next, expected))
+                );
+            }
+            for i in 7..f.len() {
+                assert_eq!(
+                    pop_fortress_pending(&mut pending, &mut rng),
+                    Some(parse(i) as usize),
+                    "{line}"
+                );
+            }
+            assert!(pending.is_empty());
+            assert_eq!(pop_fortress_pending(&mut pending, &mut rng), None);
+            assert_eq!(rng.next_i32(), parse(6), "{line}");
+        }
+        assert!(first_indices.iter().all(|count| *count > 0));
     }
 
     #[test]
