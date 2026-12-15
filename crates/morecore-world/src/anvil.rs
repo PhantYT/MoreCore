@@ -384,6 +384,20 @@ impl RegionFile {
         Ok(())
     }
 
+    /// Confirm an already visible inline record on the same update handle,
+    /// without rewriting its compressed payload, location or timestamp.
+    pub fn confirm_current_data(&mut self) -> io::Result<()> {
+        self.check_handle()?;
+        if self.write_header.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Anvil region is read-only",
+            ));
+        }
+        self.require_current_write_header()?;
+        self.file.sync_data()
+    }
+
     fn require_current_write_header(&mut self) -> io::Result<()> {
         let expected = self.write_header.as_ref().expect("checked writable handle");
         let mut observed = [0; HEADER];

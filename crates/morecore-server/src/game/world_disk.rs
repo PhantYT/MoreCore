@@ -590,6 +590,15 @@ impl WorldDisk {
         stored: &mut StoredChunk,
         sync_directory: impl FnMut(&Path) -> io::Result<()>,
     ) -> Result<(), WorldDiskError> {
+        self.save_chunk_with_fences(stored, sync_directory, RegionFile::confirm_current_data)
+    }
+
+    fn save_chunk_with_fences(
+        &mut self,
+        stored: &mut StoredChunk,
+        sync_directory: impl FnMut(&Path) -> io::Result<()>,
+        confirm_current_data: impl FnOnce(&mut RegionFile) -> io::Result<()>,
+    ) -> Result<(), WorldDiskError> {
         let actual = stored.chunk().dimension();
         if actual != self.dimension {
             return Err(WorldDiskError::WrongDimension {
@@ -641,6 +650,8 @@ impl WorldDisk {
                     // An unchanged document must not replace its original compression or
                     // timestamp, whether the record came from us or a compatible writer.
                     if inflate(record.compression, data)? == image {
+                        // Visible bytes alone are not a durable save acknowledgment.
+                        confirm_current_data(&mut region)?;
                         return Ok(());
                     }
                 }
@@ -2740,6 +2751,51 @@ mod tests {
             load(&mut disk).unwrap().unwrap().chunk().block(0, -63, 0),
             stone()
         );
+    }
+
+    #[test]
+    fn exact_chunk_save_requires_a_fence_without_rewriting_nbt() {
+        let f = Fixture::new();
+        let mut disk = f.open();
+        let mut initial = fresh();
+        disk.save_chunk(&mut initial).unwrap();
+        let (region, path) = f.region(POS);
+        let before = fs::read(&path).unwrap();
+        let mut stored = load(&mut disk).unwrap().unwrap();
+        let revision = stored.revision;
+        let err = disk.save_chunk_with_fences(
+            &mut stored,
+            |_| panic!("no directory publication for a matched record"),
+            |_| Err(io::Error::other("injected Anvil file fence failure")),
+        );
+        assert!(
+            matches!(err, Err(WorldDiskError::Io(e)) if e.to_string() == "injected Anvil file fence failure")
+        );
+        assert_eq!(stored.revision, revision);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        disk.save_chunk(&mut stored).unwrap();
+        assert_eq!(stored.revision, revision);
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        let mut file = RegionFile::open_for_update(&path, region).unwrap();
+        let record = file.read_chunk(POS).unwrap().unwrap();
+        let ChunkPayload::Inline(data) = record.payload else {
+            panic!("expected inline test record");
+        };
+        // Same decoded bytes do not let an old snapshot acknowledge a newer revision.
+        file.write_chunk(POS, record.compression, record.timestamp ^ 1, &data)
+            .unwrap();
+        drop(file);
+        let newer = fs::read(&path).unwrap();
+        assert!(matches!(
+            disk.save_chunk_with_fences(
+                &mut stored,
+                |_| panic!("no directory publication for a stale snapshot"),
+                |_| panic!("must validate the revision before acknowledging it"),
+            ),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), newer);
     }
 
     #[test]
