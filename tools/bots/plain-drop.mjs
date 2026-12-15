@@ -18,6 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-drop-'))
 const binary = process.env.MC_PLAIN_DROP_BINARY
   ? resolve(process.env.MC_PLAIN_DROP_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const dropPlate = process.env.MC_PLAIN_DROP_PRESSURE_PLATE
+if (dropPlate && !['oak', 'stone'].includes(dropPlate)) throw new Error('MC_PLAIN_DROP_PRESSURE_PLATE must be oak or stone')
 const slabFallMode = process.env.MC_PLAIN_DROP_SLAB_FALL
 const testSlabFall = ['1', 'oak_bottom', 'stone_top'].includes(slabFallMode)
 const testPlacement = process.env.MC_PLAIN_PLACEMENT_PROVENANCE === '1'
@@ -57,6 +59,7 @@ async function launch (label, experimental) {
   // Keep the drop key absent in the control fixture, but enable the test-item source.
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-ground-items = true\n' +
+    (dropPlate ? 'experimental-pressure-plates = true\nexperimental-block-use = true\n' : '') +
     (experimental ? 'experimental-ground-drops = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -185,6 +188,47 @@ async function check (server, state, index, enabled) {
       { flags: { onGround: true, hasHorizontalCollision: false } })
   })
   await sleep(120)
+  if (enabled && dropPlate) {
+    state.bot.chat('/gamemode creative')
+    await wait(() => state.bot.game.gameMode === 'creative', 'plate fixture needs Creative setup')
+    positionPacket(state, [x + 1.5, 4, 5.5])
+    const Item = prismarineItem(state.bot.registry)
+    const pedestal = new Vec3(Math.floor(x), 4, 5)
+    const plate = new Vec3(Math.floor(x), 4, 7)
+    for (const [slot, name, cell] of [[2, 'cobblestone', pedestal], [3, dropPlate + '_pressure_plate', plate]]) {
+      await state.bot.creative.setInventorySlot(36 + slot, new Item(state.bot.registry.itemsByName[name].id, 1))
+      state.bot._client.write('held_item_slot', { slotId: slot })
+      state.bot._client.write('block_place', {
+        hand: 0, location: cell.offset(0, -1, 0), direction: 1,
+        cursorX: 0.5, cursorY: 1, cursorZ: 0.5, insideBlock: false, worldBorderHit: false,
+        sequence: ++state.sequence
+      })
+      await wait(() => state.bot.blockAt(cell)?.name === name, 'native plate fixture setup failed')
+    }
+    const powered = () => state.bot.blockAt(plate)?.getProperties()?.powered
+    assert.equal(powered(), false)
+    state.bot._client.write('held_item_slot', { slotId: 0 })
+    state.bot.chat('/gamemode survival')
+    await wait(() => state.bot.game.gameMode === 'survival', 'throw requires Survival')
+    positionPacket(state, [x, 5, 5.5])
+    await sleep(120)
+    drop(state, true)
+    await wait(() => state.drops.length === 2 && inventoryCount(state) === 0, 'genuine elevated stack was not thrown')
+    const { entityId: id } = state.drops[1]
+    await wait(() => state.moves.some(p => p.entityId === id && p.onGround && p.y === 4.125),
+      'thrown stack did not land through the collision-empty plate on the real floor')
+    const expected = dropPlate === 'oak'
+    if (expected) await wait(() => powered() === true, 'resting thrown item did not press the wooden plate')
+    await sleep(1150)
+    assert.equal(powered(), expected, 'item plate did not hold or stone wrongly became powered')
+    positionPacket(state, [x, 4, 7.25])
+    await wait(() => inventoryCount(state) === 5 && state.removals.includes(id), 'landed item was not picked exactly')
+    positionPacket(state, [x, 5, 5.5])
+    await wait(() => powered() === false, 'plate did not release after pickup and departure')
+    assert.equal(state.removals.filter(entityId => entityId === id).length, 1)
+    console.log(`PASS ${state.version}: thrown item lands through ${dropPlate} plate; item press=${expected}, pickup and release exact.`)
+    return
+  }
   if (enabled && testSlabFall) {
     state.bot.chat('/gamemode creative')
     await wait(() => state.bot.game.gameMode === 'creative', 'slab fixture needs Creative setup')
@@ -332,7 +376,7 @@ async function check (server, state, index, enabled) {
 }
 
 try {
-  for (const enabled of testSlabFall && slabFallMode !== '1' ? [true] : [false, true]) {
+  for (const enabled of dropPlate || (testSlabFall && slabFallMode !== '1') ? [true] : [false, true]) {
     const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
     await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
     await stop(server, true)

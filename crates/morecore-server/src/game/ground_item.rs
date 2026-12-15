@@ -46,6 +46,7 @@ pub(super) enum FallStep {
 struct FallMotion {
     down_speed: f64,
     reached_bottom: bool,
+    rested: bool,
 }
 
 /// One region-owned item. The small stack and appearance can be copied without cloning viewers.
@@ -114,7 +115,8 @@ impl GroundItem {
     }
 
     pub(super) fn stationary_plate_cell(&self, tick: u64) -> Option<BlockPos> {
-        if self.fall.is_some() || self.stack().is_none() || self.expired(tick) {
+        if self.fall.as_ref().is_some_and(|fall| !fall.rested) || self.stack().is_none() || self.expired(tick)
+        {
             return None;
         }
         super::block::plate_state::stationary_item_contact_cell(self.pos)
@@ -137,6 +139,7 @@ impl GroundItem {
         let Some(fall) = &mut self.fall else {
             return FallStep::Static;
         };
+        fall.rested = false;
         if fall.reached_bottom {
             return FallStep::ReachedWorldBottom;
         }
@@ -190,6 +193,7 @@ impl GroundItem {
                         return FallStep::Frozen;
                     }
                     self.pos[1] = resting_y;
+                    fall.rested = true;
                     return FallStep::Rested;
                 }
                 FallCell::Unknown | FallCell::Fluid => {
@@ -314,6 +318,34 @@ mod tests {
 
     fn drop_at(tick: u64) -> GroundItem {
         GroundItem::new(42, 17, [-0.5, 65.25, -16.1], gold(5), tick, -64, 319).unwrap()
+    }
+
+    #[test]
+    fn only_a_proven_resting_throw_is_eligible_for_plate_contact() {
+        let stack = ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 1);
+        let mut item = GroundItem::new(1, 1, [5.5, 6.0, 7.5], stack, 0, 0, 100).unwrap();
+        item.enable_fall();
+        let floor = |p: BlockPos| {
+            if p.y == 3 {
+                FallCell::FullSolid
+            } else {
+                FallCell::Air
+            }
+        };
+        let mut landed = false;
+        for tick in 1..40 {
+            assert_eq!(item.stationary_plate_cell(tick), None);
+            if item.step_fall(floor) == FallStep::Rested {
+                assert_eq!(item.stationary_plate_cell(tick), Some(BlockPos::new(5, 4, 7)));
+                landed = true;
+                break;
+            }
+        }
+        assert!(landed);
+        assert_eq!(item.step_fall(|_| FallCell::Unknown), FallStep::Frozen);
+        assert_eq!(item.stationary_plate_cell(40), None);
+        assert_eq!(item.step_fall(|_| FallCell::Air), FallStep::Moved);
+        assert_eq!(item.stationary_plate_cell(41), None);
     }
 
     #[test]

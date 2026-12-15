@@ -131,6 +131,11 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
             let Some(state) = region.chunks.block(pos) else {
                 return FallCell::Unknown;
             };
+            // The opt-in ordinary plate is collision-empty. The item must
+            // rest on the real floor beneath it before pressing the plate.
+            if ctx.config.experimental_pressure_plates && super::block::plate_state::is_plate(state) {
+                return FallCell::Air;
+            }
             ground_item_fall_cell(state)
         });
         if fall == FallStep::ReachedWorldBottom {
