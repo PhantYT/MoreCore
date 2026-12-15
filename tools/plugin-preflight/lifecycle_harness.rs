@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
+    mpsc,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -171,59 +172,71 @@ fn interactive_chat_reply(
     });
     let ready = Arc::new(AtomicBool::new(false));
     let observed_ready = Arc::clone(&ready);
-    let requests = thread::spawn(move || -> Result<usize, String> {
-        let mut replies = |request: &str| -> Result<String, String> {
-            // Send a new request only after consuming exactly one complete reply.
-            writeln!(stdin, "{request}")
-                .and_then(|_| stdin.flush())
-                .map_err(|e| e.to_string())?;
-            let mut line = Vec::new();
-            (&mut stdout)
-                .take(257)
-                .read_until(b'\n', &mut line)
-                .map_err(|e| e.to_string())?;
-            if line.len() > 256 || line.pop() != Some(b'\n') {
-                return Err("missing/oversized owned reply".into());
+    let (reply_failure, observed_failure) = mpsc::channel();
+    let requests = thread::spawn(move || {
+        let result = (|| -> Result<usize, String> {
+            let mut replies = |request: &str| -> Result<String, String> {
+                // Send a new request only after consuming exactly one complete reply.
+                writeln!(stdin, "{request}")
+                    .and_then(|_| stdin.flush())
+                    .map_err(|e| e.to_string())?;
+                let mut line = Vec::new();
+                (&mut stdout)
+                    .take(257)
+                    .read_until(b'\n', &mut line)
+                    .map_err(|e| e.to_string())?;
+                if line.len() > 256 || line.pop() != Some(b'\n') {
+                    return Err("missing/oversized owned reply".into());
+                }
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                String::from_utf8(line).map_err(|e| e.to_string())
+            };
+            for (request, expected) in [
+                ("HELLO J0-1", "OK READY"),
+                ("LOAD", "OK LOAD"),
+                ("ENABLE", "OK ENABLE"),
+                ("EVENT join", "OK EVENT join"),
+            ] {
+                if replies(request)? != expected {
+                    return Err(format!("invalid reply to {request}"));
+                }
+                if request == "HELLO J0-1" {
+                    observed_ready.store(true, Ordering::Relaxed);
+                }
             }
-            if line.last() == Some(&b'\r') {
-                line.pop();
+            let mut deliveries = 0;
+            for (request, expected) in [("CHAT allow", 1), ("CHAT cancel", 1), ("CHAT allow", 2)] {
+                apply_owned_chat_reply(&replies(request)?, &mut deliveries)?;
+                if deliveries != expected {
+                    return Err("unexpected fixture delivery count".into());
+                }
             }
-            String::from_utf8(line).map_err(|e| e.to_string())
-        };
-        for (request, expected) in [
-            ("HELLO J0-1", "OK READY"),
-            ("LOAD", "OK LOAD"),
-            ("ENABLE", "OK ENABLE"),
-            ("EVENT join", "OK EVENT join"),
-        ] {
-            if replies(request)? != expected {
-                return Err(format!("invalid reply to {request}"));
+            if replies("DISABLE")? != "OK DISABLE" || replies("STOP")? != "OK STOP" {
+                return Err("invalid owned shutdown reply".into());
             }
-            if request == "HELLO J0-1" {
-                observed_ready.store(true, Ordering::Relaxed);
+            // The worker must exit after its terminal reply without trailing frames.
+            let mut extra = [0; 1];
+            if stdout.read(&mut extra).map_err(|e| e.to_string())? != 0 {
+                return Err("trailing owned reply".into());
             }
+            Ok(deliveries)
+        })();
+        if result.is_err() {
+            let _ = reply_failure.send(());
         }
-        let mut deliveries = 0;
-        for (request, expected) in [("CHAT allow", 1), ("CHAT cancel", 1), ("CHAT allow", 2)] {
-            apply_owned_chat_reply(&replies(request)?, &mut deliveries)?;
-            if deliveries != expected {
-                return Err("unexpected fixture delivery count".into());
-            }
-        }
-        if replies("DISABLE")? != "OK DISABLE" || replies("STOP")? != "OK STOP" {
-            return Err("invalid owned shutdown reply".into());
-        }
-        // The worker must exit after its terminal reply without trailing frames.
-        let mut extra = [0; 1];
-        if stdout.read(&mut extra).map_err(|e| e.to_string())? != 0 {
-            return Err("trailing owned reply".into());
-        }
-        Ok(deliveries)
+        result
     });
+    let mut early_failure = false;
     let deadline = Instant::now() + timeout;
     let status = loop {
         match worker.try_wait() {
             Ok(Some(status)) => break Ok(Some(status)),
+            Ok(None) if observed_failure.try_recv().is_ok() => {
+                early_failure = true;
+                break Ok(None);
+            }
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             Ok(None) => break Ok(None),
             Err(error) => break Err(error.to_string()),
@@ -240,6 +253,13 @@ fn interactive_chat_reply(
         .join()
         .map_err(|_| "worker stderr thread failed".to_owned())?;
     let status = status?;
+    if early_failure {
+        // The reply was already invalid. Killing the worker is cleanup, not
+        // a transport timeout or a worker-reported exit failure.
+        return Err(replies
+            .err()
+            .unwrap_or_else(|| "missing owned reply error".into()));
+    }
     if !stderr.is_empty() || status.as_ref().is_some_and(|s| !s.success()) {
         return Err("interactive worker stopped with unexpected output or status".into());
     }
@@ -401,6 +421,10 @@ fn main() {
     println!("J0 interactive owned deadline: READY received, unanswered LOAD timed out and worker reaped");
     for (flag, expected) in [
         ("--fixture-oversized-ready", "missing/oversized owned reply"),
+        (
+            "--fixture-oversized-ready-then-hang",
+            "missing/oversized owned reply",
+        ),
         ("--fixture-extra-after-stop", "trailing owned reply"),
     ] {
         let result = interactive_chat_reply(&java, &classes, Duration::from_secs(8), Some(flag));

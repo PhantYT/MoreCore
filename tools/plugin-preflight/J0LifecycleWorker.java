@@ -10,7 +10,7 @@ import java.util.logging.Logger;
 
 public final class J0LifecycleWorker {
     private enum State { NEW, READY, LOADED, ENABLING, ENABLED, DISABLED, FAILED_LOAD, STOPPED }
-    private enum TransportFixture { NORMAL, HANG_AFTER_READY, OVERSIZED_READY, EXTRA_AFTER_STOP }
+    private enum TransportFixture { NORMAL, HANG_AFTER_READY, OVERSIZED_READY, OVERSIZED_READY_THEN_HANG, EXTRA_AFTER_STOP }
     private State state = State.NEW;
     private int due;
     private int period;
@@ -331,9 +331,11 @@ public final class J0LifecycleWorker {
                     else if (state == State.READY) state = State.FAILED_LOAD;
                     output = "ERR CALLBACK";
                 }
-                if (transport == TransportFixture.OVERSIZED_READY && output.equals("OK READY")) {
+                if ((transport == TransportFixture.OVERSIZED_READY || transport == TransportFixture.OVERSIZED_READY_THEN_HANG)
+                    && output.equals("OK READY")) {
                     System.out.writeBytes((output + " ".repeat(256) + "\n").getBytes(StandardCharsets.US_ASCII));
                     System.out.flush();
+                    if (transport == TransportFixture.OVERSIZED_READY_THEN_HANG) Thread.sleep(60_000);
                     return 0;
                 }
                 // Protocol bytes must not depend on the JVM's default encoding.
@@ -366,6 +368,7 @@ public final class J0LifecycleWorker {
         var transport = args.length == 0 ? TransportFixture.NORMAL : switch (args[0]) {
             case "--fixture-hang-after-ready" -> TransportFixture.HANG_AFTER_READY;
             case "--fixture-oversized-ready" -> TransportFixture.OVERSIZED_READY;
+            case "--fixture-oversized-ready-then-hang" -> TransportFixture.OVERSIZED_READY_THEN_HANG;
             case "--fixture-extra-after-stop" -> TransportFixture.EXTRA_AFTER_STOP;
             default -> null;
         };
