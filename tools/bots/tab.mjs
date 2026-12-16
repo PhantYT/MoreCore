@@ -969,6 +969,14 @@ try {
     for (const bad of ['-2s', '1e2s', '2h', '9223372036854775807d']) {
       await expectCommand(admin, '/time add ' + bad, /nonnegative duration/)
     }
+    await setClock('/time set midnight', 18000)
+    for (const preset of ['day', 'noon', 'night', 'midnight']) {
+      await expectCommand(admin, '/minecraft:time add ' + preset, /nonnegative duration/)
+    }
+    const afterRejectedPresets = await query('daytime')
+    assert.ok(afterRejectedPresets >= 18000 && afterRejectedPresets < 18100,
+      'Rejected named additions changed the daylight clock')
+    console.log(`PASS ${version}: time set accepts named presets but time add rejects them without changing the clock.`)
     await setClock('/time set 60000', 12000)
 
     assert.equal(await query('day'), 2, 'Read-only time queries unexpectedly changed the day')

@@ -5123,14 +5123,16 @@ fn title_time(value: &str) -> Option<i32> {
     (0.0..=72_000.0).contains(&ticks).then_some(ticks as i32)
 }
 
-/// Parse command-clock durations with exact decimal half-up rounding.
-fn clock_time(raw: &str) -> Option<i64> {
-    match raw {
-        "day" => return Some(1000),
-        "noon" => return Some(6000),
-        "night" => return Some(13000),
-        "midnight" => return Some(18000),
-        _ => {}
+/// Parse exact nonnegative durations, with named times allowed only for set.
+fn clock_time(raw: &str, allow_preset: bool) -> Option<i64> {
+    if allow_preset {
+        match raw {
+            "day" => return Some(1000),
+            "noon" => return Some(6000),
+            "night" => return Some(13000),
+            "midnight" => return Some(18000),
+            _ => {}
+        }
     }
     // Preserve all previously accepted nonnegative integer ticks, including leading plus.
     if let Ok(value) = raw.parse::<i64>() {
@@ -5912,13 +5914,15 @@ pub(super) fn run_measured(
                     return;
                 }
             };
-            let Some(value) = clock_time(args[1]) else {
+            let Some(value) = clock_time(args[1], !is_add) else {
                 error(
                     g,
                     src,
-                    Text::literal(
-                        "Expected day/noon/night/midnight or a nonnegative duration in ticks, t, s, or d.",
-                    ),
+                    Text::literal(if is_add {
+                        "Expected a nonnegative duration in ticks, t, s, or d."
+                    } else {
+                        "Expected day/noon/night/midnight or a nonnegative duration in ticks, t, s, or d."
+                    }),
                 );
                 return;
             };
@@ -7729,7 +7733,6 @@ mod tests {
         for (raw, ticks) in [
             ("0", 0),
             ("+12", 12),
-            ("noon", 6000),
             ("20t", 20),
             ("3s", 60),
             (".25d", 6000),
@@ -7740,7 +7743,7 @@ mod tests {
             ("9223372036854775807", i64::MAX),
             ("9223372036854775807.49t", i64::MAX),
         ] {
-            assert_eq!(clock_time(raw), Some(ticks), "{raw}");
+            assert_eq!(clock_time(raw, false), Some(ticks), "{raw}");
         }
         for raw in [
             "",
@@ -7757,8 +7760,22 @@ mod tests {
             ".0000000000000000001s",
             "1ms",
         ] {
-            assert_eq!(clock_time(raw), None, "{raw}");
+            assert_eq!(clock_time(raw, true), None, "{raw}");
         }
+    }
+
+    #[test]
+    fn clock_presets_are_set_only_and_numeric_durations_are_shared() {
+        for (raw, ticks) in [
+            ("day", 1000),
+            ("noon", 6000),
+            ("night", 13000),
+            ("midnight", 18000),
+        ] {
+            assert_eq!(clock_time(raw, true), Some(ticks));
+            assert_eq!(clock_time(raw, false), None);
+        }
+        assert_eq!(clock_time("0.125s", true), clock_time("0.125s", false));
     }
 
     #[test]
