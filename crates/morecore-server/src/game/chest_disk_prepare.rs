@@ -160,6 +160,207 @@ fn prepare_disk_chest_transfer_inner(
     Ok(pending_digest(&bytes))
 }
 
+#[cfg(test)]
+mod allowed_fields {
+    use super::*;
+    use crate::game::chest_journal_record::MAX_CHUNK_NBT_LEN;
+
+    // This is a detached fixture input, not a way to attest inline origin:
+    // any actual recovery actor still needs a held, nonexternal Anvil record.
+    enum TerrainBefore<'a> {
+        Inline(&'a [u8]),
+        External,
+    }
+
+    /// Check both postimages against one exact transfer from two supplied
+    /// preimages. Journal hashes alone say nothing about permitted fields.
+    /// The transfer source must come from independent trusted preparation.
+    /// This proof is deliberately not callable by the existing replay path.
+    fn validate_pair(
+        record: &JournalRecord,
+        old_chest: TerrainBefore<'_>,
+        old_player: &[u8],
+        source: TransferSource,
+        biome: u16,
+    ) -> Result<(), OfflinePrepareError> {
+        let TerrainBefore::Inline(old_chest) = old_chest else {
+            return Err(OfflinePrepareError::UnsupportedImage);
+        };
+        if !(1..=MAX_CHUNK_NBT_LEN).contains(&old_chest.len())
+            || !(1..=MAX_PLAYER_NBT_LEN).contains(&old_player.len())
+            || pending_digest(old_chest) != record.chunk_before
+            || pending_digest(old_player) != record.player_before
+            || pending_digest(record.chunk_nbt()) != record.chunk_after
+            || pending_digest(record.player_nbt()) != record.player_after
+        {
+            return Err(OfflinePrepareError::UnsupportedImage);
+        }
+
+        let dim = record.dimension;
+        let pos = record.pos;
+        let mut chest =
+            ChunkNbt::decode_in_dimension(old_chest, pos.chunk(), dim.min_y(), dim.height(), biome, dim)
+                .map_err(WorldDiskError::from)?;
+        if chest.encode().map_err(WorldDiskError::from)? != old_chest {
+            return Err(OfflinePrepareError::UnsupportedImage);
+        }
+        let chest_before = chest
+            .retained_plain_chest(pos)
+            .ok_or(OfflinePrepareError::UnsupportedImage)?;
+        let player = PlayerData::decode(old_player)?;
+        let player_before = std::array::from_fn(|i| player.inventory.get(i + 9));
+        let plan =
+            prepare_transfer(&player_before, &chest_before, source).ok_or(OfflinePrepareError::NoTransfer)?;
+        let player_after = playerdata::allowed_plain_main_inventory_postimage(
+            old_player,
+            record.player_uuid,
+            dim,
+            &plan.player_before,
+            &plan.player_after,
+        )?;
+        if player_after != record.player_nbt()
+            || !chest.replace_retained_plain_chest(pos, &plan.chest_before, &plan.chest_after)
+        {
+            return Err(OfflinePrepareError::UnsupportedImage);
+        }
+        let chest_after = chest.encode().map_err(WorldDiskError::from)?;
+        if chest_after != record.chunk_nbt() {
+            return Err(OfflinePrepareError::UnsupportedImage);
+        }
+        // The permitted raw result must also fit an inline Anvil record.
+        // Deflate allocates bounded bytes only; it creates no world or sidecar.
+        deflate(pos.chunk(), &chest_after)?;
+        Ok(())
+    }
+
+    #[test]
+    fn exact_hashed_pair_rejects_nontransfer_player_terrain_and_other_chest_edits() {
+        use morecore_data::{BlockState, biome_by_name, item_by_name};
+        use morecore_nbt::{List, ReadLimits, read_named, write_named};
+        use morecore_types::{Dimension, GameMode};
+        use morecore_world::{Chunk, chest_nbt::write_plain_chest};
+
+        let dim = Dimension::Overworld;
+        let pos = BlockPos::new(1, 0, 1);
+        let other_pos = BlockPos::new(5, 0, 1);
+        let biome = biome_by_name("plains").unwrap();
+        let uuid = 42;
+        let stone = item_by_name("stone").unwrap();
+        let dirt = item_by_name("dirt").unwrap();
+        let player = |source: bool, rotation: f32, other_count: i32| {
+            let mut player = PlayerData::new(
+                uuid,
+                [1.5, 65.0, 1.5],
+                [rotation, 0.0],
+                GameMode::Survival,
+                dim.key(),
+            );
+            player.inventory.set(44, source.then(|| ItemStack::new(stone, 1)));
+            player.inventory.set(9, Some(ItemStack::new(dirt, other_count)));
+            player.encode().unwrap()
+        };
+        let terrain = |target_count, other_count, block_changed| {
+            let mut chunk = Chunk::new(pos.chunk(), dim.min_y(), dim.height(), biome);
+            let block = BlockState::parse("chest[facing=north,type=single]").unwrap();
+            chunk.set_block(pos.x, pos.y, pos.z, block).unwrap();
+            chunk
+                .set_block(other_pos.x, other_pos.y, other_pos.z, block)
+                .unwrap();
+            if block_changed {
+                chunk
+                    .set_block(8, 0, 1, BlockState::parse("gold_block").unwrap())
+                    .unwrap();
+            }
+            let raw = ChunkNbt::from_chunk(chunk).encode().unwrap();
+            let (name, mut terrain) = read_named(&mut raw.as_slice(), ReadLimits::trusted()).unwrap();
+            let mut target = [None; 27];
+            target[2] = Some(ItemStack::new(stone, target_count));
+            let mut other = [None; 27];
+            other[2] = Some(ItemStack::new(dirt, other_count));
+            terrain.insert(
+                "block_entities",
+                List::Compound(vec![
+                    write_plain_chest(pos, &target).unwrap(),
+                    write_plain_chest(other_pos, &other).unwrap(),
+                ]),
+            );
+            let mut exact = Vec::new();
+            write_named(&mut exact, &name, &terrain).unwrap();
+            exact
+        };
+        let before_terrain = terrain(7, 3, false);
+        let before_player = player(true, 0.0, 2);
+        let target_terrain = terrain(8, 3, false);
+        let target_player = player(false, 0.0, 2);
+        let record = |chest_bytes, player_bytes| {
+            let bytes = JournalRecord::new(
+                dim,
+                pos,
+                uuid,
+                pending_digest(&before_terrain),
+                pending_digest(&before_player),
+                chest_bytes,
+                player_bytes,
+            )
+            .unwrap()
+            .encode()
+            .unwrap();
+            // The bad cases intentionally have valid, self-consistent hashes.
+            JournalRecord::decode(&bytes).unwrap()
+        };
+        let expected = record(target_terrain.clone(), target_player.clone());
+        let check = |record: &JournalRecord, source| {
+            validate_pair(
+                record,
+                TerrainBefore::Inline(&before_terrain),
+                &before_player,
+                source,
+                biome,
+            )
+        };
+        assert!(check(&expected, TransferSource::Player(35)).is_ok());
+        assert!(check(&expected, TransferSource::Player(0)).is_err());
+        assert!(
+            validate_pair(
+                &expected,
+                TerrainBefore::External,
+                &before_player,
+                TransferSource::Player(35),
+                biome
+            )
+            .is_err()
+        );
+        assert!(
+            validate_pair(
+                &expected,
+                TerrainBefore::Inline(&target_terrain),
+                &before_player,
+                TransferSource::Player(35),
+                biome,
+            )
+            .is_err()
+        );
+
+        let unrelated_nbt = {
+            let (name, mut tag) = read_named(&mut target_player.as_slice(), ReadLimits::trusted()).unwrap();
+            tag.insert("Score", 123i32);
+            let mut bytes = Vec::new();
+            write_named(&mut bytes, &name, &tag).unwrap();
+            bytes
+        };
+        for pair in [
+            record(target_terrain.clone(), player(false, 45.0, 2)),
+            record(target_terrain.clone(), player(false, 0.0, 3)),
+            record(target_terrain.clone(), unrelated_nbt),
+            record(terrain(8, 3, true), target_player.clone()),
+            record(terrain(8, 4, false), target_player.clone()),
+            record(terrain(9, 3, false), target_player),
+        ] {
+            assert!(check(&pair, TransferSource::Player(35)).is_err());
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::{fs, path::PathBuf};

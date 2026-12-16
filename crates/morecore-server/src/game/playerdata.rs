@@ -740,6 +740,35 @@ pub(super) fn observe_inventory_handle(
     Ok(Sha256::digest(&raw).into())
 }
 
+/// Detached reproduction of the permitted inventory edit. It checks the
+/// same normalization and retained-root constraints as the storage writer
+/// without opening or publishing any participant.
+#[cfg(test)]
+pub(super) fn allowed_plain_main_inventory_postimage(
+    raw: &[u8],
+    uuid: u128,
+    dimension: morecore_types::Dimension,
+    expected: &[Option<ItemStack>; 36],
+    updated: &[Option<ItemStack>; 36],
+) -> Result<Vec<u8>, Error> {
+    let (mut current, observed) = decode_inventory_image(raw, uuid)?;
+    if current.dimension != dimension.key() || observed != *expected || current.encode()? != raw {
+        return Err(Error::Invalid("exact player preimage not eligible"));
+    }
+    if expected == updated || !current.replace_plain_main_inventory(expected, updated) {
+        return Err(Error::UnsupportedInventory);
+    }
+    let bytes = current.encode()?;
+    let mut retained = Vec::new();
+    write_named(&mut retained, &current.name, &current.original)?;
+    if retained != bytes {
+        return Err(Error::Invalid(
+            "post image changes retained fields outside Inventory",
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Read the exact, decompressed on-disk bytes of a supported existing player
 /// participant after syncing its file and directory. This makes an observed
 /// post-image safe to use after a prior ambiguous rename. The caller must own
