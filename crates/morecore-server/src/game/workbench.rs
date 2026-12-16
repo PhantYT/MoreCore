@@ -269,6 +269,7 @@ pub(super) fn chiseled_masonry(slab: &str) -> Option<&'static str> {
         "red_sandstone_slab" => "chiseled_red_sandstone",
         "tuff_slab" => "chiseled_tuff",
         "tuff_brick_slab" => "chiseled_tuff_bricks",
+        "polished_blackstone_slab" => "chiseled_polished_blackstone",
         _ => return None,
     })
 }
@@ -277,6 +278,14 @@ pub(super) fn tuff_square(block: &str) -> Option<&'static str> {
     Some(match block {
         "tuff" => "polished_tuff",
         "polished_tuff" => "tuff_bricks",
+        _ => return None,
+    })
+}
+
+pub(super) fn blackstone_square(block: &str) -> Option<&'static str> {
+    Some(match block {
+        "blackstone" => "polished_blackstone",
+        "polished_blackstone" => "polished_blackstone_bricks",
         _ => return None,
     })
 }
@@ -835,6 +844,20 @@ impl Workbench {
         let full_copper =
             |ingredient| matches!(ingredient, Ingredient::CopperBlock | Ingredient::CuttableCopper);
         let (output, count) = match mask {
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::BrewingStone) || uniform(Ingredient::PolishedBlackstone) =>
+            {
+                let name = self.exact_material(&materials, |item| {
+                    matches!(item, Ingredient::BrewingStone | Ingredient::PolishedBlackstone)
+                })?;
+                (blackstone_square(name)?, 4)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::PolishedBlackstone) => {
+                ("polished_blackstone_slab", 6)
+            }
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::PolishedBlackstone) => {
+                ("polished_blackstone_wall", 6)
+            }
             SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
                 if uniform(Ingredient::TuffMasonry) =>
             {
@@ -4154,6 +4177,65 @@ mod tests {
             &[("tuff_bricks", &[1, 4, 7])],
             &[("tuff_slab", &[1, 2])],
             &[("tuff_slab", &[1]), ("tuff_brick_slab", &[4])],
+        ];
+        for inputs in negative {
+            let (backpack, bench) = stage(inputs);
+            assert!(bench.result().is_none());
+            assert!(bench.craft_plan(false).is_none());
+            assert_eq!(bench.backpack, backpack);
+        }
+    }
+
+    #[test]
+    fn exact_polished_blackstone_workbench_shapes_counts_and_spares() {
+        let squares: &[&[i16]] = &[&[1, 2, 4, 5], &[2, 3, 5, 6], &[4, 5, 7, 8], &[5, 6, 8, 9]];
+        let rows: &[&[i16]] = &[&[1, 2, 3], &[4, 5, 6], &[7, 8, 9]];
+        let walls: &[&[i16]] = &[&[1, 2, 3, 4, 5, 6], &[4, 5, 6, 7, 8, 9]];
+        let columns: &[&[i16]] = &[&[1, 4], &[2, 5], &[3, 6], &[4, 7], &[5, 8], &[6, 9]];
+        let stage = |inputs: &[(&str, &[i16])]| {
+            let mut backpack = [None; BACKPACK];
+            for (i, &(source, _)) in inputs.iter().enumerate() {
+                backpack[27 + i] = Some(item(source, 8));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (i, &(_, cells)) in inputs.iter().enumerate() {
+                let slot = 37 + i as i16;
+                assert!(bench.pickup(slot, 0));
+                for &cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(slot, 0));
+            }
+            (backpack, bench)
+        };
+        for (source, output, count, shapes) in [
+            ("blackstone", "polished_blackstone", 4, squares),
+            ("polished_blackstone", "polished_blackstone_bricks", 4, squares),
+            ("polished_blackstone", "polished_blackstone_slab", 6, rows),
+            ("polished_blackstone", "polished_blackstone_wall", 6, walls),
+            (
+                "polished_blackstone_slab",
+                "chiseled_polished_blackstone",
+                1,
+                columns,
+            ),
+        ] {
+            for &cells in shapes {
+                let (backpack, bench) = stage(&[(source, cells)]);
+                assert_eq!(bench.result(), Some(item(output, count)));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item(source, 8 - cells.len() as i32)));
+                assert_eq!(plan.backpack[35], Some(item(output, count)));
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+        let negative: &[&[(&str, &[i16])]] = &[
+            &[("cobbled_deepslate", &[1, 2, 4, 5])], // Same brewing category as blackstone, not the same recipe.
+            &[("blackstone", &[1, 2, 4]), ("polished_blackstone", &[5])],
+            &[("polished_blackstone", &[1, 4, 7])],
+            &[("polished_blackstone", &[1, 2, 4, 5, 7, 8])],
+            &[("polished_blackstone_slab", &[1, 2])],
+            &[("polished_blackstone_slab", &[1]), ("stone_brick_slab", &[4])],
         ];
         for inputs in negative {
             let (backpack, bench) = stage(inputs);

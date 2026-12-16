@@ -5,7 +5,8 @@ use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
 use super::super::workbench::{
-    chiseled_masonry, cut_copper_result, dye_blend, primary_dye, tuff_square, wooden_controls, wool_carpet,
+    blackstone_square, chiseled_masonry, cut_copper_result, dye_blend, primary_dye, tuff_square,
+    wooden_controls, wool_carpet,
 };
 
 const WOOD: [(&str, &str); 6] = [
@@ -293,6 +294,9 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_meal")) => ("white_dye", 1),
         m if m.count_ones() >= 2 && materials.iter().flatten().all(|item| item.ends_with("_dye")) => {
             dye_blend(materials.into_iter().flatten())?
+        }
+        0b1111 if materials == [materials[0]; 4] && first_material.and_then(blackstone_square).is_some() => {
+            (blackstone_square(first_material?)?, 4)
         }
         0b1111 if materials == [materials[0]; 4] && first_material.and_then(tuff_square).is_some() => {
             (tuff_square(first_material?)?, 4)
@@ -893,6 +897,39 @@ mod tests {
             assert_eq!(result.remaining[1].unwrap().count, 1);
             assert!(plan([None, block, Some(item(gem, 1)), None]).is_none());
         }
+    }
+
+    #[test]
+    fn exact_polished_blackstone_personal_uses_square_or_vertical_slabs() {
+        for (source, output) in [
+            ("blackstone", "polished_blackstone"),
+            ("polished_blackstone", "polished_blackstone_bricks"),
+        ] {
+            let stack = Some(item(source, 2));
+            let out = plan([stack; 4]).unwrap();
+            assert_eq!(out.output, item(output, 4));
+            assert_eq!(out.remaining, [Some(item(source, 1)); 4]);
+        }
+        let slab = Some(item("polished_blackstone_slab", 2));
+        for grid in [[slab, None, slab, None], [None, slab, None, slab]] {
+            let out = plan(grid).unwrap();
+            assert_eq!(out.output, item("chiseled_polished_blackstone", 1));
+            assert_eq!(
+                out.remaining,
+                grid.map(|slot| slot.map(|_| item("polished_blackstone_slab", 1)))
+            );
+        }
+        assert!(plan([slab, slab, None, None]).is_none());
+        assert!(plan([Some(item("cobbled_deepslate", 1)); 4]).is_none());
+        assert!(
+            plan([
+                Some(item("blackstone", 1)),
+                Some(item("blackstone", 1)),
+                Some(item("blackstone", 1)),
+                Some(item("polished_blackstone", 1))
+            ])
+            .is_none()
+        );
     }
 
     #[test]
