@@ -18,6 +18,7 @@ MAX_TOTAL = 2 * 1024 * 1024 * 1024
 SERVER_CLASSES = ("io/papermc/paperclip/Paperclip.class",)
 API_CLASSES = (
     "org/bukkit/Bukkit.class",
+    "org/bukkit/plugin/java/JavaPlugin.class",
     "io/papermc/paper/plugin/bootstrap/PluginBootstrap.class",
     "io/papermc/paper/plugin/loader/PluginLoader.class",
 )

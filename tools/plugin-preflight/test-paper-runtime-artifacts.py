@@ -89,6 +89,16 @@ class ArtifactPins(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             self.verify()
 
+    def test_api_missing_java_plugin_superclass_refused_even_when_pinned(self):
+        superclass = "org/bukkit/plugin/java/JavaPlugin.class"
+        self.write_jar(self.api, [name for name in CHECK.API_CLASSES if name != superclass])
+        self.pins["api"] = self.pin(self.api)
+        paths = (self.server, self.api, self.cached)
+        before = [path.read_bytes() for path in paths]
+        with self.assertRaisesRegex(ValueError, "missing or duplicate marker class .*JavaPlugin"):
+            self.verify()
+        self.assertEqual([path.read_bytes() for path in paths], before)
+
     def test_roles_cannot_be_substituted_even_with_updated_pin(self):
         self.server.write_bytes(self.api.read_bytes())
         self.pins["server"] = self.pin(self.server)

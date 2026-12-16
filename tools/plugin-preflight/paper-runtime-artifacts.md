@@ -27,7 +27,8 @@ trusted JSON manifest with this shape (the placeholder hashes below are invalid)
     python3 tools/plugin-preflight/test-paper-runtime-artifacts.py
 
 Pins are validated against ordinary no-follow file handles, size limits, SHA-256
-and (for server/API) basic ZIP/class role markers. Cache contents must match the
+and (for server/API) basic ZIP/class role markers. The API markers include the
+`JavaPlugin` superclass used by the native fixture. Cache contents must match the
 explicit inventory, including directory names; cache blobs are hashed but not
 interpreted. Use stable, exclusively controlled artifact directories: checking
 the files does not hold a lasting execution lease or freeze outside writers.
