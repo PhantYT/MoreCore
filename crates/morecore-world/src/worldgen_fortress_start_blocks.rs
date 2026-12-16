@@ -1314,7 +1314,7 @@ pub enum FortressChunkPiece {
 }
 
 /// Preview supported bridge pieces, small castle corridors, small castle
-/// corridor crossings, and castle corridor stairs in original container order.
+/// corridor crossings, castle corridor stairs and balconies in native list order.
 /// Stalk rooms preserve dry crop states without growth. Entrance geometry is
 /// supported only when its lava source is outside the clip. Any other selected
 /// program is refused before sampling terrain.
@@ -1384,6 +1384,7 @@ fn fortress_start_chunk_overlay_impl(
                                 | FortressCastlePieceKind::Crossing
                                 | FortressCastlePieceKind::Stairs
                                 | FortressCastlePieceKind::StalkRoom
+                                | FortressCastlePieceKind::Balcony
                         )
                     )
                     && !piece.chest_pending
@@ -1399,6 +1400,7 @@ fn fortress_start_chunk_overlay_impl(
                         }
                     }
                     Some(FortressCastlePieceKind::StalkRoom) => [12, 13, 12],
+                    Some(FortressCastlePieceKind::Balcony) => [8, 6, 8],
                     _ => [4, 6, 4],
                 }
             }
@@ -1492,6 +1494,9 @@ fn fortress_start_chunk_overlay_impl(
                 Some(FortressCastlePieceKind::StalkRoom) => {
                     fortress_stalk_room_intents_with_supports(piece, facing, lo, hi, world_min_y, sample)?
                 }
+                Some(FortressCastlePieceKind::Balcony) => {
+                    fortress_balcony_intents_with_supports(piece, facing, lo, hi, world_min_y, sample)?
+                }
                 _ => return None,
             },
             FortressChunkPiece::Bridge {
@@ -1537,6 +1542,111 @@ fn fortress_start_chunk_overlay_impl(
         }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod balcony_overlay_tests {
+    use super::*;
+    use FortressBridgePieceKind::Room;
+    use FortressCastlePieceKind::{Balcony, LeftTurn};
+    use FortressChunkIntent::{MarkFenceShape, SetBlock};
+    use FortressChunkPiece::{Bridge, Castle};
+    use FortressFacing::{East, North, South, West};
+
+    #[test]
+    fn native_clipped_balcony_matches_shared_supports_and_fence_marks() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-balcony-overlay-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 16);
+        let mut observed = 0;
+        for line in cases.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let (facing, opposite) = match f[0] {
+                "north" => (North, South),
+                "south" => (South, North),
+                "west" => (West, East),
+                "east" => (East, West),
+                _ => panic!("{line}"),
+            };
+            let castle = |kind, min, max| Castle {
+                piece: FortressCastleSelection {
+                    kind: Some(kind),
+                    min,
+                    max,
+                    chest_pending: false,
+                    filler_seed: None,
+                },
+                facing,
+            };
+            let mut pieces = [
+                castle(Balcony, [-2, 38, 0], [6, 44, 8]),
+                castle(LeftTurn, [16, 54, 0], [20, 60, 4]),
+                Bridge {
+                    piece: FortressBridgePiece {
+                        kind: Room,
+                        facing: opposite,
+                        min: [0, 51, 0],
+                        max: [6, 59, 6],
+                    },
+                    filler_seed: None,
+                },
+            ];
+            if f[1] == "1" {
+                pieces.reverse();
+            }
+            let actual = fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |p| {
+                if f[2] == "unknown" { None } else { Some(p[1] > 32) }
+            });
+            if f[2] == "unknown" {
+                assert!(actual.is_none(), "{line}");
+                continue;
+            }
+
+            let actual = actual.unwrap();
+            assert_eq!(actual.len(), f[2].parse::<usize>().unwrap(), "{line}");
+            let mut hash = 0xcbf29ce484222325_u64;
+            let mut marks = 0;
+            for step in actual {
+                let ([x, y, z], kind) = match step {
+                    SetBlock {
+                        pos,
+                        block: StartBlock::Air,
+                    } => (pos, 0),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherBricks,
+                    } => (pos, 1),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryFence(bits),
+                    } => (pos, 16 + i32::from(bits)),
+                    MarkFenceShape { pos } => {
+                        marks += 1;
+                        (pos, 32)
+                    }
+                    _ => panic!("{line}"),
+                };
+                assert!((0..16).contains(&x) && (0..16).contains(&z));
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[3], 16).unwrap(), "{line}");
+            assert_eq!(marks, f[4].parse::<usize>().unwrap(), "{line}");
+            observed += f[6].parse::<usize>().unwrap();
+            let balcony = pieces
+                .iter_mut()
+                .find_map(|p| match p {
+                    Castle { piece, .. } if piece.kind == Some(Balcony) => Some(piece),
+                    _ => None,
+                })
+                .unwrap();
+            balcony.chest_pending = true;
+            assert!(
+                fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |_| panic!()).is_none()
+            );
+        }
+        assert!(observed > 0);
+    }
 }
 
 #[cfg(test)]
