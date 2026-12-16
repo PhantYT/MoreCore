@@ -23,6 +23,8 @@ if (dropPlate && !['oak', 'stone'].includes(dropPlate)) throw new Error('MC_PLAI
 const slabFallMode = process.env.MC_PLAIN_DROP_SLAB_FALL
 const testSlabFall = ['1', 'oak_bottom', 'stone_top'].includes(slabFallMode)
 const testCarpetFall = process.env.MC_PLAIN_DROP_CARPET_FALL === '1'
+const testFarmlandFall = process.env.MC_PLAIN_DROP_FARMLAND_FALL === '1'
+const testPartialFall = testCarpetFall || testFarmlandFall
 const testPlacement = process.env.MC_PLAIN_PLACEMENT_PROVENANCE === '1'
 const servers = []
 const clients = new Set()
@@ -230,15 +232,16 @@ async function check (server, state, index, enabled) {
     console.log(`PASS ${state.version}: thrown item lands through ${dropPlate} plate; item press=${expected}, pickup and release exact.`)
     return
   }
-  if ((enabled && testSlabFall) || testCarpetFall) {
+  if ((enabled && testSlabFall) || testPartialFall) {
     state.bot.chat('/gamemode creative')
     await wait(() => state.bot.game.gameMode === 'creative', 'landing fixture needs Creative setup')
     positionPacket(state, [x + 1.5, 4, 5.5])
     const Item = prismarineItem(state.bot.registry)
     const pedestal = new Vec3(Math.floor(x), 4, 5)
     const slab = new Vec3(Math.floor(x), 4, 7)
-    const isTop = !testCarpetFall && slabFallMode === 'stone_top'
-    const slabName = testCarpetFall ? 'red_carpet' : slabFallMode === 'oak_bottom' ? 'oak_slab' : 'stone_slab'
+    const isTop = !testPartialFall && slabFallMode === 'stone_top'
+    const surface = testFarmlandFall ? 'farmland' : 'wool carpet'
+    const slabName = testFarmlandFall ? 'farmland' : testCarpetFall ? 'red_carpet' : slabFallMode === 'oak_bottom' ? 'oak_slab' : 'stone_slab'
     const side = slab.offset(1, 0, 0)
     const supports = [[2, 'cobblestone', pedestal]]
     if (isTop) supports.push([2, 'cobblestone', side])
@@ -253,7 +256,7 @@ async function check (server, state, index, enabled) {
     }
     for (const [slot, name, cell] of supports) await place(slot, name, cell, cell.offset(0, -1, 0), 1, 1)
     await place(3, slabName, slab, isTop ? side : slab.offset(0, -1, 0), isTop ? 4 : 1, isTop ? 0.75 : 1)
-    if (!testCarpetFall) assert.deepEqual(state.bot.blockAt(slab).getProperties(), { type: isTop ? 'top' : 'bottom', waterlogged: false })
+    if (!testPartialFall) assert.deepEqual(state.bot.blockAt(slab).getProperties(), { type: isTop ? 'top' : 'bottom', waterlogged: false })
     state.bot._client.write('held_item_slot', { slotId: 0 })
     state.bot.chat('/gamemode survival')
     await wait(() => state.bot.game.gameMode === 'survival', 'could not restore Survival')
@@ -264,32 +267,32 @@ async function check (server, state, index, enabled) {
     drop(state, true)
     if (!enabled) {
       await sleep(500)
-      assert.equal(thrown(), undefined, 'carpet unexpectedly enabled a local throw')
-      assert.equal(state.bot.blockAt(slab)?.name, 'red_carpet')
-      console.log(`PASS ${state.version}: no thrown ground item over wool carpet without opt-in.`)
+      assert.equal(thrown(), undefined, 'partial surface unexpectedly enabled a local throw')
+      assert.equal(state.bot.blockAt(slab)?.name, slabName)
+      console.log(`PASS ${state.version}: no thrown ground item over ${surface} without opt-in.`)
       return
     }
-    await wait(() => (testCarpetFall ? Boolean(thrown()) : state.drops.length === 2) && inventoryCount(state) === 0, 'genuine elevated stack was not thrown')
-    const { entityId: id } = testCarpetFall ? thrown() : state.drops[1]
-    const land = () => state.moves.find(p => p.entityId === id && p.onGround && p.y === (testCarpetFall ? 4.1875 : isTop ? 5.125 : 4.625))
+    await wait(() => (testPartialFall ? Boolean(thrown()) : state.drops.length === 2) && inventoryCount(state) === 0, 'genuine elevated stack was not thrown')
+    const { entityId: id } = testPartialFall ? thrown() : state.drops[1]
+    const land = () => state.moves.find(p => p.entityId === id && p.onGround && p.y === (testFarmlandFall ? 5.0625 : testCarpetFall ? 4.1875 : isTop ? 5.125 : 4.625))
     await wait(land, 'thrown stack did not land on the exact surface top plus clearance')
     assert.deepEqual([land().x, land().z], [x, 7.25])
     const mark = state.moves.length
     await sleep(200)
     assert.ok(state.moves.slice(mark).every(p => p.entityId !== id), 'resting item continued moving into the slab')
-    if (testCarpetFall) {
+    if (testPartialFall) {
       state.bot.chat('/gamemode creative')
-      await wait(() => state.bot.game.gameMode === 'creative', 'carpet removal needs Creative')
+      await wait(() => state.bot.game.gameMode === 'creative', 'partial surface removal needs Creative')
       state.bot._client.write('block_dig', { status: 0, location: slab, face: 1, sequence: ++state.sequence })
-      await wait(() => state.bot.blockAt(slab)?.name === 'air', 'carpet did not break')
+      await wait(() => state.bot.blockAt(slab)?.name === 'air', 'partial surface did not break')
       await wait(() => state.moves.slice(mark).some(p => p.entityId === id && p.onGround && p.y === 4.125 &&
         p.x === x && p.z === 7.25), 'same entity did not re-land on bare floor')
       state.bot.chat('/gamemode survival')
       await wait(() => state.bot.game.gameMode === 'survival', 'could not restore Survival after removal')
       positionPacket(state, finish)
-      await wait(() => inventoryCount(state) === 5 && state.removals.includes(id), 'exact carpet-landed stack did not return')
+      await wait(() => inventoryCount(state) === 5 && state.removals.includes(id), 'exact stack did not return')
       assert.equal(state.removals.filter(entityId => entityId === id).length, 1)
-      console.log(`PASS ${state.version}: exact wool carpet landing, same item resumes after removal, and pickup recovers all five.`)
+      console.log(`PASS ${state.version}: exact ${surface} landing, same item resumes after removal, and pickup recovers all five.`)
       return
     }
     positionPacket(state, [x, isTop ? 5 : 4.5, 7.25])

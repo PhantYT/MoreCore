@@ -82,6 +82,9 @@ fn ground_item_fall_cell(state: morecore_data::BlockState) -> FallCell {
     if info.has_fluid() {
         return FallCell::Fluid;
     }
+    if super::fall::farmland_top(state.block().name, state.get("moisture")).is_some() {
+        return FallCell::Farmland;
+    }
     if morecore_data::block_has_tag(state.block_id(), "wool_carpets") {
         return FallCell::WoolCarpet;
     }
@@ -929,6 +932,20 @@ mod tests {
         assert_eq!(
             super::ground_item_fall_cell(BlockState(u16::MAX)),
             FallCell::Unknown
+        );
+    }
+
+    #[test]
+    fn falling_items_classify_all_eight_valid_farmland_moistures() {
+        use morecore_data::BlockState;
+
+        for moisture in 0..=7 {
+            let state = BlockState::parse(&format!("farmland[moisture={moisture}]")).unwrap();
+            assert_eq!(super::ground_item_fall_cell(state), FallCell::Farmland);
+        }
+        assert_eq!(
+            super::ground_item_fall_cell(BlockState::parse("dirt").unwrap()),
+            FallCell::FullSolid
         );
     }
 
