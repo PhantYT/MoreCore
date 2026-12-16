@@ -207,6 +207,25 @@ pub(super) fn primary_dye(input: &str) -> Option<(&'static str, i32)> {
     }
 }
 
+/// The exact Java 1.21.11 shapeless entries with two dye ingredients.
+const DYE_BLENDS: [(&str, &str, &str); 9] = [
+    ("black_dye", "white_dye", "gray_dye"),
+    ("blue_dye", "green_dye", "cyan_dye"),
+    ("blue_dye", "red_dye", "purple_dye"),
+    ("blue_dye", "white_dye", "light_blue_dye"),
+    ("gray_dye", "white_dye", "light_gray_dye"),
+    ("green_dye", "white_dye", "lime_dye"),
+    ("pink_dye", "purple_dye", "magenta_dye"),
+    ("red_dye", "white_dye", "pink_dye"),
+    ("red_dye", "yellow_dye", "orange_dye"),
+];
+
+pub(super) fn two_dye_blend(a: &str, b: &str) -> Option<(&'static str, i32)> {
+    DYE_BLENDS.iter().find_map(|&(first, second, result)| {
+        ((a, b) == (first, second) || (b, a) == (first, second)).then_some((result, 2))
+    })
+}
+
 pub(super) fn wool_carpet(wool: &str) -> Option<&'static str> {
     WOOL_CARPETS
         .iter()
@@ -1657,6 +1676,13 @@ impl Workbench {
             m if m.count_ones() == 1 && uniform(Ingredient::DiamondBlock) => ("diamond", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::EmeraldBlock) => ("emerald", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::LapisBlock) => ("lapis_lazuli", 9),
+            m if m.count_ones() == 2 && uniform(Ingredient::ColorDye) => {
+                let mut dyes = self.grid.iter().flatten().map(|cell| {
+                    let input = self.backpack[cell.source]?;
+                    Some(ITEMS.get(usize::from(input.item))?.name)
+                });
+                two_dye_blend(dyes.next()??, dyes.next()??)?
+            }
             m if m.count_ones() == 1
                 && materials
                     .iter()
@@ -6207,6 +6233,55 @@ mod tests {
         assert!(primary_dye("glow_ink_sac").is_none());
         assert!(primary_dye("blue_orchid").is_none());
         assert!(primary_dye("white_tulip").is_none());
+    }
+
+    #[test]
+    fn exact_two_dye_blends_are_shapeless_and_debit_one_from_each_workbench_source() {
+        let open = |first, second, pos_a, pos_b| {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(first, 3));
+            backpack[28] = Some(item(second, 2));
+            backpack[29] = Some(item("stick", 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (slot, cell) in [(37, pos_a), (38, pos_b)] {
+                assert!(bench.pickup(slot, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(slot, 0));
+            }
+            (backpack, bench)
+        };
+        for (first, second, output) in DYE_BLENDS {
+            for a in 1..=9 {
+                for b in (1..=9).filter(|b| *b != a) {
+                    let (backpack, mut bench) = open(first, second, a, b);
+                    assert_eq!(bench.result(), Some(item(output, 2)));
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[27], Some(item(first, 2)));
+                    assert_eq!(plan.backpack[28], Some(item(second, 1)));
+                    assert_eq!(plan.backpack[29], backpack[29]);
+                    assert_eq!(plan.backpack[35], Some(item(output, 2)));
+                    assert_eq!(bench.backpack, backpack);
+                    let extra = (1..=9).find(|&cell| cell != a && cell != b).unwrap();
+                    assert!(bench.pickup(39, 0));
+                    assert!(bench.pickup(extra, 1));
+                    assert!(bench.pickup(39, 0));
+                    assert!(bench.result().is_none());
+                    assert!(bench.craft_plan(false).is_none());
+                }
+            }
+        }
+        for (first, second) in [
+            ("blue_dye", "blue_dye"),
+            ("white_dye", "white_dye"),
+            ("blue_dye", "black_dye"),
+            ("lapis_lazuli", "green_dye"),
+            ("blue_dye", "bone_meal"),
+        ] {
+            let (backpack, bench) = open(first, second, 1, 9);
+            assert!(bench.result().is_none());
+            assert!(bench.craft_plan(false).is_none());
+            assert_eq!(bench.backpack, backpack);
+        }
     }
 
     #[test]

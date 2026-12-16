@@ -5,7 +5,7 @@ use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
 use super::super::workbench::{
-    chiseled_masonry, cut_copper_result, primary_dye, wooden_controls, wool_carpet,
+    chiseled_masonry, cut_copper_result, primary_dye, two_dye_blend, wooden_controls, wool_carpet,
 };
 
 const WOOD: [(&str, &str); 6] = [
@@ -291,6 +291,10 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
             primary_dye(first_material?)?
         }
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_meal")) => ("white_dye", 1),
+        m if m.count_ones() == 2 => {
+            let mut ingredients = materials.into_iter().flatten();
+            two_dye_blend(ingredients.next()?, ingredients.next()?)?
+        }
         0b1111 if materials == [materials[0]; 4] => (cut_copper_result(materials[0]?)?, 4),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
         _ => return None,
@@ -1222,6 +1226,47 @@ mod tests {
             "white_tulip",
         ] {
             assert!(plan([Some(item(wrong, 1)), None, None, None]).is_none());
+        }
+    }
+
+    #[test]
+    fn exact_two_dye_blends_share_personal_shapeless_counts_and_materials() {
+        let blends = [
+            ("black_dye", "white_dye", "gray_dye"),
+            ("blue_dye", "green_dye", "cyan_dye"),
+            ("blue_dye", "red_dye", "purple_dye"),
+            ("blue_dye", "white_dye", "light_blue_dye"),
+            ("gray_dye", "white_dye", "light_gray_dye"),
+            ("green_dye", "white_dye", "lime_dye"),
+            ("pink_dye", "purple_dye", "magenta_dye"),
+            ("red_dye", "white_dye", "pink_dye"),
+            ("red_dye", "yellow_dye", "orange_dye"),
+        ];
+        for (first, second, output) in blends {
+            for a in 0..4 {
+                for b in (0..4).filter(|&b| b != a) {
+                    let mut grid = [None; 4];
+                    grid[a] = Some(item(first, 3));
+                    grid[b] = Some(item(second, 1));
+                    let result = plan(grid).unwrap();
+                    let mut remaining = [None; 4];
+                    remaining[a] = Some(item(first, 2));
+                    assert_eq!(result.output, item(output, 2));
+                    assert_eq!(result.remaining, remaining);
+                    let extra = (0..4).find(|&i| i != a && i != b).unwrap();
+                    grid[extra] = Some(item("stick", 1));
+                    assert!(plan(grid).is_none());
+                }
+            }
+        }
+        for (a, b) in [
+            ("blue_dye", "blue_dye"),
+            ("white_dye", "white_dye"),
+            ("blue_dye", "black_dye"),
+            ("lapis_lazuli", "green_dye"),
+            ("blue_dye", "bone_meal"),
+        ] {
+            assert!(plan([Some(item(a, 2)), None, None, Some(item(b, 1))]).is_none());
         }
     }
 
