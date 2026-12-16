@@ -169,6 +169,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("resin_brick"); 4] => ("resin_bricks", 1),
         0b1111 if materials == [Some("magma_cream"); 4] => ("magma_block", 1),
         0b1111 if materials == [Some("honeycomb"); 4] => ("honeycomb_block", 1),
+        0b1111 if materials == [Some("prismarine_shard"); 4] => ("prismarine", 1),
         0b1111 if materials == [Some("clay_ball"); 4] => ("clay", 1),
         0b1111 if materials == [Some("iron_ingot"); 4] => ("iron_trapdoor", 1),
         0b1111 if materials == [Some("copper_ingot"); 4] => ("copper_trapdoor", 1),
@@ -1177,6 +1178,25 @@ mod tests {
                 assert_eq!(plan(grid), None);
             }
         }
+    }
+
+    #[test]
+    fn exact_prismarine_personal_grid_is_one_way_and_debits_each_shard() {
+        let shard = Some(item("prismarine_shard", 2));
+        let recipe = [shard; 4];
+        let crafted = plan(recipe).unwrap();
+        assert_eq!(crafted.output, item("prismarine", 1));
+        assert_eq!(crafted.remaining, [Some(item("prismarine_shard", 1)); 4]);
+        for replacement in [
+            None,
+            Some(item("prismarine_crystals", 1)),
+            Some(item("prismarine", 1)),
+        ] {
+            let mut grid = recipe;
+            grid[3] = replacement;
+            assert!(plan(grid).is_none());
+        }
+        assert!(plan([Some(item("prismarine", 1)), None, None, None]).is_none());
     }
 
     #[test]

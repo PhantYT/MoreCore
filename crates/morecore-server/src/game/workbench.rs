@@ -356,6 +356,8 @@ enum Ingredient {
     MelonSlice,
     Wheat,
     CocoaBeans,
+    PrismarineShard,
+    PrismarineCrystals,
     Beetroot,
     HayBale,
     CarvedPumpkin,
@@ -477,6 +479,8 @@ impl Ingredient {
             "melon_slice" => Some(Self::MelonSlice),
             "wheat" => Some(Self::Wheat),
             "cocoa_beans" => Some(Self::CocoaBeans),
+            "prismarine_shard" => Some(Self::PrismarineShard),
+            "prismarine_crystals" => Some(Self::PrismarineCrystals),
             "beetroot" => Some(Self::Beetroot),
             "hay_block" => Some(Self::HayBale),
             "carved_pumpkin" => Some(Self::CarvedPumpkin),
@@ -1505,6 +1509,31 @@ impl Workbench {
             }
             CELLS if uniform(Ingredient::GoldNugget) => ("gold_ingot", 1),
             CELLS if uniform(Ingredient::NetheriteIngot) => ("netherite_block", 1),
+            CELLS if uniform(Ingredient::PrismarineShard) => ("prismarine_bricks", 1),
+            CELLS
+                if materials[4] == Some(Ingredient::ColorDye)
+                    && [0, 1, 2, 3, 5, 6, 7, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::PrismarineShard))
+                    && self.backpack[self.grid[4]?.source]?.item == item_by_name("black_dye")? =>
+            {
+                ("dark_prismarine", 1)
+            }
+            CELLS
+                if [0, 2, 6, 8]
+                    .into_iter()
+                    .all(|index| materials[index] == Some(Ingredient::PrismarineShard))
+                    && [1, 3, 4, 5, 7]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::PrismarineCrystals)) =>
+            {
+                ("sea_lantern", 1)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::PrismarineShard) =>
+            {
+                ("prismarine", 1)
+            }
             m if m.count_ones() == 1 && uniform(Ingredient::NetheriteBlock) => ("netherite_ingot", 9),
             m if m.count_ones() == 8
                 && materials
@@ -6011,6 +6040,48 @@ mod tests {
             assert_eq!(plan.backpack[27], Some(item("gold_nugget", 1)));
             assert_eq!(plan.backpack[28], Some(item("carrot", 1)));
             assert_eq!(plan.backpack[35], Some(item("golden_carrot", 1)));
+        }
+    }
+
+    #[test]
+    fn exact_prismarine_workbench_preserves_native_shapes_and_debits() {
+        let shards = "prismarine_shard";
+        let crystals = "prismarine_crystals";
+        let full = &[1, 2, 3, 4, 5, 6, 7, 8, 9][..];
+        let ring = &[1, 2, 3, 4, 6, 7, 8, 9][..];
+        let corners = &[1, 3, 7, 9][..];
+        let cross = &[2, 4, 5, 6, 8][..];
+        for (one, two, first, second, result) in [
+            (shards, crystals, &[5, 6, 8, 9][..], &[][..], Some("prismarine")),
+            (shards, crystals, &[1, 2, 3, 4][..], &[][..], None),
+            (shards, crystals, full, &[][..], Some("prismarine_bricks")),
+            (shards, "black_dye", ring, &[5][..], Some("dark_prismarine")),
+            (shards, "white_dye", ring, &[5][..], None),
+            (shards, "black_dye", &[1, 2, 3, 4, 5, 6, 7, 8][..], &[9][..], None),
+            (shards, crystals, corners, cross, Some("sea_lantern")),
+            (shards, crystals, cross, corners, None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(one, first.len() as i32 + 1));
+            backpack[28] = Some(item(two, second.len() as i32 + 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (slot, cells) in [(37, first), (38, second)] {
+                assert!(bench.pickup(slot, 0));
+                for &cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(slot, 0));
+            }
+            assert_eq!(bench.result(), result.map(|name| item(name, 1)));
+            if let Some(name) = result {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item(one, 1)));
+                assert_eq!(plan.backpack[28], Some(item(two, 1)));
+                assert_eq!(plan.backpack[35], Some(item(name, 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
         }
     }
 
