@@ -329,6 +329,9 @@ mod paired_root_witness {
     /// and exact marker digest from outside the world; the decoded frame is
     /// not an admission or replay authority. No participant is opened.
     #[cfg(test)]
+    use crate::game::chest_recovery::{ParticipantRevision, RecoveryDecision, classify_recovery};
+
+    #[cfg(test)]
     struct RegisteredPending<'a> {
         lease: &'a OfflineWorldLease,
         _directory: File,
@@ -336,6 +339,8 @@ mod paired_root_witness {
         scope: (Dimension, BlockPos, u128),
         world: CheckpointWorldId,
         expected: [u8; 32],
+        chest_revision: ParticipantRevision,
+        player_revision: ParticipantRevision,
     }
 
     #[cfg(test)]
@@ -380,6 +385,14 @@ mod paired_root_witness {
                 scope,
                 world,
                 expected,
+                chest_revision: ParticipantRevision {
+                    before: record.chunk_before,
+                    after: record.chunk_after,
+                },
+                player_revision: ParticipantRevision {
+                    before: record.player_before,
+                    after: record.player_after,
+                },
             })
         }
 
@@ -536,6 +549,227 @@ mod paired_root_witness {
                     && same_handle(&self.file, &again.file)
             })
         }
+    }
+
+    /// Observational labels only. None of these statuses authorizes replay,
+    /// confirms fsync, or fences processes that ignore the managed session.
+    #[cfg(test)]
+    #[derive(Debug, PartialEq, Eq)]
+    enum ObservedPairStatus {
+        BothBefore,
+        OnlyTerrainAfter,
+        OnlyPlayerAfter,
+        BothAfter,
+        Conflicting,
+    }
+
+    #[cfg(test)]
+    struct ObservedPair<'pending, 'lease> {
+        pending: &'pending RegisteredPending<'lease>,
+        terrain: ObservedTerrain,
+        player: ObservedPlayer,
+        status: ObservedPairStatus,
+    }
+
+    #[cfg(test)]
+    impl<'lease> RegisteredPending<'lease> {
+        fn observe_pair(&self, trusted: &Registration, biome: u16) -> Option<ObservedPair<'_, 'lease>> {
+            let terrain = self.observe_terrain(trusted, biome)?;
+            let player = self.observe_player(trusted)?;
+            let status = match classify_recovery(
+                self.chest_revision,
+                self.player_revision,
+                &terrain.revision.nbt,
+                &player.digest,
+            ) {
+                RecoveryDecision::ApplyBoth => ObservedPairStatus::BothBefore,
+                RecoveryDecision::ApplyChest => ObservedPairStatus::OnlyPlayerAfter,
+                RecoveryDecision::ApplyPlayer => ObservedPairStatus::OnlyTerrainAfter,
+                RecoveryDecision::AlreadyApplied => ObservedPairStatus::BothAfter,
+                RecoveryDecision::Conflict => ObservedPairStatus::Conflicting,
+            };
+            let pair = ObservedPair {
+                pending: self,
+                terrain,
+                player,
+                status,
+            };
+            pair.still_exact(trusted, biome).then_some(pair)
+        }
+    }
+
+    #[cfg(test)]
+    impl ObservedPair<'_, '_> {
+        fn still_exact(&self, trusted: &Registration, biome: u16) -> bool {
+            self.terrain.still_exact(self.pending, trusted, biome)
+                && self.player.still_exact(self.pending, trusted)
+                && self.pending.still_exact(trusted)
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn held_registered_pair_classifies_exact_read_only_restart_cutpoints() {
+        use crate::{
+            game::{
+                chest_journal_file::{MARKER as PENDING, pending_digest, prepare_pending},
+                chest_journal_record::JournalRecord,
+                playerdata::PlayerData,
+            },
+            profile::uuid_string,
+        };
+        use ObservedPairStatus::*;
+        use morecore_data::{BlockState, biome_by_name, item_by_name};
+        use morecore_nbt::{List, ReadLimits, read_named, write_named};
+        use morecore_protocol::packets::play::ItemStack;
+        use morecore_world::{
+            Chunk,
+            anvil::{Compression, RegionFile, RegionPos},
+            chest_nbt::write_plain_chest,
+            chunk_nbt::ChunkNbt,
+        };
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "morecore-pair-restart-classify-{:032x}",
+            rand::random::<u128>()
+        )));
+        fs::create_dir(&scratch.0).unwrap();
+        let open = || {
+            PersistentLevel::open(
+                &scratch.0,
+                &FlatSettings::default(),
+                "Registered pair read-only status",
+                GameMode::Survival,
+            )
+        };
+        let world = open().unwrap();
+        let root = world.world_root().to_owned();
+        let trusted = Registration {
+            directory: key(&root.metadata().unwrap()),
+            world: [23; 32],
+            owner: fs::read(root.join(OWNER_FILE)).unwrap().try_into().unwrap(),
+        };
+        let registration = [MARKER_MAGIC.as_slice(), &trusted.world, &trusted.owner].concat();
+        fs::write(root.join(MARKER), &registration).unwrap();
+
+        let dimension = Dimension::Overworld;
+        let chest = BlockPos::new(1, 0, 1);
+        let uuid = 42;
+        let scope = (dimension, chest, uuid);
+        let biome = biome_by_name("plains").unwrap();
+        let stone = item_by_name("stone").unwrap();
+        let chest_image = |count| {
+            let mut chunk = Chunk::new(chest.chunk(), dimension.min_y(), dimension.height(), biome);
+            chunk
+                .set_block(
+                    1,
+                    0,
+                    1,
+                    BlockState::parse("chest[facing=north,type=single]").unwrap(),
+                )
+                .unwrap();
+            let raw = ChunkNbt::from_chunk(chunk).encode().unwrap();
+            let (name, mut terrain) = read_named(&mut raw.as_slice(), ReadLimits::trusted()).unwrap();
+            let mut slots = [None; 27];
+            slots[2] = Some(ItemStack::new(stone, count));
+            terrain.insert(
+                "block_entities",
+                List::Compound(vec![write_plain_chest(chest, &slots).unwrap()]),
+            );
+            let mut exact = Vec::new();
+            write_named(&mut exact, &name, &terrain).unwrap();
+            exact
+        };
+        let terrains = [chest_image(7), chest_image(8), chest_image(9)];
+        let player_image = |has_stone: bool, rotation: f32| {
+            let mut p = PlayerData::new(
+                uuid,
+                [1.5, 65.0, 1.5],
+                [rotation, 0.0],
+                GameMode::Survival,
+                dimension.key(),
+            );
+            p.inventory.set(44, has_stone.then(|| ItemStack::new(stone, 1)));
+            (p.encode().unwrap(), p.encode_gzip().unwrap())
+        };
+        let players = [
+            player_image(true, 0.0),
+            player_image(false, 0.0),
+            player_image(false, 45.0),
+        ];
+        let marker = JournalRecord::new(
+            dimension,
+            chest,
+            uuid,
+            pending_digest(&terrains[0]),
+            pending_digest(&players[0].0),
+            terrains[1].clone(),
+            players[1].0.clone(),
+        )
+        .unwrap()
+        .encode()
+        .unwrap();
+        prepare_pending(&root, &marker).unwrap();
+        drop(world);
+        assert!(matches!(
+            open(),
+            Err(PersistentLevelError::PendingChestJournal { .. })
+        ));
+        let lease = OfflineWorldLease::acquire(&root, dimension).unwrap();
+        let pending = RegisteredPending::inspect(&lease, &trusted, scope, pending_digest(&marker)).unwrap();
+        assert!(pending.observe_pair(&trusted, biome).is_none());
+        let region_dir = root.join("region");
+        let player_dir = root.join("playerdata");
+        fs::create_dir(&region_dir).unwrap();
+        fs::create_dir(&player_dir).unwrap();
+        let region_pos = RegionPos::from_chunk(chest.chunk());
+        let mca = region_dir.join(region_pos.file_name());
+        let player_path = player_dir.join(format!("{}.dat", uuid_string(uuid)));
+        let before_level = fs::read(root.join(LEVEL_FILE)).unwrap();
+        let before_session = fs::read(root.join(SESSION_FILE)).unwrap();
+
+        // Deliberate fixture-only writes model interrupted cutpoints. Read
+        // observers never use these writable handles or modify the files.
+        let mut previous: Option<ObservedPair<'_, '_>> = None;
+        for (c, p, status) in [
+            (0, 0, BothBefore),
+            (1, 0, OnlyTerrainAfter),
+            (0, 1, OnlyPlayerAfter),
+            (1, 1, BothAfter),
+            (2, 1, Conflicting),
+            (1, 2, Conflicting),
+        ] {
+            RegionFile::open_or_create(&mca, region_pos)
+                .unwrap()
+                .write_chunk(chest.chunk(), Compression::Uncompressed, 10, &terrains[c])
+                .unwrap();
+            fs::write(&player_path, &players[p].1).unwrap();
+            if let Some(old) = previous.take() {
+                assert!(!old.still_exact(&trusted, biome));
+            }
+            let exact = (fs::read(&mca).unwrap(), fs::read(&player_path).unwrap());
+            let pair = pending.observe_pair(&trusted, biome).unwrap();
+            assert_eq!(pair.status, status);
+            assert!(pair.still_exact(&trusted, biome));
+            assert_eq!((fs::read(&mca).unwrap(), fs::read(&player_path).unwrap()), exact);
+            assert_eq!(fs::read(root.join(PENDING)).unwrap(), marker);
+            assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), before_level);
+            assert_eq!(fs::read(root.join(SESSION_FILE)).unwrap(), before_session);
+            previous = Some(pair);
+        }
+        let exact_profile = fs::read(&player_path).unwrap();
+        let next_profile = player_dir.join("fixture-next.dat");
+        fs::write(&next_profile, &exact_profile).unwrap();
+        fs::rename(&next_profile, &player_path).unwrap();
+        assert!(!previous.take().unwrap().still_exact(&trusted, biome));
+        assert_eq!(pending.observe_pair(&trusted, biome).unwrap().status, Conflicting);
+        assert_eq!(fs::read(player_path).unwrap(), exact_profile);
     }
 
     #[cfg(test)]
