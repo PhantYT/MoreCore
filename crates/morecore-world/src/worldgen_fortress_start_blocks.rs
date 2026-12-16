@@ -1514,6 +1514,7 @@ pub fn fortress_simple_start_chunk_overlay(
         world_min_y,
         world_max_y,
         false,
+        8,
         replaceable,
     )?
     .into_iter()
@@ -1552,6 +1553,7 @@ pub fn fortress_start_chunk_overlay_intents(
         world_min_y,
         world_max_y,
         true,
+        8,
         replaceable,
     )
 }
@@ -1589,6 +1591,7 @@ pub fn fortress_mixed_start_chunk_overlay_intents(
         world_min_y,
         world_max_y,
         true,
+        8,
         replaceable,
     )
 }
@@ -1607,13 +1610,14 @@ fn fortress_start_chunk_overlay_impl(
     world_min_y: i32,
     world_max_y: i32,
     admit_fences: bool,
+    piece_limit: usize,
     mut replaceable: impl FnMut([i32; 3]) -> Option<bool>,
 ) -> Option<Vec<FortressChunkIntent>> {
     use std::collections::BTreeMap;
 
-    let pieces = pieces.take(9).collect::<Vec<_>>();
+    let pieces = pieces.take(piece_limit + 1).collect::<Vec<_>>();
     let [x, z] = chunk_origin;
-    if pieces.len() > 8
+    if pieces.len() > piece_limit
         || x.rem_euclid(16) != 0
         || z.rem_euclid(16) != 0
         || !(0..384).contains(&world_max_y.checked_sub(world_min_y)?)
@@ -2901,13 +2905,22 @@ fn fortress_overlay_for_admitted_candidate(
             FortressChunkPiece::Castle { piece, .. } => (piece.min, piece.max),
         })
         .collect::<Vec<_>>();
+    // Actual native starts can select more than the eight-piece caller-supplied
+    // fixture cap. Stay bounded at the largest witnessed exact dry composition.
+    const CANDIDATE_PIECE_LIMIT: usize = 13;
     let selected_indices = fortress_chunk_piece_indices(&bounds, clip_min, clip_max)?;
-    if selected_indices.is_empty() || selected_indices.len() > 8 {
+    if selected_indices.is_empty() || selected_indices.len() > CANDIDATE_PIECE_LIMIT {
         return None;
     }
-    let selected = selected_indices.iter().map(|&i| pieces[i]).collect::<Vec<_>>();
-    let intents =
-        fortress_mixed_start_chunk_overlay_intents(&selected, origin, world_min_y, world_max_y, replaceable)?;
+    let intents = fortress_start_chunk_overlay_impl(
+        selected_indices.iter().map(|&i| pieces[i]),
+        origin,
+        world_min_y,
+        world_max_y,
+        true,
+        CANDIDATE_PIECE_LIMIT,
+        replaceable,
+    )?;
     Some(FortressCandidateChunkOverlay {
         piece_count: pieces.len(),
         selected_indices,
@@ -2919,6 +2932,122 @@ fn fortress_overlay_for_admitted_candidate(
 mod candidate_chunk_overlay_tests {
     use super::*;
     use morecore_types::ChunkPos;
+
+    #[test]
+    fn native_weighted_fortress_crowded_dry_clips_match_ordered_intents() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-generated-crowded-dry-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 5);
+        let mut routes = [0; 2];
+        let mut max_selected = 0;
+        for line in cases.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let int = |i: usize| f[i].parse::<i32>().unwrap();
+            let seed = f[0].parse().unwrap();
+            let candidate = ChunkPos::new(int(1), int(2));
+            let clip = ChunkPos::new(int(3), int(4));
+            let route = f[5].parse::<usize>().unwrap();
+            routes[route] += 1;
+            assert_eq!(
+                f[7],
+                if route == 0 {
+                    "-"
+                } else {
+                    "minecraft:basalt_deltas"
+                }
+            );
+            let expected = f[9]
+                .split(',')
+                .map(|i| i.parse().unwrap())
+                .collect::<Vec<usize>>();
+            assert!(expected.len() > 8);
+            max_selected = max_selected.max(expected.len());
+            let (evidence, got) =
+                fortress_biome_checked_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, |p| {
+                    Some(p[1] > 32)
+                })
+                .unwrap_or_else(|err| panic!("{line}: {err:?}"));
+            assert_eq!(evidence.rejected_bastion.is_some(), route == 1, "{line}");
+            assert_eq!(got.piece_count, int(8) as usize, "{line}");
+            assert_eq!(got.selected_indices, expected, "{line}");
+            assert_eq!(got.intents.len(), int(10) as usize, "{line}");
+            let mut typed = [0; 4];
+            let mut hash = 0xcbf29ce484222325_u64;
+            for step in got.intents {
+                use FortressChunkIntent::{MarkFenceShape, SetBlock};
+                let (pos, kind) = match step {
+                    SetBlock {
+                        pos,
+                        block: StartBlock::Air,
+                    } => (pos, 0),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherBricks,
+                    } => (pos, 1),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryFence(bits),
+                    } => (pos, 16 + i32::from(bits)),
+                    MarkFenceShape { pos } => {
+                        typed[0] += 1;
+                        (pos, 32)
+                    }
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryStraightStair(facing),
+                    } => {
+                        typed[1] += 1;
+                        (
+                            pos,
+                            40 + match facing {
+                                FortressFacing::North => 0,
+                                FortressFacing::East => 1,
+                                FortressFacing::South => 2,
+                                FortressFacing::West => 3,
+                            },
+                        )
+                    }
+                    SetBlock {
+                        pos,
+                        block: StartBlock::SoulSand,
+                    } => {
+                        typed[2] += 1;
+                        (pos, 44)
+                    }
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherWartAgeZero,
+                    } => {
+                        typed[3] += 1;
+                        (pos, 45)
+                    }
+                    _ => panic!("{line}: {step:?}"),
+                };
+                let [x, y, z] = pos;
+                assert_eq!((x.div_euclid(16), z.div_euclid(16)), (clip.x, clip.z));
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[11], 16).unwrap(), "{line}");
+            assert_eq!(typed, [int(12), int(13), int(14), int(15)], "{line}");
+            assert!(
+                matches!(
+                    fortress_biome_checked_candidate_chunk_overlay_intents(
+                        seed,
+                        candidate,
+                        clip,
+                        0,
+                        127,
+                        |_| None
+                    ),
+                    Err(FortressBiomeOverlayRefusal::UnsupportedClip)
+                ),
+                "{line}"
+            );
+        }
+        assert_eq!(routes, [2, 3]);
+        assert_eq!(max_selected, 13);
+    }
 
     #[test]
     fn native_generated_fortress_candidate_matches_supported_chunk_clips() {

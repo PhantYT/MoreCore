@@ -117,7 +117,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var pending = TagLoader.loadTagsForExistingRegistries(resources, builtIn);
             var registries = RegistryDataLoader.load(resources, TagLoader.buildUpdatedLookups(builtIn, pending),
                 RegistryDataLoader.WORLDGEN_REGISTRIES);
-            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room", "--balcony", "--dry-turn", "--typed-fence-shapes", "--dry-throne").contains(args[0]))
+            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room", "--balcony", "--dry-turn", "--typed-fence-shapes", "--dry-throne", "--crowded-dry").contains(args[0]))
                 runWeightedClips(args[0], registries, builtIn, resources);
             else run(args, registries);
         }
@@ -212,7 +212,11 @@ final class WorldgenFortressCandidateOverlayProbe {
             // optional in-clip chest position that the proxy must never read.
             boolean shapes = mode.equals("--typed-fence-shapes");
             boolean thrones = mode.equals("--dry-throne");
-            int[][] rows = thrones ? new int[][]{
+            boolean crowded = mode.equals("--crowded-dry");
+            int[][] rows = crowded ? new int[][]{
+                    {915884948,-60,49,-61,46}, {915884948,-105,120,-101,122},
+                    {0,-64,-106,-64,-107}, {0,-11,97,-7,97}, {0,15,2,20,3}}
+                : thrones ? new int[][]{
                     {915884948,-25,-26,-26,-25}, {915884948,-25,-26,-25,-25,-399,65,-392}}
                 : shapes ? new int[][]{
                     {915884948,-87,-108,-86,-113}, {915884948,-87,-108,-85,-113}, {915884948,-87,-108,-87,-112},
@@ -282,6 +286,16 @@ final class WorldgenFortressCandidateOverlayProbe {
                         balconyOrientations.add(i + ":" + all.get(i).getOrientation().getName());
                 }
                 int required = thrones ? 8192 : shapes ? 1024 : turns ? 4096 : balconies ? 2048 : stalkRooms ? 1024 : entrances ? 512 : 256;
+                if (crowded) {
+                    if (indices.size() <= 8 || indices.size() > 13) throw new AssertionError("not a crowded clip");
+                    var result = capture(start, generator, factory, heights, chunk, clip, true);
+                    System.out.printf("%d %d %d %d %d %d %s %s %d %s %d %016x %d %d %d %d %d%n",
+                        seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
+                        fortressBiome, rejectedBiome, all.size(), String.join(",", indices),
+                        result.events(), result.hash(), result.marks(), result.stairs(), result.soulSand(),
+                        result.wart(), mask);
+                    continue;
+                }
                 if ((mask & required) == 0 || (mask & 64) != 0 || indices.size() > 8)
                     throw new AssertionError("clip outside supported piece palette");
                 if (thrones) {
