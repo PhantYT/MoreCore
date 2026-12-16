@@ -195,6 +195,14 @@ const WOOL_CARPETS: [(&str, &str); 16] = [
     ("black_wool", "black_carpet"),
 ];
 
+pub(super) fn primary_dye(input: &str) -> Option<&'static str> {
+    match input {
+        "ink_sac" | "wither_rose" => Some("black_dye"),
+        "lapis_lazuli" | "cornflower" => Some("blue_dye"),
+        _ => None,
+    }
+}
+
 pub(super) fn wool_carpet(wool: &str) -> Option<&'static str> {
     WOOL_CARPETS
         .iter()
@@ -370,6 +378,7 @@ enum Ingredient {
     GlassPane,
     Terracotta,
     ColorDye,
+    PrimaryDyeSource,
     Sand,
     Gravel,
     StainedGlass,
@@ -535,6 +544,7 @@ impl Ingredient {
             "emerald" => Some(Self::Emerald),
             "emerald_block" => Some(Self::EmeraldBlock),
             "lapis_lazuli" => Some(Self::Lapis),
+            "ink_sac" | "wither_rose" | "cornflower" => Some(Self::PrimaryDyeSource),
             "lapis_block" => Some(Self::LapisBlock),
             "leather" => Some(Self::Leather),
             "flint" => Some(Self::Flint),
@@ -1642,6 +1652,16 @@ impl Workbench {
             m if m.count_ones() == 1 && uniform(Ingredient::DiamondBlock) => ("diamond", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::EmeraldBlock) => ("emerald", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::LapisBlock) => ("lapis_lazuli", 9),
+            m if m.count_ones() == 1
+                && materials
+                    .iter()
+                    .any(|item| matches!(item, Some(Ingredient::Lapis | Ingredient::PrimaryDyeSource))) =>
+            {
+                let name = self.exact_material(&materials, |item| {
+                    matches!(item, Ingredient::Lapis | Ingredient::PrimaryDyeSource)
+                })?;
+                (primary_dye(name)?, 1)
+            }
             m if m.count_ones() == 1 && uniform(Ingredient::IronBlock) => ("iron_ingot", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::GoldBlock) => ("gold_ingot", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::CopperBlock) => ("copper_ingot", 9),
@@ -6147,6 +6167,36 @@ mod tests {
             }
             assert!(bench.result().is_none());
         }
+    }
+
+    #[test]
+    fn exact_primary_dyes_workbench_need_one_visible_ingredient() {
+        for (input, output) in [
+            ("ink_sac", "black_dye"),
+            ("wither_rose", "black_dye"),
+            ("cornflower", "blue_dye"),
+            ("lapis_lazuli", "blue_dye"),
+        ] {
+            for cell in 1..=9 {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(input, 3));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(37, 0));
+                assert_eq!(bench.result(), Some(item(output, 1)));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item(input, 2)));
+                assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                assert_eq!(bench.backpack, backpack);
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(cell % 9 + 1, 1));
+                assert!(bench.pickup(37, 0));
+                assert!(bench.result().is_none());
+            }
+        }
+        assert!(primary_dye("glow_ink_sac").is_none());
+        assert!(primary_dye("blue_orchid").is_none());
     }
 
     #[test]

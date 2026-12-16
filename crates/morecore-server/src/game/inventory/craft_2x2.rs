@@ -4,7 +4,9 @@
 use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
-use super::super::workbench::{chiseled_masonry, cut_copper_result, wooden_controls, wool_carpet};
+use super::super::workbench::{
+    chiseled_masonry, cut_copper_result, primary_dye, wooden_controls, wool_carpet,
+};
 
 const WOOD: [(&str, &str); 6] = [
     ("oak_log", "oak_planks"),
@@ -285,6 +287,9 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("melon_slice")) => ("melon_seeds", 1),
         _ if mask.count_ones() == 1 && materials.contains(&Some("pumpkin")) => ("pumpkin_seeds", 4),
         _ if mask.count_ones() == 1 && materials.contains(&Some("beetroot")) => ("red_dye", 1),
+        _ if mask.count_ones() == 1 && first_material.and_then(primary_dye).is_some() => {
+            (primary_dye(first_material?)?, 1)
+        }
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_meal")) => ("white_dye", 1),
         0b1111 if materials == [materials[0]; 4] => (cut_copper_result(materials[0]?)?, 4),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
@@ -1184,6 +1189,29 @@ mod tests {
                 grid[(slot + 1) % 4] = Some(item(ingot, 1));
                 assert_eq!(plan(grid), None);
             }
+        }
+    }
+
+    #[test]
+    fn exact_primary_dye_personal_grid_debits_only_one_native_source() {
+        for (input, output) in [
+            ("ink_sac", "black_dye"),
+            ("wither_rose", "black_dye"),
+            ("cornflower", "blue_dye"),
+            ("lapis_lazuli", "blue_dye"),
+        ] {
+            for slot in 0..4 {
+                let mut grid = [None; 4];
+                grid[slot] = Some(item(input, 2));
+                let result = plan(grid).unwrap();
+                assert_eq!(result.output, item(output, 1));
+                assert_eq!(result.remaining[slot], Some(item(input, 1)));
+                grid[(slot + 1) % 4] = Some(item(input, 1));
+                assert!(plan(grid).is_none());
+            }
+        }
+        for wrong in ["glow_ink_sac", "blue_orchid", "black_dye", "blue_dye"] {
+            assert!(plan([Some(item(wrong, 1)), None, None, None]).is_none());
         }
     }
 
