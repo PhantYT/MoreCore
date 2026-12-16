@@ -1,6 +1,7 @@
 use std::{ffi::OsString, fmt::Write};
 
 use morecore_types::ChunkPos;
+use morecore_world::worldgen_fortress_start_blocks::fortress_candidate_chunk_overlay_intents;
 use morecore_world::worldgen_structure_candidates::{
     FortressCastlePieceKind, FortressFacing, FortressFirstExpansionPiece, NetherComplexStructure,
     nether_complex_attempt_order, nether_fortress_height_plan,
@@ -10,11 +11,55 @@ const USAGE: &str = "Usage: morecore nether-fortress-plan <seed> <candidate-chun
 const SCOPE: &str = "Java 1.21.11 geometry only. Requires Fortress first in the weighted candidate order. No biome, world-border or start admission check; no world read or write.";
 const MAX_CHUNK: u32 = 1_874_998;
 
+const CANDIDATE_OVERLAY_USAGE: &str = "Usage: morecore nether-fortress-plan --candidate-overlay <seed> <start-chunk-x> <start-chunk-z> <clip-chunk-x> <clip-chunk-z> --synthetic-ground <solid-at-or-below-y|unknown>";
+const CANDIDATE_OVERLAY_SCOPE: &str = "Geometry and intent preview only; no biome/start admission or world reads/writes. The synthetic ground plane applies only to the clip at Y 0..127.";
+
+fn run_candidate_overlay(args: &[OsString]) -> Result<String, String> {
+    let [seed, start_x, start_z, clip_x, clip_z, ground, terrain] = args else {
+        return Err(CANDIDATE_OVERLAY_USAGE.to_owned());
+    };
+    if ground != "--synthetic-ground" {
+        return Err(CANDIDATE_OVERLAY_USAGE.to_owned());
+    }
+    let seed: i64 = seed
+        .to_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or("invalid signed 64-bit seed")?;
+    let candidate = ChunkPos::new(diagnostic_coordinate(start_x)?, diagnostic_coordinate(start_z)?);
+    let clip = ChunkPos::new(diagnostic_coordinate(clip_x)?, diagnostic_coordinate(clip_z)?);
+    let solid_y = synthetic_overlay::parse_terrain(terrain, CANDIDATE_OVERLAY_USAGE)?;
+    let result = fortress_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, |pos| {
+        solid_y.map(|level| pos[1] > level)
+    })
+    .ok_or("Fortress candidate overlay refused: no complete supported clip")?;
+    let mut out = format!(
+        "scope\tcandidate-geometry-and-synthetic-intents-only; admission-not-checked\nseed\t{seed}\ncandidate\t{}\t{}\nchunk\t{}\t{}\npiece-count\t{}\nselected-indices",
+        candidate.x, candidate.z, clip.x, clip.z, result.piece_count,
+    );
+    for index in result.selected_indices {
+        write!(out, "\t{index}").unwrap();
+    }
+    out.push('\n');
+    synthetic_overlay::append_intents(&mut out, result.intents)?;
+    Ok(out)
+}
+
+fn diagnostic_coordinate(value: &OsString) -> Result<i32, String> {
+    let parsed: i32 = value
+        .to_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or("invalid signed chunk coordinate")?;
+    if parsed.unsigned_abs() > MAX_CHUNK {
+        return Err("candidate coordinate outside diagnostic range".to_owned());
+    }
+    Ok(parsed)
+}
+
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
-    let args: Vec<_> = args.take(5).collect();
+    let args: Vec<_> = args.take(9).collect();
     if args.len() == 1 && args[0] == "--help" {
         return Ok(format!(
-            "{USAGE}\n{SCOPE}\n{}\n{}\n{}\n",
+            "{USAGE}\n{SCOPE}\n{}\n{}\n{}\n{CANDIDATE_OVERLAY_USAGE}\n{CANDIDATE_OVERLAY_SCOPE}\n",
             synthetic_overlay::OVERLAY_USAGE,
             synthetic_overlay::FENCED_USAGE,
             synthetic_overlay::OVERLAY_SCOPE
@@ -29,6 +74,9 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<String, String
     {
         return synthetic_overlay::run(&args[1..], true);
     }
+    if args.first().is_some_and(|arg| arg == "--candidate-overlay") {
+        return run_candidate_overlay(&args[1..]);
+    }
     let [seed, x, z] = args.as_slice() else {
         return Err(USAGE.to_owned());
     };
@@ -36,17 +84,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<String, String
         .to_str()
         .and_then(|s| s.parse().ok())
         .ok_or("invalid signed 64-bit seed")?;
-    let coordinate = |value: &OsString| -> Result<i32, String> {
-        let parsed: i32 = value
-            .to_str()
-            .and_then(|s| s.parse().ok())
-            .ok_or("invalid signed chunk coordinate")?;
-        if parsed.unsigned_abs() > MAX_CHUNK {
-            return Err("candidate coordinate outside diagnostic range".to_owned());
-        }
-        Ok(parsed)
-    };
-    let pos = ChunkPos::new(coordinate(x)?, coordinate(z)?);
+    let pos = ChunkPos::new(diagnostic_coordinate(x)?, diagnostic_coordinate(z)?);
     let order = nether_complex_attempt_order(seed, pos).ok_or("not a Nether-complex spacing candidate")?;
     if order.first != NetherComplexStructure::Fortress {
         return Err(
@@ -152,6 +190,19 @@ mod synthetic_overlay {
     pub(super) const FENCED_USAGE: &str = "Usage: morecore nether-fortress-plan --synthetic-fenced-overlay <north|south|west|east> <forward|reverse> <solid-at-or-below-y|unknown>";
     pub(super) const OVERLAY_SCOPE: &str = "Owned synthetic fixture, chunk 0,0 and Y 0..127. Ordered placement intents only; no world reads or writes.";
 
+    pub(super) fn parse_terrain(terrain: &OsString, usage: &str) -> Result<Option<i32>, String> {
+        Ok(match terrain.to_str() {
+            Some("unknown") => None,
+            Some(text) => Some(
+                text.parse::<i32>()
+                    .ok()
+                    .filter(|y| (0..=127).contains(y))
+                    .ok_or("synthetic solid Y must be in 0..127, or unknown")?,
+            ),
+            None => return Err(usage.to_owned()),
+        })
+    }
+
     pub(super) fn run(args: &[OsString], fenced: bool) -> Result<String, String> {
         let usage = if fenced { FENCED_USAGE } else { OVERLAY_USAGE };
         let [facing, order, terrain] = args else {
@@ -169,16 +220,7 @@ mod synthetic_overlay {
             Some("reverse") => true,
             _ => return Err(usage.to_owned()),
         };
-        let solid_y = match terrain.to_str() {
-            Some("unknown") => None,
-            Some(text) => Some(
-                text.parse::<i32>()
-                    .ok()
-                    .filter(|y| (0..=127).contains(y))
-                    .ok_or("synthetic solid Y must be in 0..127, or unknown")?,
-            ),
-            None => return Err(usage.to_owned()),
-        };
+        let solid_y = parse_terrain(terrain, usage)?;
 
         if fenced {
             return fenced_report(facing, opposite, reverse, solid_y);
@@ -252,10 +294,14 @@ mod synthetic_overlay {
             solid_y.map(|level| p[1] > level)
         })
         .ok_or("synthetic Fortress overlay refused; no complete plan")?;
-        let mut out = format!(
-            "scope\tsynthetic-intents-only\nchunk\t0\t0\nevent-count\t{}\nindex\tx\ty\tz\tevent\tblock\tfence-nesw-bits\n",
-            intents.len()
-        );
+        let mut out = String::from("scope\tsynthetic-intents-only\nchunk\t0\t0\n");
+        append_intents(&mut out, intents)?;
+        Ok(out)
+    }
+
+    pub(super) fn append_intents(out: &mut String, intents: Vec<FortressChunkIntent>) -> Result<(), String> {
+        writeln!(out, "event-count\t{}", intents.len()).unwrap();
+        out.push_str("index\tx\ty\tz\tevent\tblock\tfence-nesw-bits\n");
         for (index, intent) in intents.into_iter().enumerate() {
             match intent {
                 FortressChunkIntent::SetBlock {
@@ -279,7 +325,7 @@ mod synthetic_overlay {
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     #[cfg(test)]
