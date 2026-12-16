@@ -358,6 +358,9 @@ enum Ingredient {
     CocoaBeans,
     PrismarineShard,
     PrismarineCrystals,
+    Ice,
+    PackedIce,
+    NetherWart,
     Beetroot,
     HayBale,
     CarvedPumpkin,
@@ -481,6 +484,9 @@ impl Ingredient {
             "cocoa_beans" => Some(Self::CocoaBeans),
             "prismarine_shard" => Some(Self::PrismarineShard),
             "prismarine_crystals" => Some(Self::PrismarineCrystals),
+            "ice" => Some(Self::Ice),
+            "packed_ice" => Some(Self::PackedIce),
+            "nether_wart" => Some(Self::NetherWart),
             "beetroot" => Some(Self::Beetroot),
             "hay_block" => Some(Self::HayBale),
             "carved_pumpkin" => Some(Self::CarvedPumpkin),
@@ -1510,6 +1516,9 @@ impl Workbench {
             CELLS if uniform(Ingredient::GoldNugget) => ("gold_ingot", 1),
             CELLS if uniform(Ingredient::NetheriteIngot) => ("netherite_block", 1),
             CELLS if uniform(Ingredient::PrismarineShard) => ("prismarine_bricks", 1),
+            CELLS if uniform(Ingredient::Ice) => ("packed_ice", 1),
+            CELLS if uniform(Ingredient::PackedIce) => ("blue_ice", 1),
+            CELLS if uniform(Ingredient::NetherWart) => ("nether_wart_block", 1),
             CELLS
                 if materials[4] == Some(Ingredient::ColorDye)
                     && [0, 1, 2, 3, 5, 6, 7, 8]
@@ -6040,6 +6049,55 @@ mod tests {
             assert_eq!(plan.backpack[27], Some(item("gold_nugget", 1)));
             assert_eq!(plan.backpack[28], Some(item("carrot", 1)));
             assert_eq!(plan.backpack[35], Some(item("golden_carrot", 1)));
+        }
+    }
+
+    #[test]
+    fn exact_ice_and_wart_blocks_require_nine_homogeneous_inputs() {
+        for (input, output) in [
+            ("ice", "packed_ice"),
+            ("packed_ice", "blue_ice"),
+            ("nether_wart", "nether_wart_block"),
+        ] {
+            for mixed in [false, true] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(input, 10));
+                backpack[28] = Some(item("prismarine_shard", 2));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for cell in 1..=8 {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.result().is_none());
+                if mixed {
+                    assert!(bench.pickup(37, 0));
+                    assert!(bench.pickup(38, 0));
+                    assert!(bench.pickup(9, 1));
+                    assert!(bench.pickup(38, 0));
+                    assert!(bench.result().is_none());
+                    assert!(bench.craft_plan(false).is_none());
+                } else {
+                    assert!(bench.pickup(9, 1));
+                    assert!(bench.pickup(37, 0));
+                    assert_eq!(bench.result(), Some(item(output, 1)));
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[27], Some(item(input, 1)));
+                    assert_eq!(plan.backpack[28], Some(item("prismarine_shard", 2)));
+                    assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                }
+                assert_eq!(bench.backpack, backpack);
+            }
+            if output == "packed_ice" {
+                continue;
+            } // Packed ice has its own forward recipe above.
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(output, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            if bench.pickup(37, 0) {
+                assert!(bench.pickup(5, 1));
+                assert!(bench.pickup(37, 0));
+            }
+            assert!(bench.result().is_none());
         }
     }
 
