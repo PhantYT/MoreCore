@@ -3080,25 +3080,32 @@ pub fn plan_nether_lava_spring(
             || (variant == NetherLavaSpring::MixedRock
                 && matches!(name, "soul_sand" | "gravel" | "magma_block" | "blackstone"))
     };
-    let center = read(origin)?;
-    let roof = read([x, y + 1, z])?;
-    let below = read([x, y - 1, z])?;
-    let side = [
-        read([x.checked_sub(1)?, y, z])?,
-        read([x.checked_add(1)?, y, z])?,
-        read([x, y, z.checked_sub(1)?])?,
-        read([x, y, z.checked_add(1)?])?,
-        below,
+    // A known-invalid prerequisite determines refusal independently of
+    // missing lateral terrain. Keep geometry admission ahead of observations.
+    let [west, east, north, south] = [
+        [x.checked_sub(1)?, y, z],
+        [x.checked_add(1)?, y, z],
+        [x, y, z.checked_sub(1)?],
+        [x, y, z.checked_add(1)?],
     ];
+    if !rock(read([x, y + 1, z])?) {
+        return Some(None);
+    }
+    let below = read([x, y - 1, z])?;
+    if variant == NetherLavaSpring::MixedRock && !rock(below) {
+        return Some(None);
+    }
+    let center = read(origin)?;
+    if !center.is_air() && !rock(center) {
+        return Some(None);
+    }
+    let side = [read(west)?, read(east)?, read(north)?, read(south)?, below];
     let (need_rock, need_air) = if variant == NetherLavaSpring::Closed {
         (5, 0)
     } else {
         (4, 1)
     };
-    if !rock(roof)
-        || (variant == NetherLavaSpring::MixedRock && !rock(below))
-        || (!center.is_air() && !rock(center))
-        || side.iter().filter(|&&state| rock(state)).count() != need_rock
+    if side.iter().filter(|&&state| rock(state)).count() != need_rock
         || side.iter().filter(|state| state.is_air()).count() != need_air
     {
         return Some(None);
@@ -3275,6 +3282,30 @@ mod spring_compose_tests {
 #[cfg(test)]
 mod spring_tests {
     use super::*;
+
+    #[test]
+    fn known_invalid_spring_prerequisites_do_not_require_lateral_terrain() {
+        let origin = [-16, 40, 15];
+        let roof = [-16, 41, 15];
+        let below = [-16, 39, 15];
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let lava = BlockState::default_of("lava").unwrap();
+        for (variant, changed) in [
+            (NetherLavaSpring::Open, roof),
+            (NetherLavaSpring::Closed, origin),
+            (NetherLavaSpring::MixedRock, below),
+        ] {
+            let actual = plan_nether_lava_spring(origin, variant, |at| {
+                assert!([origin, roof, below].contains(&at));
+                Some(if at == changed { lava } else { rock })
+            });
+            assert_eq!(actual, Some(None));
+        }
+        let unknown = plan_nether_lava_spring(origin, NetherLavaSpring::Open, |at| {
+            [origin, roof, below].contains(&at).then_some(rock)
+        });
+        assert_eq!(unknown, None);
+    }
 
     #[test]
     fn configured_nether_lava_springs_match_native_blocks_and_tick_intent() {
