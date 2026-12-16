@@ -1005,6 +1005,28 @@ mod paired_root_witness {
         assert_eq!(pending.observe_pair(&trusted, biome).unwrap().status, Conflicting);
         assert_eq!(fs::read(&player_path).unwrap(), exact_profile);
 
+        // An identical region image in a different file cannot inherit a
+        // witness for the old region handle. A fresh observation can still
+        // classify the same data, and neither operation may update the disk.
+        let old_pair = pending.observe_pair(&trusted, biome).unwrap();
+        let exact_region = fs::read(&mca).unwrap();
+        let next_region = region_dir.join("fixture-next.mca");
+        fs::write(&next_region, &exact_region).unwrap();
+        fs::rename(&next_region, &mca).unwrap();
+        assert!(!old_pair.still_exact(&trusted, biome));
+        assert_eq!(
+            old_pair.observe_allowed_fields(&trusted, biome, TransferSource::Player(35)),
+            ObservedAllowedFields::StaleEvidence,
+        );
+        let current = pending.observe_pair(&trusted, biome).unwrap();
+        assert_eq!(current.status, Conflicting);
+        assert!(current.still_exact(&trusted, biome));
+        assert_eq!(fs::read(&mca).unwrap(), exact_region);
+        assert_eq!(fs::read(&player_path).unwrap(), exact_profile);
+        assert_eq!(fs::read(root.join(PENDING)).unwrap(), marker);
+        assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), before_level);
+        assert_eq!(fs::read(root.join(SESSION_FILE)).unwrap(), before_session);
+
         // Same durable before states, but a newly pinned, structurally valid
         // marker whose player result also changes rotation. Status may still
         // report BothBefore; pair-wide allowed fields must refuse that marker.
