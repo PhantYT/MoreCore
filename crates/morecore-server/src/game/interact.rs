@@ -5259,7 +5259,9 @@ impl Region {
         let _ = p.inventory.take_changes();
         let window_id = next_window_id(p.last_chest_window);
         p.last_chest_window = window_id;
-        p.open_workbench = Some(Box::new(Workbench::new(window_id, pos, backpack)));
+        p.open_workbench = Some(Box::new(Workbench::for_version(
+            window_id, pos, backpack, p.version,
+        )));
         p.conn.send(&OpenCraftingScreen {
             window_id,
             title: Text::translatable("container.crafting", Vec::new()),

@@ -3,7 +3,7 @@
 
 use morecore_data::{ITEMS, block::block_by_name, block_has_tag, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
-use morecore_types::BlockPos;
+use morecore_types::{BlockPos, ProtocolVersion};
 
 const GRID: usize = 9;
 const FIRST_BACKPACK: usize = GRID + 1;
@@ -683,6 +683,7 @@ pub(super) struct Workbench {
     pub state_id: i32,
     pub legacy_rejection: Option<i16>,
     pub backpack: Backpack,
+    version: ProtocolVersion,
     /// Each occupied cell is backed by one real slot. Different sources
     /// can coexist in different cells without merging provenance.
     grid: [Option<IngredientCell>; GRID],
@@ -694,13 +695,24 @@ pub(super) struct Workbench {
 }
 
 impl Workbench {
+    #[cfg(test)]
     pub(super) fn new(window_id: u8, pos: BlockPos, backpack: Backpack) -> Self {
+        Self::for_version(window_id, pos, backpack, ProtocolVersion::CANONICAL)
+    }
+
+    pub(super) fn for_version(
+        window_id: u8,
+        pos: BlockPos,
+        backpack: Backpack,
+        version: ProtocolVersion,
+    ) -> Self {
         Self {
             window_id,
             pos,
             state_id: 0,
             legacy_rejection: None,
             backpack,
+            version,
             grid: [None; GRID],
             cursor: None,
             output_home: None,
@@ -1309,6 +1321,17 @@ impl Workbench {
                     && materials[6..] == [Some(Plank); 3] =>
             {
                 ("bookshelf", 1)
+            }
+            CELLS
+                if materials[..3] == [Some(Plank); 3]
+                    && materials[3..6] == [Some(Ingredient::WoodenSlab); 3]
+                    && materials[6..] == [Some(Plank); 3] =>
+            {
+                let output = item_by_name("chiseled_bookshelf")?;
+                if morecore_data::remap::item_substituted(self.version, output) {
+                    return None;
+                }
+                ("chiseled_bookshelf", 1)
             }
             0b010_010_111
                 if materials[..3] == [Some(Ingredient::WoodenSlab); 3]
@@ -5036,6 +5059,52 @@ mod tests {
                 }
             } else {
                 assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_chiseled_bookshelf_accepts_mixed_wooden_rows_and_debits_nine_items() {
+        for version in ProtocolVersion::ALL {
+            for (middle, cells, valid) in [
+                ("oak_slab", &[4, 6][..], true),
+                ("stone_slab", &[4, 6][..], false),
+                ("book", &[4, 6][..], false),
+                ("oak_planks", &[4, 6][..], false),
+                ("oak_slab", &[4][..], false),
+            ] {
+                let parts = [
+                    ("oak_planks", &[1, 2, 3][..]),
+                    ("birch_planks", &[7, 8, 9][..]),
+                    (middle, cells),
+                    ("warped_slab", &[5][..]),
+                ];
+                let mut backpack = [None; BACKPACK];
+                for (i, (name, slots)) in parts.iter().enumerate() {
+                    backpack[27 + i] = Some(item(name, slots.len() as i32 + 1));
+                }
+                let mut bench = Workbench::for_version(1, BlockPos::new(0, 0, 0), backpack, version);
+                for (i, (_, slots)) in parts.iter().enumerate() {
+                    let source = 37 + i as i16;
+                    assert!(bench.pickup(source, 0));
+                    for &cell in *slots {
+                        assert!(bench.pickup(cell, 1));
+                    }
+                    assert!(bench.pickup(source, 0));
+                }
+                let output =
+                    (valid && version != ProtocolVersion::V1_16_5).then(|| item("chiseled_bookshelf", 1));
+                assert_eq!(bench.result(), output);
+                if let Some(output) = output {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[35], Some(output));
+                    for (i, (name, _)) in parts.iter().enumerate() {
+                        assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                    }
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                }
                 assert_eq!(bench.backpack, backpack);
             }
         }
