@@ -95,6 +95,7 @@ const testWorkbenchDaylight = process.env.MC_PLAIN_WORKBENCH_DAYLIGHT === '1'
 const testWorkbenchChiseledBookshelf = process.env.MC_PLAIN_WORKBENCH_CHISELED_BOOKSHELF === '1'
 const testWorkbenchLectern = process.env.MC_PLAIN_WORKBENCH_LECTERN === '1'
 const testWorkbenchEnchanting = process.env.MC_PLAIN_WORKBENCH_ENCHANTING === '1'
+const testWorkbenchGlowFrame = process.env.MC_PLAIN_WORKBENCH_GLOW_FRAME === '1'
 const testWorkbenchDisplays = process.env.MC_PLAIN_WORKBENCH_DISPLAYS === '1'
 const testWorkbenchStations = process.env.MC_PLAIN_WORKBENCH_STATIONS === '1'
 const testWorkbenchWoodShops = process.env.MC_PLAIN_WORKBENCH_WOOD_SHOPS === '1'
@@ -118,7 +119,7 @@ const testWorkbenchQuartzMasonry = process.env.MC_PLAIN_WORKBENCH_QUARTZ_MASONRY
 const testWorkbenchStainedGlass = process.env.MC_PLAIN_WORKBENCH_STAINED_GLASS === '1'
 const testWorkbenchDirectDye = process.env.MC_PLAIN_WORKBENCH_DIRECT_DYE === '1'
 const testWorkbenchConcrete = process.env.MC_PLAIN_WORKBENCH_CONCRETE_POWDER === '1'
-const testWorkbenchCoalBlock = testWorkbenchChiseledBookshelf || fixtureStorageBulk !== null || fixtureStorageGems !== null || testWorkbenchConcrete || testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchRawBlackstone || testWorkbenchBlackstoneFinishes || testWorkbenchPolishedBlackstone || testWorkbenchRawTuffFinishes || testWorkbenchTuffFinishes || testWorkbenchTuff || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchCoalBlock = testWorkbenchGlowFrame || testWorkbenchChiseledBookshelf || fixtureStorageBulk !== null || fixtureStorageGems !== null || testWorkbenchConcrete || testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchRawBlackstone || testWorkbenchBlackstoneFinishes || testWorkbenchPolishedBlackstone || testWorkbenchRawTuffFinishes || testWorkbenchTuffFinishes || testWorkbenchTuff || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -3420,6 +3421,45 @@ async function check (server, state, index, enabled, stems) {
         39: 'flint:1', 40: 'paper:1', 42: 'cartography_table:1', 43: 'fletching_table:1', 44: 'smithing_table:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: three distinct workstation recipes and rejection of the mixed top row.`)
+      return
+    }
+
+    if (testWorkbenchGlowFrame) {
+      const modern = state.version !== '1.16.5'
+      for (const [ingredient, amount, slot] of [
+        ['stick', 9, 37], ['leather', 2, 38], ['ink_sac', 2, 39]
+      ]) await receiveFurnaceMaterial(ingredient, amount, slot, true)
+      if (modern) await receiveFurnaceMaterial('glow_ink_sac', 2, 40, true)
+      const stage = async (window, source, cells, spare = true) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return spare ? action(live, source, 0, 0) : live
+      }
+      let live = await stage(await open(), 38, [1, 2, 3, 4, 6, 7, 8, 9])
+      live = await stage(live, 39, [5])
+      assert.equal(itemName(live.items[0]), 'item_frame:1')
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 45, [9], false)
+      live = await stage(live, 40, [1])
+      assert.equal(itemName(live.items[0]), null, 'ordinary ink cannot substitute for glow ink')
+      await close(await action(live, 0, 1, 0, false))
+      if (modern) {
+        live = await stage(await open(), 41, [1])
+        live = await stage(live, 45, [9], false)
+        assert.equal(itemName(live.items[0]), 'glow_item_frame:1')
+        live = await action(live, 0, 1, 0)
+        assert.equal(itemName(live.items[0]), null, 'same inputs cannot be charged twice')
+        await close(live)
+      } else {
+        assert.equal(state.bot.registry.itemsByName.glow_ink_sac, undefined)
+        assert.equal(state.bot.registry.itemsByName.glow_item_frame, undefined)
+      }
+      assert.deepEqual(liveState(), modern
+        ? { 36: 'cobblestone:9', 37: 'stick:1', 38: 'leather:1', 39: 'ink_sac:2',
+            40: 'glow_ink_sac:1', 44: 'glow_item_frame:1' }
+        : { 36: 'cobblestone:9', 37: 'stick:1', 38: 'leather:1', 39: 'ink_sac:2', 44: 'item_frame:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: glow item frame exact native result and debit (or legacy absence).`)
       return
     }
 

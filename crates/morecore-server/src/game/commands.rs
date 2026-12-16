@@ -1176,6 +1176,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "packed_ice",
     "amethyst_shard",
     "ink_sac",
+    "glow_ink_sac",
     "wither_rose",
     "cornflower",
     "dandelion",

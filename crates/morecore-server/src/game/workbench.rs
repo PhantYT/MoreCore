@@ -382,6 +382,8 @@ enum Ingredient {
     Paper,
     Compass,
     Leather,
+    ItemFrame,
+    GlowInkSac,
     Wool,
     Obsidian,
     NetherStar,
@@ -622,6 +624,8 @@ impl Ingredient {
             name if primary_dye(name).is_some() => Some(Self::PrimaryDyeSource),
             "lapis_block" => Some(Self::LapisBlock),
             "leather" => Some(Self::Leather),
+            "item_frame" => Some(Self::ItemFrame),
+            "glow_ink_sac" => Some(Self::GlowInkSac),
             "flint" => Some(Self::Flint),
             "feather" => Some(Self::Feather),
             "paper" => Some(Self::Paper),
@@ -1821,6 +1825,16 @@ impl Workbench {
             CELLS if uniform(Redstone) => ("redstone_block", 1),
             CELLS if uniform(Ingredient::DriedKelp) => ("dried_kelp_block", 1),
             CELLS if uniform(Ingredient::SlimeBall) => ("slime_block", 1),
+            m if m.count_ones() == 2
+                && materials.contains(&Some(Ingredient::ItemFrame))
+                && materials.contains(&Some(Ingredient::GlowInkSac)) =>
+            {
+                let output = item_by_name("glow_item_frame")?;
+                if morecore_data::remap::item_substituted(self.version, output) {
+                    return None;
+                }
+                ("glow_item_frame", 1)
+            }
             m if m.count_ones() == 1 && uniform(Ingredient::Gold) => ("gold_nugget", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::Iron) => ("iron_nugget", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::BoneBlock) => ("bone_meal", 9),
@@ -5059,6 +5073,48 @@ mod tests {
                 }
             } else {
                 assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_glow_item_frame_is_shapeless_and_debits_only_on_supported_clients() {
+        for version in ProtocolVersion::ALL {
+            for (inputs, slots, correct) in [
+                (["item_frame", "glow_ink_sac"], [1, 9], true),
+                (["glow_ink_sac", "item_frame"], [4, 5], true),
+                (["item_frame", "ink_sac"], [1, 9], false),
+                (["glow_item_frame", "glow_ink_sac"], [1, 9], false),
+                (["item_frame", "item_frame"], [1, 9], false),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                for (i, input) in inputs.iter().enumerate() {
+                    backpack[27 + i] = Some(item(input, 2));
+                }
+                let mut bench = Workbench::for_version(1, BlockPos::new(0, 0, 0), backpack, version);
+                for (i, slot) in slots.into_iter().enumerate() {
+                    let source = 37 + i as i16;
+                    if inputs[i] == "glow_item_frame" {
+                        // An already-glowing frame is not an admitted ingredient.
+                        assert!(!bench.pickup(source, 0));
+                    } else {
+                        assert!(bench.pickup(source, 0), "{version:?} {inputs:?}");
+                        assert!(bench.pickup(slot, 1));
+                        assert!(bench.pickup(source, 0));
+                    }
+                }
+                let supported = correct && version != ProtocolVersion::V1_16_5;
+                let output = supported.then(|| item("glow_item_frame", 1));
+                assert_eq!(bench.result(), output);
+                if supported {
+                    let paid = bench.craft_plan(false).unwrap();
+                    assert_eq!(paid.backpack[35], output);
+                    assert_eq!(paid.backpack[27], Some(item(inputs[0], 1)));
+                    assert_eq!(paid.backpack[28], Some(item(inputs[1], 1)));
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                }
                 assert_eq!(bench.backpack, backpack);
             }
         }
