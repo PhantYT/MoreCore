@@ -174,8 +174,39 @@ const BALCONY_BOXES: [([i32; 6], StartBlock); 21] = [
     ([7, 4, 5, 7, 5, 5], StartBlock::DryFence(10)),
 ];
 
+const THRONE_BOXES: [([i32; 6], StartBlock); 27] = [
+    ([0, 2, 0, 6, 7, 7], Air),
+    ([1, 0, 0, 5, 1, 7], NetherBricks),
+    ([1, 2, 1, 5, 2, 7], NetherBricks),
+    ([1, 3, 2, 5, 3, 7], NetherBricks),
+    ([1, 4, 3, 5, 4, 7], NetherBricks),
+    ([1, 2, 0, 1, 4, 2], NetherBricks),
+    ([5, 2, 0, 5, 4, 2], NetherBricks),
+    ([1, 5, 2, 1, 5, 3], NetherBricks),
+    ([5, 5, 2, 5, 5, 3], NetherBricks),
+    ([0, 5, 3, 0, 5, 8], NetherBricks),
+    ([6, 5, 3, 6, 5, 8], NetherBricks),
+    ([1, 5, 8, 5, 5, 8], NetherBricks),
+    ([1, 6, 3, 1, 6, 3], StartBlock::DryFence(8)),
+    ([5, 6, 3, 5, 6, 3], StartBlock::DryFence(2)),
+    ([0, 6, 3, 0, 6, 3], StartBlock::DryFence(3)),
+    ([6, 6, 3, 6, 6, 3], StartBlock::DryFence(9)),
+    ([0, 6, 4, 0, 6, 7], StartBlock::DryFence(5)),
+    ([6, 6, 4, 6, 6, 7], StartBlock::DryFence(5)),
+    ([0, 6, 8, 0, 6, 8], StartBlock::DryFence(6)),
+    ([6, 6, 8, 6, 6, 8], StartBlock::DryFence(12)),
+    ([1, 6, 8, 5, 6, 8], StartBlock::DryFence(10)),
+    ([1, 7, 8, 1, 7, 8], StartBlock::DryFence(2)),
+    ([2, 7, 8, 4, 7, 8], StartBlock::DryFence(10)),
+    ([5, 7, 8, 5, 7, 8], StartBlock::DryFence(8)),
+    ([2, 8, 8, 2, 8, 8], StartBlock::DryFence(2)),
+    ([3, 8, 8, 3, 8, 8], StartBlock::DryFence(10)),
+    ([4, 8, 8, 4, 8, 8], StartBlock::DryFence(8)),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
+    Throne,
     StalkRoom,
     Balcony,
     EndFiller(i32),
@@ -587,6 +618,36 @@ pub fn fortress_end_filler_intents(
     )
 }
 
+/// Native throne geometry for the persisted already-placed spawner path.
+/// An unplaced spawner requires a separate world-sensitive plan.
+pub fn fortress_throne_intents_with_supports(
+    piece: FortressBridgePiece,
+    has_placed_spawner: bool,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    world_min_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    if piece.kind != FortressBridgePieceKind::Throne
+        || !has_placed_spawner
+        || !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?)
+    {
+        return None;
+    }
+    start_intents(
+        FortressFirstPiece {
+            facing: piece.facing,
+            min: piece.min,
+            max: piece.max,
+        },
+        Shape::Throne,
+        clip_min,
+        clip_max,
+        Some(world_min_y + 1),
+        replaceable,
+    )
+}
+
 fn start_intents(
     piece: FortressFirstPiece,
     shape: Shape,
@@ -603,6 +664,8 @@ fn start_intents(
         Shape::Crossing => [18, 9, 18],
         Shape::Room => [6, 8, 6],
         Shape::Balcony => [8, 6, 8],
+        Shape::Throne if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => [8, 7, 6],
+        Shape::Throne => [6, 7, 8],
         Shape::StalkRoom => [12, 13, 12],
         Shape::SmallCorridor | Shape::SmallCrossing | Shape::LeftTurn | Shape::RightTurn => [4, 6, 4],
         Shape::BridgeStairs => [6, 10, 6],
@@ -617,6 +680,10 @@ fn start_intents(
         if piece.min[i].checked_add(extent)? != piece.max[i] || clip_min[i] > clip_max[i] {
             return None;
         }
+    }
+    if shape == Shape::Throne {
+        // Java's upper fence is one block above the saved piece box.
+        piece.max[1].checked_add(1)?;
     }
     let [a, b, c] = piece.min;
     let [d, _, e] = piece.max;
@@ -791,6 +858,7 @@ fn start_intents(
         Shape::Crossing => &BOXES[..],
         Shape::Room => &ROOM_BOXES[..],
         Shape::Balcony => &BALCONY_BOXES[..],
+        Shape::Throne => &THRONE_BOXES[..],
         Shape::StalkRoom => &[],
         Shape::SmallCorridor => &SMALL_CORRIDOR_BOXES[..],
         Shape::SmallCrossing => &SMALL_CROSSING_BOXES[..],
@@ -821,6 +889,7 @@ fn start_intents(
     if matches!(
         shape,
         Shape::Room
+            | Shape::Throne
             | Shape::BridgeStairs
             | Shape::SmallCorridor
             | Shape::SmallCrossing
@@ -1110,6 +1179,100 @@ mod tests {
             );
             if reads > 0 {
                 assert!(fortress_bridge_stairs_intents_with_supports(piece, lo, hi, 0, |_| None).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn native_fortress_throne_already_placed_matches_geometry() {
+        use FortressFacing::*;
+        let rows = include_str!("../../../tools/datagen/nether-fortress-throne-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 20);
+        for line in rows.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let facing = match f[0] {
+                "north" => North,
+                "south" => South,
+                "west" => West,
+                "east" => East,
+                _ => panic!("unknown native orientation"),
+            };
+            let min = std::array::from_fn(|i| f[i + 2].parse::<i32>().unwrap());
+            let mut extent = [6, 7, 8];
+            if matches!(facing, East | West) {
+                extent.swap(0, 2);
+            }
+            let max = std::array::from_fn(|i| min[i] + extent[i]);
+            let (lo, hi) = match f[1] {
+                "0" | "4" => ([min[0], 0, min[2]], [max[0], max[1] + 1, max[2]]),
+                "1" => ([-16, min[1] - 1, 32], [-1, max[1], 47]),
+                "2" => (min, max),
+                "3" => ([100, min[1], 100], [115, max[1], 115]),
+                _ => panic!("unknown native clip"),
+            };
+            let piece = FortressBridgePiece {
+                kind: FortressBridgePieceKind::Throne,
+                facing,
+                min,
+                max,
+            };
+            assert!(
+                fortress_throne_intents_with_supports(piece, false, lo, hi, 0, |_| panic!(
+                    "unplaced spawner must refuse before reads"
+                ))
+                .is_none()
+            );
+            let mut reads = 0;
+            let extend = |hash: u64, word: i32| (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            let initial = 0xcbf2_9ce4_8422_2325_u64;
+            let mut read_hash = initial;
+            let writes = fortress_throne_intents_with_supports(piece, true, lo, hi, 0, |[x, y, z]| {
+                reads += 1;
+                read_hash = [x, y, z].into_iter().fold(read_hash, extend);
+                // Mixed native profile progresses through air, lava, water,
+                // glow lichen, seagrass and tall seagrass to solid netherrack.
+                Some(f[1] == "4" || (x + z).rem_euclid(7) + min[1] - 1 - y < 6)
+            })
+            .unwrap();
+            let hash = writes.iter().fold(initial, |digest, &([x, y, z], kind)| {
+                [
+                    x,
+                    y,
+                    z,
+                    match kind {
+                        Air => 0,
+                        NetherBricks => 1,
+                        StartBlock::SoulSand => 40,
+                        StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::DryFence(bits) => 16 + i32::from(bits),
+                        StartBlock::DryStraightStair(facing) => {
+                            32 + match facing {
+                                North => 0,
+                                East => 1,
+                                South => 2,
+                                West => 3,
+                            }
+                        }
+                    },
+                ]
+                .into_iter()
+                .fold(digest, extend)
+            });
+            assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[6], 16).unwrap(), "{line}");
+            assert_eq!(
+                writes.iter().filter(|(_, s)| s.needs_shape_recheck()).count(),
+                f[9].parse::<usize>().unwrap(),
+                "{line}"
+            );
+            assert_eq!(reads, f[7].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(read_hash, u64::from_str_radix(f[8], 16).unwrap(), "{line}");
+            assert!(
+                fortress_throne_intents_with_supports(piece, true, lo, hi, -400, |_| panic!("over budget"))
+                    .is_none()
+            );
+            if reads > 0 {
+                assert!(fortress_throne_intents_with_supports(piece, true, lo, hi, 0, |_| None).is_none());
             }
         }
     }
