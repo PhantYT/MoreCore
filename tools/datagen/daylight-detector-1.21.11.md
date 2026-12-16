@@ -53,3 +53,23 @@ exact and following fixed daytime, plus interior, wrap and twilight controls.
 All positions are open-sky and clear-weather. Native /tick sprint advances 22
 world ticks without advancing daytime, not a wall-clock sleep. The output
 contains daytime, two observed powers, two proposed powers, and verdict.
+
+
+## Native periodic update timing
+
+Use the same server setup with `--periodic` to compare against
+`daylight-detector-periodic-1.21.11.txt`. The console freezes world ticking
+and steps to an observed game-time multiple of 20. At fixed daytime 12031 it
+assigns stale powers 4 and 5 to normal and inverted detectors, respectively.
+The values and redstone dust stay stale through offset 19, then reach 6 and 1
+at offset 20. Changing fixed daytime to 13015 at offset 27 (without replacing
+either detector) leaves 6 and 1 through offset 39 and reaches 2 and 7 at offset
+40, only 13 ticks later.
+
+Each read is bracketed by matching native `time query gametime` responses at
+the requested step target, and its frozen daytime is verified separately.
+The output columns are leg, world-tick offset from the observed anchor,
+absolute game-time modulo 20, daytime, the two observed detector powers, and
+the two adjacent dust powers. This covers the periodic detector refresh in
+the loaded clear-sky fixture, not chunk load, weather, or player right-click
+behavior.

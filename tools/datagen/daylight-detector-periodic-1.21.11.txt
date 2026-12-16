@@ -1,0 +1,11 @@
+first-dusk 0 0 12031 4 5 4 5
+first-dusk 1 1 12031 4 5 4 5
+first-dusk 18 18 12031 4 5 4 5
+first-dusk 19 19 12031 4 5 4 5
+first-dusk 20 0 12031 6 1 6 1
+first-dusk 21 1 12031 6 1 6 1
+later-dusk 27 7 13015 6 1 6 1
+later-dusk 38 18 13015 6 1 6 1
+later-dusk 39 19 13015 6 1 6 1
+later-dusk 40 0 13015 2 7 2 7
+later-dusk 41 1 13015 2 7 2 7
