@@ -446,6 +446,7 @@ enum Ingredient {
     MossyStoneBricks,
     SmoothStoneSlab,
     PolishedBlackstone,
+    PolishedBlackstoneBricks,
     Glass,
     GlassPane,
     Terracotta,
@@ -551,6 +552,7 @@ impl Ingredient {
             "stone_pressure_plate" => Some(Self::StonePressurePlate),
             "redstone_torch" => Some(Self::RedstoneTorch),
             "polished_blackstone" => Some(Self::PolishedBlackstone),
+            "polished_blackstone_bricks" => Some(Self::PolishedBlackstoneBricks),
             "smooth_stone_slab" => Some(Self::SmoothStoneSlab),
             "stone_slab" => Some(Self::StoneSlab),
             name if chiseled_masonry(name).is_some() => Some(Self::CarvableSlab),
@@ -857,6 +859,18 @@ impl Workbench {
             }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::PolishedBlackstone) => {
                 ("polished_blackstone_wall", 6)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::PolishedBlackstoneBricks) => {
+                ("polished_blackstone_brick_slab", 6)
+            }
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::PolishedBlackstoneBricks) => {
+                ("polished_blackstone_brick_wall", 6)
+            }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::PolishedBlackstone) => {
+                ("polished_blackstone_stairs", 4)
+            }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::PolishedBlackstoneBricks) => {
+                ("polished_blackstone_brick_stairs", 4)
             }
             SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
                 if uniform(Ingredient::TuffMasonry) =>
@@ -4192,6 +4206,7 @@ mod tests {
         let rows: &[&[i16]] = &[&[1, 2, 3], &[4, 5, 6], &[7, 8, 9]];
         let walls: &[&[i16]] = &[&[1, 2, 3, 4, 5, 6], &[4, 5, 6, 7, 8, 9]];
         let columns: &[&[i16]] = &[&[1, 4], &[2, 5], &[3, 6], &[4, 7], &[5, 8], &[6, 9]];
+        let stairs: &[&[i16]] = &[&[1, 4, 5, 7, 8, 9], &[3, 5, 6, 7, 8, 9]];
         let stage = |inputs: &[(&str, &[i16])]| {
             let mut backpack = [None; BACKPACK];
             for (i, &(source, _)) in inputs.iter().enumerate() {
@@ -4213,6 +4228,25 @@ mod tests {
             ("polished_blackstone", "polished_blackstone_bricks", 4, squares),
             ("polished_blackstone", "polished_blackstone_slab", 6, rows),
             ("polished_blackstone", "polished_blackstone_wall", 6, walls),
+            ("polished_blackstone", "polished_blackstone_stairs", 4, stairs),
+            (
+                "polished_blackstone_bricks",
+                "polished_blackstone_brick_stairs",
+                4,
+                stairs,
+            ),
+            (
+                "polished_blackstone_bricks",
+                "polished_blackstone_brick_wall",
+                6,
+                walls,
+            ),
+            (
+                "polished_blackstone_bricks",
+                "polished_blackstone_brick_slab",
+                6,
+                rows,
+            ),
             (
                 "polished_blackstone_slab",
                 "chiseled_polished_blackstone",
@@ -4236,6 +4270,17 @@ mod tests {
             &[("polished_blackstone", &[1, 2, 4, 5, 7, 8])],
             &[("polished_blackstone_slab", &[1, 2])],
             &[("polished_blackstone_slab", &[1]), ("stone_brick_slab", &[4])],
+            &[("polished_blackstone_bricks", &[1, 4, 7])],
+            &[("polished_blackstone_bricks", &[1, 2, 4, 5, 7, 8])],
+            &[("polished_blackstone_bricks", &[1, 2, 3, 4, 5, 7])],
+            &[
+                ("polished_blackstone_bricks", &[4, 5, 6, 7, 8]),
+                ("polished_blackstone", &[9]),
+            ],
+            &[
+                ("polished_blackstone", &[1, 4, 5, 7, 8]),
+                ("polished_blackstone_bricks", &[9]),
+            ],
         ];
         for inputs in negative {
             let (backpack, bench) = stage(inputs);
