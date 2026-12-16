@@ -14,13 +14,20 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<String, String
     let args: Vec<_> = args.take(5).collect();
     if args.len() == 1 && args[0] == "--help" {
         return Ok(format!(
-            "{USAGE}\n{SCOPE}\n{}\n{}\n",
+            "{USAGE}\n{SCOPE}\n{}\n{}\n{}\n",
             synthetic_overlay::OVERLAY_USAGE,
+            synthetic_overlay::FENCED_USAGE,
             synthetic_overlay::OVERLAY_SCOPE
         ));
     }
     if args.first().is_some_and(|arg| arg == "--synthetic-overlay") {
-        return synthetic_overlay::run(&args[1..]);
+        return synthetic_overlay::run(&args[1..], false);
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--synthetic-fenced-overlay")
+    {
+        return synthetic_overlay::run(&args[1..], true);
     }
     let [seed, x, z] = args.as_slice() else {
         return Err(USAGE.to_owned());
@@ -132,30 +139,35 @@ mod tests {
 
 mod synthetic_overlay {
     use super::{OsString, Write};
-    use morecore_world::worldgen_fortress_start_blocks::{StartBlock, fortress_simple_start_chunk_overlay};
+    use morecore_world::worldgen_fortress_start_blocks::{
+        FortressChunkIntent, StartBlock, fortress_simple_start_chunk_overlay,
+        fortress_start_chunk_overlay_intents,
+    };
     use morecore_world::worldgen_structure_candidates::{
         FortressBridgePiece,
-        FortressBridgePieceKind::{Crossing, EndFiller},
-        FortressFacing::{East, North, South, West},
+        FortressBridgePieceKind::{Crossing, EndFiller, Room, Straight},
+        FortressFacing::{self, East, North, South, West},
     };
     pub(super) const OVERLAY_USAGE: &str = "Usage: morecore nether-fortress-plan --synthetic-overlay <north|south|west|east> <forward|reverse> <solid-at-or-below-y|unknown>";
+    pub(super) const FENCED_USAGE: &str = "Usage: morecore nether-fortress-plan --synthetic-fenced-overlay <north|south|west|east> <forward|reverse> <solid-at-or-below-y|unknown>";
     pub(super) const OVERLAY_SCOPE: &str = "Owned synthetic fixture, chunk 0,0 and Y 0..127. Ordered placement intents only; no world reads or writes.";
 
-    pub(super) fn run(args: &[OsString]) -> Result<String, String> {
+    pub(super) fn run(args: &[OsString], fenced: bool) -> Result<String, String> {
+        let usage = if fenced { FENCED_USAGE } else { OVERLAY_USAGE };
         let [facing, order, terrain] = args else {
-            return Err(OVERLAY_USAGE.to_owned());
+            return Err(usage.to_owned());
         };
         let (facing, opposite) = match facing.to_str() {
             Some("north") => (North, South),
             Some("south") => (South, North),
             Some("west") => (West, East),
             Some("east") => (East, West),
-            _ => return Err(OVERLAY_USAGE.to_owned()),
+            _ => return Err(usage.to_owned()),
         };
         let reverse = match order.to_str() {
             Some("forward") => false,
             Some("reverse") => true,
-            _ => return Err(OVERLAY_USAGE.to_owned()),
+            _ => return Err(usage.to_owned()),
         };
         let solid_y = match terrain.to_str() {
             Some("unknown") => None,
@@ -165,8 +177,12 @@ mod synthetic_overlay {
                     .filter(|y| (0..=127).contains(y))
                     .ok_or("synthetic solid Y must be in 0..127, or unknown")?,
             ),
-            None => return Err(OVERLAY_USAGE.to_owned()),
+            None => return Err(usage.to_owned()),
         };
+
+        if fenced {
+            return fenced_report(facing, opposite, reverse, solid_y);
+        }
 
         let piece = |kind, facing, min, max| FortressBridgePiece {
             kind,
@@ -202,6 +218,66 @@ mod synthetic_overlay {
                 _ => return Err("unsupported synthetic overlay block".to_owned()),
             };
             writeln!(out, "{index}\t{x}\t{y}\t{z}\t{block}").unwrap();
+        }
+        Ok(out)
+    }
+
+    fn fenced_report(
+        facing: FortressFacing,
+        opposite: FortressFacing,
+        reverse: bool,
+        solid_y: Option<i32>,
+    ) -> Result<String, String> {
+        let (x, z) = if matches!(facing, East | West) {
+            (18, 4)
+        } else {
+            (4, 18)
+        };
+        let piece = |kind, facing, min, max| FortressBridgePiece {
+            kind,
+            facing,
+            min,
+            max,
+        };
+        let mut pieces = [
+            (piece(Straight, facing, [0, 38, 0], [x, 47, z]), None),
+            (piece(Straight, facing, [0, 43, 0], [x, 52, z]), None),
+            (piece(Room, facing, [16, 54, 0], [22, 62, 6]), None),
+            (piece(Room, opposite, [0, 59, 0], [6, 67, 6]), None),
+        ];
+        if reverse {
+            pieces.reverse();
+        }
+        let intents = fortress_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |p| {
+            solid_y.map(|level| p[1] > level)
+        })
+        .ok_or("synthetic Fortress overlay refused; no complete plan")?;
+        let mut out = format!(
+            "scope\tsynthetic-intents-only\nchunk\t0\t0\nevent-count\t{}\nindex\tx\ty\tz\tevent\tblock\tfence-nesw-bits\n",
+            intents.len()
+        );
+        for (index, intent) in intents.into_iter().enumerate() {
+            match intent {
+                FortressChunkIntent::SetBlock {
+                    pos: [x, y, z],
+                    block,
+                } => {
+                    let (name, bits) = match block {
+                        StartBlock::Air => ("minecraft:air", None),
+                        StartBlock::NetherBricks => ("minecraft:nether_bricks", None),
+                        StartBlock::DryFence(bits) => ("minecraft:nether_brick_fence", Some(bits)),
+                        _ => return Err("unsupported synthetic overlay block".to_owned()),
+                    };
+                    if let Some(bits) = bits {
+                        writeln!(out, "{index}\t{x}\t{y}\t{z}\tset-block\t{name}\t{bits}").unwrap();
+                    } else {
+                        writeln!(out, "{index}\t{x}\t{y}\t{z}\tset-block\t{name}\t-").unwrap();
+                    }
+                }
+                FortressChunkIntent::MarkFenceShape { pos: [x, y, z] } => {
+                    writeln!(out, "{index}\t{x}\t{y}\t{z}\tmark-fence-shape\t-\t-").unwrap();
+                }
+            }
         }
         Ok(out)
     }
