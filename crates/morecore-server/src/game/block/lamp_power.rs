@@ -11,6 +11,42 @@ pub(in crate::game) enum LampAction {
     Unknown,
 }
 
+/// A read-only conjunction of the ordinary lamp inputs and adjacent
+/// certified detectors. An observation does not schedule a block write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum DaylightLampObservation {
+    Powered,
+    KnownZero,
+    Unknown,
+}
+
+pub(in crate::game) fn observe_daylight_lamp(
+    ordinary: Option<LampAction>,
+    detector_inputs: impl IntoIterator<Item = Option<u8>>,
+) -> Option<DaylightLampObservation> {
+    use DaylightLampObservation::{KnownZero, Powered, Unknown};
+    let mut found = false;
+    let mut unknown = false;
+    let mut daylight_positive = false;
+    for input in detector_inputs {
+        found = true;
+        match input {
+            Some(0) => (),
+            Some(1..=15) => daylight_positive = true,
+            _ => unknown = true,
+        }
+    }
+    if !found {
+        return None;
+    }
+    match ordinary? {
+        LampAction::Powered(_) => Some(Powered),
+        _ if daylight_positive => Some(Powered),
+        LampAction::Unpowered(_) if !unknown => Some(KnownZero),
+        _ => Some(Unknown),
+    }
+}
+
 fn direct_source(state: BlockState) -> bool {
     match state.block().name {
         "redstone_block" => true,
@@ -53,6 +89,22 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn daylight_lamp_observation_keeps_unknown_distinct_and_known_positive_wins() {
+        use DaylightLampObservation::{KnownZero, Powered, Unknown};
+        let off = Some(LampAction::Unpowered(block("redstone_lamp[lit=false]")));
+        let on = Some(LampAction::Powered(block("redstone_lamp[lit=true]")));
+        let unknown = Some(LampAction::Unknown);
+        assert_eq!(observe_daylight_lamp(off, []), None);
+        assert_eq!(observe_daylight_lamp(None, [Some(15)]), None);
+        assert_eq!(observe_daylight_lamp(off, [Some(0), Some(0)]), Some(KnownZero));
+        assert_eq!(observe_daylight_lamp(off, [Some(0), None]), Some(Unknown));
+        assert_eq!(observe_daylight_lamp(off, [Some(16)]), Some(Unknown));
+        assert_eq!(observe_daylight_lamp(unknown, [Some(0)]), Some(Unknown));
+        assert_eq!(observe_daylight_lamp(unknown, [None, Some(15)]), Some(Powered));
+        assert_eq!(observe_daylight_lamp(on, [None, Some(0)]), Some(Powered));
     }
 
     #[test]

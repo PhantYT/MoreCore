@@ -1302,9 +1302,13 @@ impl Region {
         }
     }
 
-    // Intentionally no gameplay consumer; a stamp isn't a redstone edge.
-    #[allow(dead_code)]
-    fn sampled_daylight_is_current(&self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> bool {
+    // Intentionally only a read-only observation; a stamp isn't a redstone edge.
+    pub(super) fn sampled_daylight_is_current(
+        &self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> bool {
         self.daylight_sample_stamp(ctx, pos, state)
             .is_some_and(|(holder, stamp)| self.daylight_watches.sampled(pos, holder, stamp))
     }
@@ -3109,6 +3113,144 @@ mod tests {
             assert_eq!(region.chunks.block(detector), Some(refreshed));
             assert!(region.sampled_daylight_is_current(&scene(&config, &world, 53), detector, refreshed));
         }
+    }
+
+    #[test]
+    fn observed_lamp_input_needs_certified_same_holder_source_and_never_mutates() {
+        use super::super::block::lamp_power::DaylightLampObservation::{KnownZero, Powered, Unknown};
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::regions::Regionizer;
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_types::Direction;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        core.world.experimental_block_use = true;
+        core.world.experimental_daylight_detector_use = true;
+        core.world.experimental_daylight_detector_periodic = true;
+        core.world.experimental_direct_redstone = true;
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        let mut world = super::super::world::WorldInfo::flat_overworld(FlatSettings::default());
+        let source = BlockPos::new(8, 4, 8);
+        let boundary_source = BlockPos::new(15, 4, 8);
+        let boundary_lamp = boundary_source.relative(Direction::East);
+        let lamp = BlockState::parse("redstone_lamp[lit=false]").unwrap();
+        let daylight = BlockState::parse("daylight_detector[inverted=false,power=15]").unwrap();
+        let night = daylight.with("power", "0").unwrap();
+        let redstone = BlockState::default_of("redstone_block").unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        regions
+            .get_mut(id)
+            .unwrap()
+            .sections
+            .add_ref(SectionPos::of(source.chunk()));
+        regions.resolve(0);
+        let region = regions.get_mut(id).unwrap();
+        fn at<'a>(config: &'a ServerConfig, world: &'a super::super::world::WorldInfo) -> Shared<'a> {
+            Shared {
+                config,
+                world,
+                tick: 1,
+                encoder: FrameEncoder::new(None, 4),
+                has_ops: false,
+                ground_drop_id: None,
+            }
+        }
+
+        assert!(region.set_block(source, daylight, &at(&config, &world)).is_some());
+        region.chunks.add_viewer(source.chunk());
+        for side in Direction::ALL.into_iter().filter(|&side| side != Direction::Up) {
+            assert!(
+                region
+                    .set_block(source.relative(side), lamp, &at(&config, &world))
+                    .is_some()
+            );
+        }
+        let east = source.relative(Direction::East);
+        assert_eq!(
+            region.observe_sampled_daylight_lamp(&at(&config, &world), east),
+            Some(Unknown)
+        );
+        region.watch_daylight_detector(&at(&config, &world), source);
+        region.certify_daylight_sample(&at(&config, &world), source, daylight);
+        for side in Direction::ALL.into_iter().filter(|&side| side != Direction::Up) {
+            let neighbor = source.relative(side);
+            assert_eq!(
+                region.observe_sampled_daylight_lamp(&at(&config, &world), neighbor),
+                Some(Powered)
+            );
+            assert_eq!(region.chunks.block(neighbor), Some(lamp));
+        }
+
+        let roof = source.relative(Direction::Up);
+        assert!(region.set_block(roof, lamp, &at(&config, &world)).is_some());
+        assert_eq!(
+            region.observe_sampled_daylight_lamp(&at(&config, &world), roof),
+            Some(Unknown)
+        );
+        assert_eq!(
+            region.observe_sampled_daylight_lamp(&at(&config, &world), east),
+            Some(Unknown)
+        );
+        assert!(
+            region
+                .set_block(roof, BlockState::AIR, &at(&config, &world))
+                .is_some()
+        );
+        assert_eq!(
+            region.observe_sampled_daylight_lamp(&at(&config, &world), east),
+            Some(Unknown)
+        );
+
+        let backup = east.relative(Direction::East);
+        assert!(region.set_block(backup, redstone, &at(&config, &world)).is_some());
+        assert_eq!(
+            region.observe_sampled_daylight_lamp(&at(&config, &world), east),
+            Some(Powered)
+        );
+        assert!(
+            region
+                .set_block(backup, BlockState::AIR, &at(&config, &world))
+                .is_some()
+        );
+
+        world.set_day_time_command(false, 18_000);
+        world.age = 20;
+        assert_eq!(
+            region.observe_sampled_daylight_lamp(&at(&config, &world), east),
+            Some(Unknown)
+        );
+        region.tick_daylight_detector_watches(&at(&config, &world));
+        assert_eq!(region.chunks.block(source), Some(night));
+        assert_eq!(
+            region.observe_sampled_daylight_lamp(&at(&config, &world), east),
+            Some(KnownZero)
+        );
+
+        world.set_day_time_command(false, 6000);
+        assert!(
+            region
+                .set_block(boundary_source, daylight, &at(&config, &world))
+                .is_some()
+        );
+        assert!(
+            region
+                .set_block(boundary_lamp, lamp, &at(&config, &world))
+                .is_some()
+        );
+        region.chunks.add_viewer(boundary_lamp.chunk());
+        region.watch_daylight_detector(&at(&config, &world), boundary_source);
+        region.certify_daylight_sample(&at(&config, &world), boundary_source, daylight);
+        assert!(region.sampled_daylight_is_current(&at(&config, &world), boundary_source, daylight));
+        assert_eq!(
+            region.observe_sampled_daylight_lamp(&at(&config, &world), boundary_lamp),
+            Some(Unknown)
+        );
+        assert_eq!(region.chunks.block(boundary_lamp), Some(lamp));
     }
 
     #[test]

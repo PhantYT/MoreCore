@@ -3442,15 +3442,25 @@ impl Region {
         pos: BlockPos,
         state: BlockState,
     ) -> Option<block::lamp_power::LampAction> {
-        let allow_wire = config.experimental_flat_wire;
-        let allow_repeaters = config.experimental_repeaters;
-        let allow_torches = config.experimental_redstone_torches;
         let neighbors = Direction::ALL.map(|face| {
             let neighbor = pos.relative(face);
             self.may_use(neighbor.chunk())
                 .then(|| self.chunks.block(neighbor))
                 .flatten()
         });
+        self.lamp_action_from_neighbors(config, pos, state, neighbors)
+    }
+
+    fn lamp_action_from_neighbors(
+        &self,
+        config: &crate::config::ServerConfig,
+        pos: BlockPos,
+        state: BlockState,
+        neighbors: [Option<BlockState>; 6],
+    ) -> Option<block::lamp_power::LampAction> {
+        let allow_wire = config.experimental_flat_wire;
+        let allow_repeaters = config.experimental_repeaters;
+        let allow_torches = config.experimental_redstone_torches;
         let mut unknown_comparator = false;
         if state.block().name == "redstone_lamp"
             && Direction::ALL.into_iter().zip(neighbors).any(|(face, neighbor)| {
@@ -3486,6 +3496,68 @@ impl Region {
         } else {
             action
         }
+    }
+
+    /// Read only; the generic lamp queue and observer ownership are untouched.
+    #[allow(
+        dead_code,
+        reason = "reserved for a separately ordered daylight lamp consumer"
+    )]
+    pub(super) fn observe_sampled_daylight_lamp(
+        &self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+    ) -> Option<block::lamp_power::DaylightLampObservation> {
+        use super::block::{lamp_power, toggle_use::is_daylight_detector};
+        if !ctx.config.experimental_direct_redstone
+            || !ctx.config.experimental_daylight_detector_periodic
+            || ctx.world.dimension != morecore_types::Dimension::Overworld
+            || !self.may_use(pos.chunk())
+            || !(ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
+        {
+            return None;
+        }
+        let lamp = self.chunks.loaded_terrain_block(pos)?;
+        if !lamp.is_valid() || lamp.block().name != "redstone_lamp" {
+            return None;
+        }
+        let (holder, true) = self.chunks.daylight_holder(pos.chunk())? else {
+            return None;
+        };
+        let neighbors = Direction::ALL.map(|face| {
+            let from = pos.relative(face);
+            (self.may_use(from.chunk()) && (ctx.world.min_y()..=ctx.world.max_y()).contains(&from.y))
+                .then(|| self.chunks.loaded_terrain_block(from))
+                .flatten()
+        });
+        let detector_inputs = Direction::ALL
+            .into_iter()
+            .zip(neighbors)
+            .filter_map(|(face, state)| {
+                let state = state.filter(|&s| is_daylight_detector(s))?;
+                let from = pos.relative(face);
+                // Face is lamp → source. Lamp above the detector (Down here)
+                // closes its column and falls outside the five known routes.
+                let certified = face != Direction::Down
+                    && from.chunk() == pos.chunk()
+                    && self.chunks.daylight_holder(from.chunk()) == Some((holder, true))
+                    && self.sampled_daylight_is_current(ctx, from, state);
+                Some(
+                    certified
+                        .then(|| state.get("power").and_then(|power| power.parse::<u8>().ok()))
+                        .flatten(),
+                )
+            });
+        let mut ordinary = self.lamp_action_from_neighbors(ctx.config, pos, lamp, neighbors);
+        if matches!(ordinary, Some(lamp_power::LampAction::Unpowered(_)))
+            && ctx.config.experimental_observer_lamps
+            && (self.observer_lamps.contains(pos) || self.observer_powers_receiver(pos))
+        {
+            // Held/pending observer transitions have their own ownership;
+            // this adapter must not classify their active lane as known zero.
+            ordinary = Some(lamp_power::LampAction::Unknown);
+        }
+        lamp_power::observe_daylight_lamp(ordinary, detector_inputs)
     }
 
     pub(super) fn refresh_direct_lamps(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {

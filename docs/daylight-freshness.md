@@ -43,3 +43,28 @@ cannot read it. At a minimum, release decisions that require the periodic
 sample must consult it after the periodic pass with edit/ownership rechecks;
 intermediate source transitions and pending timer cancellation need their
 own ordered proof. No consumer or release hook is installed here.
+
+## Owned lamp read, not a lamp transition
+
+The read-only candidate combines the ordinary known lamp inputs and the direct
+certified detector display. Only the four horizontal receivers and the one
+below the detector are admitted; the lamp above is outside the open-sky
+route. The lamp and positive detector must be in the same loaded, sent
+holder. Unknown detector observations don't override a known positive in
+either lane and cannot establish known zero. There is no dust source or
+change to normal lamp behavior.
+
+Do not reuse the existing lamp-off queue unchanged. It drains before inbox
+and before periodic sampling, removes an entry before reevaluating it, and
+its lamp release checks ordinary inputs only. Generic neighbor refresh can
+also enqueue an ordinary off after a detector edit and before that detector
+has published a new certificate. Observer-held lamps have separate lease
+ownership; a daylight read does not transfer it. Before adding mutations,
+bind each daylight transition and timer to its source, holder and exact
+receiver state (including replacements), evaluate source refresh/cancel
+before deciding a due release, keep unknown separate from known zero, and
+retire the release debt explicitly if that evidence cannot be reacquired.
+The four-tick native duration is world age. The outer tick advances before
+work that can return early (such as live chest reservation); use the world
+clock or prove scope excludes every divergence rather than borrowing that
+counter by assumption.
