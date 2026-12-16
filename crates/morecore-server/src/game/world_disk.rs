@@ -651,6 +651,44 @@ impl WorldDisk {
         Ok(self.read_chunk_image(pos, false)?.map(|(raw, _)| raw))
     }
 
+    /// Test-only continuation while the selected owned-fixture pair is held.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn with_fixture_pair_observation<T>(
+        &self,
+        root: &Path,
+        key: super::pair_checkpoint_recovery::PairIdentity,
+        biome: u16,
+        check: impl FnOnce(
+            super::pair_checkpoint_recovery::TerrainImage,
+            super::pair_checkpoint_recovery::PlayerImage,
+        ) -> T,
+    ) -> Result<Option<T>, WorldDiskError> {
+        use super::pair_checkpoint_recovery::{PlayerImage, TerrainImage};
+        if self.root != root || self.dimension != key.dimension {
+            return Ok(None);
+        }
+        let gate = CheckpointPairGate::default();
+        let Some(lease) = gate.try_pair(self, key.chunk, key.player, biome)? else {
+            return Ok(None);
+        };
+        let Some((terrain, revision)) = self.read_chunk_image(key.chunk, false)? else {
+            return Ok(None);
+        };
+        let Some((_, player)) = PlayerData::load_with_image(&self.root.join("playerdata"), key.player)?
+        else {
+            return Ok(None);
+        };
+        if revision != lease.observation.terrain
+            || <[u8; 32]>::from(Sha256::digest(&player)) != lease.observation.player
+            || !lease.still_current(self, biome)?
+        {
+            return Ok(None);
+        }
+        let outcome = check(TerrainImage::digest(&terrain), PlayerImage::digest(&player));
+        drop(lease);
+        Ok(Some(outcome))
+    }
+
     /// The terrain write retains the exact observed inline slot revision.
     /// External input returns an error before preparing a replacement.
     #[cfg(all(test, target_os = "linux"))]

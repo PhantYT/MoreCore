@@ -555,6 +555,60 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    #[derive(Debug, PartialEq, Eq)]
+    enum CleanupFixtureResult {
+        Refused,
+        RemovedUnconfirmed,
+        Removed,
+    }
+
+    /// The marker name is private to the exclusively owned fixture. Closing
+    /// the pair guard is not a filesystem lock against external writers.
+    #[cfg(test)]
+    fn cleanup_confirmed_fixture(
+        confirmed: &ConfirmedFixtureImage<'_>,
+        trusted: &Registration,
+        disk: &super::super::world_disk::WorldDisk,
+        identity: crate::game::pair_checkpoint_recovery::PairIdentity,
+        biome: u16,
+        before_unlink: impl FnOnce() -> io::Result<()>,
+        after_unlink: impl FnOnce() -> io::Result<()>,
+    ) -> CleanupFixtureResult {
+        use CleanupFixtureResult::*;
+        let level = confirmed.root._level;
+        disk.with_fixture_pair_observation(level.world_root(), identity, biome, |terrain, player| {
+            if fixture_admission(Some(confirmed), identity, Some(terrain), Some(player))
+                != FixtureAdmission::Complete
+            {
+                return Refused;
+            }
+            let Some(reopened) = confirm_fixture_image(level, trusted, biome) else {
+                return Refused;
+            };
+            let same_file = confirmed
+                ._file
+                .metadata()
+                .and_then(|before| reopened._file.metadata().map(|after| key(&before) == key(&after)))
+                .unwrap_or(false);
+            if !same_file || reopened.images.encode_frame() != confirmed.images.encode_frame() {
+                return Refused;
+            }
+            let visible = PathBuf::from(format!("/proc/self/fd/{}", reopened.root._directory.as_raw_fd()))
+                .join(".morecore-pair-images-fixture-visible");
+            if before_unlink().is_err() || fs::remove_file(visible).is_err() {
+                return Refused;
+            }
+            if after_unlink().is_err() || reopened.root._directory.sync_all().is_err() {
+                return RemovedUnconfirmed;
+            }
+            Removed
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(Refused)
+    }
+
+    #[cfg(test)]
     fn afterimage_frame_publication_boundaries(server: &Path) {
         use crate::game::{
             pair_checkpoint_recovery::{
@@ -756,6 +810,11 @@ mod paired_root_witness {
         fs::remove_file(&visible).unwrap();
         assert_eq!(publish(&proof, &terrain_frame, false), Published);
         let confirmed = confirm_fixture_image(&world, &trusted, biome).unwrap();
+        assert_eq!(
+            cleanup_confirmed_fixture(&confirmed, &trusted, &disk, key, biome, ok, ok),
+            CleanupFixtureResult::Refused
+        );
+        assert_eq!(fs::read(&visible).unwrap(), terrain_frame);
         assert!(replay_fixture_terrain_side(&confirmed, &mut disk, key, biome).unwrap());
         drop(disk);
 
@@ -773,7 +832,35 @@ mod paired_root_witness {
             BlockState::AIR
         );
         assert!(!replay_fixture_terrain_side(&confirmed, &mut disk, key, biome).unwrap());
-        assert_eq!(fs::read(profile_path).unwrap(), profile_file);
+        assert_eq!(fs::read(&profile_path).unwrap(), profile_file);
+
+        // A visible unlink and a durable unlink are different outcomes.
+        let terrain_path = root.join("region").join("r.-2.0.mca");
+        let terrain_file = fs::read(&terrain_path).unwrap();
+        assert_eq!(
+            cleanup_confirmed_fixture(&confirmed, &trusted, &disk, key, biome, cut, ok),
+            CleanupFixtureResult::Refused
+        );
+        assert_eq!(fs::read(&visible).unwrap(), terrain_frame);
+        assert_eq!(
+            cleanup_confirmed_fixture(&confirmed, &trusted, &disk, key, biome, ok, cut),
+            CleanupFixtureResult::RemovedUnconfirmed
+        );
+        assert!(!visible.exists());
+        assert_eq!(publish(&proof, &terrain_frame, false), Published);
+        // The fresh file has the same bytes but a different held identity.
+        assert_eq!(
+            cleanup_confirmed_fixture(&confirmed, &trusted, &disk, key, biome, ok, ok),
+            CleanupFixtureResult::Refused
+        );
+        let fresh = confirm_fixture_image(&world, &trusted, biome).unwrap();
+        assert_eq!(
+            cleanup_confirmed_fixture(&fresh, &trusted, &disk, key, biome, ok, ok),
+            CleanupFixtureResult::Removed
+        );
+        assert!(confirm_fixture_image(&world, &trusted, biome).is_none());
+        assert_eq!(fs::read(&terrain_path).unwrap(), terrain_file);
+        assert_eq!(fs::read(&profile_path).unwrap(), profile_file);
     }
 
     #[cfg(test)]
