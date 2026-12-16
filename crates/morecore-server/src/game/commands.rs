@@ -1078,6 +1078,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "nether_bricks",
     "red_nether_bricks",
     "sandstone",
+    "tuff",
     "red_sandstone",
     "stone_bricks",
     "vine",

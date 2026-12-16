@@ -267,6 +267,16 @@ pub(super) fn chiseled_masonry(slab: &str) -> Option<&'static str> {
         "stone_brick_slab" => "chiseled_stone_bricks",
         "sandstone_slab" => "chiseled_sandstone",
         "red_sandstone_slab" => "chiseled_red_sandstone",
+        "tuff_slab" => "chiseled_tuff",
+        "tuff_brick_slab" => "chiseled_tuff_bricks",
+        _ => return None,
+    })
+}
+
+pub(super) fn tuff_square(block: &str) -> Option<&'static str> {
+    Some(match block {
+        "tuff" => "polished_tuff",
+        "polished_tuff" => "tuff_bricks",
         _ => return None,
     })
 }
@@ -412,6 +422,7 @@ enum Ingredient {
     SmoothStone,
     StoneSlab,
     CarvableSlab,
+    TuffMasonry,
     MagmaCream,
     Honeycomb,
     Snowball,
@@ -534,6 +545,7 @@ impl Ingredient {
             "smooth_stone_slab" => Some(Self::SmoothStoneSlab),
             "stone_slab" => Some(Self::StoneSlab),
             name if chiseled_masonry(name).is_some() => Some(Self::CarvableSlab),
+            "tuff" | "polished_tuff" | "tuff_bricks" => Some(Self::TuffMasonry),
             "magma_cream" => Some(Self::MagmaCream),
             "honeycomb" => Some(Self::Honeycomb),
             "snowball" => Some(Self::Snowball),
@@ -823,6 +835,25 @@ impl Workbench {
         let full_copper =
             |ingredient| matches!(ingredient, Ingredient::CopperBlock | Ingredient::CuttableCopper);
         let (output, count) = match mask {
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::TuffMasonry) =>
+            {
+                (
+                    tuff_square(self.exact_material(&materials, |item| item == Ingredient::TuffMasonry)?)?,
+                    4,
+                )
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::TuffMasonry) => {
+                let name = self.exact_material(&materials, |item| item == Ingredient::TuffMasonry)?;
+                (
+                    match name {
+                        "tuff" => "tuff_slab",
+                        "tuff_bricks" => "tuff_brick_slab",
+                        _ => return None,
+                    },
+                    6,
+                )
+            }
             SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
                 if uniform(Ingredient::CopperBlock) || uniform(Ingredient::CuttableCopper) =>
             {
@@ -4052,6 +4083,59 @@ mod tests {
         assert!(bench.pickup(38, 0));
         assert!(bench.craft_plan(false).is_none());
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_tuff_masonry_workbench_positions_and_debits() {
+        let squares: &[&[i16]] = &[&[1, 2, 4, 5], &[2, 3, 5, 6], &[4, 5, 7, 8], &[5, 6, 8, 9]];
+        let rows: &[&[i16]] = &[&[1, 2, 3], &[4, 5, 6], &[7, 8, 9]];
+        let columns: &[&[i16]] = &[&[1, 4], &[2, 5], &[3, 6], &[4, 7], &[5, 8], &[6, 9]];
+        let stage = |inputs: &[(&str, &[i16])]| {
+            let mut backpack = [None; BACKPACK];
+            for (i, &(source, _)) in inputs.iter().enumerate() {
+                backpack[27 + i] = Some(item(source, 8));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (i, &(_, cells)) in inputs.iter().enumerate() {
+                let slot = 37 + i as i16;
+                assert!(bench.pickup(slot, 0));
+                for &cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(slot, 0));
+            }
+            (backpack, bench)
+        };
+        for (source, output, count, shapes) in [
+            ("tuff", "polished_tuff", 4, squares),
+            ("polished_tuff", "tuff_bricks", 4, squares),
+            ("tuff", "tuff_slab", 6, rows),
+            ("tuff_bricks", "tuff_brick_slab", 6, rows),
+            ("tuff_slab", "chiseled_tuff", 1, columns),
+            ("tuff_brick_slab", "chiseled_tuff_bricks", 1, columns),
+        ] {
+            for &cells in shapes {
+                let (backpack, bench) = stage(&[(source, cells)]);
+                assert_eq!(bench.result(), Some(item(output, count)));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item(source, 8 - cells.len() as i32)));
+                assert_eq!(plan.backpack[35], Some(item(output, count)));
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+        let negative: &[&[(&str, &[i16])]] = &[
+            &[("tuff", &[1, 2, 3, 4])],
+            &[("tuff", &[1, 2]), ("polished_tuff", &[4, 5])],
+            &[("tuff_bricks", &[1, 4, 7])],
+            &[("tuff_slab", &[1, 2])],
+            &[("tuff_slab", &[1]), ("tuff_brick_slab", &[4])],
+        ];
+        for inputs in negative {
+            let (backpack, bench) = stage(inputs);
+            assert!(bench.result().is_none());
+            assert!(bench.craft_plan(false).is_none());
+            assert_eq!(bench.backpack, backpack);
+        }
     }
 
     #[test]

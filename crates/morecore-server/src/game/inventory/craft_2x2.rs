@@ -5,7 +5,7 @@ use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
 use super::super::workbench::{
-    chiseled_masonry, cut_copper_result, dye_blend, primary_dye, wooden_controls, wool_carpet,
+    chiseled_masonry, cut_copper_result, dye_blend, primary_dye, tuff_square, wooden_controls, wool_carpet,
 };
 
 const WOOD: [(&str, &str); 6] = [
@@ -293,6 +293,9 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_meal")) => ("white_dye", 1),
         m if m.count_ones() >= 2 && materials.iter().flatten().all(|item| item.ends_with("_dye")) => {
             dye_blend(materials.into_iter().flatten())?
+        }
+        0b1111 if materials == [materials[0]; 4] && first_material.and_then(tuff_square).is_some() => {
+            (tuff_square(first_material?)?, 4)
         }
         0b1111 if materials == [materials[0]; 4] => (cut_copper_result(materials[0]?)?, 4),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
@@ -890,6 +893,47 @@ mod tests {
             assert_eq!(result.remaining[1].unwrap().count, 1);
             assert!(plan([None, block, Some(item(gem, 1)), None]).is_none());
         }
+    }
+
+    #[test]
+    fn exact_tuff_masonry_personal_needs_square_or_vertical_matching_slabs() {
+        for (source, output) in [("tuff", "polished_tuff"), ("polished_tuff", "tuff_bricks")] {
+            let stack = Some(item(source, 2));
+            let out = plan([stack; 4]).unwrap();
+            assert_eq!(out.output, item(output, 4));
+            assert_eq!(out.remaining, [Some(item(source, 1)); 4]);
+            assert!(plan([stack, stack, stack, None]).is_none());
+        }
+        for (source, output) in [
+            ("tuff_slab", "chiseled_tuff"),
+            ("tuff_brick_slab", "chiseled_tuff_bricks"),
+        ] {
+            let stack = Some(item(source, 2));
+            for grid in [[stack, None, stack, None], [None, stack, None, stack]] {
+                let out = plan(grid).unwrap();
+                assert_eq!(out.output, item(output, 1));
+                assert_eq!(out.remaining, grid.map(|slot| slot.map(|_| item(source, 1))));
+            }
+            assert!(plan([stack, stack, None, None]).is_none());
+        }
+        assert!(
+            plan([
+                Some(item("tuff_slab", 1)),
+                None,
+                Some(item("tuff_brick_slab", 1)),
+                None
+            ])
+            .is_none()
+        );
+        assert!(
+            plan([
+                Some(item("tuff", 1)),
+                Some(item("tuff", 1)),
+                Some(item("tuff", 1)),
+                Some(item("polished_tuff", 1))
+            ])
+            .is_none()
+        );
     }
 
     #[test]
