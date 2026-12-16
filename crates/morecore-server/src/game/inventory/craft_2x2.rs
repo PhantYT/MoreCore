@@ -5,7 +5,7 @@ use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
 use super::super::workbench::{
-    chiseled_masonry, cut_copper_result, primary_dye, two_dye_blend, wooden_controls, wool_carpet,
+    chiseled_masonry, cut_copper_result, dye_blend, primary_dye, wooden_controls, wool_carpet,
 };
 
 const WOOD: [(&str, &str); 6] = [
@@ -291,9 +291,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
             primary_dye(first_material?)?
         }
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_meal")) => ("white_dye", 1),
-        m if m.count_ones() == 2 => {
-            let mut ingredients = materials.into_iter().flatten();
-            two_dye_blend(ingredients.next()?, ingredients.next()?)?
+        m if m.count_ones() >= 2 && materials.iter().flatten().all(|item| item.ends_with("_dye")) => {
+            dye_blend(materials.into_iter().flatten())?
         }
         0b1111 if materials == [materials[0]; 4] => (cut_copper_result(materials[0]?)?, 4),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
@@ -1267,6 +1266,44 @@ mod tests {
             ("blue_dye", "bone_meal"),
         ] {
             assert!(plan([Some(item(a, 2)), None, None, Some(item(b, 1))]).is_none());
+        }
+    }
+
+    #[test]
+    fn exact_multi_dye_blends_need_each_repeated_personal_cell() {
+        let cases: [(&[&str], &str, i32); 3] = [
+            (&["black_dye", "white_dye", "white_dye"], "light_gray_dye", 3),
+            (&["blue_dye", "red_dye", "pink_dye"], "magenta_dye", 3),
+            (&["blue_dye", "red_dye", "red_dye", "white_dye"], "magenta_dye", 4),
+        ];
+        for (inputs, output, count) in cases {
+            for a in 0..4 {
+                for b in (0..4).filter(|&b| b != a) {
+                    for c in (0..4).filter(|&c| c != a && c != b) {
+                        let d = (0..4).find(|&d| d != a && d != b && d != c).unwrap();
+                        let mut grid = [None; 4];
+                        let mut remaining = [None; 4];
+                        for (i, (&name, slot)) in inputs.iter().zip([a, b, c, d]).enumerate() {
+                            grid[slot] = Some(item(name, i as i32 + 1));
+                            remaining[slot] = (i != 0).then(|| item(name, i as i32));
+                        }
+                        let out = plan(grid).unwrap();
+                        assert_eq!(out.output, item(output, count));
+                        assert_eq!(out.remaining, remaining);
+                    }
+                }
+            }
+        }
+        // Extra units inside a stack are not extra recipe cells.
+        let gray = plan([Some(item("black_dye", 1)), Some(item("white_dye", 2)), None, None]).unwrap();
+        assert_eq!(gray.output, item("gray_dye", 2));
+        for inputs in [
+            ["black_dye", "black_dye", "white_dye", ""],
+            ["blue_dye", "red_dye", "white_dye", ""],
+            ["blue_dye", "red_dye", "white_dye", "white_dye"],
+            ["lapis_lazuli", "red_dye", "red_dye", "white_dye"],
+        ] {
+            assert!(plan(inputs.map(|name| (!name.is_empty()).then(|| item(name, 2)))).is_none());
         }
     }
 

@@ -220,10 +220,25 @@ const DYE_BLENDS: [(&str, &str, &str); 9] = [
     ("red_dye", "yellow_dye", "orange_dye"),
 ];
 
-pub(super) fn two_dye_blend(a: &str, b: &str) -> Option<(&'static str, i32)> {
-    DYE_BLENDS.iter().find_map(|&(first, second, result)| {
-        ((a, b) == (first, second) || (b, a) == (first, second)).then_some((result, 2))
-    })
+/// Preserve exact multiplicity: an occupied crafting cell is one ingredient.
+pub(super) fn dye_blend<'a>(inputs: impl IntoIterator<Item = &'a str>) -> Option<(&'static str, i32)> {
+    let mut dyes = [""; 4];
+    let mut len = 0;
+    for input in inputs {
+        *dyes.get_mut(len)? = input;
+        len += 1;
+    }
+    let dyes = &mut dyes[..len];
+    dyes.sort_unstable();
+    match dyes {
+        [a, b] => DYE_BLENDS
+            .iter()
+            .find_map(|&(first, second, result)| ((*a, *b) == (first, second)).then_some((result, 2))),
+        ["black_dye", "white_dye", "white_dye"] => Some(("light_gray_dye", 3)),
+        ["blue_dye", "pink_dye", "red_dye"] => Some(("magenta_dye", 3)),
+        ["blue_dye", "red_dye", "red_dye", "white_dye"] => Some(("magenta_dye", 4)),
+        _ => None,
+    }
 }
 
 pub(super) fn wool_carpet(wool: &str) -> Option<&'static str> {
@@ -1676,12 +1691,11 @@ impl Workbench {
             m if m.count_ones() == 1 && uniform(Ingredient::DiamondBlock) => ("diamond", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::EmeraldBlock) => ("emerald", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::LapisBlock) => ("lapis_lazuli", 9),
-            m if m.count_ones() == 2 && uniform(Ingredient::ColorDye) => {
-                let mut dyes = self.grid.iter().flatten().map(|cell| {
+            m if (2..=4).contains(&m.count_ones()) && uniform(Ingredient::ColorDye) => {
+                dye_blend(self.grid.iter().flatten().filter_map(|cell| {
                     let input = self.backpack[cell.source]?;
                     Some(ITEMS.get(usize::from(input.item))?.name)
-                });
-                two_dye_blend(dyes.next()??, dyes.next()??)?
+                }))?
             }
             m if m.count_ones() == 1
                 && materials
@@ -6278,6 +6292,49 @@ mod tests {
             ("blue_dye", "bone_meal"),
         ] {
             let (backpack, bench) = open(first, second, 1, 9);
+            assert!(bench.result().is_none());
+            assert!(bench.craft_plan(false).is_none());
+            assert_eq!(bench.backpack, backpack);
+        }
+    }
+
+    #[test]
+    fn exact_multi_dye_blends_charge_repeated_slots_from_the_same_workbench_stack() {
+        let cases: [(&[usize], &str, i32); 3] = [
+            (&[0, 1, 1], "light_gray_dye", 3),
+            (&[2, 3, 4], "magenta_dye", 3),
+            (&[2, 4, 4, 1], "magenta_dye", 4),
+        ];
+        let colors = ["black_dye", "white_dye", "blue_dye", "pink_dye", "red_dye"];
+        let stage = |inputs: &[usize], cells: &[i16]| {
+            let mut backpack = [None; BACKPACK];
+            for (i, color) in colors.iter().enumerate() {
+                backpack[27 + i] = Some(item(color, 4));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (&source, &cell) in inputs.iter().zip(cells) {
+                let slot = 37 + source as i16;
+                assert!(bench.pickup(slot, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(slot, 0));
+            }
+            (backpack, bench)
+        };
+        for (inputs, output, count) in cases {
+            for cells in [[9, 3, 5, 1], [1, 2, 3, 4], [6, 8, 1, 9]] {
+                let (backpack, bench) = stage(inputs, &cells);
+                assert_eq!(bench.result(), Some(item(output, count)));
+                let plan = bench.craft_plan(false).unwrap();
+                for (i, color) in colors.iter().enumerate() {
+                    let debit = inputs.iter().filter(|&&slot| slot == i).count() as i32;
+                    assert_eq!(plan.backpack[27 + i], Some(item(color, 4 - debit)));
+                }
+                assert_eq!(plan.backpack[35], Some(item(output, count)));
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+        for inputs in [&[0, 0, 1][..], &[2, 4, 1], &[2, 4, 1, 1], &[2, 4, 4, 1, 3]] {
+            let (backpack, bench) = stage(inputs, &[9, 3, 5, 1, 4]);
             assert!(bench.result().is_none());
             assert!(bench.craft_plan(false).is_none());
             assert_eq!(bench.backpack, backpack);

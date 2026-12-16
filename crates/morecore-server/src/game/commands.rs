@@ -1072,6 +1072,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "red_dye",
     "blue_dye",
     "green_dye",
+    "white_dye",
     "quartz_block",
     "smooth_quartz",
     "nether_bricks",
