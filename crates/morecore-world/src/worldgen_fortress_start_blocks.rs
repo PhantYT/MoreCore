@@ -1011,13 +1011,20 @@ pub fn fortress_simple_start_chunk_overlay(
     world_max_y: i32,
     replaceable: impl FnMut([i32; 3]) -> Option<bool>,
 ) -> Option<Vec<([i32; 3], StartBlock)>> {
-    fortress_start_chunk_overlay_impl(pieces, chunk_origin, world_min_y, world_max_y, false, replaceable)?
-        .into_iter()
-        .map(|intent| match intent {
-            FortressChunkIntent::SetBlock { pos, block } => Some((pos, block)),
-            FortressChunkIntent::MarkFenceShape { .. } => None,
-        })
-        .collect()
+    fortress_start_chunk_overlay_impl(
+        bridge_chunk_pieces(pieces),
+        chunk_origin,
+        world_min_y,
+        world_max_y,
+        false,
+        replaceable,
+    )?
+    .into_iter()
+    .map(|intent| match intent {
+        FortressChunkIntent::SetBlock { pos, block } => Some((pos, block)),
+        FortressChunkIntent::MarkFenceShape { .. } => None,
+    })
+    .collect()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1042,11 +1049,60 @@ pub fn fortress_start_chunk_overlay_intents(
     world_max_y: i32,
     replaceable: impl FnMut([i32; 3]) -> Option<bool>,
 ) -> Option<Vec<FortressChunkIntent>> {
-    fortress_start_chunk_overlay_impl(pieces, chunk_origin, world_min_y, world_max_y, true, replaceable)
+    fortress_start_chunk_overlay_impl(
+        bridge_chunk_pieces(pieces),
+        chunk_origin,
+        world_min_y,
+        world_max_y,
+        true,
+        replaceable,
+    )
+}
+
+/// Piece metadata for the supported no-write diagnostic. Live piece effects,
+/// including pending chest work, are not represented as executable operations.
+#[derive(Clone, Copy, Debug)]
+pub enum FortressChunkPiece {
+    Bridge {
+        piece: FortressBridgePiece,
+        filler_seed: Option<i32>,
+    },
+    Castle {
+        piece: FortressCastleSelection,
+        facing: FortressFacing,
+    },
+}
+
+/// Preview supported bridge pieces, small castle corridors, and small castle
+/// corridor crossings in original container order. Any other selected
+/// program is refused before sampling terrain.
+pub fn fortress_mixed_start_chunk_overlay_intents(
+    pieces: &[FortressChunkPiece],
+    chunk_origin: [i32; 2],
+    world_min_y: i32,
+    world_max_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<FortressChunkIntent>> {
+    fortress_start_chunk_overlay_impl(
+        pieces.iter().copied(),
+        chunk_origin,
+        world_min_y,
+        world_max_y,
+        true,
+        replaceable,
+    )
+}
+
+fn bridge_chunk_pieces(
+    pieces: &[(FortressBridgePiece, Option<i32>)],
+) -> impl Iterator<Item = FortressChunkPiece> + '_ {
+    pieces
+        .iter()
+        .map(|&(piece, filler_seed)| FortressChunkPiece::Bridge { piece, filler_seed })
 }
 
 fn fortress_start_chunk_overlay_impl(
-    pieces: &[(FortressBridgePiece, Option<i32>)],
+    pieces: impl Iterator<Item = FortressChunkPiece>,
     chunk_origin: [i32; 2],
     world_min_y: i32,
     world_max_y: i32,
@@ -1055,6 +1111,7 @@ fn fortress_start_chunk_overlay_impl(
 ) -> Option<Vec<FortressChunkIntent>> {
     use std::collections::BTreeMap;
 
+    let pieces = pieces.take(9).collect::<Vec<_>>();
     let [x, z] = chunk_origin;
     if pieces.len() > 8
         || x.rem_euclid(16) != 0
@@ -1067,38 +1124,62 @@ fn fortress_start_chunk_overlay_impl(
     let hi = [x.checked_add(15)?, world_max_y, z.checked_add(15)?];
     let bounds = pieces
         .iter()
-        .map(|(piece, _)| (piece.min, piece.max))
+        .map(|p| match p {
+            FortressChunkPiece::Bridge { piece, .. } => (piece.min, piece.max),
+            FortressChunkPiece::Castle { piece, .. } => (piece.min, piece.max),
+        })
         .collect::<Vec<_>>();
     let selected = fortress_chunk_piece_indices(&bounds, lo, hi)?;
 
     for &index in &selected {
-        let (piece, seed) = pieces[index];
-        let dimensions = match piece.kind {
-            FortressBridgePieceKind::Crossing
-            | FortressBridgePieceKind::Straight
-            | FortressBridgePieceKind::Room
-                if seed.is_none() && (admit_fences || piece.kind == FortressBridgePieceKind::Crossing) =>
+        let dimensions = match pieces[index] {
+            FortressChunkPiece::Castle { piece, .. }
+                if admit_fences
+                    && matches!(
+                        piece.kind,
+                        Some(FortressCastlePieceKind::Corridor | FortressCastlePieceKind::Crossing)
+                    )
+                    && !piece.chest_pending
+                    && piece.filler_seed.is_none()
+                    && (1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) =>
             {
-                if !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) {
-                    return None;
-                }
-                match piece.kind {
-                    FortressBridgePieceKind::Crossing => [18, 9, 18],
-                    FortressBridgePieceKind::Room => [6, 8, 6],
-                    _ if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => [18, 9, 4],
-                    _ => [4, 9, 18],
-                }
+                [4, 6, 4]
             }
-            FortressBridgePieceKind::EndFiller if seed.is_some() => {
-                if matches!(piece.facing, FortressFacing::East | FortressFacing::West) {
-                    [7, 9, 4]
-                } else {
-                    [4, 9, 7]
+            FortressChunkPiece::Castle { .. } => return None,
+            FortressChunkPiece::Bridge {
+                piece,
+                filler_seed: seed,
+            } => match piece.kind {
+                FortressBridgePieceKind::Crossing
+                | FortressBridgePieceKind::Straight
+                | FortressBridgePieceKind::Room
+                    if seed.is_none()
+                        && (admit_fences || piece.kind == FortressBridgePieceKind::Crossing) =>
+                {
+                    if !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) {
+                        return None;
+                    }
+                    match piece.kind {
+                        FortressBridgePieceKind::Crossing => [18, 9, 18],
+                        FortressBridgePieceKind::Room => [6, 8, 6],
+                        _ if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => {
+                            [18, 9, 4]
+                        }
+                        _ => [4, 9, 18],
+                    }
                 }
-            }
-            _ => return None,
+                FortressBridgePieceKind::EndFiller if seed.is_some() => {
+                    if matches!(piece.facing, FortressFacing::East | FortressFacing::West) {
+                        [7, 9, 4]
+                    } else {
+                        [4, 9, 7]
+                    }
+                }
+                _ => return None,
+            },
         };
-        if (0..3).any(|axis| piece.max[axis].checked_sub(piece.min[axis]) != Some(dimensions[axis])) {
+        let (min, max) = bounds[index];
+        if (0..3).any(|axis| max[axis].checked_sub(min[axis]) != Some(dimensions[axis])) {
             return None;
         }
     }
@@ -1106,7 +1187,6 @@ fn fortress_start_chunk_overlay_impl(
     let mut overlay = BTreeMap::new();
     let mut result = Vec::new();
     for index in selected {
-        let (piece, seed) = pieces[index];
         // In the supported programs, supports start below the body and
         // their columns are disjoint, so only preceding pieces can affect reads.
         let sample = |pos| match overlay.get(&pos) {
@@ -1115,18 +1195,32 @@ fn fortress_start_chunk_overlay_impl(
             Some(_) => None,
             None => replaceable(pos),
         };
-        let writes = match piece.kind {
-            FortressBridgePieceKind::Crossing => {
-                fortress_crossing_intents_with_supports(piece, lo, hi, world_min_y, sample)?
-            }
-            FortressBridgePieceKind::Straight => {
-                fortress_straight_intents_with_supports(piece, lo, hi, world_min_y, sample)?
-            }
-            FortressBridgePieceKind::Room => {
-                fortress_room_intents_with_supports(piece, lo, hi, world_min_y, sample)?
-            }
-            FortressBridgePieceKind::EndFiller => fortress_end_filler_intents(piece, seed, lo, hi)?,
-            _ => return None,
+        let writes = match pieces[index] {
+            FortressChunkPiece::Castle { piece, facing } => match piece.kind {
+                Some(FortressCastlePieceKind::Corridor) => {
+                    fortress_small_corridor_intents_with_supports(piece, facing, lo, hi, world_min_y, sample)?
+                }
+                Some(FortressCastlePieceKind::Crossing) => {
+                    fortress_small_crossing_intents_with_supports(piece, facing, lo, hi, world_min_y, sample)?
+                }
+                _ => return None,
+            },
+            FortressChunkPiece::Bridge {
+                piece,
+                filler_seed: seed,
+            } => match piece.kind {
+                FortressBridgePieceKind::Crossing => {
+                    fortress_crossing_intents_with_supports(piece, lo, hi, world_min_y, sample)?
+                }
+                FortressBridgePieceKind::Straight => {
+                    fortress_straight_intents_with_supports(piece, lo, hi, world_min_y, sample)?
+                }
+                FortressBridgePieceKind::Room => {
+                    fortress_room_intents_with_supports(piece, lo, hi, world_min_y, sample)?
+                }
+                FortressBridgePieceKind::EndFiller => fortress_end_filler_intents(piece, seed, lo, hi)?,
+                _ => return None,
+            },
         };
         for (pos, block) in writes {
             overlay.insert(pos, block);
@@ -1139,6 +1233,106 @@ fn fortress_start_chunk_overlay_impl(
         }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod castle_start_chunk_overlay_tests {
+    use super::*;
+    use FortressBridgePieceKind::EndFiller;
+    use FortressCastlePieceKind::{Corridor, Crossing, LeftTurn};
+    use FortressChunkIntent::{MarkFenceShape, SetBlock};
+    use FortressChunkPiece::{Bridge, Castle};
+    use FortressFacing::{East, North, South, West};
+
+    #[test]
+    fn native_mixed_castle_preview_matches_selected_clipped_order() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-castle-overlay-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 16);
+        for line in cases.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let (facing, opposite) = match f[0] {
+                "north" => (North, South),
+                "south" => (South, North),
+                "west" => (West, East),
+                "east" => (East, West),
+                _ => panic!("{line}"),
+            };
+            let castle = |kind, facing, min, max| Castle {
+                piece: FortressCastleSelection {
+                    kind: Some(kind),
+                    min,
+                    max,
+                    chest_pending: false,
+                    filler_seed: None,
+                },
+                facing,
+            };
+            let mut pieces = [
+                castle(Corridor, facing, [-1, 38, 0], [3, 44, 4]),
+                castle(LeftTurn, facing, [16, 54, 0], [20, 60, 4]),
+                Bridge {
+                    piece: FortressBridgePiece {
+                        kind: EndFiller,
+                        facing: South,
+                        min: [0, 49, 1],
+                        max: [4, 58, 8],
+                    },
+                    filler_seed: Some(-1_155_099_828),
+                },
+                castle(Crossing, opposite, [-1, 59, 0], [3, 65, 4]),
+            ];
+            if f[1] == "1" {
+                pieces.reverse();
+            }
+            let actual = fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |p| {
+                if f[2] == "unknown" { None } else { Some(p[1] > 32) }
+            });
+            if f[2] == "unknown" {
+                assert!(actual.is_none(), "{line}");
+                continue;
+            }
+
+            let actual = actual.unwrap();
+            assert_eq!(actual.len(), f[2].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(
+                actual
+                    .iter()
+                    .filter(|e| matches!(e, MarkFenceShape { .. }))
+                    .count(),
+                f[4].parse::<usize>().unwrap(),
+                "{line}"
+            );
+            let mut hash = 0xcbf29ce484222325_u64;
+            for step in actual {
+                let ([x, y, z], kind) = match step {
+                    SetBlock {
+                        pos,
+                        block: StartBlock::Air,
+                    } => (pos, 0),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherBricks,
+                    } => (pos, 1),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryFence(bits),
+                    } => (pos, 16 + i32::from(bits)),
+                    MarkFenceShape { pos } => (pos, 32),
+                    _ => panic!(),
+                };
+                assert!((0..16).contains(&x) && (0..16).contains(&z));
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[3], 16).unwrap(), "{line}");
+
+            pieces[3] = castle(LeftTurn, facing, [0, 54, 0], [4, 60, 4]);
+            assert!(
+                fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |_| panic!()).is_none()
+            );
+        }
+    }
 }
 
 #[cfg(test)]

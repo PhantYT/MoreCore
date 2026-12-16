@@ -1,0 +1,16 @@
+north 0 632 4305fae4eea3a8aa 4 0 20 0
+north 0 unknown
+north 1 918 722cc5fda47666b9 4 0 20 0
+north 1 unknown
+south 0 632 2b230d781bb74c92 4 0 20 0
+south 0 unknown
+south 1 918 d988a470c4c37cb9 4 0 20 0
+south 1 unknown
+west 0 652 ea2593d6f9517ad2 8 0 20 0
+west 0 unknown
+west 1 938 67bae6eed7833c11 8 0 20 0
+west 1 unknown
+east 0 652 022c70eca431afa2 8 0 20 0
+east 0 unknown
+east 1 938 9c36599e1603c351 8 0 20 0
+east 1 unknown
