@@ -1,5 +1,9 @@
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
@@ -28,6 +32,17 @@ import net.minecraft.world.level.levelgen.structure.pieces.PiecesContainer;
 import net.minecraft.world.level.levelgen.structure.structures.NetherFortressStructure;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.QuartPos;
+import net.minecraft.world.level.StructureManager;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.levelgen.WorldgenRandom;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructureStart;
+import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
+import net.minecraft.world.level.storage.LevelStorageSource;
+import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.core.Direction;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.ChunkPos;
@@ -40,7 +55,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.structures.NetherFortressPieces;
 
 final class WorldgenFortressCandidateOverlayProbe {
-    private static final class UnknownTerrain extends RuntimeException {}
+    private record Capture(long events, long hash, int marks, int stairs) {}
 
     private static void event(long[] state, BlockPos pos, int type) {
         state[0]++;
@@ -51,6 +66,18 @@ final class WorldgenFortressCandidateOverlayProbe {
     private static int kind(BlockState block) {
         if (block.is(Blocks.AIR)) return 0;
         if (block.is(Blocks.NETHER_BRICKS)) return 1;
+        if (block.is(Blocks.NETHER_BRICK_STAIRS)) {
+            var facing = block.getValue(StairBlock.FACING);
+            if (block != Blocks.NETHER_BRICK_STAIRS.defaultBlockState().setValue(StairBlock.FACING, facing))
+                throw new AssertionError(block);
+            return 40 + switch (facing) {
+                case NORTH -> 0;
+                case EAST -> 1;
+                case SOUTH -> 2;
+                case WEST -> 3;
+                default -> throw new AssertionError(facing);
+            };
+        }
         if (!block.is(Blocks.NETHER_BRICK_FENCE) || block.getValue(FenceBlock.WATERLOGGED))
             throw new AssertionError(block);
         return 16 + (block.getValue(FenceBlock.NORTH) ? 1 : 0)
@@ -59,7 +86,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             + (block.getValue(FenceBlock.WEST) ? 8 : 0);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         try (var resources = new MultiPackResourceManager(PackType.SERVER_DATA,
@@ -68,7 +95,9 @@ final class WorldgenFortressCandidateOverlayProbe {
             var pending = TagLoader.loadTagsForExistingRegistries(resources, builtIn);
             var registries = RegistryDataLoader.load(resources, TagLoader.buildUpdatedLookups(builtIn, pending),
                 RegistryDataLoader.WORLDGEN_REGISTRIES);
-            run(args, registries);
+            if (args.length == 1 && args[0].equals("--castle-stairs"))
+                runCastleStairs(registries, builtIn, resources);
+            else run(args, registries);
         }
     }
 
@@ -111,7 +140,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var selected = start.getPieces().stream().filter(p -> p.getBoundingBox().intersects(clip)).toList();
             int mask = 0;
             for (var p : selected) mask |= pieceMask(p);
-            if ((mask & 64) != 0) {
+            if ((mask & (64 | 256)) != 0) {
                 if (!refused) {
                     refused = true;
                     System.out.printf("%d %d %d %d %d %d %d refused%n", seed, candidate.x, candidate.z,
@@ -125,49 +154,136 @@ final class WorldgenFortressCandidateOverlayProbe {
                 continue;
             seenKinds |= mask;
             witnessed++;
-            var blocks = new HashMap<BlockPos, BlockState>();
-            long[] write = {0, 0xcbf29ce484222325L};
-            int[] observed = {0, 0, 0};
-            int[] marks = {0};
-            var protoChunk = new ProtoChunk(chunk, UpgradeData.EMPTY, height, factory, null) {
-                @Override public void markPosForPostprocessing(BlockPos p) {
-                    var written = blocks.get(p);
-                    if (written == null || !written.is(Blocks.NETHER_BRICK_FENCE)) throw new AssertionError(p);
-                    event(write, p, 32);
-                    marks[0]++;
-                }
-            };
-            var level = (WorldGenLevel) Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(),
-                new Class<?>[]{WorldGenLevel.class}, (p,m,a) -> switch (m.getName()) {
-                    case "getMinY" -> 0;
-                    case "getFluidState" -> Fluids.EMPTY.defaultFluidState();
-                    case "getChunk" -> protoChunk;
-                    case "getBlockState" -> {
-                        var at = (BlockPos)a[0];
-                        var placed = blocks.get(at);
-                        if (placed != null) observed[Math.min(kind(placed),2)]++;
-                        yield placed != null ? placed : at.getY() <= 32
-                            ? Blocks.NETHERRACK.defaultBlockState() : Blocks.AIR.defaultBlockState();
-                    }
-                    case "setBlock" -> {
-                        var pos = (BlockPos)a[0];
-                        var state = (BlockState)a[1];
-                        if (!clip.isInside(pos) || !a[2].equals(2)) throw new AssertionError(pos);
-                        blocks.put(pos.immutable(), state);
-                        event(write, pos, kind(state));
-                        yield true;
-                    }
-                    default -> throw new AssertionError(m);
-                });
-            var placementRandom = new LegacyRandomSource(42);
-            start.placeInChunk(level,null,generator,placementRandom,clip,chunk);
-            if (placementRandom.nextInt() != new LegacyRandomSource(42).nextInt())
-                throw new AssertionError("placement RNG changed");
+            var result = capture(start, generator, factory, height, chunk, clip);
             System.out.printf("%d %d %d %d %d %d %d %d %d %016x %d%n",
                 seed, candidate.x, candidate.z, cx, cz, start.getPieces().size(), selected.size(),
-                mask, write[0], write[1], marks[0]);
+                mask, result.events(), result.hash(), result.marks());
         }
         if (!refused || witnessed < 3) throw new AssertionError("insufficient witness clips");
+    }
+
+    private static void runCastleStairs(RegistryAccess.Frozen registries, RegistryAccess.Frozen builtIn,
+            MultiPackResourceManager resources) throws Exception {
+        var setKey = ResourceKey.create(Registries.STRUCTURE_SET, Identifier.withDefaultNamespace("nether_complexes"));
+        var set = registries.lookupOrThrow(Registries.STRUCTURE_SET).getOrThrow(setKey).value();
+        var placement = (RandomSpreadStructurePlacement)set.placement();
+        var fortress = set.structures().getFirst().structure();
+        var bastion = set.structures().getLast().structure();
+        var preset = ResourceKey.create(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST, Identifier.withDefaultNamespace("nether"));
+        var source = MultiNoiseBiomeSource.createFromPreset(
+            registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST).getOrThrow(preset));
+        var generator = new NoiseBasedChunkGenerator(source,
+            registries.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.NETHER));
+        var factory = PalettedContainerFactory.create(registries);
+        var heights = LevelHeightAccessor.create(0, 256);
+        var directory = Files.createTempDirectory(Path.of("."), "owned-castle-stair-starts-");
+        try (var access = LevelStorageSource.createDefault(directory.resolve("saves")).createAccess("fixture")) {
+            var templates = new StructureTemplateManager(resources, access, DataFixers.getDataFixer(),
+                builtIn.lookupOrThrow(Registries.BLOCK));
+            for (int[] row : new int[][]{
+                    {915884948,-70,-34,-67,-40}, {915884948,-80,-25,-77,-25}, {915884948,-80,-25,-77,-22},
+                    {915884948,-32,7,-30,6}, {0,-11,97,-6,99}, {0,-11,97,-8,99}}) {
+                long seed = row[0];
+                var candidate = new ChunkPos(row[1],row[2]);
+                var chunk = new ChunkPos(row[3],row[4]);
+                if (!candidate.equals(placement.getPotentialStructureChunk(seed,candidate.x,candidate.z)))
+                    throw new AssertionError("not a native spacing candidate");
+                var random = RandomState.create(registries, NoiseGeneratorSettings.NETHER, seed);
+                var state = generator.createState(registries.lookupOrThrow(Registries.STRUCTURE_SET), random, seed);
+                var nativeChunk = new ProtoChunk(candidate, UpgradeData.EMPTY, heights, factory, null);
+                var starts = new StructureManager(null, new WorldOptions(seed, true, false), null);
+                generator.createStructures(registries, state, starts, nativeChunk, templates, Level.NETHER);
+                var start = nativeChunk.getStartForStructure(fortress.value());
+                if (start == null || !start.isValid() || nativeChunk.getStartForStructure(bastion.value()) != null)
+                    throw new AssertionError("native weighted start was not Fortress");
+                var draw = new WorldgenRandom(new LegacyRandomSource(0));
+                draw.setLargeFeatureSeed(seed,candidate.x,candidate.z);
+                boolean fallback = draw.nextInt(5) >= 2;
+
+                Structure.GenerationContext ctx = new Structure.GenerationContext(registries,generator,source,random,
+                    templates,seed,candidate,heights,ignored -> true);
+                java.util.function.Function<Structure, String> sampledBiome = piece -> {
+                    var stub = piece.findValidGenerationPoint(ctx).orElseThrow().position();
+                    return source.getNoiseBiome(QuartPos.fromBlock(stub.getX()), QuartPos.fromBlock(stub.getY()),
+                        QuartPos.fromBlock(stub.getZ()), random.sampler()).unwrapKey().orElseThrow().identifier().toString();
+                };
+                String fortressBiome = sampledBiome.apply(fortress.value());
+                String rejectedBiome = "-";
+                if (fallback) {
+                    rejectedBiome = sampledBiome.apply(bastion.value());
+                    if (!rejectedBiome.equals("minecraft:basalt_deltas")) throw new AssertionError(rejectedBiome);
+                    var rejected = bastion.value().generate(bastion, Level.NETHER, registries, generator, source,
+                        random, templates, seed, candidate, 0, heights, bastion.value().biomes()::contains);
+                    if (rejected.isValid()) throw new AssertionError("native Bastion did not refuse");
+                }
+                var clip = new BoundingBox(chunk.getMinBlockX(), 0, chunk.getMinBlockZ(),
+                    chunk.getMaxBlockX(), 127, chunk.getMaxBlockZ());
+                var all = start.getPieces();
+                var indices = new ArrayList<String>();
+                int mask = 0;
+                for (int i = 0; i < all.size(); i++) {
+                    if (!all.get(i).getBoundingBox().intersects(clip)) continue;
+                    indices.add(Integer.toString(i));
+                    mask |= pieceMask(all.get(i));
+                }
+                if ((mask & 256) == 0 || (mask & 64) != 0 || indices.size() > 8)
+                    throw new AssertionError("clip outside supported castle-stair palette");
+                var result = capture(start, generator, factory, heights, chunk, clip);
+                if (result.stairs() == 0) throw new AssertionError("expected oriented stair writes");
+                System.out.printf("%d %d %d %d %d %d %s %s %d %s %d %016x %d %d%n",
+                    seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
+                    fortressBiome, rejectedBiome, all.size(), String.join(",", indices),
+                    result.events(), result.hash(), result.marks(), result.stairs());
+            }
+        } finally {
+            try (var entries = Files.walk(directory)) {
+                for (var path : entries.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+            }
+        }
+    }
+
+    private static Capture capture(StructureStart start, NoiseBasedChunkGenerator generator,
+            PalettedContainerFactory factory, LevelHeightAccessor height, ChunkPos chunk, BoundingBox clip) {
+        var blocks = new HashMap<BlockPos, BlockState>();
+        long[] write = {0, 0xcbf29ce484222325L};
+        int[] stairWrites = {0};
+        int[] marks = {0};
+        var protoChunk = new ProtoChunk(chunk, UpgradeData.EMPTY, height, factory, null) {
+            @Override public void markPosForPostprocessing(BlockPos p) {
+                var written = blocks.get(p);
+                if (written == null || !written.is(Blocks.NETHER_BRICK_FENCE)) throw new AssertionError(p);
+                event(write, p, 32);
+                marks[0]++;
+            }
+        };
+        var level = (WorldGenLevel) Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(),
+            new Class<?>[]{WorldGenLevel.class}, (p,m,a) -> switch (m.getName()) {
+                case "getMinY" -> 0;
+                case "getFluidState" -> Fluids.EMPTY.defaultFluidState();
+                case "getChunk" -> protoChunk;
+                case "getBlockState" -> {
+                    var at = (BlockPos)a[0];
+                    var placed = blocks.get(at);
+                    yield placed != null ? placed : at.getY() <= 32
+                        ? Blocks.NETHERRACK.defaultBlockState() : Blocks.AIR.defaultBlockState();
+                }
+                case "setBlock" -> {
+                    var pos = (BlockPos)a[0];
+                    var state = (BlockState)a[1];
+                    if (!clip.isInside(pos) || !a[2].equals(2)) throw new AssertionError(pos);
+                    blocks.put(pos.immutable(), state);
+                    int block = kind(state);
+                    if (block >= 40) stairWrites[0]++;
+                    event(write, pos, block);
+                    yield true;
+                }
+                default -> throw new AssertionError(m);
+            });
+        var placementRandom = new LegacyRandomSource(42);
+        start.placeInChunk(level,null,generator,placementRandom,clip,chunk);
+        if (placementRandom.nextInt() != new LegacyRandomSource(42).nextInt())
+            throw new AssertionError("placement RNG changed");
+        return new Capture(write[0], write[1], marks[0], stairWrites[0]);
     }
 
     private static int pieceMask(StructurePiece p) {
@@ -178,6 +294,7 @@ final class WorldgenFortressCandidateOverlayProbe {
         if (p instanceof NetherFortressPieces.CastleSmallCorridorPiece) return 16;
         if (p instanceof NetherFortressPieces.CastleSmallCorridorCrossingPiece) return 32;
         if (p instanceof NetherFortressPieces.StairsRoom) return 128;
+        if (p instanceof NetherFortressPieces.CastleCorridorStairsPiece) return 256;
         return 64;
     }
 }

@@ -1,0 +1,6 @@
+915884948 -70 -34 -67 -40 0 minecraft:crimson_forest - 121 56,64,68,89,90,91,95 2907 31503a1821203944 40 9
+915884948 -80 -25 -77 -25 0 minecraft:soul_sand_valley - 118 67,74,79 1883 3ad620d7c0be623f 14 14
+915884948 -80 -25 -77 -22 0 minecraft:soul_sand_valley - 118 92,93,96 3605 98564a5d19dee7a7 28 21
+915884948 -32 7 -30 6 1 minecraft:basalt_deltas minecraft:basalt_deltas 120 22,23,38,114 2867 4e273ccefe01d221 28 15
+0 -11 97 -6 99 1 minecraft:warped_forest minecraft:basalt_deltas 143 105,106,114 3470 05e4d2b3a65a6a74 28 18
+0 -11 97 -8 99 1 minecraft:warped_forest minecraft:basalt_deltas 143 101,111,112 1953 07c26bc3f8cfb96a 14 21

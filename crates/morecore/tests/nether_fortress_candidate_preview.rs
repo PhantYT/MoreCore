@@ -250,3 +250,107 @@ fn biome_checked_fortress_cli_matches_native_first_and_fallback_clips() {
     }
     assert!(scratch.0.read_dir().unwrap().next().is_none());
 }
+
+#[test]
+fn generated_fortress_castle_stairs_match_native_winning_starts() {
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = EmptyWorkdir(std::env::temp_dir().join(format!(
+        "morecore-castle-stair-preview-{}-{nonce}",
+        std::process::id()
+    )));
+    fs::create_dir(&scratch.0).unwrap();
+    let vectors = include_str!("../../../tools/datagen/nether-fortress-generated-castle-stairs-1.21.11.txt");
+    assert_eq!(vectors.lines().count(), 6);
+    let mut routes = [0; 2];
+    let mut different_fallback_biome = false;
+    for line in vectors.lines() {
+        let f = line.split_whitespace().collect::<Vec<_>>();
+        let output = Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&scratch.0)
+            .args(["nether-fortress-plan", "--biome-checked-candidate-overlay"])
+            .args([f[0], f[1], f[2], f[3], f[4], "--synthetic-ground", "32"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{line}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        let fallback = f[5] == "1";
+        routes[usize::from(fallback)] += 1;
+        if fallback {
+            assert!(text.contains("biome-route\tfortress-after-bastion-biome-rejection\n"));
+            assert!(text.contains(&format!("rejected-bastion-biome\t{}\n", f[7])));
+            different_fallback_biome |= f[6] != f[7];
+        } else {
+            assert!(text.contains("biome-route\tfortress-first\n"));
+        }
+        assert!(text.contains(&format!("fortress-biome\t{}\n", f[6])));
+        assert!(text.contains(&format!("piece-count\t{}\n", f[8])));
+        let indices = f[9].replace(',', "\t");
+        assert!(text.contains(&format!("selected-indices\t{indices}\n")));
+        assert!(text.contains(&format!("event-count\t{}\n", f[10])));
+        let mut hash = 0xcbf29ce484222325_u64;
+        let mut events = 0;
+        let mut marks = 0;
+        let mut stairs = 0;
+        for row in text
+            .lines()
+            .skip_while(|line| !line.starts_with("index\t"))
+            .skip(1)
+        {
+            let col = row.split('\t').collect::<Vec<_>>();
+            assert_eq!(col[0].parse::<usize>().unwrap(), events);
+            events += 1;
+            let kind = match (col[4], col[5], col[6]) {
+                ("set-block", "minecraft:air", "-") => 0,
+                ("set-block", "minecraft:nether_bricks", "-") => 1,
+                ("set-block", "minecraft:nether_brick_fence", bits) => 16 + bits.parse::<i32>().unwrap(),
+                ("mark-fence-shape", "-", "-") => {
+                    marks += 1;
+                    32
+                }
+                ("set-block", stair, "-") => {
+                    let facing = stair
+                        .strip_prefix("minecraft:nether_brick_stairs[facing=")
+                        .and_then(|piece| {
+                            piece.strip_suffix(",half=bottom,shape=straight,waterlogged=false]")
+                        })
+                        .unwrap_or_else(|| panic!("{row}"));
+                    stairs += 1;
+                    40 + match facing {
+                        "north" => 0,
+                        "east" => 1,
+                        "south" => 2,
+                        "west" => 3,
+                        _ => panic!("{row}"),
+                    }
+                }
+                _ => panic!("{row}"),
+            };
+            for word in [
+                col[1].parse::<i32>().unwrap(),
+                col[2].parse().unwrap(),
+                col[3].parse().unwrap(),
+                kind,
+            ] {
+                hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+            }
+        }
+        assert_eq!(events, f[10].parse::<usize>().unwrap(), "{line}");
+        assert_eq!(hash, u64::from_str_radix(f[11], 16).unwrap(), "{line}");
+        assert_eq!(marks, f[12].parse::<usize>().unwrap(), "{line}");
+        assert_eq!(stairs, f[13].parse::<usize>().unwrap(), "{line}");
+        assert!(stairs > 0);
+    }
+    assert_eq!(routes, [3, 3]);
+    assert!(
+        different_fallback_biome,
+        "need a fallback whose Fortress biome differs from Bastion's"
+    );
+    assert!(scratch.0.read_dir().unwrap().next().is_none());
+}
