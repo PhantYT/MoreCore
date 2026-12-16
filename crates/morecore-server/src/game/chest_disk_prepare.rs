@@ -172,9 +172,76 @@ pub(super) mod allowed_fields {
         External,
     }
 
+    /// Typed memory-only preparation. No constructor accepts marker bytes,
+    /// caller-authored postimages, or a marker digest.
+    pub(in crate::game) struct DetachedCandidate {
+        record: JournalRecord,
+        source: TransferSource,
+    }
+
+    impl DetachedCandidate {
+        pub(in crate::game) fn build(
+            scope: (morecore_types::Dimension, BlockPos, u128),
+            old_chest: TerrainBefore<'_>,
+            old_player: &[u8],
+            source: TransferSource,
+            biome: u16,
+        ) -> Result<Self, OfflinePrepareError> {
+            let TerrainBefore::Inline(old_chest) = old_chest else {
+                return Err(OfflinePrepareError::UnsupportedImage);
+            };
+            if !(1..=MAX_CHUNK_NBT_LEN).contains(&old_chest.len())
+                || !(1..=MAX_PLAYER_NBT_LEN).contains(&old_player.len())
+            {
+                return Err(OfflinePrepareError::UnsupportedImage);
+            }
+            let (dim, pos, uuid) = scope;
+            let mut chest =
+                ChunkNbt::decode_in_dimension(old_chest, pos.chunk(), dim.min_y(), dim.height(), biome, dim)
+                    .map_err(WorldDiskError::from)?;
+            if chest.encode().map_err(WorldDiskError::from)? != old_chest {
+                return Err(OfflinePrepareError::UnsupportedImage);
+            }
+            let chest_before = chest
+                .retained_plain_chest(pos)
+                .ok_or(OfflinePrepareError::UnsupportedImage)?;
+            let player = PlayerData::decode(old_player)?;
+            let player_before = std::array::from_fn(|i| player.inventory.get(i + 9));
+            let plan = prepare_transfer(&player_before, &chest_before, source)
+                .ok_or(OfflinePrepareError::NoTransfer)?;
+            let player_after = playerdata::allowed_plain_main_inventory_postimage(
+                old_player,
+                uuid,
+                dim,
+                &plan.player_before,
+                &plan.player_after,
+            )?;
+            if !chest.replace_retained_plain_chest(pos, &plan.chest_before, &plan.chest_after) {
+                return Err(OfflinePrepareError::UnsupportedImage);
+            }
+            let chest_after = chest.encode().map_err(WorldDiskError::from)?;
+            // Reject before emitting any candidate that would require external storage.
+            deflate(pos.chunk(), &chest_after)?;
+            let record = JournalRecord::new(
+                dim,
+                pos,
+                uuid,
+                pending_digest(old_chest),
+                pending_digest(old_player),
+                chest_after,
+                player_after,
+            )?;
+            Ok(Self { record, source })
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(in crate::game) fn parts(&self) -> (&JournalRecord, TransferSource) {
+            (&self.record, self.source)
+        }
+    }
+
     /// Check both postimages against one exact transfer from two supplied
     /// preimages. Journal hashes alone say nothing about permitted fields.
-    /// The transfer source must come from independent trusted preparation.
     /// This proof is deliberately not callable by the existing replay path.
     pub(in crate::game) fn validate_pair(
         record: &JournalRecord,
@@ -183,53 +250,20 @@ pub(super) mod allowed_fields {
         source: TransferSource,
         biome: u16,
     ) -> Result<(), OfflinePrepareError> {
-        let TerrainBefore::Inline(old_chest) = old_chest else {
-            return Err(OfflinePrepareError::UnsupportedImage);
-        };
-        if !(1..=MAX_CHUNK_NBT_LEN).contains(&old_chest.len())
-            || !(1..=MAX_PLAYER_NBT_LEN).contains(&old_player.len())
-            || pending_digest(old_chest) != record.chunk_before
-            || pending_digest(old_player) != record.player_before
-            || pending_digest(record.chunk_nbt()) != record.chunk_after
-            || pending_digest(record.player_nbt()) != record.player_after
-        {
-            return Err(OfflinePrepareError::UnsupportedImage);
-        }
-
-        let dim = record.dimension;
-        let pos = record.pos;
-        let mut chest =
-            ChunkNbt::decode_in_dimension(old_chest, pos.chunk(), dim.min_y(), dim.height(), biome, dim)
-                .map_err(WorldDiskError::from)?;
-        if chest.encode().map_err(WorldDiskError::from)? != old_chest {
-            return Err(OfflinePrepareError::UnsupportedImage);
-        }
-        let chest_before = chest
-            .retained_plain_chest(pos)
-            .ok_or(OfflinePrepareError::UnsupportedImage)?;
-        let player = PlayerData::decode(old_player)?;
-        let player_before = std::array::from_fn(|i| player.inventory.get(i + 9));
-        let plan =
-            prepare_transfer(&player_before, &chest_before, source).ok_or(OfflinePrepareError::NoTransfer)?;
-        let player_after = playerdata::allowed_plain_main_inventory_postimage(
+        let candidate = DetachedCandidate::build(
+            (record.dimension, record.pos, record.player_uuid),
+            old_chest,
             old_player,
-            record.player_uuid,
-            dim,
-            &plan.player_before,
-            &plan.player_after,
+            source,
+            biome,
         )?;
-        if player_after != record.player_nbt()
-            || !chest.replace_retained_plain_chest(pos, &plan.chest_before, &plan.chest_after)
-        {
+        let DetachedCandidate {
+            record: expected,
+            source: _source,
+        } = candidate;
+        if expected != *record {
             return Err(OfflinePrepareError::UnsupportedImage);
         }
-        let chest_after = chest.encode().map_err(WorldDiskError::from)?;
-        if chest_after != record.chunk_nbt() {
-            return Err(OfflinePrepareError::UnsupportedImage);
-        }
-        // The permitted raw result must also fit an inline Anvil record.
-        // Deflate allocates bounded bytes only; it creates no world or sidecar.
-        deflate(pos.chunk(), &chest_after)?;
         Ok(())
     }
 

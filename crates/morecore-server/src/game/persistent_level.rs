@@ -677,11 +677,90 @@ mod paired_root_witness {
         }
     }
 
+    /// Ephemeral owned registry for a single detached candidate. It is an
+    /// in-memory fixture witness, not a persistent recovery authority.
+    #[cfg(test)]
+    #[derive(Default)]
+    struct EphemeralRegistry {
+        grant: Option<DetachedGrant>,
+    }
+
+    #[cfg(test)]
+    struct DetachedGrant {
+        root: (u64, u64),
+        world: CheckpointWorldId,
+        owner: [u8; 32],
+        scope: (Dimension, BlockPos, u128),
+        digest: [u8; 32],
+        source: crate::game::chest_prepare::TransferSource,
+    }
+
+    #[cfg(test)]
+    impl EphemeralRegistry {
+        fn register_prepared(
+            &mut self,
+            level: &PersistentLevel,
+            trusted: &Registration,
+            candidate: super::super::chest_disk_prepare::allowed_fields::DetachedCandidate,
+        ) -> Option<Vec<u8>> {
+            use crate::game::chest_journal_file::{MARKER as PENDING, pending_digest};
+
+            let proof = prove(level, trusted).ok()?;
+            let pending = held_path(&proof._directory).join(PENDING);
+            // Existing or unreadable entries never yield a grant. Do not
+            // open or reconstruct a grant from anything found on disk.
+            if self.grant.is_some()
+                || !matches!(pending.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                return None;
+            }
+            let (record, source) = candidate.parts();
+            if level.dimension != record.dimension {
+                return None;
+            }
+            let bytes = record.encode().ok()?;
+            let (_, verified_world) = prove_session_root(&level.root, &level._session, trusted).ok()?;
+            if verified_world != proof.id
+                || !matches!(pending.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                return None;
+            }
+            self.grant = Some(DetachedGrant {
+                root: trusted.directory,
+                world: proof.id,
+                owner: trusted.owner,
+                scope: (record.dimension, record.pos, record.player_uuid),
+                digest: pending_digest(&bytes),
+                source,
+            });
+            Some(bytes)
+        }
+
+        fn observe(
+            &self,
+            lease: &OfflineWorldLease,
+            trusted: &Registration,
+            biome: u16,
+        ) -> Option<ObservedAllowedFields> {
+            let grant = self.grant.as_ref()?;
+            if trusted.directory != grant.root || trusted.owner != grant.owner {
+                return None;
+            }
+            let pending = RegisteredPending::inspect(lease, trusted, grant.scope, grant.digest)?;
+            if pending.world != grant.world {
+                return None;
+            }
+            let pair = pending.observe_pair(trusted, biome)?;
+            Some(pair.observe_allowed_fields(trusted, biome, grant.source))
+        }
+    }
+
     #[cfg(test)]
     #[test]
     fn held_registered_pair_classifies_exact_read_only_restart_cutpoints() {
         use crate::{
             game::{
+                chest_disk_prepare::allowed_fields::{DetachedCandidate, TerrainBefore},
                 chest_journal_file::{MARKER as PENDING, pending_digest, prepare_pending},
                 chest_journal_record::JournalRecord,
                 chest_prepare::TransferSource,
@@ -774,19 +853,37 @@ mod paired_root_witness {
             player_image(false, 0.0),
             player_image(false, 45.0),
         ];
-        let marker = JournalRecord::new(
-            dimension,
-            chest,
-            uuid,
-            pending_digest(&terrains[0]),
-            pending_digest(&players[0].0),
-            terrains[1].clone(),
-            players[1].0.clone(),
-        )
-        .unwrap()
-        .encode()
-        .unwrap();
+        let build_candidate = || {
+            DetachedCandidate::build(
+                scope,
+                TerrainBefore::Inline(&terrains[0]),
+                &players[0].0,
+                TransferSource::Player(35),
+                biome,
+            )
+            .unwrap()
+        };
+        let mut registry = EphemeralRegistry::default();
+        assert!(!root.join(PENDING).exists());
+        let marker = registry
+            .register_prepared(&world, &trusted, build_candidate())
+            .unwrap();
+        assert!(!root.join(PENDING).exists());
+        assert!(
+            registry
+                .register_prepared(&world, &trusted, build_candidate())
+                .is_none()
+        );
+        let decoded = JournalRecord::decode(&marker).unwrap();
+        assert_eq!(decoded.chunk_nbt(), terrains[1]);
+        assert_eq!(decoded.player_nbt(), players[1].0);
         prepare_pending(&root, &marker).unwrap();
+        let mut empty_registry = EphemeralRegistry::default();
+        assert!(
+            empty_registry
+                .register_prepared(&world, &trusted, build_candidate())
+                .is_none()
+        );
         drop(world);
         assert!(matches!(
             open(),
@@ -843,6 +940,59 @@ mod paired_root_witness {
             );
             assert_eq!((fs::read(&mca).unwrap(), fs::read(&player_path).unwrap()), exact);
             assert_eq!(fs::read(root.join(PENDING)).unwrap(), marker);
+            if status == BothBefore {
+                assert_eq!(
+                    registry.observe(&lease, &trusted, biome),
+                    Some(ObservedAllowedFields::ExactCandidate)
+                );
+                assert!(empty_registry.observe(&lease, &trusted, biome).is_none());
+                let mut foreign = Registration {
+                    world: [24; 32],
+                    ..trusted
+                };
+                assert!(registry.observe(&lease, &foreign, biome).is_none());
+                // Copied on-disk files, including owner and marker, can be
+                // inspected using explicitly fabricated fixture trust for the
+                // copy, but cannot adopt the original in-memory grant.
+                let copy_server = scratch.0.join("copied-instance");
+                fs::create_dir(&copy_server).unwrap();
+                let copy = PersistentLevel::open(
+                    &copy_server,
+                    &FlatSettings::default(),
+                    "Copied fixture",
+                    GameMode::Survival,
+                )
+                .unwrap();
+                let copied_root = copy.world_root().to_owned();
+                drop(copy);
+                for name in [OWNER_FILE, LEVEL_FILE, MARKER, PENDING] {
+                    fs::copy(root.join(name), copied_root.join(name)).unwrap();
+                }
+                let copied_region = copied_root.join("region");
+                let copied_playerdata = copied_root.join("playerdata");
+                fs::create_dir(&copied_region).unwrap();
+                fs::create_dir(&copied_playerdata).unwrap();
+                fs::copy(&mca, copied_region.join(mca.file_name().unwrap())).unwrap();
+                fs::copy(
+                    &player_path,
+                    copied_playerdata.join(player_path.file_name().unwrap()),
+                )
+                .unwrap();
+                foreign.world = trusted.world;
+                foreign.directory = key(&copied_root.metadata().unwrap());
+                let copied_lease = OfflineWorldLease::acquire(&copied_root, dimension).unwrap();
+                let copied_pending =
+                    RegisteredPending::inspect(&copied_lease, &foreign, scope, pending_digest(&marker))
+                        .unwrap();
+                assert_eq!(
+                    copied_pending
+                        .observe_pair(&foreign, biome)
+                        .unwrap()
+                        .observe_allowed_fields(&foreign, biome, TransferSource::Player(35)),
+                    ObservedAllowedFields::ExactCandidate,
+                );
+                assert!(registry.observe(&copied_lease, &foreign, biome).is_none());
+            }
             assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), before_level);
             assert_eq!(fs::read(root.join(SESSION_FILE)).unwrap(), before_session);
             previous = Some(pair);
@@ -887,6 +1037,12 @@ mod paired_root_witness {
         );
         assert_eq!((fs::read(mca).unwrap(), fs::read(player_path).unwrap()), before);
         assert_eq!(fs::read(root.join(PENDING)).unwrap(), bad);
+        assert!(registry.observe(&lease, &trusted, biome).is_none());
+        assert!(
+            EphemeralRegistry::default()
+                .observe(&lease, &trusted, biome)
+                .is_none()
+        );
     }
 
     #[cfg(test)]
