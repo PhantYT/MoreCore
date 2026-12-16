@@ -170,6 +170,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("magma_cream"); 4] => ("magma_block", 1),
         0b1111 if materials == [Some("honeycomb"); 4] => ("honeycomb_block", 1),
         0b1111 if materials == [Some("prismarine_shard"); 4] => ("prismarine", 1),
+        0b1111 if materials == [Some("amethyst_shard"); 4] => ("amethyst_block", 1),
         0b1111 if materials == [Some("clay_ball"); 4] => ("clay", 1),
         0b1111 if materials == [Some("iron_ingot"); 4] => ("iron_trapdoor", 1),
         0b1111 if materials == [Some("copper_ingot"); 4] => ("copper_trapdoor", 1),
@@ -1178,6 +1179,16 @@ mod tests {
                 assert_eq!(plan(grid), None);
             }
         }
+    }
+
+    #[test]
+    fn exact_amethyst_personal_grid_accepts_four_shards_without_unpacking() {
+        let shard = Some(item("amethyst_shard", 2));
+        let result = plan([shard; 4]).unwrap();
+        assert_eq!(result.output, item("amethyst_block", 1));
+        assert_eq!(result.remaining, [Some(item("amethyst_shard", 1)); 4]);
+        assert!(plan([shard, shard, shard, Some(item("glass", 1))]).is_none());
+        assert!(plan([Some(item("amethyst_block", 1)), None, None, None]).is_none());
     }
 
     #[test]

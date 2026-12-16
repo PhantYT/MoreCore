@@ -358,6 +358,7 @@ enum Ingredient {
     CocoaBeans,
     PrismarineShard,
     PrismarineCrystals,
+    AmethystShard,
     Ice,
     PackedIce,
     NetherWart,
@@ -484,6 +485,7 @@ impl Ingredient {
             "cocoa_beans" => Some(Self::CocoaBeans),
             "prismarine_shard" => Some(Self::PrismarineShard),
             "prismarine_crystals" => Some(Self::PrismarineCrystals),
+            "amethyst_shard" => Some(Self::AmethystShard),
             "ice" => Some(Self::Ice),
             "packed_ice" => Some(Self::PackedIce),
             "nether_wart" => Some(Self::NetherWart),
@@ -1341,6 +1343,11 @@ impl Workbench {
                 ("bricks", 1)
             }
             SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::AmethystShard) =>
+            {
+                ("amethyst_block", 1)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
                 if uniform(Ingredient::Honeycomb) =>
             {
                 ("honeycomb_block", 1)
@@ -1356,6 +1363,14 @@ impl Workbench {
             COPPER_GRATE_SHAPE if uniform(Ingredient::CopperBlock) || uniform(Ingredient::CuttableCopper) => {
                 let name = self.exact_material(&materials, full_copper)?;
                 (full_copper_forms(name)?[2], 4)
+            }
+            CLOCK_OR_COMPASS_CROSS
+                if materials[4] == Some(Ingredient::Glass)
+                    && [1, 3, 5, 7]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::AmethystShard)) =>
+            {
+                ("tinted_glass", 2)
             }
             CLOCK_OR_COMPASS_CROSS
                 if materials[4] == Some(Ingredient::BlazeRod)
@@ -6098,6 +6113,46 @@ mod tests {
                 assert!(bench.pickup(37, 0));
             }
             assert!(bench.result().is_none());
+        }
+    }
+
+    #[test]
+    fn exact_amethyst_workbench_shapes_preserve_counts_and_surplus() {
+        for (cells, center, result) in [
+            (&[1, 2, 4, 5][..], None, Some(("amethyst_block", 1))),
+            (&[5, 6, 8, 9][..], None, Some(("amethyst_block", 1))),
+            (&[2, 4, 6, 8][..], Some(5), Some(("tinted_glass", 2))),
+            (&[1, 3, 7, 9][..], Some(5), None),
+            (&[2, 4, 6, 8][..], Some(1), None),
+            (&[2, 4, 6][..], Some(5), None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("amethyst_shard", 5));
+            backpack[28] = Some(item("glass", 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            if let Some(cell) = center {
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(38, 0));
+            }
+            assert_eq!(bench.result(), result.map(|(name, count)| item(name, count)));
+            if let Some((name, count)) = result {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item("amethyst_shard", 1)));
+                assert_eq!(
+                    plan.backpack[28],
+                    Some(item("glass", 2 - i32::from(center.is_some())))
+                );
+                assert_eq!(plan.backpack[35], Some(item(name, count)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
         }
     }
 

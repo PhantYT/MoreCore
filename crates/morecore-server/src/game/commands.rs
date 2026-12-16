@@ -1166,6 +1166,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "black_dye",
     "ice",
     "packed_ice",
+    "amethyst_shard",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
