@@ -23,13 +23,16 @@ Paper or executed on Paper, and it does not enable MoreCore's bridge.
 2. Only inside a disposable, independently network-isolated owned lab, with
    no host/Internet socket access, use the local JDK's compiler against the
    exact pinned API. Do not fetch missing dependencies or substitute API
-   stubs. Use an empty disposable classes directory and package only this
-   fixture's classes plus plugin.yml:
+   stubs. The compiler helper makes a disposable API snapshot from the same
+   bytes it hashes, disables annotation processors, and packages only the
+   owned fixture classes and descriptor. It never starts Paper:
 
-       "$JDK/bin/javac" -proc:none -cp "$PINNED_PAPER_API" -d "$LAB/classes"          tools/plugin-preflight/paper-native-fixture/NativePaperLifecycleProbe.java
-       "$JDK/bin/jar" --create --file "$LAB/MoreCoreNativePaperProbe.jar"          -C "$LAB/classes" . -C tools/plugin-preflight/paper-native-fixture plugin.yml
+       python3 tools/plugin-preflight/build-paper-native-probe.py /owned/inputs /trusted/pins.json "$JDK" "$LAB/MoreCoreNativePaperProbe.jar"
 
-   If either command fails, stop. A passed compilation is not a lifecycle run.
+   The output must not already exist. Keep the fixture source, JDK and output
+   parent under your control. This helper is not a network sandbox.
+
+   If compilation fails, stop. A passed compilation is not a lifecycle run.
 
 3. Stage a fresh disposable server directory containing the exact verified
    distribution and verified cache using the selected build's expected layout.

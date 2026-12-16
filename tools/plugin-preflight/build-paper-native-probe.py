@@ -1,0 +1,83 @@
+"""Compile the owned probe against a verified API snapshot; never start Paper."""
+
+import argparse
+from pathlib import Path
+import shutil
+import sys
+import subprocess
+import tempfile
+import zipfile
+
+from importlib.machinery import SourceFileLoader
+from types import ModuleType
+
+
+HERE = Path(__file__).resolve().parent
+FIXTURE = HERE / "paper-native-fixture"
+STEM = "org/morecore/fixture/paper/NativePaperLifecycleProbe"
+
+
+def build(root, pins, jdk, output):
+    sys.dont_write_bytecode = True
+    verifier = ModuleType("paper_runtime_artifacts")
+    SourceFileLoader(verifier.__name__, str(HERE / "check-paper-runtime-artifacts.py")).exec_module(verifier)
+    javac = (jdk / "bin/javac").resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="morecore-paper-probe-") as work:
+        work = Path(work)
+        api = work / "api.jar"
+        with api.open("xb") as snapshot:
+            verifier.verify(root, pins, api_snapshot=snapshot)
+        # javac can follow a class-path reference to another archive. Refuse
+        # any manifest that declares one; only the pinned API is supplied.
+        with zipfile.ZipFile(api) as archive:
+            for info in archive.infolist():
+                if info.filename.upper() == "META-INF/MANIFEST.MF":
+                    if info.file_size > 64 * 1024:
+                        raise ValueError("API manifest exceeds the compiler input budget")
+                    manifest = archive.read(info).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+                    headers = manifest.replace(b"\n ", b"").splitlines()
+                    if any(line.lower().startswith(b"class-path:") for line in headers):
+                        raise ValueError("API manifest has an external compiler class path")
+                elif info.filename.upper() == "META-INF/INDEX.LIST":
+                    raise ValueError("API has an external compiler archive index")
+        classes = work / "classes"
+        classes.mkdir()
+        empty = work / "empty"
+        empty.mkdir()
+        # Do not let inherited Java launcher options, annotation processors,
+        # implicit sources or the working directory augment the class path.
+        subprocess.run(
+            [str(javac), "-proc:none", "-implicit:none", "-sourcepath", str(empty),
+             "-classpath", str(api), "-d", str(classes),
+             str(FIXTURE / "NativePaperLifecycleProbe.java")],
+            cwd=work, env={"PATH": "/usr/bin:/bin", "HOME": str(work), "LANG": "C"},
+            stdin=subprocess.DEVNULL, check=True, timeout=30,
+        )
+        expected = {STEM + ".class", STEM + "$Phase.class"}
+        found = {str(f.relative_to(classes)) for f in classes.rglob("*") if f.is_file()}
+        if found != expected:
+            raise ValueError("compiler did not emit exactly the owned probe classes")
+        staged = work / "probe.jar"
+        with zipfile.ZipFile(staged, "x", zipfile.ZIP_DEFLATED) as archive:
+            for name in sorted(expected):
+                archive.write(classes / name, name)
+            archive.write(FIXTURE / "plugin.yml", "plugin.yml")
+        with staged.open("rb") as source, output.open("xb") as target:
+            shutil.copyfileobj(source, target)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("artifact_root", "pin_manifest", "jdk", "output"):
+        parser.add_argument(name, type=Path)
+    args = parser.parse_args()
+    try:
+        build(args.artifact_root, args.pin_manifest, args.jdk, args.output)
+    except (OSError, ValueError, UnicodeError, zipfile.BadZipFile, RuntimeError,
+            subprocess.SubprocessError) as error:
+        parser.exit(1, f"Native Paper probe compilation refused: {error}\n")
+    print("Owned probe packaged against the pinned API. Paper was not started.")
+
+
+if __name__ == "__main__":
+    main()

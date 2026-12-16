@@ -88,7 +88,7 @@ def verify_jar(stream, required):
                     raise ValueError(f"invalid class-file marker in {name}")
 
 
-def verify_file(parent, name, role, digest, used, total):
+def verify_file(parent, name, role, digest, used, total, api_snapshot=None):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     with os.fdopen(fd, "rb") as stream:
         metadata = os.fstat(stream.fileno())
@@ -109,6 +109,8 @@ def verify_file(parent, name, role, digest, used, total):
             if not block:
                 raise ValueError(f"{name}: shortened while reading")
             checksum.update(block)
+            if role == "api" and api_snapshot is not None:
+                api_snapshot.write(block)
             unread -= len(block)
         if stream.read(1) or checksum.hexdigest() != digest:
             raise ValueError(f"{name}: digest mismatch")
@@ -121,12 +123,12 @@ def verify_file(parent, name, role, digest, used, total):
     return total
 
 
-def verify_directory(root, pins):
+def verify_directory(root, pins, api_snapshot=None):
     used = set()
     total = 0
     for path, (role, digest) in pins.items():
         if role != "cache":
-            total = verify_file(root, path, role, digest, used, total)
+            total = verify_file(root, path, role, digest, used, total, api_snapshot)
 
     # Traverse only explicitly pinned cache subtrees; unpinned files and
     # directories fail without opening or reading their contents.
@@ -170,7 +172,7 @@ def verify_directory(root, pins):
     cache_at(root, "cache", "cache", total)
 
 
-def verify(root_path, manifest_path):
+def verify(root_path, manifest_path, *, api_snapshot=None):
     if not all(hasattr(os, flag) for flag in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK")):
         raise ValueError("this offline verifier requires POSIX no-follow directory handles")
     # Open an independently supplied manifest, never discover pins through
@@ -185,7 +187,7 @@ def verify(root_path, manifest_path):
     build, pins = pins_from_manifest(raw)
     root = os.open(root_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        verify_directory(root, pins)
+        verify_directory(root, pins, api_snapshot)
     finally:
         os.close(root)
     return build, len(pins)
