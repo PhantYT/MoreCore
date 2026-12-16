@@ -1344,10 +1344,8 @@ mod typed_dry_fence_shape_tests {
 
         let events = marked(first);
         assert!(
-            fortress_dry_typed_fence_shape_changes(&events, [0, 0], 0, 127, |[x, _, _]| if x == 16 {
-                None
-            } else {
-                Some(Air)
+            fortress_dry_typed_fence_shape_changes(&events, [0, 0], 0, 127, |[x, _, _]| {
+                if x == 16 { None } else { Some(Air) }
             })
             .is_none()
         );
@@ -2648,47 +2646,68 @@ mod fenced_start_chunk_overlay_tests {
             if f[1] == "1" {
                 pieces.reverse();
             }
-            let actual = fortress_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |p| {
-                if f[2] == "unknown" { None } else { Some(p[1] > 32) }
-            });
-            if f[2] == "unknown" {
-                assert!(actual.is_none(), "{line}");
-                continue;
-            }
-
-            let actual = actual.unwrap();
-            assert_eq!(actual.len(), f[2].parse::<usize>().unwrap(), "{line}");
-            assert_eq!(
-                actual
-                    .iter()
-                    .filter(|e| matches!(e, MarkFenceShape { .. }))
-                    .count(),
-                f[4].parse::<usize>().unwrap(),
-                "{line}"
-            );
-            let mut hash = 0xcbf29ce484222325_u64;
-            for step in actual {
-                let ([x, y, z], kind) = match step {
-                    SetBlock {
-                        pos,
-                        block: StartBlock::Air,
-                    } => (pos, 0),
-                    SetBlock {
-                        pos,
-                        block: StartBlock::NetherBricks,
-                    } => (pos, 1),
-                    SetBlock {
-                        pos,
-                        block: StartBlock::DryFence(bits),
-                    } => (pos, 16 + i32::from(bits)),
-                    MarkFenceShape { pos } => (pos, 32),
-                    _ => panic!(),
-                };
-                for word in [x, y, z, kind] {
-                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+            // The native oracle is captured at the origin. Translate its
+            // entire synthetic scene, normalize each emitted coordinate and
+            // compare the same ordered digest, including fence marks.
+            for [dx, dy, dz] in [[0, 0, 0], [-32, -64, 48], [64, 16, -80]] {
+                let translated = pieces.map(|(mut p, seed)| {
+                    for (axis, delta) in [dx, dy, dz].into_iter().enumerate() {
+                        p.min[axis] += delta;
+                        p.max[axis] += delta;
+                    }
+                    (p, seed)
+                });
+                let actual = fortress_start_chunk_overlay_intents(&translated, [dx, dz], dy, dy + 127, |p| {
+                    assert!((dx..=dx + 15).contains(&p[0]));
+                    assert!((dz..=dz + 15).contains(&p[2]));
+                    if f[2] == "unknown" {
+                        None
+                    } else {
+                        Some(p[1] > dy + 32)
+                    }
+                });
+                if f[2] == "unknown" {
+                    assert!(actual.is_none(), "{line}");
+                    continue;
                 }
+
+                let actual = actual.unwrap();
+                assert_eq!(actual.len(), f[2].parse::<usize>().unwrap(), "{line}");
+                assert_eq!(
+                    actual
+                        .iter()
+                        .filter(|e| matches!(e, MarkFenceShape { .. }))
+                        .count(),
+                    f[4].parse::<usize>().unwrap(),
+                    "{line}"
+                );
+                let mut hash = 0xcbf29ce484222325_u64;
+                for step in actual {
+                    let ([x, y, z], kind) = match step {
+                        SetBlock {
+                            pos,
+                            block: StartBlock::Air,
+                        } => (pos, 0),
+                        SetBlock {
+                            pos,
+                            block: StartBlock::NetherBricks,
+                        } => (pos, 1),
+                        SetBlock {
+                            pos,
+                            block: StartBlock::DryFence(bits),
+                        } => (pos, 16 + i32::from(bits)),
+                        MarkFenceShape { pos } => (pos, 32),
+                        _ => panic!(),
+                    };
+                    assert!((dx..=dx + 15).contains(&x), "{line}");
+                    assert!((dy..=dy + 127).contains(&y), "{line}");
+                    assert!((dz..=dz + 15).contains(&z), "{line}");
+                    for word in [x - dx, y - dy, z - dz, kind] {
+                        hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                    }
+                }
+                assert_eq!(hash, u64::from_str_radix(f[3], 16).unwrap(), "{line}");
             }
-            assert_eq!(hash, u64::from_str_radix(f[3], 16).unwrap(), "{line}");
             assert!(fortress_simple_start_chunk_overlay(&pieces, [0, 0], 0, 127, |_| panic!()).is_none());
             pieces
                 .iter_mut()
