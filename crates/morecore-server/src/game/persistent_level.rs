@@ -973,6 +973,32 @@ mod paired_root_witness {
                     registry.observe(&lease, &trusted, biome),
                     Some(ObservedAllowedFields::ExactCandidate)
                 );
+                // Preserve the actual participant file inode but replace its
+                // containing directory. The old pair must not silently adopt it.
+                let displaced_players = root.join("displaced-playerdata");
+                let old_player_key = key(&player_path.metadata().unwrap());
+                fs::rename(&player_dir, &displaced_players).unwrap();
+                fs::create_dir(&player_dir).unwrap();
+                fs::rename(
+                    displaced_players.join(player_path.file_name().unwrap()),
+                    &player_path,
+                )
+                .unwrap();
+                assert_eq!(key(&player_path.metadata().unwrap()), old_player_key);
+                assert!(!pair.still_exact(&trusted, biome));
+                assert_eq!(
+                    pair.observe_allowed_fields(&trusted, biome, TransferSource::Player(35)),
+                    ObservedAllowedFields::StaleEvidence,
+                );
+                let fresh = pending.observe_pair(&trusted, biome).unwrap();
+                assert_eq!(fresh.status, BothBefore);
+                assert_eq!(
+                    fresh.observe_allowed_fields(&trusted, biome, TransferSource::Player(35)),
+                    ObservedAllowedFields::ExactCandidate,
+                );
+                assert_eq!((fs::read(&mca).unwrap(), fs::read(&player_path).unwrap()), exact);
+                assert_eq!(fs::read(root.join(PENDING)).unwrap(), marker);
+                assert_eq!(fs::read_dir(&displaced_players).unwrap().count(), 0);
                 assert!(empty_registry.observe(&lease, &trusted, biome).is_none());
                 let mut foreign = Registration {
                     world: [24; 32],
