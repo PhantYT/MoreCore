@@ -531,9 +531,32 @@ impl WorldDisk {
         self.dimension
     }
 
+    // The path was canonicalized when this handle was opened. Refuse a
+    // later link at that exact path rather than traversing a different world.
+    // This is a path check, not a lease against concurrent renames.
+    fn require_world_root(&self) -> Result<(), WorldDiskError> {
+        let metadata = self.root.symlink_metadata()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(
+                    io::Error::new(io::ErrorKind::InvalidData, "world root is a reparse point").into(),
+                );
+            }
+        }
+        if !metadata.is_dir() {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidData, "world root is not a real directory").into(),
+            );
+        }
+        Ok(())
+    }
+
     /// Reject symlinks/non-directories in the dimension tree. Missing paths remain missing on
     /// reads; writes create each fixed component only after validating its parent.
     fn region_dir(&self, create: bool) -> Result<PathBuf, WorldDiskError> {
+        self.require_world_root()?;
         let mut path = self.root.clone();
         let dirs: &[&str] = match self.dimension {
             Dimension::Overworld => &["region"],
@@ -552,6 +575,7 @@ impl WorldDisk {
     }
 
     pub fn load_level(&self) -> Result<Option<LevelData>, WorldDiskError> {
+        self.require_world_root()?;
         match LevelData::read(&self.root.join("level.dat")) {
             Ok(level) => Ok(Some(level)),
             Err(LevelDataError::Io(err)) if err.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -593,11 +617,13 @@ impl WorldDisk {
     }
 
     pub fn load_player(&self, uuid: u128) -> Result<Option<PlayerData>, WorldDiskError> {
+        self.require_world_root()?;
         Ok(PlayerData::load(&self.root.join("playerdata"), uuid)?)
     }
 
     /// Update an existing retained player document, or save a new one if it did not exist.
     pub fn save_player(&self, player: &PlayerData) -> Result<(), WorldDiskError> {
+        self.require_world_root()?;
         player.save_if_changed(&self.root.join("playerdata"))?;
         Ok(())
     }
@@ -3696,6 +3722,47 @@ mod tests {
             let file = path.metadata().unwrap();
             assert_eq!((file.ino(), file.mtime(), file.mtime_nsec()), before);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opened_world_refuses_root_replaced_by_symlink_before_storage_access() {
+        let parent = Fixture::new();
+        let root = parent.0.join("original");
+        let retired = parent.0.join("retired");
+        let alternate = parent.0.join("alternate");
+        let mut disk = WorldDisk::open(&root).unwrap();
+        let mut other = WorldDisk::open(&alternate).unwrap();
+        let mut chunk = fresh();
+        disk.save_chunk(&mut chunk).unwrap();
+
+        let uuid = 0x1234;
+        let player = PlayerData::new(
+            uuid,
+            [1.0, 64.0, -2.0],
+            [1.0, -2.0],
+            GameMode::Creative,
+            "minecraft:overworld",
+        );
+        let level = LevelData::from_root(
+            String::new(),
+            Compound::new().with("Data", Compound::new().with("Time", 123i64)),
+        )
+        .unwrap();
+        fs::rename(&root, &retired).unwrap();
+        std::os::unix::fs::symlink(&alternate, &root).unwrap();
+        assert!(disk.load_level().is_err());
+        assert!(disk.load_player(uuid).is_err());
+        assert!(load(&mut disk).is_err());
+        assert!(disk.save_level(&level).is_err());
+        assert!(disk.save_player(&player).is_err());
+        assert!(disk.save_chunk(&mut fresh()).is_err());
+        assert_eq!(fs::read_dir(&alternate).unwrap().count(), 0);
+        assert!(load(&mut other).unwrap().is_none());
+
+        fs::remove_file(&root).unwrap();
+        fs::rename(&retired, &root).unwrap();
+        assert!(load(&mut disk).unwrap().is_some());
     }
 
     #[test]
