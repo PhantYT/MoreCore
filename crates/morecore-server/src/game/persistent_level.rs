@@ -441,6 +441,80 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    #[derive(Debug, PartialEq, Eq)]
+    enum FixtureAdmission {
+        Stop,
+        ReplayTerrain,
+        ReplayPlayer,
+        Complete,
+    }
+
+    /// An actual held root and visible file whose data and directory entry were
+    /// synced during this check. Exclusivity is supplied by the owned fixture,
+    /// not by this type; it does not authorize or perform a replay.
+    #[cfg(test)]
+    struct ConfirmedFixtureImage<'a> {
+        root: Proof<'a>,
+        _file: File,
+        images: crate::game::pair_checkpoint_recovery::RetainedPairAfterimages,
+    }
+
+    #[cfg(test)]
+    fn confirm_fixture_image<'a>(
+        level: &'a PersistentLevel,
+        trusted: &Registration,
+        biome: u16,
+    ) -> Option<ConfirmedFixtureImage<'a>> {
+        use crate::game::pair_checkpoint_recovery::RetainedPairAfterimages as Images;
+        let root = prove(level, trusted).ok()?;
+        let path = PathBuf::from(format!("/proc/self/fd/{}", root._directory.as_raw_fd()))
+            .join(".morecore-pair-images-fixture-visible");
+        let read = |file: &File| -> io::Result<Vec<u8>> {
+            let mut raw = Vec::new();
+            file.take((Images::MAX_FRAME_LEN + 1) as u64)
+                .read_to_end(&mut raw)?;
+            Ok(raw)
+        };
+        let file = open_ordinary_source_read_handle(&path).ok()?;
+        let exact = read(&file).ok()?;
+        let images = Images::decode_frame(&exact, root.id, biome).ok()?;
+        file.sync_all().ok()?;
+        root._directory.sync_all().ok()?;
+        let reopened = open_ordinary_source_read_handle(&path).ok()?;
+        if key(&file.metadata().ok()?) != key(&reopened.metadata().ok()?) || read(&reopened).ok()? != exact {
+            return None;
+        }
+        prove(level, trusted).ok()?;
+        Some(ConfirmedFixtureImage {
+            root,
+            _file: file,
+            images,
+        })
+    }
+
+    #[cfg(test)]
+    fn fixture_admission(
+        confirmed: Option<&ConfirmedFixtureImage<'_>>,
+        identity: crate::game::pair_checkpoint_recovery::PairIdentity,
+        terrain: Option<crate::game::pair_checkpoint_recovery::TerrainImage>,
+        player: Option<crate::game::pair_checkpoint_recovery::PlayerImage>,
+    ) -> FixtureAdmission {
+        use crate::game::pair_checkpoint_recovery::PairState;
+        let Some(confirmed) = confirmed else {
+            return FixtureAdmission::Stop;
+        };
+        match confirmed
+            .images
+            .classify_observation(confirmed.root.id, identity, terrain, player)
+        {
+            PairState::TerrainOnly => FixtureAdmission::ReplayPlayer,
+            PairState::PlayerOnly => FixtureAdmission::ReplayTerrain,
+            PairState::After => FixtureAdmission::Complete,
+            _ => FixtureAdmission::Stop,
+        }
+    }
+
+    #[cfg(test)]
     fn afterimage_frame_publication_boundaries(server: &Path) {
         use crate::game::{
             pair_checkpoint_recovery::{
@@ -540,12 +614,36 @@ mod paired_root_witness {
             .ok()
             .unwrap();
         assert_eq!(decoded.decoded_images(), (terrain.as_slice(), player.as_slice()));
+        let before_terrain = Some(TerrainImage::digest(b"before"));
+        let before_player = Some(PlayerImage::digest(b"old"));
+        let after_terrain = Some(TerrainImage::digest(&terrain));
+        let after_player = Some(PlayerImage::digest(&player));
+        assert_eq!(
+            fixture_admission(None, key, after_terrain, before_player),
+            FixtureAdmission::Stop
+        );
+        {
+            let confirmed = confirm_fixture_image(&world, &trusted, biome).unwrap();
+            let admit = |terrain, player| fixture_admission(Some(&confirmed), key, terrain, player);
+            assert_eq!(
+                admit(after_terrain, before_player),
+                FixtureAdmission::ReplayPlayer
+            );
+            assert_eq!(
+                admit(before_terrain, after_player),
+                FixtureAdmission::ReplayTerrain
+            );
+            assert_eq!(admit(after_terrain, after_player), FixtureAdmission::Complete);
+            assert_eq!(admit(before_terrain, before_player), FixtureAdmission::Stop);
+            assert_eq!(admit(None, after_player), FixtureAdmission::Stop);
+        }
 
         // Simulate corrupt media in the owned fixture only. Another attempt
         // must never replace a visible but invalid image frame.
         let mut corrupt = found;
         corrupt.pop();
         fs::write(&visible, &corrupt).unwrap();
+        assert!(confirm_fixture_image(&world, &trusted, biome).is_none());
         assert!(
             RetainedPairAfterimages::decode_frame(&fs::read(&visible).unwrap(), proof.id, biome).is_err()
         );

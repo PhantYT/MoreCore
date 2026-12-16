@@ -226,6 +226,22 @@ pub(super) enum AfterimageError {
 }
 
 impl RetainedPairAfterimages {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) const MAX_FRAME_LEN: usize = IMAGE_FRAME_HEADER + MAX_RETAINED_IMAGE * 2;
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn classify_observation(
+        &self,
+        world: CheckpointWorldId,
+        key: PairIdentity,
+        terrain: Option<TerrainImage>,
+        player: Option<PlayerImage>,
+    ) -> PairState {
+        CheckpointDescriptor::decode(&self.descriptor, world).map_or(PairState::WrongIdentity, |descriptor| {
+            descriptor.classify(world, key, terrain, player)
+        })
+    }
+
     pub(super) fn validate(
         descriptor: &CheckpointDescriptor,
         terrain: &[u8],
