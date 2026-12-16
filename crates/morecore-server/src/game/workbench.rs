@@ -386,6 +386,7 @@ enum Ingredient {
     GlowInkSac,
     Wool,
     Obsidian,
+    CryingObsidian,
     NetherStar,
     Diamond,
     DiamondBlock,
@@ -615,6 +616,7 @@ impl Ingredient {
             "bone_meal" => Some(Self::BoneMeal),
             "bone_block" => Some(Self::BoneBlock),
             "obsidian" => Some(Self::Obsidian),
+            "crying_obsidian" => Some(Self::CryingObsidian),
             "nether_star" => Some(Self::NetherStar),
             "diamond" => Some(Self::Diamond),
             "diamond_block" => Some(Self::DiamondBlock),
@@ -1054,6 +1056,13 @@ impl Workbench {
                     && materials[6..] == [Some(Ingredient::Obsidian); 3] =>
             {
                 ("beacon", 1)
+            }
+            CELLS
+                if materials[..3] == [Some(Ingredient::CryingObsidian); 3]
+                    && materials[3..6] == [Some(Ingredient::Glowstone); 3]
+                    && materials[6..] == [Some(Ingredient::CryingObsidian); 3] =>
+            {
+                ("respawn_anchor", 1)
             }
             CELLS
                 if materials[4] == Some(Ingredient::Compass)
@@ -4714,6 +4723,48 @@ mod tests {
                 assert_eq!(plan.backpack[28], Some(item(insert, 1)));
             } else {
                 assert!(bench.craft_plan(false).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn exact_respawn_anchor_preserves_inputs_and_rejects_mixed_rows() {
+        for version in ProtocolVersion::ALL {
+            for (middle, edge, valid) in [
+                ("glowstone", "crying_obsidian", true),
+                ("glowstone_dust", "crying_obsidian", false),
+                ("glowstone", "obsidian", false),
+            ] {
+                let parts = [
+                    ("crying_obsidian", &[1, 2, 3, 7, 8][..]),
+                    (middle, &[4, 5, 6][..]),
+                    (edge, &[9][..]),
+                ];
+                let mut backpack = [None; BACKPACK];
+                for (i, (name, slots)) in parts.iter().enumerate() {
+                    backpack[27 + i] = Some(item(name, slots.len() as i32 + 1));
+                }
+                let mut bench = Workbench::for_version(1, BlockPos::new(0, 0, 0), backpack, version);
+                for (i, (_, slots)) in parts.iter().enumerate() {
+                    let source = 37 + i as i16;
+                    assert!(bench.pickup(source, 0));
+                    for &cell in *slots {
+                        assert!(bench.pickup(cell, 1));
+                    }
+                    assert!(bench.pickup(source, 0));
+                }
+                let expected = valid.then(|| item("respawn_anchor", 1));
+                assert_eq!(bench.result(), expected);
+                if valid {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[35], expected);
+                    for (i, (name, _)) in parts.iter().enumerate() {
+                        assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                    }
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                }
+                assert_eq!(bench.backpack, backpack);
             }
         }
     }

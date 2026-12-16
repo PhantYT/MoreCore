@@ -95,6 +95,7 @@ const testWorkbenchDaylight = process.env.MC_PLAIN_WORKBENCH_DAYLIGHT === '1'
 const testWorkbenchChiseledBookshelf = process.env.MC_PLAIN_WORKBENCH_CHISELED_BOOKSHELF === '1'
 const testWorkbenchLectern = process.env.MC_PLAIN_WORKBENCH_LECTERN === '1'
 const testWorkbenchEnchanting = process.env.MC_PLAIN_WORKBENCH_ENCHANTING === '1'
+const testWorkbenchRespawnAnchor = process.env.MC_PLAIN_WORKBENCH_RESPAWN_ANCHOR === '1'
 const testWorkbenchGlowFrame = process.env.MC_PLAIN_WORKBENCH_GLOW_FRAME === '1'
 const testWorkbenchDisplays = process.env.MC_PLAIN_WORKBENCH_DISPLAYS === '1'
 const testWorkbenchStations = process.env.MC_PLAIN_WORKBENCH_STATIONS === '1'
@@ -119,7 +120,7 @@ const testWorkbenchQuartzMasonry = process.env.MC_PLAIN_WORKBENCH_QUARTZ_MASONRY
 const testWorkbenchStainedGlass = process.env.MC_PLAIN_WORKBENCH_STAINED_GLASS === '1'
 const testWorkbenchDirectDye = process.env.MC_PLAIN_WORKBENCH_DIRECT_DYE === '1'
 const testWorkbenchConcrete = process.env.MC_PLAIN_WORKBENCH_CONCRETE_POWDER === '1'
-const testWorkbenchCoalBlock = testWorkbenchGlowFrame || testWorkbenchChiseledBookshelf || fixtureStorageBulk !== null || fixtureStorageGems !== null || testWorkbenchConcrete || testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchRawBlackstone || testWorkbenchBlackstoneFinishes || testWorkbenchPolishedBlackstone || testWorkbenchRawTuffFinishes || testWorkbenchTuffFinishes || testWorkbenchTuff || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchCoalBlock = testWorkbenchRespawnAnchor || testWorkbenchGlowFrame || testWorkbenchChiseledBookshelf || fixtureStorageBulk !== null || fixtureStorageGems !== null || testWorkbenchConcrete || testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchRawBlackstone || testWorkbenchBlackstoneFinishes || testWorkbenchPolishedBlackstone || testWorkbenchRawTuffFinishes || testWorkbenchTuffFinishes || testWorkbenchTuff || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -3421,6 +3422,39 @@ async function check (server, state, index, enabled, stems) {
         39: 'flint:1', 40: 'paper:1', 42: 'cartography_table:1', 43: 'fletching_table:1', 44: 'smithing_table:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: three distinct workstation recipes and rejection of the mixed top row.`)
+      return
+    }
+
+    if (testWorkbenchRespawnAnchor) {
+      for (const [ingredient, amount, slot] of [
+        ['crying_obsidian', 7, 37], ['glowstone', 4, 38], ['obsidian', 2, 39], ['glowstone_dust', 4, 40]
+      ]) await receiveFurnaceMaterial(ingredient, amount, slot, true)
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      const outer = [1, 2, 3, 7, 8, 9]
+      const middle = [4, 5, 6]
+      let live = await stage(await open(), 38, outer.slice(0, -1))
+      live = await stage(live, 40, [9])
+      live = await stage(live, 39, middle)
+      assert.equal(itemName(live.items[0]), null, 'ordinary obsidian cannot fill an outer slot')
+      await close(await action(live, 0, 1, 0, false))
+      live = await stage(await open(), 38, outer)
+      live = await stage(live, 41, middle)
+      assert.equal(itemName(live.items[0]), null, 'glowstone dust cannot fill the middle row')
+      await close(await action(live, 0, 1, 0, false))
+      live = await stage(await open(), 38, outer)
+      live = await stage(live, 39, middle)
+      assert.equal(itemName(live.items[0]), 'respawn_anchor:1')
+      live = await action(live, 0, 1, 0)
+      assert.equal(itemName(live.items[0]), null, 'consumed inputs cannot produce another anchor')
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'crying_obsidian:1', 38: 'glowstone:1',
+        39: 'obsidian:2', 40: 'glowstone_dust:4', 44: 'respawn_anchor:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: respawn anchor recipe consumes exactly six crying obsidian and three glowstone in the crafting grid.`)
       return
     }
 

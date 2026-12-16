@@ -1089,6 +1089,8 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "nether_star",
     "ender_pearl",
     "obsidian",
+    "crying_obsidian",
+    "glowstone",
     "diamond",
     "iron_block",
     "book",
@@ -6833,6 +6835,11 @@ mod tests {
             parse_test_item(&["test-item", "minecraft:andesite", "64"]),
             Some(("andesite", 64))
         );
+        for name in ["crying_obsidian", "glowstone"] {
+            assert!(CRAFTING_FIXTURE_NAMES.contains(&name));
+            assert!(!TEST_ITEM_NAMES.contains(&name));
+            assert_eq!(parse_test_item(&["test-item", name, "7"]), Some((name, 7)));
+        }
         for args in [
             &["test-item", "stone", "0"][..],
             &["test-item", "stone", "65"][..],
