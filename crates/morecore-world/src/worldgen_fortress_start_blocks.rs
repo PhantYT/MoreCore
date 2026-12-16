@@ -1311,8 +1311,8 @@ pub enum FortressChunkPiece {
     },
 }
 
-/// Preview supported bridge pieces, small castle corridors, and small castle
-/// corridor crossings in original container order. Any other selected
+/// Preview supported bridge pieces, small castle corridors, small castle
+/// corridor crossings, and castle corridor stairs in original container order. Any other selected
 /// program is refused before sampling terrain.
 pub fn fortress_mixed_start_chunk_overlay_intents(
     pieces: &[FortressChunkPiece],
@@ -1371,17 +1371,29 @@ fn fortress_start_chunk_overlay_impl(
 
     for &index in &selected {
         let dimensions = match pieces[index] {
-            FortressChunkPiece::Castle { piece, .. }
+            FortressChunkPiece::Castle { piece, facing }
                 if admit_fences
                     && matches!(
                         piece.kind,
-                        Some(FortressCastlePieceKind::Corridor | FortressCastlePieceKind::Crossing)
+                        Some(
+                            FortressCastlePieceKind::Corridor
+                                | FortressCastlePieceKind::Crossing
+                                | FortressCastlePieceKind::Stairs
+                        )
                     )
                     && !piece.chest_pending
                     && piece.filler_seed.is_none()
                     && (1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) =>
             {
-                [4, 6, 4]
+                if piece.kind == Some(FortressCastlePieceKind::Stairs) {
+                    if matches!(facing, FortressFacing::East | FortressFacing::West) {
+                        [9, 13, 4]
+                    } else {
+                        [4, 13, 9]
+                    }
+                } else {
+                    [4, 6, 4]
+                }
             }
             FortressChunkPiece::Castle { .. } => return None,
             FortressChunkPiece::Bridge {
@@ -1431,7 +1443,9 @@ fn fortress_start_chunk_overlay_impl(
         // their columns are disjoint, so only preceding pieces can affect reads.
         let sample = |pos| match overlay.get(&pos) {
             Some(StartBlock::Air) => Some(true),
-            Some(StartBlock::NetherBricks | StartBlock::DryFence(_)) => Some(false),
+            Some(StartBlock::NetherBricks | StartBlock::DryFence(_) | StartBlock::DryStraightStair(_)) => {
+                Some(false)
+            }
             Some(_) => None,
             None => replaceable(pos),
         };
@@ -1442,6 +1456,9 @@ fn fortress_start_chunk_overlay_impl(
                 }
                 Some(FortressCastlePieceKind::Crossing) => {
                     fortress_small_crossing_intents_with_supports(piece, facing, lo, hi, world_min_y, sample)?
+                }
+                Some(FortressCastlePieceKind::Stairs) => {
+                    fortress_castle_stairs_intents_with_supports(piece, facing, lo, hi, world_min_y, sample)?
                 }
                 _ => return None,
             },
@@ -1470,12 +1487,129 @@ fn fortress_start_chunk_overlay_impl(
             result.push(FortressChunkIntent::SetBlock { pos, block });
             match block {
                 StartBlock::DryFence(_) => result.push(FortressChunkIntent::MarkFenceShape { pos }),
-                StartBlock::Air | StartBlock::NetherBricks => {}
+                StartBlock::Air | StartBlock::NetherBricks | StartBlock::DryStraightStair(_) => {}
                 _ => return None,
             }
         }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod castle_stairs_overlay_tests {
+    use super::*;
+    use FortressBridgePieceKind::Room;
+    use FortressCastlePieceKind::{Crossing, LeftTurn, Stairs};
+    use FortressChunkIntent::{MarkFenceShape, SetBlock};
+    use FortressChunkPiece::{Bridge, Castle};
+    use FortressFacing::{East, North, South, West};
+
+    #[test]
+    fn native_castle_stairs_preserve_facing_and_add_only_fence_marks() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-castle-stairs-overlay-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 16);
+        let mut stair_support_reads = 0;
+        for line in cases.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let (facing, opposite) = match f[0] {
+                "north" => (North, South),
+                "south" => (South, North),
+                "west" => (West, East),
+                "east" => (East, West),
+                _ => panic!("{line}"),
+            };
+            let (x, z) = if matches!(facing, East | West) {
+                (9, 4)
+            } else {
+                (4, 9)
+            };
+            let castle = |kind, min, max| Castle {
+                piece: FortressCastleSelection {
+                    kind: Some(kind),
+                    min,
+                    max,
+                    chest_pending: false,
+                    filler_seed: None,
+                },
+                facing,
+            };
+            let mut pieces = [
+                castle(Stairs, [0, 38, 0], [x, 51, z]),
+                castle(Crossing, [0, 45, 0], [4, 51, 4]),
+                castle(LeftTurn, [16, 54, 0], [20, 60, 4]),
+                Bridge {
+                    piece: FortressBridgePiece {
+                        kind: Room,
+                        facing: opposite,
+                        min: [0, 59, 0],
+                        max: [6, 67, 6],
+                    },
+                    filler_seed: None,
+                },
+            ];
+            if f[1] == "1" {
+                pieces.reverse();
+            }
+            let actual = fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |p| {
+                if f[2] == "unknown" { None } else { Some(p[1] > 32) }
+            });
+            if f[2] == "unknown" {
+                assert!(actual.is_none(), "{line}");
+                continue;
+            }
+
+            let actual = actual.unwrap();
+            assert_eq!(actual.len(), f[2].parse::<usize>().unwrap(), "{line}");
+            stair_support_reads += f[8].parse::<usize>().unwrap();
+            let mut hash = 0xcbf29ce484222325_u64;
+            let mut marks = 0;
+            let mut stairs = 0;
+            for step in &actual {
+                let ([x, y, z], kind) = match *step {
+                    SetBlock {
+                        pos,
+                        block: StartBlock::Air,
+                    } => (pos, 0),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherBricks,
+                    } => (pos, 1),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryFence(bits),
+                    } => (pos, 16 + i32::from(bits)),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryStraightStair(facing),
+                    } => {
+                        stairs += 1;
+                        (
+                            pos,
+                            40 + match facing {
+                                North => 0,
+                                East => 1,
+                                South => 2,
+                                West => 3,
+                            },
+                        )
+                    }
+                    MarkFenceShape { pos } => {
+                        marks += 1;
+                        (pos, 32)
+                    }
+                    _ => panic!(),
+                };
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert!(stairs > 0);
+            assert_eq!(marks, f[4].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[3], 16).unwrap(), "{line}");
+            assert!(fortress_dry_fence_shape_changes(&actual, [0, 0], 0, 127, |_| panic!()).is_none());
+        }
+        assert!(stair_support_reads > 0);
+    }
 }
 
 #[cfg(test)]

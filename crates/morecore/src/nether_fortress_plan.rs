@@ -360,6 +360,23 @@ mod synthetic_overlay {
                         StartBlock::Air => ("minecraft:air", None),
                         StartBlock::NetherBricks => ("minecraft:nether_bricks", None),
                         StartBlock::DryFence(bits) => ("minecraft:nether_brick_fence", Some(bits)),
+                        StartBlock::DryStraightStair(facing) => (
+                            match facing {
+                                North => {
+                                    "minecraft:nether_brick_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]"
+                                }
+                                East => {
+                                    "minecraft:nether_brick_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]"
+                                }
+                                South => {
+                                    "minecraft:nether_brick_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]"
+                                }
+                                West => {
+                                    "minecraft:nether_brick_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]"
+                                }
+                            },
+                            None,
+                        ),
                         _ => return Err("unsupported synthetic overlay block".to_owned()),
                     };
                     if let Some(bits) = bits {
@@ -379,6 +396,21 @@ mod synthetic_overlay {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn typed_intent_tsv_preserves_dry_straight_stair_state_without_shape_mark() {
+            let mut out = String::new();
+            append_intents(
+                &mut out,
+                vec![FortressChunkIntent::SetBlock {
+                    pos: [1, 2, 3],
+                    block: StartBlock::DryStraightStair(West),
+                }],
+            )
+            .unwrap();
+            assert!(out.contains("0\t1\t2\t3\tset-block\tminecraft:nether_brick_stairs[facing=west,half=bottom,shape=straight,waterlogged=false]\t-\n"));
+            assert!(!out.contains("mark-fence-shape"));
+        }
 
         #[test]
         fn synthetic_cli_matches_native_fixture_and_refuses_unknown() {

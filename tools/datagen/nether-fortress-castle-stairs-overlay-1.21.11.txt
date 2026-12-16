@@ -1,0 +1,16 @@
+north 0 2205 adf6d7d32050f760 32 36 54 0 6
+north 0 unknown
+north 1 2634 838d020f1612c5a7 32 0 60 0 0
+north 1 unknown
+south 0 2198 7dff0a79adfff3b7 32 9 49 2 9
+south 0 unknown
+south 1 2634 55dda58ad8f9d399 32 0 60 0 0
+south 1 unknown
+west 0 2205 c8f180004989f6dd 32 36 54 0 6
+west 0 unknown
+west 1 2634 e2dfc322be563d72 32 0 60 0 0
+west 1 unknown
+east 0 2198 0352f12dfa9be77e 32 9 49 2 9
+east 0 unknown
+east 1 2634 8b5c697d3acf0614 32 0 60 0 0
+east 1 unknown
