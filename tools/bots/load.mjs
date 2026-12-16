@@ -11,6 +11,10 @@ import { openClient, versions } from './local-client.mjs'
 import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizeSpreadWaves, parseSelfTeleportTiming, createDriverDelay, createDriverStalls, classifyHoldWindow } from './load-report.mjs'
 
 const count = Number(process.env.MC_BENCH_PLAYERS ?? 500)
+// The larger single-run fixture is deliberately opt-in. The server and all
+// clients below remain hard-bound to an owned, ephemeral loopback process.
+const localScale = process.env.MC_BENCH_LOCAL_SCALE === '1'
+const maxClients = localScale ? 1000 : 500
 const hold = Number(process.env.MC_BENCH_HOLD_SECONDS ?? 65)
 const topology = process.env.MC_BENCH_TOPOLOGY ?? 'clustered'
 const mode = process.env.MC_BENCH_THREAD_MODE ?? 'regions'
@@ -20,7 +24,7 @@ const slowTiming = process.env.MC_BENCH_SLOW_TICKS === '1'
 const selfTpTiming = process.env.MORECORE_TIMING_SELF_TP === '1'
 const waveSize = spreadWaveSize(process.env.MC_BENCH_SPREAD_WAVE_SIZE)
 if (splitTiming && slowTiming) throw new Error('Choose either slow or ownership-split tick timing')
-if (!Number.isInteger(count) || count < 1 || count > 500 ||
+if (!Number.isInteger(count) || count < 1 || count > maxClients ||
     !Number.isInteger(hold) || hold < 5 || hold > 180 ||
     !Number.isInteger(tickWorkers) || tickWorkers < 1 || tickWorkers > 16 ||
     !['clustered', 'spread'].includes(topology) || !['single', 'regions'].includes(mode)) {
