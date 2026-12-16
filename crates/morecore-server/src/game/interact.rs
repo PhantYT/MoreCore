@@ -7336,6 +7336,7 @@ impl Region {
                 self.players[player].last_daylight_use_sequence = Some(sequence);
             }
             self.watch_daylight_detector(ctx, pos);
+            self.certify_daylight_sample(ctx, pos, next);
             return true;
         }
         self.players[player].conn.send(&BlockUpdate { pos, state: old.0 });

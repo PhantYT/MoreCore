@@ -39,6 +39,7 @@ pub struct WorldInfo {
     /// Ticks since the world was created.
     pub age: i64,
     pub day_time: i64,
+    pub(super) daylight_clock_epoch: u64,
     /// Exact saved generation seed, if known. The volatile flat generator has no seed.
     pub seed: Option<i64>,
     pub spawn: BlockPos,
@@ -75,6 +76,7 @@ impl WorldInfo {
             flat_sky_exact,
             age: 0,
             day_time: 6000,
+            daylight_clock_epoch: 0,
             seed: None,
             spawn,
             spawn_rotation: [0.0; 2],

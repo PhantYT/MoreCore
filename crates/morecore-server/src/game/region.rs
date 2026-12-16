@@ -23,7 +23,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
 use super::chest_storage::ChestStorage;
 use super::comparator_runtime::ComparatorRuntime;
-use super::daylight_watches::{DaylightWatches, periodic_daylight_due};
+use super::daylight_watches::{DaylightWatches, SampleStamp, periodic_daylight_due};
 use super::falling_block::FallingBlock;
 use super::ground_item::GroundItem;
 use super::player::Player;
@@ -1123,12 +1123,15 @@ impl Region {
             return None;
         }
         let old = self.chunks.set_block(pos, state)?;
-        if !self.daylight_watches.is_empty()
-            && old != state
-            && super::block::toggle_use::is_daylight_detector(old)
-            && !super::block::toggle_use::is_daylight_detector(state)
-        {
-            self.daylight_watches.forget(pos);
+        if !self.daylight_watches.is_empty() {
+            // Even an accepted same-state detector command is not a sample.
+            // Roof insertion/removal invalidates, never resurrects after removal.
+            self.daylight_watches.invalidate_edit(pos, old != state);
+            if super::block::toggle_use::is_daylight_detector(old)
+                && !super::block::toggle_use::is_daylight_detector(state)
+            {
+                self.daylight_watches.forget(pos);
+            }
         }
 
         if ctx.config.experimental_natural_crop_growth && old != state {
@@ -1261,6 +1264,48 @@ impl Region {
         }
     }
 
+    fn daylight_sample_stamp(
+        &self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> Option<(u64, SampleStamp)> {
+        use super::block::toggle_use::sample_daylight_detector_stable_mode;
+        if !ctx.config.experimental_daylight_detector_periodic
+            || ctx.world.dimension != Dimension::Overworld
+            || !self.may_use(pos.chunk())
+            || self.chunks.loaded_terrain_block(pos) != Some(state)
+            || !self.chunks.loaded_surface_open_sky(pos)
+            || sample_daylight_detector_stable_mode(state, ctx.world.day_time) != Some(state)
+        {
+            return None;
+        }
+        let (holder, true) = self.chunks.daylight_holder(pos.chunk())? else {
+            return None;
+        };
+        Some((
+            holder,
+            SampleStamp {
+                state,
+                day_time: ctx.world.day_time,
+                clock_epoch: ctx.world.daylight_clock_epoch,
+            },
+        ))
+    }
+
+    pub(super) fn certify_daylight_sample(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
+        if let Some((holder, stamp)) = self.daylight_sample_stamp(ctx, pos, state) {
+            self.daylight_watches.certify(pos, holder, stamp);
+        }
+    }
+
+    // Intentionally no gameplay consumer; a stamp isn't a redstone edge.
+    #[allow(dead_code)]
+    fn sampled_daylight_is_current(&self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> bool {
+        self.daylight_sample_stamp(ctx, pos, state)
+            .is_some_and(|(holder, stamp)| self.daylight_watches.sampled(pos, holder, stamp))
+    }
+
     fn tick_daylight_detector_watches(&mut self, ctx: &Shared<'_>) {
         use super::block::toggle_use::{is_daylight_detector, sample_daylight_detector_stable_mode};
         if !ctx.config.experimental_daylight_detector_periodic
@@ -1289,11 +1334,13 @@ impl Region {
                 && self.chunks.loaded_surface_open_sky(pos)
                 && let Some(old) = detector
                 && let Some(next) = sample_daylight_detector_stable_mode(old, ctx.world.day_time)
-                && next != old
+                && (next == old || self.change_blocks(ctx, &[(pos, next)], None))
             {
-                // Use the ordinary block mutation/publish path; this slice
-                // deliberately does not install a redstone source or reader.
-                self.change_blocks(ctx, &[(pos, next)], None);
+                // An unchanged result of an actual admitted sample also counts.
+                // Re-read exact state and holder after the normal mutation path.
+                if self.chunks.daylight_holder(pos.chunk()) == Some((expected_holder, true)) {
+                    self.certify_daylight_sample(ctx, pos, next);
+                }
             }
         }
     }
@@ -2953,11 +3000,42 @@ mod tests {
                 Some(if enabled { sampled } else { initial })
             );
             if !enabled {
+                assert!(!region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, initial));
                 continue;
             }
+            assert!(region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
+            world.daylight_clock_epoch += 1; // Even a command back to the same daytime invalidates.
+            assert!(!region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
+            world.age = 40;
+            region.tick_daylight_detector_watches(&scene(&config, &world, 41));
+            assert!(region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
+            assert_eq!(
+                region.set_block(detector, sampled, &scene(&config, &world, 41)),
+                Some(sampled)
+            );
+            assert!(!region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
+            assert!(
+                !region.daylight_watches.is_empty(),
+                "same-state write retains enrollment"
+            );
+            world.age = 60;
+            region.tick_daylight_detector_watches(&scene(&config, &world, 41));
+            assert!(region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
+            let sky_test = BlockState::default_of("glass").unwrap();
+            region
+                .set_block(roof, sky_test, &scene(&config, &world, 41))
+                .unwrap();
+            assert!(!region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
+            region
+                .set_block(roof, BlockState::AIR, &scene(&config, &world, 41))
+                .unwrap();
+            assert!(!region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
+            world.age = 80;
+            region.tick_daylight_detector_watches(&scene(&config, &world, 41));
+            assert!(region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
 
             world.day_time = 13_015;
-            world.age = 40;
+            world.age = 100;
             region.chunks.remove_viewer(detector.chunk(), 42);
             region.tick_daylight_detector_watches(&scene(&config, &world, 43));
             assert_eq!(
@@ -2973,7 +3051,7 @@ mod tests {
                     &scene(&config, &world, 44),
                 )
                 .unwrap();
-            world.age = 60;
+            world.age = 120;
             region.tick_daylight_detector_watches(&scene(&config, &world, 45));
             assert_eq!(
                 region.chunks.block(detector),
@@ -2983,7 +3061,7 @@ mod tests {
             region
                 .set_block(roof, BlockState::AIR, &scene(&config, &world, 46))
                 .unwrap();
-            world.age = 80;
+            world.age = 140;
             region.tick_daylight_detector_watches(&scene(&config, &world, 47));
             assert_eq!(region.chunks.block(detector), initial.with("power", "2"));
 
@@ -2995,7 +3073,7 @@ mod tests {
             region
                 .set_block(detector, initial, &scene(&config, &world, 49))
                 .unwrap();
-            world.age = 100;
+            world.age = 160;
             world.day_time = 6_000;
             region.tick_daylight_detector_watches(&scene(&config, &world, 50));
             assert_eq!(region.chunks.block(detector), Some(initial));

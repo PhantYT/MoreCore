@@ -7,6 +7,7 @@ use std::{
     },
 };
 
+use morecore_data::BlockState;
 use morecore_types::BlockPos;
 
 const LIMIT: usize = 64;
@@ -39,8 +40,16 @@ impl Drop for Slot {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SampleStamp {
+    pub(super) state: BlockState,
+    pub(super) day_time: i64,
+    pub(super) clock_epoch: u64,
+}
+
 struct Watch {
     holder: u64,
+    sample: Option<SampleStamp>,
     _slot: Slot,
 }
 
@@ -69,9 +78,44 @@ impl DaylightWatches {
         if let Some(watch) = self.0.get_mut(&key) {
             // Called only for a newly confirmed placement or click at this
             // exact position. No additional budget is needed for re-admission.
-            watch.holder = holder;
+            if watch.holder != holder {
+                watch.holder = holder;
+                watch.sample = None;
+            }
         } else if let Some(slot) = budget.slot() {
-            self.0.insert(key, Watch { holder, _slot: slot });
+            self.0.insert(
+                key,
+                Watch {
+                    holder,
+                    sample: None,
+                    _slot: slot,
+                },
+            );
+        }
+    }
+
+    pub(super) fn certify(&mut self, at: BlockPos, holder: u64, sample: SampleStamp) {
+        if let Some(watch) = self.0.get_mut(&key(at)).filter(|watch| watch.holder == holder) {
+            watch.sample = Some(sample);
+        }
+    }
+
+    pub(super) fn sampled(&self, at: BlockPos, holder: u64, sample: SampleStamp) -> bool {
+        self.0
+            .get(&key(at))
+            .is_some_and(|watch| watch.holder == holder && watch.sample == Some(sample))
+    }
+
+    pub(super) fn invalidate_edit(&mut self, at: BlockPos, above_also: bool) {
+        // Lexicographic keys restrict inspection to the matching x and y<=edit.
+        // The entire map is bounded by the existing per-world budget.
+        for (&(_, y, z), watch) in self
+            .0
+            .range_mut((at.x, i32::MIN, i32::MIN)..=(at.x, at.y, i32::MAX))
+        {
+            if z == at.z && (y == at.y || above_also) {
+                watch.sample = None;
+            }
         }
     }
 
@@ -150,6 +194,70 @@ mod tests {
         assert!(!watches.is_empty());
         watches.retain(|_| false);
         assert_eq!(budget.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn exact_sample_never_invents_enrollment_and_roof_aba_requires_a_new_sample() {
+        let budget = DaylightBudget::default();
+        let mut watches = DaylightWatches::default();
+        let at = BlockPos::new(1, 4, 2);
+        let sample = SampleStamp {
+            state: BlockState(123),
+            day_time: 6000,
+            clock_epoch: 7,
+        };
+        watches.certify(at, 11, sample);
+        assert!(watches.is_empty());
+        watches.watch(at, 11, &budget);
+        watches.certify(at, 10, sample);
+        assert!(!watches.sampled(at, 11, sample));
+        watches.certify(at, 11, sample);
+        assert!(watches.sampled(at, 11, sample));
+        assert!(!watches.sampled(at, 12, sample));
+        assert!(!watches.sampled(
+            at,
+            11,
+            SampleStamp {
+                clock_epoch: 8,
+                ..sample
+            }
+        ));
+        assert!(!watches.sampled(
+            at,
+            11,
+            SampleStamp {
+                state: BlockState(124),
+                ..sample
+            }
+        ));
+        assert!(!watches.sampled(
+            at,
+            11,
+            SampleStamp {
+                day_time: 6001,
+                ..sample
+            }
+        ));
+        watches.invalidate_edit(BlockPos::new(1, 5, 0), true);
+        watches.invalidate_edit(BlockPos::new(1, 3, 2), true);
+        watches.invalidate_edit(BlockPos::new(1, 5, 2), false);
+        assert!(watches.sampled(at, 11, sample));
+
+        let roof = BlockPos::new(1, 5, 2);
+        watches.invalidate_edit(roof, true);
+        watches.invalidate_edit(roof, true);
+        assert!(!watches.sampled(at, 11, sample));
+        assert_eq!(watches.snapshot(), vec![(at, 11)]);
+        watches.certify(at, 11, sample);
+        let moved = watches.split_off(|_| true);
+        assert!(moved.sampled(at, 11, sample));
+        watches.absorb(moved);
+        assert!(watches.sampled(at, 11, sample));
+        watches.invalidate_edit(at, false);
+        assert!(!watches.sampled(at, 11, sample));
+        watches.certify(at, 11, sample);
+        watches.watch(at, 12, &budget);
+        assert!(!watches.sampled(at, 12, sample));
     }
 
     #[test]
