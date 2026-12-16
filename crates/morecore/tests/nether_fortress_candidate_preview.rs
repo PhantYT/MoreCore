@@ -146,6 +146,12 @@ fn biome_checked_fortress_cli_matches_native_first_and_fallback_clips() {
             let args = [f[0], f[1], f[2], f[3], f[4], "--synthetic-ground", "32"];
             let actual = invoke(mode, &args);
             if f[7] == "refused" {
+                if index == 1 && f[3..5] == ["-26", "-25"] {
+                    // The original oracle excludes all thrones. This one
+                    // now passes; its full native vector is checked below.
+                    assert!(actual.status.success() && actual.stderr.is_empty(), "{line}");
+                    continue;
+                }
                 assert!(!actual.status.success() && actual.stdout.is_empty(), "{line}");
                 assert!(String::from_utf8_lossy(&actual.stderr).contains("no complete supported clip"));
                 refused_clips[index] += 1;
@@ -222,7 +228,7 @@ fn biome_checked_fortress_cli_matches_native_first_and_fallback_clips() {
         }
     }
     assert_eq!(matched, [14, 10]);
-    assert_eq!(refused_clips, [1, 1]);
+    assert_eq!(refused_clips, [1, 0]);
     assert_eq!(stairs, [8, 5]);
     for (args, reason) in [
         (
@@ -793,5 +799,94 @@ fn actual_fortress_typed_fence_shapes_match_native_and_do_not_apply_updates() {
             "{input}"
         );
     }
+    assert!(scratch.0.read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn actual_fortress_dry_throne_replaces_old_refusal_but_spawner_clip_refuses() {
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = EmptyWorkdir(std::env::temp_dir().join(format!(
+        "morecore-dry-throne-preview-{}-{nonce}",
+        std::process::id()
+    )));
+    fs::create_dir(&scratch.0).unwrap();
+    let vectors = include_str!("../../../tools/datagen/nether-fortress-generated-dry-throne-1.21.11.txt");
+    assert_eq!(vectors.lines().count(), 2);
+    let mut matched = [0; 2];
+    for line in vectors.lines() {
+        let f = line.split_whitespace().collect::<Vec<_>>();
+        let output = Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&scratch.0)
+            .args(["nether-fortress-plan", "--biome-checked-candidate-overlay"])
+            .args([f[0], f[1], f[2], f[3], f[4], "--synthetic-ground", "32"])
+            .output()
+            .unwrap();
+        assert_eq!(f[5], "1");
+        assert_eq!(f[10], "11:east");
+        if f[11] == "spawner" {
+            assert!(!output.status.success() && output.stdout.is_empty(), "{line}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("no complete supported clip"));
+            assert_eq!(
+                f[12].parse::<i32>().unwrap().div_euclid(16),
+                f[3].parse().unwrap()
+            );
+            assert_eq!(
+                f[14].parse::<i32>().unwrap().div_euclid(16),
+                f[4].parse().unwrap()
+            );
+            matched[1] += 1;
+            continue;
+        }
+        assert_eq!(f[11], "dry");
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{line}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(text.contains("biome-route\tfortress-after-bastion-biome-rejection\n"));
+        assert!(!text.contains("minecraft:spawner") && !text.contains("tick"));
+        let selected = f[9].replace(',', "\t");
+        assert!(text.contains(&format!("selected-indices\t{selected}\n")));
+        assert!(text.contains(&format!("event-count\t{}\n", f[12])));
+        let mut hash = 0xcbf29ce484222325_u64;
+        let mut events = 0;
+        let mut marks = 0;
+        for row in text
+            .lines()
+            .skip_while(|line| !line.starts_with("index\t"))
+            .skip(1)
+        {
+            let col = row.split('\t').collect::<Vec<_>>();
+            assert_eq!(col[0].parse::<usize>().unwrap(), events);
+            events += 1;
+            let kind = match (col[4], col[5], col[6]) {
+                ("set-block", "minecraft:air", "-") => 0,
+                ("set-block", "minecraft:nether_bricks", "-") => 1,
+                ("set-block", "minecraft:nether_brick_fence", bits) => 16 + bits.parse::<i32>().unwrap(),
+                ("mark-fence-shape", "-", "-") => {
+                    marks += 1;
+                    32
+                }
+                _ => panic!("{row}"),
+            };
+            for word in [
+                col[1].parse::<i32>().unwrap(),
+                col[2].parse().unwrap(),
+                col[3].parse().unwrap(),
+                kind,
+            ] {
+                hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+            }
+        }
+        assert_eq!(events, f[12].parse::<usize>().unwrap(), "{line}");
+        assert_eq!(hash, u64::from_str_radix(f[13], 16).unwrap(), "{line}");
+        assert_eq!(marks, f[14].parse::<usize>().unwrap(), "{line}");
+        matched[0] += 1;
+    }
+    assert_eq!(matched, [1, 1]);
     assert!(scratch.0.read_dir().unwrap().next().is_none());
 }

@@ -1,0 +1,24 @@
+north 0 dry 1217 9daface25ca2dbe5 24 70
+north 0 spawner
+north 0 unknown
+north 1 dry 1282 6a4d316d858f44ee 24 15
+north 1 spawner
+north 1 unknown
+south 0 dry 1149 4d67c96b07bba373 24 92
+south 0 spawner
+south 0 unknown
+south 1 dry 1246 19d35d82a4d97dd2 24 21
+south 1 spawner
+south 1 unknown
+west 0 dry 999 85005f4830f2ee60 31 14
+west 0 spawner
+west 0 unknown
+west 1 dry 1048 dbba5790d09806f5 31 7
+west 1 spawner
+west 1 unknown
+east 0 dry 1315 1fa1d81dcc196f79 18 170
+east 0 spawner
+east 0 unknown
+east 1 dry 1460 54a10394a9403bd8 18 35
+east 1 spawner
+east 1 unknown

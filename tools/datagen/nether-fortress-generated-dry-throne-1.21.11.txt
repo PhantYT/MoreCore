@@ -1,0 +1,2 @@
+915884948 -25 -26 -26 -25 1 minecraft:basalt_deltas minecraft:basalt_deltas 107 2,6,11 11:east dry 3264 0ceaeffefa592ef2 22 0 0 0
+915884948 -25 -26 -25 -25 1 minecraft:basalt_deltas minecraft:basalt_deltas 107 0,1,2,11 11:east spawner -399 65 -392

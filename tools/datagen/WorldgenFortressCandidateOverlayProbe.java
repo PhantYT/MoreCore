@@ -68,6 +68,10 @@ final class WorldgenFortressCandidateOverlayProbe {
         final BlockPos pos;
         ChestIntent(BlockPos pos) { this.pos = pos.immutable(); }
     }
+    private static final class SpawnerIntent extends RuntimeException {
+        final BlockPos pos;
+        SpawnerIntent(BlockPos pos) { this.pos = pos.immutable(); }
+    }
     private static final class LavaIntent extends RuntimeException {
         final BlockPos pos;
         LavaIntent(BlockPos pos) { this.pos = pos.immutable(); }
@@ -113,7 +117,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var pending = TagLoader.loadTagsForExistingRegistries(resources, builtIn);
             var registries = RegistryDataLoader.load(resources, TagLoader.buildUpdatedLookups(builtIn, pending),
                 RegistryDataLoader.WORLDGEN_REGISTRIES);
-            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room", "--balcony", "--dry-turn", "--typed-fence-shapes").contains(args[0]))
+            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room", "--balcony", "--dry-turn", "--typed-fence-shapes", "--dry-throne").contains(args[0]))
                 runWeightedClips(args[0], registries, builtIn, resources);
             else run(args, registries);
         }
@@ -158,7 +162,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var selected = start.getPieces().stream().filter(p -> p.getBoundingBox().intersects(clip)).toList();
             int mask = 0;
             for (var p : selected) mask |= pieceMask(p);
-            if ((mask & (64 | 256 | 512 | 1024 | 2048 | 4096)) != 0) {
+            if ((mask & (64 | 256 | 512 | 1024 | 2048 | 4096 | 8192)) != 0) {
                 if (!refused) {
                     refused = true;
                     System.out.printf("%d %d %d %d %d %d %d refused%n", seed, candidate.x, candidate.z,
@@ -207,7 +211,10 @@ final class WorldgenFortressCandidateOverlayProbe {
             // Turn rows carry the native insertion index, pending flag and
             // optional in-clip chest position that the proxy must never read.
             boolean shapes = mode.equals("--typed-fence-shapes");
-            int[][] rows = shapes ? new int[][]{
+            boolean thrones = mode.equals("--dry-throne");
+            int[][] rows = thrones ? new int[][]{
+                    {915884948,-25,-26,-26,-25}, {915884948,-25,-26,-25,-25,-399,65,-392}}
+                : shapes ? new int[][]{
                     {915884948,-87,-108,-86,-113}, {915884948,-87,-108,-85,-113}, {915884948,-87,-108,-87,-112},
                     {915884948,-66,0,-59,5}, {915884948,-66,0,-59,6}, {915884948,-93,-35,-96,-38}}
                 : turns ? new int[][]{
@@ -274,10 +281,33 @@ final class WorldgenFortressCandidateOverlayProbe {
                     if (all.get(i) instanceof NetherFortressPieces.CastleCorridorTBalconyPiece)
                         balconyOrientations.add(i + ":" + all.get(i).getOrientation().getName());
                 }
-                int required = shapes ? 1024 : turns ? 4096 : balconies ? 2048 : stalkRooms ? 1024 : entrances ? 512 : 256;
+                int required = thrones ? 8192 : shapes ? 1024 : turns ? 4096 : balconies ? 2048 : stalkRooms ? 1024 : entrances ? 512 : 256;
                 if ((mask & required) == 0 || (mask & 64) != 0 || indices.size() > 8)
                     throw new AssertionError("clip outside supported piece palette");
-                if (shapes) {
+                if (thrones) {
+                    var throne = all.get(11);
+                    if (pieceMask(throne) != 8192 || !indices.contains("11"))
+                        throw new AssertionError("expected native selected throne");
+                    var flag = throne.getClass().getDeclaredField("hasPlacedSpawner");
+                    flag.setAccessible(true);
+                    if (flag.getBoolean(throne)) throw new AssertionError("unexpected initialized spawner");
+                    var prefix = String.format("%d %d %d %d %d %d %s %s %d %s 11:%s",
+                        seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
+                        fortressBiome, rejectedBiome, all.size(), String.join(",", indices),
+                        throne.getOrientation().getName());
+                    try {
+                        var result = capture(start, generator, factory, heights, chunk, clip, true);
+                        if (row.length != 5 || flag.getBoolean(throne))
+                            throw new AssertionError("spawner boundary was not preserved");
+                        System.out.printf("%s dry %d %016x %d %d %d %d%n", prefix, result.events(), result.hash(),
+                            result.marks(), result.stairs(), result.soulSand(), result.wart());
+                    } catch (SpawnerIntent spawner) {
+                        if (row.length != 8 || !spawner.pos.equals(new BlockPos(row[5],row[6],row[7])))
+                            throw new AssertionError("unexpected native spawner placement", spawner);
+                        System.out.printf("%s spawner %d %d %d%n", prefix,
+                            spawner.pos.getX(), spawner.pos.getY(), spawner.pos.getZ());
+                    }
+                } else if (shapes) {
                     var captured = capture(start, generator, factory, heights, chunk, clip, true);
                     if (captured.stairs() == 0 || captured.wart() == 0 || captured.marks() == 0)
                         throw new AssertionError("expected actual typed shape snapshot");
@@ -403,6 +433,7 @@ final class WorldgenFortressCandidateOverlayProbe {
                     var state = (BlockState)a[1];
                     if (!clip.isInside(pos) || !a[2].equals(2)) throw new AssertionError(pos);
                     if (state.is(Blocks.LAVA)) throw new LavaIntent(pos);
+                    if (state.is(Blocks.SPAWNER)) throw new SpawnerIntent(pos);
                     blocks.put(pos.immutable(), state);
                     int block = kind(state);
                     if (block == 44) specialWrites[1]++;
@@ -490,6 +521,7 @@ final class WorldgenFortressCandidateOverlayProbe {
         if (p instanceof NetherFortressPieces.CastleCorridorTBalconyPiece) return 2048;
         if (p instanceof NetherFortressPieces.CastleSmallCorridorLeftTurnPiece
             || p instanceof NetherFortressPieces.CastleSmallCorridorRightTurnPiece) return 4096;
+        if (p instanceof NetherFortressPieces.MonsterThrone) return 8192;
         return 64;
     }
 }

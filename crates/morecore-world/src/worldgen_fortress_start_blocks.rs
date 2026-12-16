@@ -962,8 +962,47 @@ pub fn fortress_throne_intents_with_supports(
     world_min_y: i32,
     replaceable: impl FnMut([i32; 3]) -> Option<bool>,
 ) -> Option<Vec<([i32; 3], StartBlock)>> {
+    if !has_placed_spawner {
+        return None;
+    }
+    fortress_throne_geometry(piece, clip_min, clip_max, world_min_y, replaceable)
+}
+
+fn throne_dimensions(facing: FortressFacing) -> [i32; 3] {
+    if matches!(facing, FortressFacing::East | FortressFacing::West) {
+        [8, 7, 6]
+    } else {
+        [6, 7, 8]
+    }
+}
+
+fn fortress_throne_spawner_position(piece: FortressBridgePiece) -> Option<[i32; 3]> {
+    let [a, b, c] = piece.min;
+    let [d, _, e] = piece.max;
+    let [dx, dy, dz] = throne_dimensions(piece.facing);
     if piece.kind != FortressBridgePieceKind::Throne
-        || !has_placed_spawner
+        || [a.checked_add(dx)?, b.checked_add(dy)?, c.checked_add(dz)?] != piece.max
+    {
+        return None;
+    }
+    // Native throne spawner is local (3, 5, 5); only its rotated box position
+    // matters here. No placed-state, block entity, or RNG is consulted.
+    Some(match piece.facing {
+        FortressFacing::North => [a + 3, b + 5, e - 5],
+        FortressFacing::South => [a + 3, b + 5, c + 5],
+        FortressFacing::West => [d - 5, b + 5, c + 3],
+        FortressFacing::East => [a + 5, b + 5, c + 3],
+    })
+}
+
+fn fortress_throne_geometry(
+    piece: FortressBridgePiece,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    world_min_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    if piece.kind != FortressBridgePieceKind::Throne
         || !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?)
     {
         return None;
@@ -1535,8 +1574,8 @@ pub enum FortressChunkPiece {
 /// corridor crossings, castle corridor stairs and balconies in native list order.
 /// Stalk rooms preserve dry crop states without growth. Corridor turns allow
 /// only no pending chest or a pending chest outside the clip. Entrance geometry is
-/// supported only when its lava source is outside the clip. Any other selected
-/// program is refused before sampling terrain.
+/// supported only when its lava source is outside the clip; a throne likewise
+/// requires its spawner position outside. Any other selected program is refused.
 pub fn fortress_mixed_start_chunk_overlay_intents(
     pieces: &[FortressChunkPiece],
     chunk_origin: [i32; 2],
@@ -1677,6 +1716,16 @@ fn fortress_start_chunk_overlay_impl(
                     }
                     [12, 13, 12]
                 }
+                FortressBridgePieceKind::Throne if admit_fences && seed.is_none() => {
+                    if !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) {
+                        return None;
+                    }
+                    let center = fortress_throne_spawner_position(piece)?;
+                    if (0..3).all(|axis| (lo[axis]..=hi[axis]).contains(&center[axis])) {
+                        return None;
+                    }
+                    throne_dimensions(piece.facing)
+                }
                 FortressBridgePieceKind::EndFiller if seed.is_some() => {
                     if matches!(piece.facing, FortressFacing::East | FortressFacing::West) {
                         [7, 9, 4]
@@ -1757,8 +1806,10 @@ fn fortress_start_chunk_overlay_impl(
                     }
                     entrance.blocks
                 }
+                FortressBridgePieceKind::Throne => {
+                    fortress_throne_geometry(piece, lo, hi, world_min_y, sample)?
+                }
                 FortressBridgePieceKind::EndFiller => fortress_end_filler_intents(piece, seed, lo, hi)?,
-                _ => return None,
             },
         };
         for (pos, block) in writes {
@@ -1776,6 +1827,105 @@ fn fortress_start_chunk_overlay_impl(
         }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod dry_throne_overlay_tests {
+    use super::*;
+    use FortressBridgePieceKind::{Room, Throne};
+    use FortressChunkIntent::{MarkFenceShape, SetBlock};
+    use FortressChunkPiece::Bridge;
+    use FortressFacing::{East, North, South, West};
+
+    #[test]
+    fn native_throne_dry_clip_matches_and_spawner_center_refuses_before_sampling() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-dry-throne-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 24);
+        let mut observed = 0;
+        for line in cases.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let (facing, opposite) = match f[0] {
+                "north" => (North, South),
+                "south" => (South, North),
+                "west" => (West, East),
+                "east" => (East, West),
+                _ => panic!("{line}"),
+            };
+            let (dx, dz) = if matches!(facing, East | West) {
+                (8, 6)
+            } else {
+                (6, 8)
+            };
+            let offset = if facing == East { 5 } else { 3 };
+            let x = if f[2] == "spawner" { 15 } else { 16 } - offset;
+            let bridge = |kind, facing, min, max| Bridge {
+                piece: FortressBridgePiece {
+                    kind,
+                    facing,
+                    min,
+                    max,
+                },
+                filler_seed: None,
+            };
+            let mut pieces = [
+                bridge(Room, opposite, [9, 39, 0], [15, 47, 6]),
+                bridge(Throne, facing, [16, 54, 0], [16 + dx, 61, dz]),
+                bridge(Throne, facing, [x, 48, 0], [x + dx, 55, dz]),
+            ];
+            if f[1] == "1" {
+                pieces.reverse();
+            }
+            if f[2] == "spawner" {
+                assert!(
+                    fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |_| panic!(
+                        "in-clip spawner sampled terrain"
+                    ))
+                    .is_none(),
+                    "{line}"
+                );
+                continue;
+            }
+            let actual = fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |p| {
+                if f[2] == "unknown" { None } else { Some(p[1] > 32) }
+            });
+            if f[2] == "unknown" {
+                assert!(actual.is_none(), "{line}");
+                continue;
+            }
+            let actual = actual.unwrap();
+            assert_eq!(actual.len(), f[3].parse::<usize>().unwrap(), "{line}");
+            observed += f[6].parse::<usize>().unwrap();
+            let mut hash = 0xcbf29ce484222325_u64;
+            let mut marks = 0;
+            for step in actual {
+                let ([x, y, z], kind) = match step {
+                    SetBlock {
+                        pos,
+                        block: StartBlock::Air,
+                    } => (pos, 0),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherBricks,
+                    } => (pos, 1),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryFence(bits),
+                    } => (pos, 16 + i32::from(bits)),
+                    MarkFenceShape { pos } => {
+                        marks += 1;
+                        (pos, 32)
+                    }
+                    _ => panic!("{line}"),
+                };
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[4], 16).unwrap(), "{line}");
+            assert_eq!(marks, f[5].parse::<usize>().unwrap(), "{line}");
+        }
+        assert!(observed > 0);
+    }
 }
 
 #[cfg(test)]
@@ -2874,8 +3024,7 @@ fn start_intents(
         Shape::Crossing => [18, 9, 18],
         Shape::Room => [6, 8, 6],
         Shape::Balcony => [8, 6, 8],
-        Shape::Throne if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => [8, 7, 6],
-        Shape::Throne => [6, 7, 8],
+        Shape::Throne => throne_dimensions(piece.facing),
         Shape::StalkRoom | Shape::Entrance => [12, 13, 12],
         Shape::SmallCorridor | Shape::SmallCrossing | Shape::LeftTurn | Shape::RightTurn => [4, 6, 4],
         Shape::BridgeStairs => [6, 10, 6],
