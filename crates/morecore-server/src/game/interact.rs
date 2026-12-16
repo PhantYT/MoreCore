@@ -7308,7 +7308,7 @@ impl Region {
         let Some(old) = self
             .chunks
             .loaded_terrain_block(pos)
-            .filter(|s| s.is_valid() && s.block().name == "daylight_detector")
+            .filter(|&state| block::toggle_use::is_daylight_detector(state))
         else {
             return false;
         };
@@ -7335,6 +7335,7 @@ impl Region {
             if modern {
                 self.players[player].last_daylight_use_sequence = Some(sequence);
             }
+            self.watch_daylight_detector(ctx, pos);
             return true;
         }
         self.players[player].conn.send(&BlockUpdate { pos, state: old.0 });
@@ -8667,6 +8668,11 @@ impl Region {
         self.append_creative_crop_removals(ctx, i, &mut placement.parts, sponge_drain);
         if !self.change_blocks(ctx, &placement.parts, None) {
             return false;
+        }
+        if ctx.config.experimental_daylight_detector_periodic
+            && self.players[i].view.sent.contains(&main_pos.chunk())
+        {
+            self.watch_daylight_detector(ctx, main_pos);
         }
         if let Some(new) = old_state.and_then(|old| self.chunks.block(main_pos).filter(|&new| old != new)) {
             self.broadcast_placement_sound(ctx, self.players[i].id, main_pos, new);

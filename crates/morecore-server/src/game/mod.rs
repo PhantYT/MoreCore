@@ -26,6 +26,7 @@ pub mod command_timing;
 pub mod commands;
 mod comparator_power;
 mod comparator_runtime;
+mod daylight_watches;
 mod end_gateway;
 mod experience;
 mod fall;

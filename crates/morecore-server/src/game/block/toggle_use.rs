@@ -21,33 +21,47 @@ pub(in super::super) fn toggle_single(state: BlockState) -> Option<BlockState> {
     state.with(property, next)
 }
 
+pub(in crate::game) fn is_daylight_detector(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "daylight_detector"
+}
+
+fn daylight_mode(state: BlockState) -> Option<bool> {
+    if !is_daylight_detector(state) {
+        return None;
+    }
+    match state.get("inverted")? {
+        "false" => Some(false),
+        "true" => Some(true),
+        _ => None,
+    }
+}
+
 /// One canonical clear/open-sky sample at use time, not a ticking redstone source.
 pub(in crate::game) fn sample_daylight_detector_click(
     state: BlockState,
     day_time: i64,
 ) -> Option<BlockState> {
+    sampled_daylight_state(state, day_time, !daylight_mode(state)?)
+}
+
+pub(in crate::game) fn sample_daylight_detector_stable_mode(
+    state: BlockState,
+    day_time: i64,
+) -> Option<BlockState> {
+    sampled_daylight_state(state, day_time, daylight_mode(state)?)
+}
+
+fn sampled_daylight_state(state: BlockState, day_time: i64, inverted: bool) -> Option<BlockState> {
     use morecore_world::daylight_detector::daylight_detector_open_sky_1_21_11;
 
-    if !state.is_valid() || state.block().name != "daylight_detector" {
-        return None;
-    }
-    let next_inverted = match state.get("inverted")? {
-        "false" => true,
-        "true" => false,
-        _ => return None,
-    };
     let daytime = day_time.rem_euclid(24_000) as u32;
     let power = daylight_detector_open_sky_1_21_11(daytime)?;
-    let strength = if next_inverted {
-        power.inverted
-    } else {
-        power.normal
-    };
+    let strength = if inverted { power.inverted } else { power.normal };
     const LEVEL: [&str; 16] = [
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
     ];
     state
-        .with("inverted", if next_inverted { "true" } else { "false" })?
+        .with("inverted", if inverted { "true" } else { "false" })?
         .with("power", LEVEL.get(usize::from(strength))?)
 }
 

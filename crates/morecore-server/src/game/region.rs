@@ -23,6 +23,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
 use super::chest_storage::ChestStorage;
 use super::comparator_runtime::ComparatorRuntime;
+use super::daylight_watches::{DaylightWatches, periodic_daylight_due};
 use super::falling_block::FallingBlock;
 use super::ground_item::GroundItem;
 use super::player::Player;
@@ -100,6 +101,7 @@ pub struct Region {
     pub(super) gravity_notification_budget: (u64, u8),
     pub(super) buttons: ButtonQueue,
     pub(super) comparators: ComparatorRuntime,
+    daylight_watches: DaylightWatches,
     pub(super) pistons: super::block::piston_stroke::Strokes<super::world::SimulationPin>,
     pub(super) observer_lamps: super::block::lamp_lease::Holds<super::world::SimulationPin>,
     pub(super) block_hold_retirements: Vec<(
@@ -154,6 +156,7 @@ impl RegionData for Region {
         self.falling_blocks.append(&mut other.falling_blocks);
         self.buttons.absorb(other.buttons);
         self.comparators.absorb(other.comparators);
+        self.daylight_watches.absorb(other.daylight_watches);
         self.observers.absorb(other.observers);
         self.observer_lamps.absorb(other.observer_lamps);
         self.pistons.absorb(other.pistons);
@@ -198,6 +201,7 @@ impl RegionData for Region {
         let falling_blocks = split_ordered(&mut self.falling_blocks, |entity| in_part(entity.chunk()));
         let buttons = self.buttons.split_off(|pos| in_part(pos.chunk()));
         let comparators = self.comparators.split_off(|pos| in_part(pos.chunk()));
+        let daylight_watches = self.daylight_watches.split_off(|pos| in_part(pos.chunk()));
         let observers = self.observers.split_off(|pos| in_part(pos.chunk()));
         let observer_lamps = self.observer_lamps.split_off(|pos| in_part(pos.chunk()));
         let pistons = self.pistons.split_off(|pos| in_part(pos.chunk()));
@@ -218,6 +222,7 @@ impl RegionData for Region {
         let mut new = Region {
             buttons,
             comparators,
+            daylight_watches,
             observers,
             observer_retirements,
             observer_lamps,
@@ -1118,6 +1123,14 @@ impl Region {
             return None;
         }
         let old = self.chunks.set_block(pos, state)?;
+        if !self.daylight_watches.is_empty()
+            && old != state
+            && super::block::toggle_use::is_daylight_detector(old)
+            && !super::block::toggle_use::is_daylight_detector(state)
+        {
+            self.daylight_watches.forget(pos);
+        }
+
         if ctx.config.experimental_natural_crop_growth && old != state {
             if ctx.world.dimension == Dimension::Overworld {
                 self.chunks
@@ -1196,6 +1209,7 @@ impl Region {
         self.kick_idle(ctx, started);
         self.resend_teleports(ctx);
         self.send_chunks(ctx);
+        self.tick_daylight_detector_watches(ctx);
         if ctx.config.experimental_natural_crop_growth {
             self.tick_natural_crops(ctx);
         }
@@ -1213,6 +1227,11 @@ impl Region {
         tracker::tick(self, ctx);
         if ctx.tick % UNLOAD_INTERVAL_TICKS == 0 {
             let gone = self.chunks.unload_unused(ctx.tick);
+            if !gone.is_empty() && !self.daylight_watches.is_empty() {
+                let chunks = &self.chunks;
+                self.daylight_watches.retain(|pos| chunks.is_loaded(pos.chunk()));
+            }
+
             if ctx.config.experimental_comparators {
                 self.comparators.unload(&gone);
             }
@@ -1223,6 +1242,60 @@ impl Region {
         self.send_player_updates();
         self.kick_overloaded();
         self.last_tick = started.elapsed();
+    }
+
+    pub(super) fn watch_daylight_detector(&mut self, ctx: &Shared<'_>, pos: BlockPos) {
+        if !ctx.config.experimental_daylight_detector_periodic
+            || ctx.world.dimension != Dimension::Overworld
+            || !self.may_use(pos.chunk())
+            || !self
+                .chunks
+                .loaded_terrain_block(pos)
+                .is_some_and(super::block::toggle_use::is_daylight_detector)
+        {
+            return;
+        }
+        if let Some((holder, true)) = self.chunks.daylight_holder(pos.chunk()) {
+            self.daylight_watches
+                .watch(pos, holder, &ctx.world.daylight_budget);
+        }
+    }
+
+    fn tick_daylight_detector_watches(&mut self, ctx: &Shared<'_>) {
+        use super::block::toggle_use::{is_daylight_detector, sample_daylight_detector_stable_mode};
+        if !ctx.config.experimental_daylight_detector_periodic
+            || ctx.world.dimension != Dimension::Overworld
+            || !periodic_daylight_due(ctx.world.age)
+            || self.daylight_watches.is_empty()
+        {
+            return;
+        }
+        // The global world budget bounds this entire pass. It never searches
+        // terrain or allocates tickets for previously unseen blocks.
+        for (pos, expected_holder) in self.daylight_watches.snapshot() {
+            let identity = self.chunks.daylight_holder(pos.chunk());
+            let detector = self
+                .chunks
+                .loaded_terrain_block(pos)
+                .filter(|&state| is_daylight_detector(state));
+            if !self.may_use(pos.chunk())
+                || identity.is_none_or(|(holder, _)| holder != expected_holder)
+                || detector.is_none()
+            {
+                self.daylight_watches.forget(pos);
+                continue;
+            }
+            if identity.is_some_and(|(_, sent)| sent)
+                && self.chunks.loaded_surface_open_sky(pos)
+                && let Some(old) = detector
+                && let Some(next) = sample_daylight_detector_stable_mode(old, ctx.world.day_time)
+                && next != old
+            {
+                // Use the ordinary block mutation/publish path; this slice
+                // deliberately does not install a redstone source or reader.
+                self.change_blocks(ctx, &[(pos, next)], None);
+            }
+        }
     }
 
     fn terrain_viewer_start(&self, rng: &mut impl rand::Rng) -> usize {
@@ -2804,6 +2877,130 @@ impl super::block::BlockGetter for Blocks<'_> {
 mod tests {
     use super::*;
     use morecore_protocol::packets::play::ItemStack;
+
+    #[test]
+    fn periodic_detector_uses_world_age_not_server_or_daytime_and_drops_stale_work() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::regions::Regionizer;
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        fn scene<'a>(
+            config: &'a ServerConfig,
+            world: &'a super::super::world::WorldInfo,
+            tick: u64,
+        ) -> Shared<'a> {
+            Shared {
+                config,
+                world,
+                tick,
+                encoder: FrameEncoder::new(None, 4),
+                has_ops: false,
+                ground_drop_id: None,
+            }
+        }
+
+        for enabled in [false, true] {
+            let mut props = Properties::default();
+            props.fill_defaults();
+            let mut core = CoreFile::default();
+            core.world.experimental_block_use = true;
+            core.world.experimental_daylight_detector_use = true;
+            core.world.experimental_daylight_detector_periodic = enabled;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            let mut world = super::super::world::WorldInfo::flat_overworld(FlatSettings::default());
+            let detector = BlockPos::new(8, 4, 8);
+            let roof = detector.relative(morecore_types::Direction::Up);
+            let initial = BlockState::parse("daylight_detector[inverted=false,power=4]").unwrap();
+            let mut regions = Regionizer::<Region>::new(false);
+            let id = regions.create();
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(detector.chunk()));
+            regions.resolve(0);
+            let region = regions.get_mut(id).unwrap();
+
+            assert_eq!(
+                region.set_block(detector, initial, &scene(&config, &world, 1)),
+                Some(BlockState::AIR)
+            );
+            region.watch_daylight_detector(&scene(&config, &world, 1), detector);
+            assert!(
+                region.daylight_watches.is_empty(),
+                "a loaded but unsent holder is not admitted"
+            );
+            region.chunks.add_viewer(detector.chunk());
+            region.watch_daylight_detector(&scene(&config, &world, 1), detector);
+            assert_eq!(region.daylight_watches.is_empty(), !enabled);
+
+            world.age = 19;
+            world.day_time = 12_031;
+            region.tick_daylight_detector_watches(&scene(&config, &world, 20)); // Server tick divisible by 20.
+            assert_eq!(region.chunks.block(detector), Some(initial));
+            world.day_time = 6_000; // Manual clock jump to another multiple of 20.
+            region.tick_daylight_detector_watches(&scene(&config, &world, 40));
+            assert_eq!(region.chunks.block(detector), Some(initial));
+
+            world.age = 20;
+            world.day_time = 12_031; // Native first-dusk periodic witness.
+            region.tick_daylight_detector_watches(&scene(&config, &world, 41));
+            let sampled = initial.with("power", "6").unwrap();
+            assert_eq!(
+                region.chunks.block(detector),
+                Some(if enabled { sampled } else { initial })
+            );
+            if !enabled {
+                continue;
+            }
+
+            world.day_time = 13_015;
+            world.age = 40;
+            region.chunks.remove_viewer(detector.chunk(), 42);
+            region.tick_daylight_detector_watches(&scene(&config, &world, 43));
+            assert_eq!(
+                region.chunks.block(detector),
+                Some(sampled),
+                "invisible registered detector stays unchanged"
+            );
+            region.chunks.add_viewer(detector.chunk());
+            region
+                .set_block(
+                    roof,
+                    BlockState::default_of("glass").unwrap(),
+                    &scene(&config, &world, 44),
+                )
+                .unwrap();
+            world.age = 60;
+            region.tick_daylight_detector_watches(&scene(&config, &world, 45));
+            assert_eq!(
+                region.chunks.block(detector),
+                Some(sampled),
+                "transparent roof still denies this clear-sky slice"
+            );
+            region
+                .set_block(roof, BlockState::AIR, &scene(&config, &world, 46))
+                .unwrap();
+            world.age = 80;
+            region.tick_daylight_detector_watches(&scene(&config, &world, 47));
+            assert_eq!(region.chunks.block(detector), initial.with("power", "2"));
+
+            region
+                .set_block(detector, BlockState::AIR, &scene(&config, &world, 48))
+                .unwrap();
+            assert!(region.daylight_watches.is_empty());
+            // A plain raw/command replacement is not a confirmed use or placement.
+            region
+                .set_block(detector, initial, &scene(&config, &world, 49))
+                .unwrap();
+            world.age = 100;
+            world.day_time = 6_000;
+            region.tick_daylight_detector_watches(&scene(&config, &world, 50));
+            assert_eq!(region.chunks.block(detector), Some(initial));
+        }
+    }
 
     #[test]
     fn disabled_idle_timeout_skips_activity_clock_but_enabled_timeout_records_input() {

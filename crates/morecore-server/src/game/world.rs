@@ -46,6 +46,7 @@ pub struct WorldInfo {
     pub(super) piston_budget: super::block::pulse_budget::PulseBudget,
     pub(super) observer_lamp_budget: super::block::pulse_budget::PulseBudget,
     pub(super) observer_budget: super::block::pulse_budget::PulseBudget,
+    pub(super) daylight_budget: super::daylight_watches::DaylightBudget,
 }
 
 impl WorldInfo {
@@ -78,6 +79,7 @@ impl WorldInfo {
             spawn,
             spawn_rotation: [0.0; 2],
             observer_budget: Default::default(),
+            daylight_budget: Default::default(),
             observer_lamp_budget: Default::default(),
             piston_budget: Default::default(),
         }
@@ -732,6 +734,13 @@ impl Chunks {
         (chunk.min_y()..top)
             .contains(&pos.y)
             .then(|| chunk.biome(pos.x & 15, pos.y, pos.z & 15))
+    }
+
+    /// Identify an authoritative loaded holder without pinning or loading it.
+    /// The ordinary viewer count follows chunks sent to current region clients.
+    pub(super) fn daylight_holder(&self, pos: ChunkPos) -> Option<(u64, bool)> {
+        let holder = self.map.get(&pos).filter(|holder| !holder.placeholder)?;
+        Some((holder.incarnation, holder.viewers > 0))
     }
 
     /// The actual signed terrain heightmap, not potentially delayed wire light.

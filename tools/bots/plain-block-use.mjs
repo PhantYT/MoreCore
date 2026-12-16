@@ -241,7 +241,8 @@ const seededContainedDrain = signDrainFixture || lanternDrainFixture || pickleDr
 const wetCandleFloorFixture = process.env.MC_PLAIN_WET_CANDLE_FLOOR === '1'
 const candleBucketFixture = wetCandleFloorFixture || process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
 const cakeFixture = cakeHeldFixture || process.env.MC_PLAIN_CAKE_USE === '1'
-const daylightDetectorFixture = process.env.MC_PLAIN_DAYLIGHT_DETECTOR_USE === '1'
+const periodicDaylightFixture = process.env.MC_PLAIN_DAYLIGHT_DETECTOR_PERIODIC === '1'
+const daylightDetectorFixture = periodicDaylightFixture || process.env.MC_PLAIN_DAYLIGHT_DETECTOR_USE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-block-use-'))
 const binary = process.env.MC_PLAIN_BLOCK_USE_BINARY
   ? resolve(process.env.MC_PLAIN_BLOCK_USE_BINARY)
@@ -385,6 +386,7 @@ async function launch (label, experimental) {
       (pistonPushFixture && experimental ? 'experimental-piston-single-push = true\n' : '') +
       (cakeHeldFixture ? 'experimental-ground-items = true\n' : '') +
       (daylightDetectorFixture && experimental ? 'experimental-daylight-detector-use = true\n' : '') +
+      (periodicDaylightFixture && experimental ? 'experimental-daylight-detector-periodic = true\n' : '') +
       (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -531,7 +533,7 @@ async function check (server, actor, viewer, enabled) {
       : Number(value)
     actor.bot._client.on('update_time', packet => {
       const raw = asLong(packet.time)
-      clock.push({ phase: Math.abs(raw), advancing: actor.legacy ? raw >= 0 : packet.tickDayTime })
+      clock.push({ age: asLong(packet.age), phase: Math.abs(raw), advancing: actor.legacy ? raw >= 0 : packet.tickDayTime })
     })
     const rule = actor.version === '1.21.11' ? 'minecraft:advance_time' : 'doDaylightCycle'
     actor.bot.chat(`/gamerule ${rule} false`)
@@ -559,6 +561,41 @@ async function check (server, actor, viewer, enabled) {
       hand, location: sensor, direction: 2, cursorX: 0.5, cursorY: 0.25, cursorZ: 0,
       insideBlock: false, worldBorderHit: false, sequence
     })
+    if (periodicDaylightFixture && enabled) {
+      // The confirmed placement enrolled the loaded holder without a click.
+      await wait(() => exact(false, 15), 'confirmed placement did not sample the periodic noon phase')
+      tap()
+      await wait(() => exact(true, 0), 'manual inversion did not retain the periodic registration')
+      actor.bot.chat('/time set midnight')
+      await wait(() => clock.some(sample => sample.phase === 18000 && sample.advancing === false),
+        'missing frozen midnight control')
+      await wait(() => exact(true, 11), 'periodic midnight phase did not update existing inverted mode')
+      actor.bot.chat(`/setblock ${cap.x} ${cap.y} ${cap.z} glass`)
+      await wait(() => both(state => block(state, cap)?.name === 'glass'), 'missing transparent roof')
+      const when = clock.at(-1).age
+      assert.ok(Number.isSafeInteger(when))
+      actor.bot.chat('/time set noon')
+      await wait(() => clock.at(-1)?.phase === 6000 && clock.at(-1).age >= when + 40,
+        'expected two world-age periods with the roof present')
+      assert.ok(exact(true, 11), 'covered registered detector changed under the roof')
+      actor.bot.chat(`/setblock ${cap.x} ${cap.y} ${cap.z} air`)
+      await wait(() => exact(true, 0), 'removing the roof did not resume periodic sampling')
+      // The plain-block command deliberately refuses replacing a non-default
+      // inverted detector; use the ordinary creative break path.
+      actor.bot.chat('/gamemode creative')
+      await wait(() => actor.bot.game.gameMode === 'creative', 'could not enter Creative to remove sensor')
+      actor.bot._client.write('block_dig', { status: 0, location: sensor, face: 2, sequence: ++actor.sequence })
+      await wait(() => both(state => block(state, sensor)?.name === 'air'), 'detector did not remove')
+      const removed = clock.at(-1).age
+      actor.bot.chat('/time set midnight')
+      await wait(() => clock.at(-1)?.phase === 18000 && clock.at(-1).age >= removed + 40,
+        'expected two world-age periods after detector removal')
+      assert.ok(both(state => block(state, sensor)?.name === 'air'), 'stale work restored a removed detector')
+      assert.ok(lampUnchanged(), 'periodic sampling must not power adjacent lamps')
+      assert.equal(actor.bot.inventory.slots[44]?.count, 2)
+      console.log(`PASS ${actor.version}: confirmed detector updates by world age; roof pauses and removal discards.`)
+      return
+    }
     assert.ok(exact(false, 0), 'placement must not sample daylight')
     tap(1)
     await sendFence()
