@@ -253,6 +253,21 @@ fn biome_checked_fortress_cli_matches_native_first_and_fallback_clips() {
 
 #[test]
 fn generated_fortress_castle_stairs_match_native_winning_starts() {
+    assert_generated_fortress_tiles(
+        include_str!("../../../tools/datagen/nether-fortress-generated-castle-stairs-1.21.11.txt"),
+        false,
+    );
+}
+
+#[test]
+fn generated_fortress_stalk_rooms_match_native_split_crops_and_fallback() {
+    assert_generated_fortress_tiles(
+        include_str!("../../../tools/datagen/nether-fortress-generated-stalk-1.21.11.txt"),
+        true,
+    );
+}
+
+fn assert_generated_fortress_tiles(vectors: &str, crops: bool) {
     let nonce = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
@@ -262,10 +277,10 @@ fn generated_fortress_castle_stairs_match_native_winning_starts() {
         std::process::id()
     )));
     fs::create_dir(&scratch.0).unwrap();
-    let vectors = include_str!("../../../tools/datagen/nether-fortress-generated-castle-stairs-1.21.11.txt");
     assert_eq!(vectors.lines().count(), 6);
     let mut routes = [0; 2];
     let mut different_fallback_biome = false;
+    let mut split_crop_rows = 0;
     for line in vectors.lines() {
         let f = line.split_whitespace().collect::<Vec<_>>();
         let output = Command::new(env!("CARGO_BIN_EXE_morecore"))
@@ -298,6 +313,8 @@ fn generated_fortress_castle_stairs_match_native_winning_starts() {
         let mut events = 0;
         let mut marks = 0;
         let mut stairs = 0;
+        let mut soil = 0;
+        let mut wart = 0;
         for row in text
             .lines()
             .skip_while(|line| !line.starts_with("index\t"))
@@ -310,6 +327,14 @@ fn generated_fortress_castle_stairs_match_native_winning_starts() {
                 ("set-block", "minecraft:air", "-") => 0,
                 ("set-block", "minecraft:nether_bricks", "-") => 1,
                 ("set-block", "minecraft:nether_brick_fence", bits) => 16 + bits.parse::<i32>().unwrap(),
+                ("set-block", "minecraft:soul_sand", "-") => {
+                    soil += 1;
+                    44
+                }
+                ("set-block", "minecraft:nether_wart[age=0]", "-") => {
+                    wart += 1;
+                    45
+                }
                 ("mark-fence-shape", "-", "-") => {
                     marks += 1;
                     32
@@ -345,13 +370,28 @@ fn generated_fortress_castle_stairs_match_native_winning_starts() {
         assert_eq!(hash, u64::from_str_radix(f[11], 16).unwrap(), "{line}");
         assert_eq!(marks, f[12].parse::<usize>().unwrap(), "{line}");
         assert_eq!(stairs, f[13].parse::<usize>().unwrap(), "{line}");
-        assert!(stairs > 0);
+        if crops {
+            assert_eq!(soil, f[14].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(wart, f[15].parse::<usize>().unwrap(), "{line}");
+            assert!(soil > 0 && wart > 0);
+            assert!(!text.contains("growth") && !text.contains("fluid-tick"));
+            if f[1..3] == ["-87", "-108"] {
+                assert_eq!((soil, wart), (10, 10));
+                split_crop_rows += 1;
+            }
+        } else {
+            assert!(stairs > 0);
+        }
     }
     assert_eq!(routes, [3, 3]);
-    assert!(
-        different_fallback_biome,
-        "need a fallback whose Fortress biome differs from Bastion's"
-    );
+    if crops {
+        assert_eq!(split_crop_rows, 2);
+    } else {
+        assert!(
+            different_fallback_biome,
+            "need a fallback whose Fortress biome differs from Bastion's"
+        );
+    }
     assert!(scratch.0.read_dir().unwrap().next().is_none());
 }
 

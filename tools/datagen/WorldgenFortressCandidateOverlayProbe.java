@@ -55,7 +55,7 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.structures.NetherFortressPieces;
 
 final class WorldgenFortressCandidateOverlayProbe {
-    private record Capture(long events, long hash, int marks, int stairs) {}
+    private record Capture(long events, long hash, int marks, int stairs, int soulSand, int wart) {}
     private static final class LavaIntent extends RuntimeException {
         final BlockPos pos;
         LavaIntent(BlockPos pos) { this.pos = pos.immutable(); }
@@ -70,6 +70,8 @@ final class WorldgenFortressCandidateOverlayProbe {
     private static int kind(BlockState block) {
         if (block.is(Blocks.AIR)) return 0;
         if (block.is(Blocks.NETHER_BRICKS)) return 1;
+        if (block == Blocks.SOUL_SAND.defaultBlockState()) return 44;
+        if (block == Blocks.NETHER_WART.defaultBlockState()) return 45;
         if (block.is(Blocks.NETHER_BRICK_STAIRS)) {
             var facing = block.getValue(StairBlock.FACING);
             if (block != Blocks.NETHER_BRICK_STAIRS.defaultBlockState().setValue(StairBlock.FACING, facing))
@@ -99,8 +101,8 @@ final class WorldgenFortressCandidateOverlayProbe {
             var pending = TagLoader.loadTagsForExistingRegistries(resources, builtIn);
             var registries = RegistryDataLoader.load(resources, TagLoader.buildUpdatedLookups(builtIn, pending),
                 RegistryDataLoader.WORLDGEN_REGISTRIES);
-            if (args.length == 1 && (args[0].equals("--castle-stairs") || args[0].equals("--dry-entrance")))
-                runWeightedClips(args[0].equals("--dry-entrance"), registries, builtIn, resources);
+            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room").contains(args[0]))
+                runWeightedClips(args[0], registries, builtIn, resources);
             else run(args, registries);
         }
     }
@@ -144,7 +146,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var selected = start.getPieces().stream().filter(p -> p.getBoundingBox().intersects(clip)).toList();
             int mask = 0;
             for (var p : selected) mask |= pieceMask(p);
-            if ((mask & (64 | 256 | 512)) != 0) {
+            if ((mask & (64 | 256 | 512 | 1024)) != 0) {
                 if (!refused) {
                     refused = true;
                     System.out.printf("%d %d %d %d %d %d %d refused%n", seed, candidate.x, candidate.z,
@@ -166,7 +168,7 @@ final class WorldgenFortressCandidateOverlayProbe {
         if (!refused || witnessed < 3) throw new AssertionError("insufficient witness clips");
     }
 
-    private static void runWeightedClips(boolean entrances, RegistryAccess.Frozen registries, RegistryAccess.Frozen builtIn,
+    private static void runWeightedClips(String mode, RegistryAccess.Frozen registries, RegistryAccess.Frozen builtIn,
             MultiPackResourceManager resources) throws Exception {
         var setKey = ResourceKey.create(Registries.STRUCTURE_SET, Identifier.withDefaultNamespace("nether_complexes"));
         var set = registries.lookupOrThrow(Registries.STRUCTURE_SET).getOrThrow(setKey).value();
@@ -186,7 +188,12 @@ final class WorldgenFortressCandidateOverlayProbe {
                 builtIn.lookupOrThrow(Registries.BLOCK));
             // Entrance rows add an explicit native lava position for refusal
             // rows and pair that chunk with another clip of the very same start.
-            int[][] rows = entrances ? new int[][]{
+            boolean entrances = mode.equals("--dry-entrance");
+            boolean stalkRooms = mode.equals("--stalk-room");
+            int[][] rows = stalkRooms ? new int[][]{
+                    {915884948,-87,-108,-86,-113}, {915884948,-87,-108,-85,-113}, {915884948,42,-76,39,-76},
+                    {915884948,-93,-35,-96,-38}, {915884948,-66,0,-59,5}, {915884948,-35,117,-35,115}}
+                : entrances ? new int[][]{
                     {0,-106,-102,-106,-97}, {0,-106,-102,-107,-97,-1701,53,-1545},
                     {0,-64,-106,-63,-110}, {0,-64,-106,-64,-110,-1013,74,-1758}}
                 : new int[][]{
@@ -236,9 +243,18 @@ final class WorldgenFortressCandidateOverlayProbe {
                     indices.add(Integer.toString(i));
                     mask |= pieceMask(all.get(i));
                 }
-                if ((mask & (entrances ? 512 : 256)) == 0 || (mask & 64) != 0 || indices.size() > 8)
+                int required = stalkRooms ? 1024 : entrances ? 512 : 256;
+                if ((mask & required) == 0 || (mask & 64) != 0 || indices.size() > 8)
                     throw new AssertionError("clip outside supported piece palette");
-                if (entrances) {
+                if (stalkRooms) {
+                    var result = capture(start, generator, factory, heights, chunk, clip);
+                    if (result.soulSand() == 0 || result.wart() == 0)
+                        throw new AssertionError("expected visible dry crops");
+                    System.out.printf("%d %d %d %d %d %d %s %s %d %s %d %016x %d %d %d %d%n",
+                        seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
+                        fortressBiome, rejectedBiome, all.size(), String.join(",", indices),
+                        result.events(), result.hash(), result.marks(), result.stairs(), result.soulSand(), result.wart());
+                } else if (entrances) {
                     var prefix = String.format("%d %d %d %d %d %d %s %s %d %s",
                         seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
                         fortressBiome, rejectedBiome, all.size(), String.join(",", indices));
@@ -273,7 +289,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             PalettedContainerFactory factory, LevelHeightAccessor height, ChunkPos chunk, BoundingBox clip) {
         var blocks = new HashMap<BlockPos, BlockState>();
         long[] write = {0, 0xcbf29ce484222325L};
-        int[] stairWrites = {0};
+        int[] specialWrites = {0,0,0};
         int[] marks = {0};
         var protoChunk = new ProtoChunk(chunk, UpgradeData.EMPTY, height, factory, null) {
             @Override public void markPosForPostprocessing(BlockPos p) {
@@ -301,7 +317,9 @@ final class WorldgenFortressCandidateOverlayProbe {
                     if (state.is(Blocks.LAVA)) throw new LavaIntent(pos);
                     blocks.put(pos.immutable(), state);
                     int block = kind(state);
-                    if (block >= 40) stairWrites[0]++;
+                    if (block == 44) specialWrites[1]++;
+                    else if (block == 45) specialWrites[2]++;
+                    else if (block >= 40) specialWrites[0]++;
                     event(write, pos, block);
                     yield true;
                 }
@@ -311,7 +329,7 @@ final class WorldgenFortressCandidateOverlayProbe {
         start.placeInChunk(level,null,generator,placementRandom,clip,chunk);
         if (placementRandom.nextInt() != new LegacyRandomSource(42).nextInt())
             throw new AssertionError("placement RNG changed");
-        return new Capture(write[0], write[1], marks[0], stairWrites[0]);
+        return new Capture(write[0], write[1], marks[0], specialWrites[0], specialWrites[1], specialWrites[2]);
     }
 
     private static int pieceMask(StructurePiece p) {
@@ -324,6 +342,7 @@ final class WorldgenFortressCandidateOverlayProbe {
         if (p instanceof NetherFortressPieces.StairsRoom) return 128;
         if (p instanceof NetherFortressPieces.CastleCorridorStairsPiece) return 256;
         if (p instanceof NetherFortressPieces.CastleEntrance) return 512;
+        if (p instanceof NetherFortressPieces.CastleStalkRoom) return 1024;
         return 64;
     }
 }
