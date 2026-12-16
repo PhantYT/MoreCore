@@ -353,7 +353,10 @@ try {
     const queues = await expectCommand(admin, '/morecore stats queues', /MoreCore queues/)
     assert.match(queues, /MoreCore queues: [6-8] players; chunk views pending: [0-9]+, batches awaiting acknowledgement: [0-9]+; lighting queued: [0-9]+, in flight: [0-9]+; ingress events: [0-9]+, player inbox packets: [0-9]+; outbound bytes: [0-9]+/)
     assert.ok(queues.includes(`MoreCore queues: ${6 + i} players;`), queues)
+    const diskDepth = queues.match(/chunk I\/O admitted: (\d+)\/(\d+)/)
+    assert.ok(diskDepth && +diskDepth[2] === 96 * ioWorkers && +diskDepth[1] <= +diskDepth[2], queues)
     await expectCommand(guest, '/morecore stats queues', /command.unknown.command/)
+    console.log(`PASS ${version}: operator queue diagnostics report bounded admitted chunk I/O without changing access.`)
     await complete(guest, '/list uu', 6, 2, ['uuids'])
     const guestUuid = op(guest.username).uuid
     const listReply = await expectCommand(guest, '/list', /commands.list.players/)

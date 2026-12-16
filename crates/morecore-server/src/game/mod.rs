@@ -1894,14 +1894,20 @@ impl Game {
             players += 1;
         }
         let (mut light_queued, mut light_in_flight) = (0usize, 0usize);
+        let (mut disk_admitted, mut disk_capacity) = (0usize, 0usize);
         for world in self.worlds.iter().flatten() {
             let (queued, in_flight) = world.lighting.queue_depth();
             light_queued += queued;
             light_in_flight += in_flight;
+            if let Some((chunks, _)) = &world.storage {
+                let (admitted, capacity) = chunks.admitted_depth();
+                disk_admitted += admitted;
+                disk_capacity += capacity;
+            }
         }
         let events = self.events.len();
         format!(
-            "MoreCore queues: {players} players; chunk views pending: {pending}, batches awaiting acknowledgement: {unacked}; lighting queued: {light_queued}, in flight: {light_in_flight}; ingress events: {events}, player inbox packets: {inbox}; outbound bytes: {outbound}"
+            "MoreCore queues: {players} players; chunk views pending: {pending}, batches awaiting acknowledgement: {unacked}; lighting queued: {light_queued}, in flight: {light_in_flight}; ingress events: {events}, player inbox packets: {inbox}; outbound bytes: {outbound}; chunk I/O admitted: {disk_admitted}/{disk_capacity}"
         )
     }
 

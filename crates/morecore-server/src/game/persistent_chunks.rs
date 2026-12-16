@@ -244,6 +244,15 @@ impl PersistentChunks {
         Ok(())
     }
 
+    /// Admitted chunk work still awaiting its coordinator result, plus lane capacity.
+    /// This does not inspect terrain, drain completions, or count unadmitted requests.
+    pub(super) fn admitted_depth(&self) -> (usize, usize) {
+        (
+            self.pending.len() + usize::from(self.chest_in_flight.is_some()),
+            CAPACITY,
+        )
+    }
+
     /// Snapshot of work already admitted to the bounded disk queue. Waiting views and
     /// dirty chunks not yet admitted are not included.
     pub(super) fn work_summary(&self) -> String {
@@ -258,9 +267,9 @@ impl PersistentChunks {
             }
         }
         let chest = usize::from(self.chest_in_flight.is_some());
-        let admitted = self.pending.len() + chest;
+        let (admitted, capacity) = self.admitted_depth();
         let mut summary = format!(
-            "chunk I/O outstanding {admitted}/{CAPACITY} (load {load}, portal {portal}, save {save}, pregen {pregen})"
+            "chunk I/O outstanding {admitted}/{capacity} (load {load}, portal {portal}, save {save}, pregen {pregen})"
         );
         if self.restore_reads != 0 {
             use std::fmt::Write as _;
@@ -1443,15 +1452,17 @@ mod tests {
     }
 
     #[test]
-    fn work_summary_counts_pending_kinds_without_touching_disk() {
+    fn work_summary_and_admitted_depth_count_portal_ticket_without_touching_disk() {
         let f = Fixture::new();
         let world = WorldInfo::flat_overworld(Default::default());
         let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        assert_eq!(io.admitted_depth(), (0, CAPACITY));
         assert_eq!(
             io.work_summary(),
             "chunk I/O outstanding 0/96 (load 0, portal 0, save 0, pregen 0)"
         );
         assert!(io.preload_portal(ChunkPos::new(0, 0), &world).unwrap());
+        assert_eq!(io.admitted_depth(), (1, CAPACITY));
         assert_eq!(
             io.work_summary(),
             "chunk I/O outstanding 1/96 (load 0, portal 1, save 0, pregen 0)"
