@@ -2,8 +2,9 @@ use std::{ffi::OsString, fmt::Write};
 
 use morecore_types::ChunkPos;
 use morecore_world::worldgen_fortress_start_blocks::{
-    FortressBiomeOverlayRefusal, StartBlock, fortress_biome_checked_candidate_chunk_overlay_intents,
-    fortress_candidate_chunk_overlay_intents, fortress_dry_typed_fence_shape_changes,
+    FortressBiomeOverlayRefusal, FortressClipEffectKind, StartBlock,
+    fortress_biome_checked_candidate_chunk_overlay_intents, fortress_candidate_chunk_overlay_intents,
+    fortress_dry_typed_fence_shape_changes,
 };
 use morecore_world::worldgen_structure_candidates::{
     FortressCastlePieceKind, FortressFacing, FortressFirstExpansionPiece, NetherComplexStructure,
@@ -57,13 +58,21 @@ fn run_candidate_overlay(args: &[OsString], mode: CandidateOutput) -> Result<Str
             fortress_biome_checked_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, ground)
                 .map_err(|why| match why {
                     FortressBiomeOverlayRefusal::UnresolvedBiomeRoute => {
-                        "Fortress candidate overlay refused: no resolved default Nether biome route"
+                        "Fortress candidate overlay refused: no resolved default Nether biome route".to_owned()
                     }
                     FortressBiomeOverlayRefusal::BastionBiomeEligible => {
-                        "Fortress candidate overlay refused: first-choice Bastion passed its biome gate"
+                        "Fortress candidate overlay refused: first-choice Bastion passed its biome gate".to_owned()
                     }
                     FortressBiomeOverlayRefusal::UnsupportedClip => {
-                        "Fortress candidate overlay refused: no complete supported clip"
+                        "Fortress candidate overlay refused: no complete supported clip".to_owned()
+                    }
+                    FortressBiomeOverlayRefusal::InClipEffect { piece_index, kind, position: [x, y, z] } => {
+                        let effect = match kind {
+                            FortressClipEffectKind::PendingChest => "pending-chest",
+                            FortressClipEffectKind::EntranceLava => "entrance-lava",
+                            FortressClipEffectKind::ThroneSpawner => "throne-spawner",
+                        };
+                        format!("Fortress candidate overlay refused: no complete supported clip; effect={effect}; piece-index={piece_index}; position={x},{y},{z}")
                     }
                 })?;
         let mut header = String::from(if shapes_only {

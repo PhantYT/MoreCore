@@ -890,3 +890,35 @@ fn actual_fortress_dry_throne_replaces_old_refusal_but_spawner_clip_refuses() {
     assert_eq!(matched, [1, 1]);
     assert!(scratch.0.read_dir().unwrap().next().is_none());
 }
+
+#[test]
+fn checked_fortress_overlay_reports_in_clip_effect_even_with_unknown_ground() {
+    for (coords, reason) in [
+        (
+            ["915884948", "-87", "-108", "-85", "-114"],
+            "effect=pending-chest; piece-index=79; position=-1360,60,-1818",
+        ),
+        (
+            ["0", "-106", "-102", "-107", "-97"],
+            "effect=entrance-lava; piece-index=23; position=-1701,53,-1545",
+        ),
+        (
+            ["915884948", "-25", "-26", "-25", "-25"],
+            "effect=throne-spawner; piece-index=11; position=-399,65,-392",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .args(["nether-fortress-plan", "--biome-checked-candidate-overlay"])
+            .args(coords)
+            .args(["--synthetic-ground", "unknown"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert_eq!(
+            std::str::from_utf8(&output.stderr).unwrap().trim_end(),
+            format!(
+                "World operation failed: Fortress candidate overlay refused: no complete supported clip; {reason}"
+            )
+        );
+    }
+}

@@ -1023,6 +1023,13 @@ fn fortress_throne_geometry(
 
 const ENTRANCE_LAVA_LOCAL: [i32; 3] = [6, 5, 6];
 
+fn fortress_entrance_lava_position(piece: FortressBridgePiece) -> Option<[i32; 3]> {
+    // The local center of the 13×13 footprint is invariant under rotation.
+    let [x, y, z] = piece.min;
+    let [dx, dy, dz] = ENTRANCE_LAVA_LOCAL;
+    Some([x.checked_add(dx)?, y.checked_add(dy)?, z.checked_add(dz)?])
+}
+
 /// Ordered entrance block intents plus the optional final, delay-zero lava tick.
 /// The tick is only described; the caller must not run it before all writes.
 pub struct FortressEntrancePlan {
@@ -1706,15 +1713,7 @@ fn fortress_start_chunk_overlay_impl(
                     if !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) {
                         return None;
                     }
-                    // The 13×13 footprint's center is unchanged by all four
-                    // native horizontal transformations. Refuse before any
-                    // other selected piece can sample terrain.
-                    let [dx, dy, dz] = ENTRANCE_LAVA_LOCAL;
-                    let lava = [
-                        piece.min[0].checked_add(dx)?,
-                        piece.min[1].checked_add(dy)?,
-                        piece.min[2].checked_add(dz)?,
-                    ];
+                    let lava = fortress_entrance_lava_position(piece)?;
                     if (0..3).all(|axis| (lo[axis]..=hi[axis]).contains(&lava[axis])) {
                         return None;
                     }
@@ -2798,7 +2797,7 @@ pub fn fortress_candidate_chunk_overlay_intents(
     if nether_complex_attempt_order(seed, candidate)?.first != NetherComplexStructure::Fortress {
         return None;
     }
-    fortress_overlay_for_admitted_candidate(seed, candidate, clip, world_min_y, world_max_y, replaceable)
+    fortress_overlay_for_admitted_candidate(seed, candidate, clip, world_min_y, world_max_y, replaceable).ok()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2806,6 +2805,19 @@ pub enum FortressBiomeOverlayRefusal {
     UnresolvedBiomeRoute,
     BastionBiomeEligible,
     UnsupportedClip,
+    InClipEffect {
+        piece_index: usize,
+        kind: FortressClipEffectKind,
+        position: [i32; 3],
+    },
+}
+
+/// Identifies a known geometry-only refusal, not an executable world operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FortressClipEffectKind {
+    PendingChest,
+    EntranceLava,
+    ThroneSpawner,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2837,9 +2849,14 @@ pub fn fortress_biome_checked_candidate_chunk_overlay_intents(
             return Err(FortressBiomeOverlayRefusal::BastionBiomeEligible);
         }
     };
-    let overlay =
-        fortress_overlay_for_admitted_candidate(seed, candidate, clip, world_min_y, world_max_y, replaceable)
-            .ok_or(FortressBiomeOverlayRefusal::UnsupportedClip)?;
+    let overlay = fortress_overlay_for_admitted_candidate(
+        seed,
+        candidate,
+        clip,
+        world_min_y,
+        world_max_y,
+        replaceable,
+    )?;
     Ok((
         FortressOverlayBiomeEvidence {
             fortress,
@@ -2849,6 +2866,25 @@ pub fn fortress_biome_checked_candidate_chunk_overlay_intents(
     ))
 }
 
+fn fortress_generated_piece_effect(
+    piece: FortressChunkPiece,
+) -> Option<Option<(FortressClipEffectKind, [i32; 3])>> {
+    use FortressClipEffectKind::{EntranceLava, PendingChest, ThroneSpawner};
+    Some(match piece {
+        FortressChunkPiece::Castle { piece, facing } if piece.chest_pending => Some((
+            PendingChest,
+            fortress_corridor_turn_chest_position(piece, facing)?,
+        )),
+        FortressChunkPiece::Bridge { piece, .. } if piece.kind == FortressBridgePieceKind::Entrance => {
+            Some((EntranceLava, fortress_entrance_lava_position(piece)?))
+        }
+        FortressChunkPiece::Bridge { piece, .. } if piece.kind == FortressBridgePieceKind::Throne => {
+            Some((ThroneSpawner, fortress_throne_spawner_position(piece)?))
+        }
+        _ => None,
+    })
+}
+
 fn fortress_overlay_for_admitted_candidate(
     seed: i64,
     candidate: morecore_types::ChunkPos,
@@ -2856,16 +2892,24 @@ fn fortress_overlay_for_admitted_candidate(
     world_min_y: i32,
     world_max_y: i32,
     replaceable: impl FnMut([i32; 3]) -> Option<bool>,
-) -> Option<FortressCandidateChunkOverlay> {
+) -> Result<FortressCandidateChunkOverlay, FortressBiomeOverlayRefusal> {
     use crate::worldgen_structure_candidates::{FortressFirstExpansionPiece, nether_fortress_height_plan};
-    if !(0..384).contains(&world_max_y.checked_sub(world_min_y)?) {
-        return None;
+    use FortressBiomeOverlayRefusal::UnsupportedClip;
+    if !(0..384).contains(&world_max_y.checked_sub(world_min_y).ok_or(UnsupportedClip)?) {
+        return Err(UnsupportedClip);
     }
-    let origin = [clip.x.checked_mul(16)?, clip.z.checked_mul(16)?];
+    let origin = [
+        clip.x.checked_mul(16).ok_or(UnsupportedClip)?,
+        clip.z.checked_mul(16).ok_or(UnsupportedClip)?,
+    ];
     let [x, z] = origin;
     let clip_min = [x, world_min_y, z];
-    let clip_max = [x.checked_add(15)?, world_max_y, z.checked_add(15)?];
-    let plan = nether_fortress_height_plan(seed, candidate)?;
+    let clip_max = [
+        x.checked_add(15).ok_or(UnsupportedClip)?,
+        world_max_y,
+        z.checked_add(15).ok_or(UnsupportedClip)?,
+    ];
+    let plan = nether_fortress_height_plan(seed, candidate).ok_or(UnsupportedClip)?;
     let center = FortressChunkPiece::Bridge {
         piece: FortressBridgePiece {
             kind: FortressBridgePieceKind::Crossing,
@@ -2908,9 +2952,24 @@ fn fortress_overlay_for_admitted_candidate(
     // Actual native starts can select more than the eight-piece caller-supplied
     // fixture cap. Stay bounded at the largest witnessed exact dry composition.
     const CANDIDATE_PIECE_LIMIT: usize = 13;
-    let selected_indices = fortress_chunk_piece_indices(&bounds, clip_min, clip_max)?;
+    let selected_indices =
+        fortress_chunk_piece_indices(&bounds, clip_min, clip_max).ok_or(UnsupportedClip)?;
     if selected_indices.is_empty() || selected_indices.len() > CANDIDATE_PIECE_LIMIT {
-        return None;
+        return Err(UnsupportedClip);
+    }
+    // Report the first known in-clip effect in native piece order before
+    // constructing scratch state or calling the terrain observer.
+    for &piece_index in &selected_indices {
+        if let Some((kind, position)) =
+            fortress_generated_piece_effect(pieces[piece_index]).ok_or(UnsupportedClip)?
+            && (0..3).all(|axis| (clip_min[axis]..=clip_max[axis]).contains(&position[axis]))
+        {
+            return Err(FortressBiomeOverlayRefusal::InClipEffect {
+                piece_index,
+                kind,
+                position,
+            });
+        }
     }
     let intents = fortress_start_chunk_overlay_impl(
         selected_indices.iter().map(|&i| pieces[i]),
@@ -2920,8 +2979,9 @@ fn fortress_overlay_for_admitted_candidate(
         true,
         CANDIDATE_PIECE_LIMIT,
         replaceable,
-    )?;
-    Some(FortressCandidateChunkOverlay {
+    )
+    .ok_or(UnsupportedClip)?;
+    Ok(FortressCandidateChunkOverlay {
         piece_count: pieces.len(),
         selected_indices,
         intents,
@@ -2932,6 +2992,62 @@ fn fortress_overlay_for_admitted_candidate(
 mod candidate_chunk_overlay_tests {
     use super::*;
     use morecore_types::ChunkPos;
+
+    #[test]
+    fn native_in_clip_effects_report_exact_position_without_sampling_terrain() {
+        let cases = [
+            (
+                include_str!("../../../tools/datagen/nether-fortress-generated-dry-turn-1.21.11.txt"),
+                "pending-in",
+                [79, 72].as_slice(),
+                FortressClipEffectKind::PendingChest,
+            ),
+            (
+                include_str!("../../../tools/datagen/nether-fortress-generated-dry-entrance-1.21.11.txt"),
+                "lava",
+                [23, 17].as_slice(),
+                FortressClipEffectKind::EntranceLava,
+            ),
+            (
+                include_str!("../../../tools/datagen/nether-fortress-generated-dry-throne-1.21.11.txt"),
+                "spawner",
+                [11].as_slice(),
+                FortressClipEffectKind::ThroneSpawner,
+            ),
+        ];
+        for (fixture, label, indices, kind) in cases {
+            let rows = fixture
+                .lines()
+                .filter_map(|line| {
+                    let f = line.split_whitespace().collect::<Vec<_>>();
+                    let effect = f.iter().position(|word| *word == label)?;
+                    Some((f, effect))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(rows.len(), indices.len());
+            for ((f, effect), &piece_index) in rows.into_iter().zip(indices) {
+                let int = |i: usize| f[i].parse::<i32>().unwrap();
+                // Each diagnostic points to a piece actually selected by the native fixture.
+                assert!(f[9].split(',').any(|i| i.parse::<usize>() == Ok(piece_index)));
+                let result = fortress_biome_checked_candidate_chunk_overlay_intents(
+                    f[0].parse().unwrap(),
+                    ChunkPos::new(int(1), int(2)),
+                    ChunkPos::new(int(3), int(4)),
+                    0,
+                    127,
+                    |_| panic!("in-clip effect sampled terrain"),
+                );
+                assert_eq!(
+                    result.expect_err("expected in-clip effect refusal"),
+                    FortressBiomeOverlayRefusal::InClipEffect {
+                        piece_index,
+                        kind,
+                        position: [int(effect + 1), int(effect + 2), int(effect + 3)],
+                    }
+                );
+            }
+        }
+    }
 
     #[test]
     fn native_weighted_fortress_crowded_dry_clips_match_ordered_intents() {
