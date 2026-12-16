@@ -321,6 +321,15 @@ fn has_vanilla_namespace(label: &str) -> bool {
     !matches!(label, "tps" | "mspt" | "morecore" | "version" | "plugins" | "pl")
 }
 
+fn audited_player_command<'a>(label: &'a str, line: &'a str) -> &'a str {
+    match label {
+        // Preserve the fact that a chat command was used without putting its
+        // recipient or private message text in the server command audit.
+        "msg" | "tell" | "w" | "teammsg" | "tm" => label,
+        _ => line,
+    }
+}
+
 /// Preserve established aliases, but do not add a Mojang namespace for Paper diagnostics.
 fn command_label(label: &str) -> &str {
     match label.strip_prefix("minecraft:") {
@@ -5252,12 +5261,7 @@ pub(super) fn run_measured(
     let label = parts.next().unwrap_or_default().to_ascii_lowercase();
     let label = command_label(&label);
     if let Source::Player(i) = src {
-        // Keep the command audit record without copying team-only chat into console logs.
-        let audit = if matches!(label, "teammsg" | "tm") {
-            label
-        } else {
-            line
-        };
+        let audit = audited_player_command(label, line);
         tracing::info!("{} issued server command: /{audit}", g.player(i).profile.name);
     }
     let rest = parts.next().unwrap_or("").trim();
@@ -7220,6 +7224,21 @@ mod tests {
         );
         assert!(teleport_facing_pose(["~", "~", "~"], ["NaN", "~", "~"], origin).is_err());
         assert!(teleport_facing_pose(["^", "~", "~"], ["~", "~", "~"], origin).is_err());
+    }
+
+    #[test]
+    fn player_command_audit_redacts_private_whispers_and_team_messages() {
+        for alias in ["msg", "tell", "w", "teammsg", "tm"] {
+            for prefix in ["", "minecraft:"] {
+                let line = format!("{prefix}{alias} HiddenRecipient private payload");
+                let label = line.split(' ').next().unwrap();
+                assert_eq!(audited_player_command(command_label(label), &line), alias);
+            }
+        }
+        let public_command = "say public payload";
+        assert_eq!(audited_player_command("say", public_command), public_command);
+        let operator_command = "kick Example rule violation";
+        assert_eq!(audited_player_command("kick", operator_command), operator_command);
     }
 
     #[test]

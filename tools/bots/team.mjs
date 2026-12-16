@@ -59,8 +59,10 @@ try {
   server = spawn(binary, [], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' } })
   server.on('error', e => { lines.push(e.message); done = true })
   server.on('exit', () => { done = true })
+  let auditLines = null
   for (const stream of [server.stdout, server.stderr]) createInterface({ input: stream }).on('line', line => {
     lines.push(line)
+    auditLines?.push(line)
     if (lines.length > 40) lines.shift()
     const address = line.match(/127\.0\.0\.1:(\d+)/)
     if (/server on|Listening on/i.test(line) && address) port = Number(address[1])
@@ -283,6 +285,40 @@ try {
   await checkTeamChat(guest, 'minecraft:teammsg', [admin, guest])
   await checkTeamChat(late, 'tm', [late, latest])
   console.log('PASS 1.16.5/1.21.4/1.21.11: public team chat commands send once to exact current teammates only, with distinct private replies and no payload logging.')
+  auditLines = []
+  for (const [sender, name] of [[admin, 'TeamOp'], [guest, 'TeamGuest'], [late, 'TeamLate']]) {
+    for (const label of ['msg', 'tell', 'w', 'minecraft:msg', 'minecraft:tell', 'minecraft:w']) {
+      const marker = `whisper-private-${sender.version}-${label} @a`
+      const starts = new Map(clients.map(c => [c, c.chatLog.length]))
+      const messages = c => c.chatLog.slice(starts.get(c)).filter(line => line.includes(marker))
+      const stdoutFrom = auditLines.length
+      sender.client.chat(`/${label} TeamNew ${marker}`)
+      const alias = label.split(':').at(-1)
+      const audit = `${name} issued server command: /${alias}`
+      await until(() => messages(sender).length && messages(latest).length, 'whisper missed sender or recipient')
+      await until(() => auditLines.slice(stdoutFrom).some(line => line.endsWith(audit)), 'redacted whisper audit missing')
+      await sleep(120)
+      for (const [c] of starts) {
+        const expected = c === sender || c === latest
+        assert.equal(messages(c).length, Number(expected), `${sender.version} ${label}: unexpected whisper delivery or duplicate`)
+        if (expected) {
+          assert.ok(messages(c)[0].includes(c === sender
+            ? 'commands.message.display.outgoing'
+            : 'commands.message.display.incoming'))
+        }
+      }
+      assert.ok(auditLines.slice(stdoutFrom).every(line => !line.includes(marker)), 'whisper message leaked into console logs')
+      assert.ok(auditLines.slice(stdoutFrom).every(line => !line.includes(`${audit} TeamNew`)),
+        'whisper recipient leaked into command audit')
+    }
+    console.log(`PASS ${sender.version}: msg/tell/w aliases deliver exactly once and redact private command audit.`)
+  }
+  const publicMarker = 'public-audit-control'
+  const publicFrom = auditLines.length
+  await expect(admin, '/say ' + publicMarker, publicMarker)
+  await until(() => auditLines.slice(publicFrom).some(line =>
+    line.endsWith('TeamOp issued server command: /say ' + publicMarker)), 'public command audit was redacted')
+  console.log('PASS public /say command audit retains payload.')
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('scoreboard test finished')
   if (server && !done) {
