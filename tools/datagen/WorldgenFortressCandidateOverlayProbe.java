@@ -101,7 +101,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var pending = TagLoader.loadTagsForExistingRegistries(resources, builtIn);
             var registries = RegistryDataLoader.load(resources, TagLoader.buildUpdatedLookups(builtIn, pending),
                 RegistryDataLoader.WORLDGEN_REGISTRIES);
-            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room").contains(args[0]))
+            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room", "--balcony").contains(args[0]))
                 runWeightedClips(args[0], registries, builtIn, resources);
             else run(args, registries);
         }
@@ -146,7 +146,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var selected = start.getPieces().stream().filter(p -> p.getBoundingBox().intersects(clip)).toList();
             int mask = 0;
             for (var p : selected) mask |= pieceMask(p);
-            if ((mask & (64 | 256 | 512 | 1024)) != 0) {
+            if ((mask & (64 | 256 | 512 | 1024 | 2048)) != 0) {
                 if (!refused) {
                     refused = true;
                     System.out.printf("%d %d %d %d %d %d %d refused%n", seed, candidate.x, candidate.z,
@@ -190,7 +190,11 @@ final class WorldgenFortressCandidateOverlayProbe {
             // rows and pair that chunk with another clip of the very same start.
             boolean entrances = mode.equals("--dry-entrance");
             boolean stalkRooms = mode.equals("--stalk-room");
-            int[][] rows = stalkRooms ? new int[][]{
+            boolean balconies = mode.equals("--balcony");
+            int[][] rows = balconies ? new int[][]{
+                    {915884948,-60,49,-65,45}, {915884948,-60,49,-64,45}, {915884948,-80,-25,-78,-22},
+                    {915884948,-66,0,-59,3}, {915884948,-66,0,-59,4}, {915884948,-93,-35,-95,-38}}
+                : stalkRooms ? new int[][]{
                     {915884948,-87,-108,-86,-113}, {915884948,-87,-108,-85,-113}, {915884948,42,-76,39,-76},
                     {915884948,-93,-35,-96,-38}, {915884948,-66,0,-59,5}, {915884948,-35,117,-35,115}}
                 : entrances ? new int[][]{
@@ -237,16 +241,27 @@ final class WorldgenFortressCandidateOverlayProbe {
                     chunk.getMaxBlockX(), 127, chunk.getMaxBlockZ());
                 var all = start.getPieces();
                 var indices = new ArrayList<String>();
+                var balconyOrientations = new ArrayList<String>();
                 int mask = 0;
                 for (int i = 0; i < all.size(); i++) {
                     if (!all.get(i).getBoundingBox().intersects(clip)) continue;
                     indices.add(Integer.toString(i));
                     mask |= pieceMask(all.get(i));
+                    if (all.get(i) instanceof NetherFortressPieces.CastleCorridorTBalconyPiece)
+                        balconyOrientations.add(i + ":" + all.get(i).getOrientation().getName());
                 }
-                int required = stalkRooms ? 1024 : entrances ? 512 : 256;
+                int required = balconies ? 2048 : stalkRooms ? 1024 : entrances ? 512 : 256;
                 if ((mask & required) == 0 || (mask & 64) != 0 || indices.size() > 8)
                     throw new AssertionError("clip outside supported piece palette");
-                if (stalkRooms) {
+                if (balconies) {
+                    var result = capture(start, generator, factory, heights, chunk, clip);
+                    if (result.marks() == 0) throw new AssertionError("expected visible dry fence marks");
+                    System.out.printf("%d %d %d %d %d %d %s %s %d %s %d %016x %d %d %s%n",
+                        seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
+                        fortressBiome, rejectedBiome, all.size(), String.join(",", indices),
+                        result.events(), result.hash(), result.marks(), result.stairs(),
+                        String.join(",", balconyOrientations));
+                } else if (stalkRooms) {
                     var result = capture(start, generator, factory, heights, chunk, clip);
                     if (result.soulSand() == 0 || result.wart() == 0)
                         throw new AssertionError("expected visible dry crops");
@@ -343,6 +358,7 @@ final class WorldgenFortressCandidateOverlayProbe {
         if (p instanceof NetherFortressPieces.CastleCorridorStairsPiece) return 256;
         if (p instanceof NetherFortressPieces.CastleEntrance) return 512;
         if (p instanceof NetherFortressPieces.CastleStalkRoom) return 1024;
+        if (p instanceof NetherFortressPieces.CastleCorridorTBalconyPiece) return 2048;
         return 64;
     }
 }

@@ -255,7 +255,7 @@ fn biome_checked_fortress_cli_matches_native_first_and_fallback_clips() {
 fn generated_fortress_castle_stairs_match_native_winning_starts() {
     assert_generated_fortress_tiles(
         include_str!("../../../tools/datagen/nether-fortress-generated-castle-stairs-1.21.11.txt"),
-        false,
+        GeneratedTiles::Stairs,
     );
 }
 
@@ -263,11 +263,28 @@ fn generated_fortress_castle_stairs_match_native_winning_starts() {
 fn generated_fortress_stalk_rooms_match_native_split_crops_and_fallback() {
     assert_generated_fortress_tiles(
         include_str!("../../../tools/datagen/nether-fortress-generated-stalk-1.21.11.txt"),
-        true,
+        GeneratedTiles::Stalk,
     );
 }
 
-fn assert_generated_fortress_tiles(vectors: &str, crops: bool) {
+#[test]
+fn generated_fortress_balconies_match_native_split_facing_and_fallback() {
+    assert_generated_fortress_tiles(
+        include_str!("../../../tools/datagen/nether-fortress-generated-balcony-1.21.11.txt"),
+        GeneratedTiles::Balcony,
+    );
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum GeneratedTiles {
+    Stairs,
+    Stalk,
+    Balcony,
+}
+
+fn assert_generated_fortress_tiles(vectors: &str, tiles: GeneratedTiles) {
+    let crops = tiles == GeneratedTiles::Stalk;
+    let balcony = tiles == GeneratedTiles::Balcony;
     let nonce = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap()
@@ -281,6 +298,7 @@ fn assert_generated_fortress_tiles(vectors: &str, crops: bool) {
     let mut routes = [0; 2];
     let mut different_fallback_biome = false;
     let mut split_crop_rows = 0;
+    let mut split_balconies: [Vec<(&str, &str, &str)>; 2] = [Vec::new(), Vec::new()];
     for line in vectors.lines() {
         let f = line.split_whitespace().collect::<Vec<_>>();
         let output = Command::new(env!("CARGO_BIN_EXE_morecore"))
@@ -379,6 +397,17 @@ fn assert_generated_fortress_tiles(vectors: &str, crops: bool) {
                 assert_eq!((soil, wart), (10, 10));
                 split_crop_rows += 1;
             }
+        } else if balcony {
+            assert!(marks > 0);
+            let indexed = f[14].split(',');
+            for entry in indexed {
+                let (index, facing) = entry.split_once(':').unwrap();
+                assert!(f[9].split(',').any(|selected| selected == index));
+                assert!(matches!(facing, "north" | "east" | "south" | "west"));
+            }
+            if f[1..3] == ["-60", "49"] || f[1..3] == ["-66", "0"] {
+                split_balconies[usize::from(fallback)].push((f[3], f[4], f[14]));
+            }
         } else {
             assert!(stairs > 0);
         }
@@ -386,6 +415,24 @@ fn assert_generated_fortress_tiles(vectors: &str, crops: bool) {
     assert_eq!(routes, [3, 3]);
     if crops {
         assert_eq!(split_crop_rows, 2);
+    } else if balcony {
+        for pair in split_balconies {
+            assert_eq!(pair.len(), 2);
+            let [(x0, z0, facing0), (x1, z1, facing1)] = pair[..] else {
+                panic!()
+            };
+            let distance = x0.parse::<i32>().unwrap().abs_diff(x1.parse().unwrap())
+                + z0.parse::<i32>().unwrap().abs_diff(z1.parse().unwrap());
+            assert_eq!(distance, 1);
+            assert_eq!(
+                facing0
+                    .split(',')
+                    .filter(|entry| facing1.split(',').any(|other| other == *entry))
+                    .count(),
+                1,
+                "exactly one balcony must retain insertion index and facing"
+            );
+        }
     } else {
         assert!(
             different_fallback_biome,
