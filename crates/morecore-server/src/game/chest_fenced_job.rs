@@ -872,6 +872,145 @@ mod tests {
     }
 
     #[test]
+    fn exact_adoption_releases_ordinary_terrain_and_rebased_overlapping_player_save() {
+        use std::time::{Duration, Instant};
+
+        use crate::game::{
+            persistent_chunks::PersistentChunks,
+            player_io::PlayerIo,
+            region::Region,
+            regions::{Regionizer, SectionPos},
+            storage_io::DiskReply,
+            world::WorldInfo,
+        };
+
+        let (dir, mut world, request) = fixture();
+        let dim = world.dimension();
+        let biome = request.default_biome;
+        let checkpoint = world
+            .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+        let mut terrain_cache = checkpoint.clone();
+        let mut queued_logout = world.load_player(UUID).unwrap().unwrap();
+        let mut player_cache = world.load_player(UUID).unwrap().unwrap();
+        assert_eq!(queued_logout.inventory.get(44), stone(7));
+        queued_logout.rotation[0] = 90.0;
+        let info = WorldInfo::flat_overworld(Default::default());
+        let mut regions = Regionizer::<Region>::new(false);
+        let mut terrain = PersistentChunks::start(&dir.0, dim, false).unwrap();
+        let mut player = PlayerIo::start(&dir.0).unwrap();
+        let ticket = terrain
+            .try_submit_live_chest_transfer(Box::new(LiveChestWork { request, checkpoint }))
+            .map_err(|error| error.why)
+            .unwrap();
+
+        // A retained chest chunk is not an ordinary terrain-edit target.
+        // Test actual queue admission using an independent generated chunk.
+        // The same-UUID player save remains a real overlapping request.
+        let edit = BlockPos::new(32 * 16, 100, 0);
+        let wanted = BlockState::parse("stone").unwrap();
+        player.queue_save(queued_logout);
+        assert!(player.has_pending_writes());
+        assert!(!player.participant_is_drained(UUID));
+        let id = regions.create();
+        regions
+            .get_mut(id)
+            .unwrap()
+            .sections
+            .add_ref(SectionPos::of(edit.chunk()));
+        regions.resolve(1);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let done = loop {
+            terrain.poll_completions(&mut regions, &info, 1).unwrap();
+            if let Some(done) = terrain.take_chest_completion() {
+                break done;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        assert_eq!(done.ticket, ticket);
+        let Ok(DiskReply::ChestTransferLive(LiveChestOutcome::Applied(receipt))) = done.result else {
+            panic!("expected successful owned disk transfer");
+        };
+        assert!(!terrain.acknowledge_chest_adoption(ticket + 1, true));
+        assert!(terrain_cache.apply_retained_chest_adoption(&receipt.adoption));
+        assert_eq!(terrain_cache.retained_plain_chest(POS), Some(receipt.chest_after));
+        let id = regions.owner_of(SectionPos::of(edit.chunk())).unwrap();
+        let chunks = &mut regions.get_mut(id).unwrap().chunks;
+        assert!(chunks.load(edit.chunk(), 1, &info));
+        assert_eq!(chunks.set_block(edit, wanted), Some(BlockState::AIR));
+
+        // The actual ordinary terrain queue sees the independent dirty chunk but
+        // cannot submit it while the player cache is still unacknowledged.
+        let terrain_path = dir
+            .0
+            .join("region")
+            .join(RegionPos::from_chunk(POS.chunk()).file_name());
+        let player_path = dir
+            .0
+            .join("playerdata")
+            .join(format!("{}.dat", crate::profile::uuid_string(UUID)));
+        let committed = (fs::read(&terrain_path).unwrap(), fs::read(&player_path).unwrap());
+        let ordinary_path = dir
+            .0
+            .join("region")
+            .join(RegionPos::from_chunk(edit.chunk()).file_name());
+        assert_ne!(ordinary_path, terrain_path);
+        for tick in 2..5 {
+            terrain.before_tick(&mut regions, &info, biome, tick).unwrap();
+            assert!(terrain.is_drained());
+            assert!(player.has_pending_writes());
+            assert!(!ordinary_path.exists());
+            assert_eq!(
+                (fs::read(&terrain_path).unwrap(), fs::read(&player_path).unwrap()),
+                committed
+            );
+        }
+        let current = std::array::from_fn::<_, 36, _>(|i| player_cache.inventory.get(i + 9));
+        assert_eq!(current, receipt.player_before);
+        for (i, &slot) in receipt.player_after.iter().enumerate() {
+            player_cache.inventory.set(i + 9, slot);
+        }
+        // Rebase the queued ordinary logout (still not admitted) onto the
+        // adopted inventory; preserve its pending non-inventory change.
+        player_cache.rotation[0] = 90.0;
+        player.queue_save(player_cache);
+        assert!(terrain.acknowledge_chest_adoption(ticket, true));
+        assert!(!terrain.acknowledge_chest_adoption(ticket, true));
+        terrain.before_tick(&mut regions, &info, biome, 5).unwrap();
+        assert!(!terrain.is_drained(), "ordinary terrain edit is now admitted");
+        terrain.finish(&mut regions, &info, 6).unwrap();
+        player.finish().unwrap();
+
+        let mut reopened = WorldDisk::open(&dir.0).unwrap();
+        let exact = reopened
+            .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+        let ordinary = reopened
+            .load_chunk(edit.chunk(), dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ordinary
+                .chunk()
+                .block(edit.x.rem_euclid(16), edit.y, edit.z.rem_euclid(16)),
+            wanted
+        );
+        assert_eq!(fs::read(&terrain_path).unwrap(), committed.0);
+        assert_eq!(exact.retained_plain_chest(POS), Some(receipt.chest_after));
+        let player = reopened.load_player(UUID).unwrap().unwrap();
+        assert_eq!(player.rotation[0], 90.0);
+        assert_eq!(
+            std::array::from_fn::<_, 36, _>(|i| player.inventory.get(i + 9)),
+            receipt.player_after
+        );
+        assert!(read_pending(reopened.root()).unwrap().is_none());
+    }
+
+    #[test]
     fn invalid_live_checkpoint_is_rejected_before_publication() {
         let (_dir, mut world, request) = fixture();
         let dim = world.dimension();
