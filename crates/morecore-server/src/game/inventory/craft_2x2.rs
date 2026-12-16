@@ -93,6 +93,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
                 ("chest_minecart", 1)
             } else if materials.contains(&Some("hopper")) {
                 ("hopper_minecart", 1)
+            } else if materials.contains(&Some("furnace")) {
+                ("furnace_minecart", 1)
             } else {
                 return None;
             }
@@ -1134,9 +1136,13 @@ mod tests {
     }
 
     #[test]
-    fn exact_storage_minecart_personal_recipes_are_shapeless_and_bounded() {
+    fn exact_utility_minecart_personal_recipes_are_shapeless_and_bounded() {
         let cart = Some(item("minecart", 1));
-        for (source, output) in [("chest", "chest_minecart"), ("hopper", "hopper_minecart")] {
+        for (source, output) in [
+            ("chest", "chest_minecart"),
+            ("hopper", "hopper_minecart"),
+            ("furnace", "furnace_minecart"),
+        ] {
             let add_on = Some(item(source, 2));
             let result = plan([None, cart, add_on, None]).unwrap();
             assert_eq!(result.output, item(output, 1));

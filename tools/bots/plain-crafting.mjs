@@ -85,7 +85,8 @@ assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper
 // The metal variants use the same material tracking and compact/unpack fixture.
 const testWorkbenchGlowstoneLamp = process.env.MC_PLAIN_WORKBENCH_GLOWSTONE_LAMP === '1'
 const testWorkbenchRails = process.env.MC_PLAIN_WORKBENCH_RAILS === '1'
-const testWorkbenchStorageMinecarts = process.env.MC_PLAIN_WORKBENCH_STORAGE_MINECARTS === '1'
+const testWorkbenchFurnaceMinecart = process.env.MC_PLAIN_WORKBENCH_FURNACE_MINECART === '1'
+const testWorkbenchStorageMinecarts = testWorkbenchFurnaceMinecart || process.env.MC_PLAIN_WORKBENCH_STORAGE_MINECARTS === '1'
 const testWorkbenchMinecart = testWorkbenchStorageMinecarts || process.env.MC_PLAIN_WORKBENCH_MINECART === '1'
 const testWorkbenchPressureControls = process.env.MC_PLAIN_WORKBENCH_PRESSURE_CONTROLS === '1'
 const testWorkbenchWoodControls = process.env.MC_PLAIN_WORKBENCH_WOOD_CONTROLS === '1'
@@ -3803,7 +3804,9 @@ async function check (server, state, index, enabled, stems) {
       assertFurnaceGround()
       if (testWorkbenchStorageMinecarts) {
         await receiveFurnaceMaterial('chest', 2, 38, true)
-        await receiveFurnaceMaterial('hopper', 2, 39, true)
+        const attachment = testWorkbenchFurnaceMinecart ? 'furnace' : 'hopper'
+        const cartResult = attachment + '_minecart:1'
+        await receiveFurnaceMaterial(attachment, 2, 39, true)
         live = await open()
         live = await action(live, 45, 0, 0)
         live = await action(live, 9, 0, 0)
@@ -3819,13 +3822,14 @@ async function check (server, state, index, enabled, stems) {
         }
         await personal(43, {}, { 43: null, cursor: 'minecart:1' })
         await personal(4, {}, { 4: 'minecart:1', cursor: null })
-        await personal(39, {}, { 39: null, cursor: 'hopper:2' })
-        await personal(1, { mouseButton: 1 }, { 1: 'hopper:1', 0: 'hopper_minecart:1', cursor: 'hopper:1' })
-        await personal(39, {}, { 39: 'hopper:1', cursor: null })
-        await personal(0, { mode: 1 }, { 0: null, 1: null, 4: null, 43: 'hopper_minecart:1' })
-        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:1', 38: 'chest:1', 39: 'hopper:1',
-          43: 'hopper_minecart:1', 44: 'chest_minecart:1' })
+        await personal(39, {}, { 39: null, cursor: `${attachment}:2` })
+        await personal(1, { mouseButton: 1 }, { 1: `${attachment}:1`, 0: cartResult, cursor: `${attachment}:1` })
+        await personal(39, {}, { 39: `${attachment}:1`, cursor: null })
+        await personal(0, { mode: 1 }, { 0: null, 1: null, 4: null, 43: cartResult })
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:1', 38: 'chest:1', 39: `${attachment}:1`,
+          43: cartResult, 44: 'chest_minecart:1' })
         assertFurnaceGround()
+        if (testWorkbenchFurnaceMinecart) console.log(`PASS ${state.version}: furnace minecart personal recipe consumes one cart and one furnace.`)
       }
       console.log(`PASS ${state.version}: both minecart offsets craft a nonstacking result, while the inverted shape is refused.`)
       return

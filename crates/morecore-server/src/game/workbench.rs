@@ -490,6 +490,7 @@ enum Ingredient {
     Chest,
     Minecart,
     Hopper,
+    Furnace,
     TripwireHook,
     Bowl,
     Bow,
@@ -641,6 +642,7 @@ impl Ingredient {
             "chest" => Some(Self::Chest),
             "minecart" => Some(Self::Minecart),
             "hopper" => Some(Self::Hopper),
+            "furnace" => Some(Self::Furnace),
             "tripwire_hook" => Some(Self::TripwireHook),
             "bowl" => Some(Self::Bowl),
             "bow" => Some(Self::Bow),
@@ -1702,6 +1704,8 @@ impl Workbench {
                     ("chest_minecart", 1)
                 } else if materials.contains(&Some(Ingredient::Hopper)) {
                     ("hopper_minecart", 1)
+                } else if materials.contains(&Some(Ingredient::Furnace)) {
+                    ("furnace_minecart", 1)
                 } else {
                     return None;
                 }
@@ -5496,10 +5500,11 @@ mod tests {
     }
 
     #[test]
-    fn exact_storage_minecarts_allow_any_two_cells() {
+    fn exact_utility_minecarts_allow_any_two_cells() {
         for (add_on, expected) in [
             ("chest", Some("chest_minecart")),
             ("hopper", Some("hopper_minecart")),
+            ("furnace", Some("furnace_minecart")),
             ("trapped_chest", None),
         ] {
             let mut backpack = [None; BACKPACK];
