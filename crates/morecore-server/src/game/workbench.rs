@@ -845,6 +845,13 @@ impl Workbench {
         };
         let full_copper =
             |ingredient| matches!(ingredient, Ingredient::CopperBlock | Ingredient::CuttableCopper);
+        // Brewing accepts more than one stone. Raw blackstone masonry
+        // requires the literal blackstone item in every occupied cell.
+        let raw_blackstone = || {
+            uniform(Ingredient::BrewingStone)
+                && self.exact_material(&materials, |item| item == Ingredient::BrewingStone)
+                    == Some("blackstone")
+        };
         let (output, count) = match mask {
             SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
                 if uniform(Ingredient::BrewingStone) || uniform(Ingredient::PolishedBlackstone) =>
@@ -854,6 +861,9 @@ impl Workbench {
                 })?;
                 (blackstone_square(name)?, 4)
             }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if raw_blackstone() => ("blackstone_slab", 6),
+            IRON_BARS_UPPER | IRON_BARS_LOWER if raw_blackstone() => ("blackstone_wall", 6),
+            STAIRS_LEFT | STAIRS_RIGHT if raw_blackstone() => ("blackstone_stairs", 4),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::PolishedBlackstone) => {
                 ("polished_blackstone_slab", 6)
             }
@@ -4201,7 +4211,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_polished_blackstone_workbench_shapes_counts_and_spares() {
+    fn exact_blackstone_workbench_shapes_counts_and_spares() {
         let squares: &[&[i16]] = &[&[1, 2, 4, 5], &[2, 3, 5, 6], &[4, 5, 7, 8], &[5, 6, 8, 9]];
         let rows: &[&[i16]] = &[&[1, 2, 3], &[4, 5, 6], &[7, 8, 9]];
         let walls: &[&[i16]] = &[&[1, 2, 3, 4, 5, 6], &[4, 5, 6, 7, 8, 9]];
@@ -4225,6 +4235,9 @@ mod tests {
         };
         for (source, output, count, shapes) in [
             ("blackstone", "polished_blackstone", 4, squares),
+            ("blackstone", "blackstone_slab", 6, rows),
+            ("blackstone", "blackstone_stairs", 4, stairs),
+            ("blackstone", "blackstone_wall", 6, walls),
             ("polished_blackstone", "polished_blackstone_bricks", 4, squares),
             ("polished_blackstone", "polished_blackstone_slab", 6, rows),
             ("polished_blackstone", "polished_blackstone_wall", 6, walls),
@@ -4264,7 +4277,18 @@ mod tests {
             }
         }
         let negative: &[&[(&str, &[i16])]] = &[
-            &[("cobbled_deepslate", &[1, 2, 4, 5])], // Same brewing category as blackstone, not the same recipe.
+            &[("cobbled_deepslate", &[1, 2, 4, 5])],
+            &[("cobbled_deepslate", &[1, 2, 3])],
+            &[("cobbled_deepslate", &[1, 4, 5, 7, 8, 9])],
+            &[("cobbled_deepslate", &[4, 5, 6, 7, 8, 9])],
+            &[("blackstone", &[1, 2]), ("cobbled_deepslate", &[3])],
+            &[("blackstone", &[1, 4, 5, 7, 8]), ("polished_blackstone", &[9])],
+            &[
+                ("blackstone", &[4, 5, 6, 7, 8]),
+                ("polished_blackstone_bricks", &[9]),
+            ],
+            &[("blackstone", &[1, 4, 7])],
+            &[("blackstone", &[1, 2, 4, 5, 7, 8])], // Same brewing category as blackstone, not the same recipe.
             &[("blackstone", &[1, 2, 4]), ("polished_blackstone", &[5])],
             &[("polished_blackstone", &[1, 4, 7])],
             &[("polished_blackstone", &[1, 2, 4, 5, 7, 8])],
