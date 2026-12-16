@@ -1,0 +1,4 @@
+0 -106 -102 -106 -97 0 minecraft:nether_wastes - 56 18,23 dry 1948 8528a171c37a2929 26 0
+0 -106 -102 -107 -97 0 minecraft:nether_wastes - 56 23,45 lava -1701 53 -1545
+0 -64 -106 -63 -110 1 minecraft:basalt_deltas minecraft:basalt_deltas 91 17,20,37 dry 1093 6278c0d78ba9d3d2 21 0
+0 -64 -106 -64 -110 1 minecraft:basalt_deltas minecraft:basalt_deltas 91 10,17 lava -1013 74 -1758

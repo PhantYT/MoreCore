@@ -56,6 +56,10 @@ import net.minecraft.world.level.levelgen.structure.structures.NetherFortressPie
 
 final class WorldgenFortressCandidateOverlayProbe {
     private record Capture(long events, long hash, int marks, int stairs) {}
+    private static final class LavaIntent extends RuntimeException {
+        final BlockPos pos;
+        LavaIntent(BlockPos pos) { this.pos = pos.immutable(); }
+    }
 
     private static void event(long[] state, BlockPos pos, int type) {
         state[0]++;
@@ -95,8 +99,8 @@ final class WorldgenFortressCandidateOverlayProbe {
             var pending = TagLoader.loadTagsForExistingRegistries(resources, builtIn);
             var registries = RegistryDataLoader.load(resources, TagLoader.buildUpdatedLookups(builtIn, pending),
                 RegistryDataLoader.WORLDGEN_REGISTRIES);
-            if (args.length == 1 && args[0].equals("--castle-stairs"))
-                runCastleStairs(registries, builtIn, resources);
+            if (args.length == 1 && (args[0].equals("--castle-stairs") || args[0].equals("--dry-entrance")))
+                runWeightedClips(args[0].equals("--dry-entrance"), registries, builtIn, resources);
             else run(args, registries);
         }
     }
@@ -140,7 +144,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var selected = start.getPieces().stream().filter(p -> p.getBoundingBox().intersects(clip)).toList();
             int mask = 0;
             for (var p : selected) mask |= pieceMask(p);
-            if ((mask & (64 | 256)) != 0) {
+            if ((mask & (64 | 256 | 512)) != 0) {
                 if (!refused) {
                     refused = true;
                     System.out.printf("%d %d %d %d %d %d %d refused%n", seed, candidate.x, candidate.z,
@@ -162,7 +166,7 @@ final class WorldgenFortressCandidateOverlayProbe {
         if (!refused || witnessed < 3) throw new AssertionError("insufficient witness clips");
     }
 
-    private static void runCastleStairs(RegistryAccess.Frozen registries, RegistryAccess.Frozen builtIn,
+    private static void runWeightedClips(boolean entrances, RegistryAccess.Frozen registries, RegistryAccess.Frozen builtIn,
             MultiPackResourceManager resources) throws Exception {
         var setKey = ResourceKey.create(Registries.STRUCTURE_SET, Identifier.withDefaultNamespace("nether_complexes"));
         var set = registries.lookupOrThrow(Registries.STRUCTURE_SET).getOrThrow(setKey).value();
@@ -176,13 +180,19 @@ final class WorldgenFortressCandidateOverlayProbe {
             registries.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.NETHER));
         var factory = PalettedContainerFactory.create(registries);
         var heights = LevelHeightAccessor.create(0, 256);
-        var directory = Files.createTempDirectory(Path.of("."), "owned-castle-stair-starts-");
+        var directory = Files.createTempDirectory(Path.of("."), "owned-fortress-clips-");
         try (var access = LevelStorageSource.createDefault(directory.resolve("saves")).createAccess("fixture")) {
             var templates = new StructureTemplateManager(resources, access, DataFixers.getDataFixer(),
                 builtIn.lookupOrThrow(Registries.BLOCK));
-            for (int[] row : new int[][]{
+            // Entrance rows add an explicit native lava position for refusal
+            // rows and pair that chunk with another clip of the very same start.
+            int[][] rows = entrances ? new int[][]{
+                    {0,-106,-102,-106,-97}, {0,-106,-102,-107,-97,-1701,53,-1545},
+                    {0,-64,-106,-63,-110}, {0,-64,-106,-64,-110,-1013,74,-1758}}
+                : new int[][]{
                     {915884948,-70,-34,-67,-40}, {915884948,-80,-25,-77,-25}, {915884948,-80,-25,-77,-22},
-                    {915884948,-32,7,-30,6}, {0,-11,97,-6,99}, {0,-11,97,-8,99}}) {
+                    {915884948,-32,7,-30,6}, {0,-11,97,-6,99}, {0,-11,97,-8,99}};
+            for (int[] row : rows) {
                 long seed = row[0];
                 var candidate = new ChunkPos(row[1],row[2]);
                 var chunk = new ChunkPos(row[3],row[4]);
@@ -226,14 +236,31 @@ final class WorldgenFortressCandidateOverlayProbe {
                     indices.add(Integer.toString(i));
                     mask |= pieceMask(all.get(i));
                 }
-                if ((mask & 256) == 0 || (mask & 64) != 0 || indices.size() > 8)
-                    throw new AssertionError("clip outside supported castle-stair palette");
-                var result = capture(start, generator, factory, heights, chunk, clip);
-                if (result.stairs() == 0) throw new AssertionError("expected oriented stair writes");
-                System.out.printf("%d %d %d %d %d %d %s %s %d %s %d %016x %d %d%n",
-                    seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
-                    fortressBiome, rejectedBiome, all.size(), String.join(",", indices),
-                    result.events(), result.hash(), result.marks(), result.stairs());
+                if ((mask & (entrances ? 512 : 256)) == 0 || (mask & 64) != 0 || indices.size() > 8)
+                    throw new AssertionError("clip outside supported piece palette");
+                if (entrances) {
+                    var prefix = String.format("%d %d %d %d %d %d %s %s %d %s",
+                        seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
+                        fortressBiome, rejectedBiome, all.size(), String.join(",", indices));
+                    try {
+                        var result = capture(start, generator, factory, heights, chunk, clip);
+                        if (row.length != 5) throw new AssertionError("expected native lava attempt");
+                        System.out.printf("%s dry %d %016x %d %d%n", prefix, result.events(),
+                            result.hash(), result.marks(), result.stairs());
+                    } catch (LavaIntent lava) {
+                        if (row.length != 8 || !lava.pos.equals(new BlockPos(row[5],row[6],row[7])))
+                            throw new AssertionError("unexpected native lava attempt", lava);
+                        System.out.printf("%s lava %d %d %d%n", prefix,
+                            lava.pos.getX(), lava.pos.getY(), lava.pos.getZ());
+                    }
+                } else {
+                    var result = capture(start, generator, factory, heights, chunk, clip);
+                    if (result.stairs() == 0) throw new AssertionError("expected oriented stair writes");
+                    System.out.printf("%d %d %d %d %d %d %s %s %d %s %d %016x %d %d%n",
+                        seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
+                        fortressBiome, rejectedBiome, all.size(), String.join(",", indices),
+                        result.events(), result.hash(), result.marks(), result.stairs());
+                }
             }
         } finally {
             try (var entries = Files.walk(directory)) {
@@ -271,6 +298,7 @@ final class WorldgenFortressCandidateOverlayProbe {
                     var pos = (BlockPos)a[0];
                     var state = (BlockState)a[1];
                     if (!clip.isInside(pos) || !a[2].equals(2)) throw new AssertionError(pos);
+                    if (state.is(Blocks.LAVA)) throw new LavaIntent(pos);
                     blocks.put(pos.immutable(), state);
                     int block = kind(state);
                     if (block >= 40) stairWrites[0]++;
@@ -295,6 +323,7 @@ final class WorldgenFortressCandidateOverlayProbe {
         if (p instanceof NetherFortressPieces.CastleSmallCorridorCrossingPiece) return 32;
         if (p instanceof NetherFortressPieces.StairsRoom) return 128;
         if (p instanceof NetherFortressPieces.CastleCorridorStairsPiece) return 256;
+        if (p instanceof NetherFortressPieces.CastleEntrance) return 512;
         return 64;
     }
 }
