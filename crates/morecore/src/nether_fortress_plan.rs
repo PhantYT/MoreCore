@@ -66,6 +66,9 @@ fn run_candidate_overlay(args: &[OsString], mode: CandidateOutput) -> Result<Str
                     FortressBiomeOverlayRefusal::UnsupportedClip => {
                         "Fortress candidate overlay refused: no complete supported clip".to_owned()
                     }
+                    FortressBiomeOverlayRefusal::UnknownTerrain { position: [x, y, z] } => {
+                        format!("Fortress candidate overlay refused: unknown terrain; position={x},{y},{z}")
+                    }
                     FortressBiomeOverlayRefusal::InClipEffect { piece_index, kind, position: [x, y, z] } => {
                         let effect = match kind {
                             FortressClipEffectKind::PendingChest => "pending-chest",

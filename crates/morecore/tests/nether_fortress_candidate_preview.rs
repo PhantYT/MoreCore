@@ -241,7 +241,7 @@ fn biome_checked_fortress_cli_matches_native_first_and_fallback_clips() {
         ),
         (
             "0 15 2 15 3 --synthetic-ground unknown",
-            "no complete supported clip",
+            "unknown terrain; position=",
         ),
         ("0 15 2 15 3 --world 32", "--synthetic-ground"),
         (

@@ -2805,6 +2805,9 @@ pub enum FortressBiomeOverlayRefusal {
     UnresolvedBiomeRoute,
     BastionBiomeEligible,
     UnsupportedClip,
+    UnknownTerrain {
+        position: [i32; 3],
+    },
     InClipEffect {
         piece_index: usize,
         kind: FortressClipEffectKind,
@@ -2971,6 +2974,8 @@ fn fortress_overlay_for_admitted_candidate(
             });
         }
     }
+    let mut replaceable = replaceable;
+    let mut missing = None;
     let intents = fortress_start_chunk_overlay_impl(
         selected_indices.iter().map(|&i| pieces[i]),
         origin,
@@ -2978,9 +2983,19 @@ fn fortress_overlay_for_admitted_candidate(
         world_max_y,
         true,
         CANDIDATE_PIECE_LIMIT,
-        replaceable,
+        |position| match replaceable(position) {
+            Some(value) => Some(value),
+            None => {
+                missing.get_or_insert(position);
+                None
+            }
+        },
     )
-    .ok_or(UnsupportedClip)?;
+    .ok_or_else(|| {
+        missing.map_or(UnsupportedClip, |position| {
+            FortressBiomeOverlayRefusal::UnknownTerrain { position }
+        })
+    })?;
     Ok(FortressCandidateChunkOverlay {
         piece_count: pieces.len(),
         selected_indices,
@@ -3146,18 +3161,26 @@ mod candidate_chunk_overlay_tests {
             }
             assert_eq!(hash, u64::from_str_radix(f[11], 16).unwrap(), "{line}");
             assert_eq!(typed, [int(12), int(13), int(14), int(15)], "{line}");
-            assert!(
-                matches!(
-                    fortress_biome_checked_candidate_chunk_overlay_intents(
-                        seed,
-                        candidate,
-                        clip,
-                        0,
-                        127,
-                        |_| None
-                    ),
-                    Err(FortressBiomeOverlayRefusal::UnsupportedClip)
-                ),
+            // Use each known Java-backed dry clip, then withdraw one sample
+            // after several admitted observations. No partial preview escapes.
+            let mut observed = Vec::new();
+            let refusal = fortress_biome_checked_candidate_chunk_overlay_intents(
+                seed,
+                candidate,
+                clip,
+                0,
+                127,
+                |position| {
+                    observed.push(position);
+                    (observed.len() < 5).then_some(position[1] > 32)
+                },
+            );
+            assert_eq!(observed.len(), 5, "{line}");
+            assert_eq!(
+                refusal,
+                Err(FortressBiomeOverlayRefusal::UnknownTerrain {
+                    position: observed[4],
+                }),
                 "{line}"
             );
         }
