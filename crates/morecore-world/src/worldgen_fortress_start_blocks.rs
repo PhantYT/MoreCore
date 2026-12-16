@@ -959,6 +959,8 @@ pub fn fortress_throne_intents_with_supports(
     )
 }
 
+const ENTRANCE_LAVA_LOCAL: [i32; 3] = [6, 5, 6];
+
 /// Ordered entrance block intents plus the optional final, delay-zero lava tick.
 /// The tick is only described; the caller must not run it before all writes.
 pub struct FortressEntrancePlan {
@@ -1312,7 +1314,8 @@ pub enum FortressChunkPiece {
 }
 
 /// Preview supported bridge pieces, small castle corridors, small castle
-/// corridor crossings, and castle corridor stairs in original container order. Any other selected
+/// corridor crossings, and castle corridor stairs in original container order.
+/// Entrance geometry is supported only when its lava source is outside the clip. Any other selected
 /// program is refused before sampling terrain.
 pub fn fortress_mixed_start_chunk_overlay_intents(
     pieces: &[FortressChunkPiece],
@@ -1420,6 +1423,24 @@ fn fortress_start_chunk_overlay_impl(
                         _ => [4, 9, 18],
                     }
                 }
+                FortressBridgePieceKind::Entrance if admit_fences && seed.is_none() => {
+                    if !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) {
+                        return None;
+                    }
+                    // The 13×13 footprint's center is unchanged by all four
+                    // native horizontal transformations. Refuse before any
+                    // other selected piece can sample terrain.
+                    let [dx, dy, dz] = ENTRANCE_LAVA_LOCAL;
+                    let lava = [
+                        piece.min[0].checked_add(dx)?,
+                        piece.min[1].checked_add(dy)?,
+                        piece.min[2].checked_add(dz)?,
+                    ];
+                    if (0..3).all(|axis| (lo[axis]..=hi[axis]).contains(&lava[axis])) {
+                        return None;
+                    }
+                    [12, 13, 12]
+                }
                 FortressBridgePieceKind::EndFiller if seed.is_some() => {
                     if matches!(piece.facing, FortressFacing::East | FortressFacing::West) {
                         [7, 9, 4]
@@ -1478,6 +1499,14 @@ fn fortress_start_chunk_overlay_impl(
                 FortressBridgePieceKind::Stairs => {
                     fortress_bridge_stairs_intents_with_supports(piece, lo, hi, world_min_y, sample)?
                 }
+                FortressBridgePieceKind::Entrance => {
+                    let entrance =
+                        fortress_entrance_intents_with_supports(piece, lo, hi, world_min_y, sample)?;
+                    if entrance.lava_tick_after_blocks.is_some() {
+                        return None;
+                    }
+                    entrance.blocks
+                }
                 FortressBridgePieceKind::EndFiller => fortress_end_filler_intents(piece, seed, lo, hi)?,
                 _ => return None,
             },
@@ -1493,6 +1522,111 @@ fn fortress_start_chunk_overlay_impl(
         }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod dry_entrance_overlay_tests {
+    use super::*;
+    use FortressBridgePieceKind::{Entrance, Room};
+    use FortressChunkIntent::{MarkFenceShape, SetBlock};
+    use FortressChunkPiece::Bridge;
+    use FortressFacing::{East, North, South, West};
+
+    #[test]
+    fn native_entrance_dry_clip_matches_and_lava_center_refuses_before_sampling() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-dry-entrance-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 24);
+        let mut observed = 0;
+        for line in cases.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let (facing, opposite) = match f[0] {
+                "north" => (North, South),
+                "south" => (South, North),
+                "west" => (West, East),
+                "east" => (East, West),
+                _ => panic!("{line}"),
+            };
+            let x = if f[2] == "lava" { 9 } else { 10 };
+            let bridge = |kind, facing, min, max| Bridge {
+                piece: FortressBridgePiece {
+                    kind,
+                    facing,
+                    min,
+                    max,
+                },
+                filler_seed: None,
+            };
+            let mut pieces = [
+                bridge(Room, opposite, [9, 40, 0], [15, 48, 6]),
+                bridge(Entrance, facing, [16, 54, 0], [28, 67, 12]),
+                bridge(Entrance, facing, [x, 48, 0], [x + 12, 61, 12]),
+            ];
+            if f[1] == "1" {
+                pieces.reverse();
+            }
+            if f[2] == "lava" {
+                assert!(
+                    fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |_| panic!(
+                        "lava-bearing clip sampled terrain"
+                    ))
+                    .is_none(),
+                    "{line}"
+                );
+                continue;
+            }
+            let actual = fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |p| {
+                if f[2] == "unknown" { None } else { Some(p[1] > 32) }
+            });
+            if f[2] == "unknown" {
+                assert!(actual.is_none(), "{line}");
+                continue;
+            }
+            let actual = actual.unwrap();
+            assert_eq!(actual.len(), f[3].parse::<usize>().unwrap(), "{line}");
+            observed += f[6].parse::<usize>().unwrap();
+            let mut hash = 0xcbf29ce484222325_u64;
+            let mut marks = 0;
+            for step in actual {
+                let ([x, y, z], kind) = match step {
+                    SetBlock {
+                        pos,
+                        block: StartBlock::Air,
+                    } => (pos, 0),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherBricks,
+                    } => (pos, 1),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryFence(bits),
+                    } => (pos, 16 + i32::from(bits)),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryStraightStair(facing),
+                    } => (
+                        pos,
+                        40 + match facing {
+                            North => 0,
+                            East => 1,
+                            South => 2,
+                            West => 3,
+                        },
+                    ),
+                    MarkFenceShape { pos } => {
+                        marks += 1;
+                        (pos, 32)
+                    }
+                    _ => panic!("{line}"),
+                };
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[4], 16).unwrap(), "{line}");
+            assert_eq!(marks, f[5].parse::<usize>().unwrap(), "{line}");
+        }
+        assert!(observed > 0);
+    }
 }
 
 #[cfg(test)]
@@ -2332,7 +2466,8 @@ fn start_intents(
             fill([5, 5, 5, 7, 5, 7], NetherBricks, &mut result);
             fill([6, 1, 6, 6, 4, 6], Air, &mut result);
             fill([6, 0, 6, 6, 0, 6], NetherBricks, &mut result);
-            fill([6, 5, 6, 6, 5, 6], StartBlock::SourceLava, &mut result);
+            let [x, y, z] = ENTRANCE_LAVA_LOCAL;
+            fill([x, y, z, x, y, z], StartBlock::SourceLava, &mut result);
         }
         return Some(result);
     }

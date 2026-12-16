@@ -1,0 +1,24 @@
+north 0 dry 2567 d2769fc1845193ac 56 70
+north 0 unknown
+north 0 lava
+north 1 dry 2632 c590820cc81e0563 56 15
+north 1 unknown
+north 1 lava
+south 0 dry 2567 56da037a682627b8 56 70
+south 0 unknown
+south 0 lava
+south 1 dry 2632 7900d4c1e3925903 56 15
+south 1 unknown
+south 1 lava
+west 0 dry 2557 4c3232b5d0c756d8 55 70
+west 0 unknown
+west 0 lava
+west 1 dry 2622 a3548e5fe5bee7ab 55 15
+west 1 unknown
+west 1 lava
+east 0 dry 2563 0f81e45596424ab4 58 70
+east 0 unknown
+east 0 lava
+east 1 dry 2628 f545395c284fb7d3 58 15
+east 1 unknown
+east 1 lava
