@@ -1,0 +1,2 @@
+empty false 4 true 0 0 0
+stick true 4 false 15 15 0
