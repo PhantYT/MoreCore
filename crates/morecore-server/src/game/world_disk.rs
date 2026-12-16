@@ -596,6 +596,53 @@ impl WorldDisk {
             .is_some_and(|actual| actual.terrain == expected.terrain && actual.player == expected.player))
     }
 
+    /// Owned fixture-only handoff. The caller must close over a confirmed
+    /// frame and Root proof when it compares the observed digests.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn fixture_replay_player_afterimage(
+        &self,
+        root: &Path,
+        key: super::pair_checkpoint_recovery::PairIdentity,
+        biome: u16,
+        after: &[u8],
+        permits_observed_pair: impl FnOnce(
+            super::pair_checkpoint_recovery::TerrainImage,
+            super::pair_checkpoint_recovery::PlayerImage,
+        ) -> bool,
+    ) -> Result<bool, WorldDiskError> {
+        use super::pair_checkpoint_recovery::{PlayerImage, TerrainImage};
+        if self.root != root || self.dimension != key.dimension {
+            return Ok(false);
+        }
+        let gate = CheckpointPairGate::default();
+        let Some(lease) = gate.try_pair(self, key.chunk, key.player, biome)? else {
+            return Ok(false);
+        };
+        let Some((terrain, revision)) = self.read_chunk_image(key.chunk, false)? else {
+            return Ok(false);
+        };
+        let Some((_, player)) = PlayerData::load_with_image(&self.root.join("playerdata"), key.player)?
+        else {
+            return Ok(false);
+        };
+        if revision != lease.observation.terrain
+            || <[u8; 32]>::from(Sha256::digest(&player)) != lease.observation.player
+            || !permits_observed_pair(TerrainImage::digest(&terrain), PlayerImage::digest(&player))
+            || !lease.still_current(self, biome)?
+        {
+            return Ok(false);
+        }
+        let decoded = PlayerData::decode(after)?;
+        if decoded.uuid() != key.player
+            || decoded.dimension != key.dimension.key()
+            || decoded.encode()? != after
+        {
+            return Ok(false);
+        }
+        self.save_player(&decoded)?;
+        Ok(true)
+    }
+
     pub fn load_chunk(
         &mut self,
         pos: ChunkPos,

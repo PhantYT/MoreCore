@@ -515,6 +515,26 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    fn replay_fixture_player_side(
+        confirmed: &ConfirmedFixtureImage<'_>,
+        disk: &super::super::world_disk::WorldDisk,
+        identity: crate::game::pair_checkpoint_recovery::PairIdentity,
+        biome: u16,
+    ) -> Result<bool, super::super::world_disk::WorldDiskError> {
+        let (_, player_after) = confirmed.images.decoded_images();
+        disk.fixture_replay_player_afterimage(
+            confirmed.root._level.world_root(),
+            identity,
+            biome,
+            player_after,
+            |terrain, player| {
+                fixture_admission(Some(confirmed), identity, Some(terrain), Some(player))
+                    == FixtureAdmission::ReplayPlayer
+            },
+        )
+    }
+
+    #[cfg(test)]
     fn afterimage_frame_publication_boundaries(server: &Path) {
         use crate::game::{
             pair_checkpoint_recovery::{
@@ -522,6 +542,7 @@ mod paired_root_witness {
                 TerrainImage,
             },
             playerdata::PlayerData,
+            world_disk::{StoredChunk, WorldDisk},
         };
         use PublicationFixtureResult::*;
         use morecore_types::ChunkPos;
@@ -569,9 +590,25 @@ mod paired_root_witness {
         )
         .encode()
         .unwrap();
+        let mut before_profile = PlayerData::decode(&player).unwrap();
+        before_profile.rotation[0] = 45.0;
+        let before_profile_image = before_profile.encode().unwrap();
+        let mut disk = WorldDisk::open(&root).unwrap();
+        disk.save_player(&before_profile).unwrap();
+        let mut terrain_chunk = StoredChunk::new(Chunk::new(
+            key.chunk,
+            key.dimension.min_y(),
+            key.dimension.height(),
+            biome,
+        ));
+        disk.save_chunk(&mut terrain_chunk).unwrap();
+        drop(disk);
         let images = PairImages::new(
             (TerrainImage::digest(b"before"), TerrainImage::digest(&terrain)),
-            (PlayerImage::digest(b"old"), PlayerImage::digest(&player)),
+            (
+                PlayerImage::digest(&before_profile_image),
+                PlayerImage::digest(&player),
+            ),
         )
         .unwrap();
         let owner = CheckpointWorldId::from_registered_bytes(trusted.world).unwrap();
@@ -615,7 +652,7 @@ mod paired_root_witness {
             .unwrap();
         assert_eq!(decoded.decoded_images(), (terrain.as_slice(), player.as_slice()));
         let before_terrain = Some(TerrainImage::digest(b"before"));
-        let before_player = Some(PlayerImage::digest(b"old"));
+        let before_player = Some(PlayerImage::digest(&before_profile_image));
         let after_terrain = Some(TerrainImage::digest(&terrain));
         let after_player = Some(PlayerImage::digest(&player));
         assert_eq!(
@@ -636,6 +673,16 @@ mod paired_root_witness {
             assert_eq!(admit(after_terrain, after_player), FixtureAdmission::Complete);
             assert_eq!(admit(before_terrain, before_player), FixtureAdmission::Stop);
             assert_eq!(admit(None, after_player), FixtureAdmission::Stop);
+            let region = root.join("region").join("r.-2.0.mca");
+            let terrain_bytes = fs::read(&region).unwrap();
+            let disk = WorldDisk::open(&root).unwrap();
+            assert!(replay_fixture_player_side(&confirmed, &disk, key, biome).unwrap());
+            assert!(!replay_fixture_player_side(&confirmed, &disk, key, biome).unwrap());
+            let (_, actual) = PlayerData::load_with_image(&root.join("playerdata"), key.player)
+                .unwrap()
+                .unwrap();
+            assert_eq!(actual, player);
+            assert_eq!(fs::read(region).unwrap(), terrain_bytes);
         }
 
         // Simulate corrupt media in the owned fixture only. Another attempt
