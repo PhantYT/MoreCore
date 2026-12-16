@@ -10,6 +10,7 @@ pub enum StartBlock {
     NetherBricks,
     SoulSand,
     NetherWartAgeZero,
+    SourceLava,
     /// Dry fence with NESW connection bits. Each placement requires the native shape check.
     DryFence(u8),
     /// Default half and shape, not waterlogged; only facing varies.
@@ -206,6 +207,7 @@ const THRONE_BOXES: [([i32; 6], StartBlock); 27] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
+    Entrance,
     Throne,
     StalkRoom,
     Balcony,
@@ -648,6 +650,46 @@ pub fn fortress_throne_intents_with_supports(
     )
 }
 
+/// Ordered entrance block intents plus the optional final, delay-zero lava tick.
+/// The tick is only described; the caller must not run it before all writes.
+pub struct FortressEntrancePlan {
+    pub blocks: Vec<([i32; 3], StartBlock)>,
+    pub lava_tick_after_blocks: Option<[i32; 3]>,
+}
+
+pub fn fortress_entrance_intents_with_supports(
+    piece: FortressBridgePiece,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    world_min_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<FortressEntrancePlan> {
+    if piece.kind != FortressBridgePieceKind::Entrance
+        || !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?)
+    {
+        return None;
+    }
+    let blocks = start_intents(
+        FortressFirstPiece {
+            facing: piece.facing,
+            min: piece.min,
+            max: piece.max,
+        },
+        Shape::Entrance,
+        clip_min,
+        clip_max,
+        Some(world_min_y + 1),
+        replaceable,
+    )?;
+    let lava_tick_after_blocks = blocks
+        .last()
+        .and_then(|&(pos, block)| (block == StartBlock::SourceLava).then_some(pos));
+    Some(FortressEntrancePlan {
+        blocks,
+        lava_tick_after_blocks,
+    })
+}
+
 fn start_intents(
     piece: FortressFirstPiece,
     shape: Shape,
@@ -666,7 +708,7 @@ fn start_intents(
         Shape::Balcony => [8, 6, 8],
         Shape::Throne if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => [8, 7, 6],
         Shape::Throne => [6, 7, 8],
-        Shape::StalkRoom => [12, 13, 12],
+        Shape::StalkRoom | Shape::Entrance => [12, 13, 12],
         Shape::SmallCorridor | Shape::SmallCrossing | Shape::LeftTurn | Shape::RightTurn => [4, 6, 4],
         Shape::BridgeStairs => [6, 10, 6],
         Shape::CastleStairs if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => {
@@ -744,7 +786,7 @@ fn start_intents(
         }
         return Some(result);
     }
-    if shape == Shape::StalkRoom {
+    if matches!(shape, Shape::StalkRoom | Shape::Entrance) {
         let fence = StartBlock::DryFence;
         use FortressFacing::{East, North, West};
         use StartBlock::DryStraightStair as stair;
@@ -762,6 +804,9 @@ fn start_intents(
             ([2, 11, 2, 10, 12, 10], NetherBricks),
         ] {
             fill(bounds, kind, &mut result);
+        }
+        if shape == Shape::Entrance {
+            fill([5, 8, 0, 7, 8, 0], fence(0), &mut result);
         }
         for i in (1..=11).step_by(2) {
             for (bounds, kind) in [
@@ -795,42 +840,48 @@ fn start_intents(
             fill([1, 7, z, 1, 8, z], fence(13), &mut result);
             fill([11, 7, z, 11, 8, z], fence(7), &mut result);
         }
-        for step in 0..=6 {
-            let z = step + 4;
-            fill([5, 5 + step, z, 7, 5 + step, z], stair(North), &mut result);
-            if (5..=8).contains(&z) {
-                fill([5, 5, z, 7, step + 4, z], NetherBricks, &mut result);
-            } else if (9..=10).contains(&z) {
-                fill([5, 8, z, 7, step + 4, z], NetherBricks, &mut result);
+        if shape == Shape::StalkRoom {
+            for step in 0..=6 {
+                let z = step + 4;
+                fill([5, 5 + step, z, 7, 5 + step, z], stair(North), &mut result);
+                if (5..=8).contains(&z) {
+                    fill([5, 5, z, 7, step + 4, z], NetherBricks, &mut result);
+                } else if (9..=10).contains(&z) {
+                    fill([5, 8, z, 7, step + 4, z], NetherBricks, &mut result);
+                }
+                if step >= 1 {
+                    fill([5, 6 + step, z, 7, 9 + step, z], Air, &mut result);
+                }
             }
-            if step >= 1 {
-                fill([5, 6 + step, z, 7, 9 + step, z], Air, &mut result);
+            for (bounds, kind) in [
+                ([5, 12, 11, 7, 12, 11], stair(North)),
+                ([5, 6, 7, 5, 7, 7], fence(7)),
+                ([7, 6, 7, 7, 7, 7], fence(13)),
+                ([5, 13, 12, 7, 13, 12], Air),
+                ([2, 5, 2, 3, 5, 3], NetherBricks),
+                ([2, 5, 9, 3, 5, 10], NetherBricks),
+                ([2, 5, 4, 2, 5, 8], NetherBricks),
+                ([9, 5, 2, 10, 5, 3], NetherBricks),
+                ([9, 5, 9, 10, 5, 10], NetherBricks),
+                ([10, 5, 4, 10, 5, 8], NetherBricks),
+            ] {
+                fill(bounds, kind, &mut result);
+            }
+            for (x, facing) in [(4, West), (8, East)] {
+                for z in [2, 3, 9, 10] {
+                    fill([x, 5, z, x, 5, z], stair(facing), &mut result);
+                }
+            }
+            for (bounds, kind) in [
+                ([3, 4, 4, 4, 4, 8], StartBlock::SoulSand),
+                ([8, 4, 4, 9, 4, 8], StartBlock::SoulSand),
+                ([3, 5, 4, 4, 5, 8], StartBlock::NetherWartAgeZero),
+                ([8, 5, 4, 9, 5, 8], StartBlock::NetherWartAgeZero),
+            ] {
+                fill(bounds, kind, &mut result);
             }
         }
         for (bounds, kind) in [
-            ([5, 12, 11, 7, 12, 11], stair(North)),
-            ([5, 6, 7, 5, 7, 7], fence(7)),
-            ([7, 6, 7, 7, 7, 7], fence(13)),
-            ([5, 13, 12, 7, 13, 12], Air),
-            ([2, 5, 2, 3, 5, 3], NetherBricks),
-            ([2, 5, 9, 3, 5, 10], NetherBricks),
-            ([2, 5, 4, 2, 5, 8], NetherBricks),
-            ([9, 5, 2, 10, 5, 3], NetherBricks),
-            ([9, 5, 9, 10, 5, 10], NetherBricks),
-            ([10, 5, 4, 10, 5, 8], NetherBricks),
-        ] {
-            fill(bounds, kind, &mut result);
-        }
-        for (x, facing) in [(4, West), (8, East)] {
-            for z in [2, 3, 9, 10] {
-                fill([x, 5, z, x, 5, z], stair(facing), &mut result);
-            }
-        }
-        for (bounds, kind) in [
-            ([3, 4, 4, 4, 4, 8], StartBlock::SoulSand),
-            ([8, 4, 4, 9, 4, 8], StartBlock::SoulSand),
-            ([3, 5, 4, 4, 5, 8], StartBlock::NetherWartAgeZero),
-            ([8, 5, 4, 9, 5, 8], StartBlock::NetherWartAgeZero),
             ([4, 2, 0, 8, 2, 12], NetherBricks),
             ([0, 2, 4, 12, 2, 8], NetherBricks),
             ([4, 0, 0, 8, 1, 3], NetherBricks),
@@ -852,6 +903,12 @@ fn start_intents(
                 support(at(12 - x, -1, z), &mut result, &mut replaceable)?;
             }
         }
+        if shape == Shape::Entrance {
+            fill([5, 5, 5, 7, 5, 7], NetherBricks, &mut result);
+            fill([6, 1, 6, 6, 4, 6], Air, &mut result);
+            fill([6, 0, 6, 6, 0, 6], NetherBricks, &mut result);
+            fill([6, 5, 6, 6, 5, 6], StartBlock::SourceLava, &mut result);
+        }
         return Some(result);
     }
     let boxes = match shape {
@@ -859,7 +916,7 @@ fn start_intents(
         Shape::Room => &ROOM_BOXES[..],
         Shape::Balcony => &BALCONY_BOXES[..],
         Shape::Throne => &THRONE_BOXES[..],
-        Shape::StalkRoom => &[],
+        Shape::StalkRoom | Shape::Entrance => &[],
         Shape::SmallCorridor => &SMALL_CORRIDOR_BOXES[..],
         Shape::SmallCrossing => &SMALL_CROSSING_BOXES[..],
         Shape::LeftTurn => &LEFT_TURN_BOXES[..],
@@ -1066,6 +1123,7 @@ mod tests {
                         NetherBricks => 1,
                         StartBlock::SoulSand => 40,
                         StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
                         StartBlock::DryStraightStair(facing) => {
                             32 + match facing {
@@ -1150,6 +1208,7 @@ mod tests {
                         NetherBricks => 1,
                         StartBlock::SoulSand => 40,
                         StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
                         StartBlock::DryStraightStair(facing) => {
                             32 + match facing {
@@ -1244,6 +1303,7 @@ mod tests {
                         NetherBricks => 1,
                         StartBlock::SoulSand => 40,
                         StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
                         StartBlock::DryStraightStair(facing) => {
                             32 + match facing {
@@ -1273,6 +1333,104 @@ mod tests {
             );
             if reads > 0 {
                 assert!(fortress_throne_intents_with_supports(piece, true, lo, hi, 0, |_| None).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn native_fortress_entrance_matches_order_and_final_lava_tick() {
+        use FortressFacing::*;
+        let rows = include_str!("../../../tools/datagen/nether-fortress-entrance-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 24);
+        for line in rows.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let facing = match f[0] {
+                "north" => North,
+                "south" => South,
+                "west" => West,
+                "east" => East,
+                _ => panic!("unknown native orientation"),
+            };
+            let min = std::array::from_fn(|i| f[i + 2].parse::<i32>().unwrap());
+            let extent = [12, 13, 12];
+            let max = std::array::from_fn(|i| min[i] + extent[i]);
+            let (lo, hi) = match f[1] {
+                "0" | "4" => ([min[0], 0, min[2]], max),
+                "1" => ([-16, min[1] - 1, 32], [-1, max[1], 47]),
+                "2" => (min, max),
+                "3" => ([100, min[1], 100], [115, max[1], 115]),
+                "5" => ([-15, 53, 35], [-15, 53, 35]),
+                _ => panic!("unknown native clip"),
+            };
+            let piece = FortressBridgePiece {
+                kind: FortressBridgePieceKind::Entrance,
+                facing,
+                min,
+                max,
+            };
+            let mut reads = 0;
+            let extend = |hash: u64, word: i32| (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            let initial = 0xcbf2_9ce4_8422_2325_u64;
+            let mut read_hash = initial;
+            let plan = fortress_entrance_intents_with_supports(piece, lo, hi, 0, |[x, y, z]| {
+                reads += 1;
+                read_hash = [x, y, z].into_iter().fold(read_hash, extend);
+                // Mixed native profile progresses through air, lava, water,
+                // glow lichen, seagrass and tall seagrass to solid netherrack.
+                Some(f[1] == "4" || (x + z).rem_euclid(7) + min[1] - 1 - y < 6)
+            })
+            .unwrap();
+            let writes = plan.blocks;
+            let tick_hash = plan.lava_tick_after_blocks.map_or(initial, |[x, y, z]| {
+                assert_eq!(writes.last(), Some(&([x, y, z], StartBlock::SourceLava)));
+                [x, y, z, writes.len() as i32].into_iter().fold(initial, extend)
+            });
+            assert_eq!(
+                usize::from(plan.lava_tick_after_blocks.is_some()),
+                f[10].parse::<usize>().unwrap(),
+                "{line}"
+            );
+            assert_eq!(tick_hash, u64::from_str_radix(f[11], 16).unwrap(), "{line}");
+            let hash = writes.iter().fold(initial, |digest, &([x, y, z], kind)| {
+                [
+                    x,
+                    y,
+                    z,
+                    match kind {
+                        Air => 0,
+                        NetherBricks => 1,
+                        StartBlock::SoulSand => 40,
+                        StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
+                        StartBlock::DryFence(bits) => 16 + i32::from(bits),
+                        StartBlock::DryStraightStair(facing) => {
+                            32 + match facing {
+                                North => 0,
+                                East => 1,
+                                South => 2,
+                                West => 3,
+                            }
+                        }
+                    },
+                ]
+                .into_iter()
+                .fold(digest, extend)
+            });
+            assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[6], 16).unwrap(), "{line}");
+            assert_eq!(
+                writes.iter().filter(|(_, s)| s.needs_shape_recheck()).count(),
+                f[9].parse::<usize>().unwrap(),
+                "{line}"
+            );
+            assert_eq!(reads, f[7].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(read_hash, u64::from_str_radix(f[8], 16).unwrap(), "{line}");
+            assert!(
+                fortress_entrance_intents_with_supports(piece, lo, hi, -400, |_| panic!("over budget"))
+                    .is_none()
+            );
+            if reads > 0 {
+                assert!(fortress_entrance_intents_with_supports(piece, lo, hi, 0, |_| None).is_none());
             }
         }
     }
@@ -1352,6 +1510,7 @@ mod tests {
                         NetherBricks => 1,
                         StartBlock::SoulSand => 40,
                         StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
                         StartBlock::DryStraightStair(facing) => {
                             32 + match facing {
@@ -1465,6 +1624,7 @@ mod tests {
                         NetherBricks => 1,
                         StartBlock::SoulSand => 40,
                         StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
                         StartBlock::DryStraightStair(facing) => {
                             32 + match facing {
@@ -1577,6 +1737,7 @@ mod tests {
                         NetherBricks => 1,
                         StartBlock::SoulSand => 40,
                         StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
                         StartBlock::DryStraightStair(facing) => {
                             32 + match facing {
@@ -1686,6 +1847,7 @@ mod tests {
                         NetherBricks => 1,
                         StartBlock::SoulSand => 40,
                         StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
                         StartBlock::DryStraightStair(facing) => {
                             32 + match facing {
@@ -1804,6 +1966,7 @@ mod tests {
                         NetherBricks => 1,
                         StartBlock::SoulSand => 40,
                         StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
                         StartBlock::DryStraightStair(facing) => {
                             32 + match facing {
@@ -1900,6 +2063,7 @@ mod tests {
                         NetherBricks => 1,
                         StartBlock::SoulSand => 40,
                         StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
                         StartBlock::DryStraightStair(facing) => {
                             32 + match facing {
@@ -1994,6 +2158,7 @@ mod tests {
                         NetherBricks => 1,
                         StartBlock::SoulSand => 40,
                         StartBlock::NetherWartAgeZero => 41,
+                        StartBlock::SourceLava => 42,
                         StartBlock::DryFence(bits) => 16 + i32::from(bits),
                         StartBlock::DryStraightStair(facing) => {
                             32 + match facing {
