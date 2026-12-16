@@ -458,6 +458,191 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    struct ObservedTerrain {
+        dimension: File,
+        region: File,
+        file: File,
+        revision: super::super::world_disk::HeldChestRevision,
+    }
+
+    #[cfg(test)]
+    fn held_path(handle: &File) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()))
+    }
+
+    #[cfg(test)]
+    fn same_handle(before: &File, after: &File) -> bool {
+        before
+            .metadata()
+            .ok()
+            .zip(after.metadata().ok())
+            .is_some_and(|(a, b)| key(&a) == key(&b))
+    }
+
+    #[cfg(test)]
+    impl RegisteredPending<'_> {
+        fn observe_terrain(&self, trusted: &Registration, biome: u16) -> Option<ObservedTerrain> {
+            use super::super::world_disk::observe_chest_handle;
+            use morecore_world::anvil::RegionPos;
+
+            fn open_dir(path: PathBuf) -> io::Result<File> {
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                    .open(path)
+            }
+            if !self.still_exact(trusted) {
+                return None;
+            }
+            let (dimension, chest, _) = self.scope;
+            let open_dim = || {
+                if dimension == Dimension::Overworld {
+                    self._directory.try_clone()
+                } else {
+                    open_dir(dimension_terrain_root(&held_path(&self._directory), dimension))
+                }
+            };
+            let dim = open_dim().ok()?;
+            let open_region = || open_dir(held_path(&dim).join("region"));
+            let region = open_region().ok()?;
+            let path = held_path(&region).join(RegionPos::from_chunk(chest.chunk()).file_name());
+            let file = open_ordinary_source_read_handle(&path).ok()?;
+            let revision = observe_chest_handle(file.try_clone().ok()?, dimension, chest, biome).ok()?;
+            let again = open_ordinary_source_read_handle(&path).ok()?;
+            if !same_handle(&file, &again)
+                || !same_handle(&region, &open_region().ok()?)
+                || !same_handle(&dim, &open_dim().ok()?)
+                || observe_chest_handle(again, dimension, chest, biome).ok()? != revision
+                || !self.still_exact(trusted)
+            {
+                return None;
+            }
+            Some(ObservedTerrain {
+                dimension: dim,
+                region,
+                file,
+                revision,
+            })
+        }
+    }
+
+    #[cfg(test)]
+    impl ObservedTerrain {
+        fn still_exact(&self, pending: &RegisteredPending<'_>, trusted: &Registration, biome: u16) -> bool {
+            pending.observe_terrain(trusted, biome).is_some_and(|again| {
+                self.revision == again.revision
+                    && same_handle(&self.dimension, &again.dimension)
+                    && same_handle(&self.region, &again.region)
+                    && same_handle(&self.file, &again.file)
+            })
+        }
+    }
+
+    #[cfg(test)]
+    fn checked_terrain_fixture(
+        pending: &RegisteredPending<'_>,
+        trusted: &Registration,
+    ) -> (ObservedTerrain, u16, PathBuf, Vec<u8>) {
+        use crate::game::chest_journal_file::pending_digest;
+        use morecore_data::{BlockState, biome_by_name, item_by_name};
+        use morecore_nbt::{List, ReadLimits, read_named, write_named};
+        use morecore_protocol::packets::play::ItemStack;
+        use morecore_world::{
+            Chunk,
+            anvil::{Compression, RegionFile, RegionPos},
+            chest_nbt::write_plain_chest,
+            chunk_nbt::ChunkNbt,
+        };
+        use std::os::unix::fs::symlink;
+
+        let (dim, chest, _) = pending.scope;
+        let biome = biome_by_name("plains").unwrap();
+        let region_dir = dimension_terrain_root(pending.lease.root(), dim).join("region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let chunk_pos = chest.chunk();
+        let region_pos = RegionPos::from_chunk(chunk_pos);
+        let path = region_dir.join(region_pos.file_name());
+        assert!(pending.observe_terrain(trusted, biome).is_none());
+        let make_chest = |count| {
+            let mut chunk = Chunk::new(chunk_pos, dim.min_y(), dim.height(), biome);
+            chunk
+                .set_block(
+                    chest.x.rem_euclid(16),
+                    chest.y,
+                    chest.z.rem_euclid(16),
+                    BlockState::parse("chest[facing=north,type=single]").unwrap(),
+                )
+                .unwrap();
+            let raw = ChunkNbt::from_chunk(chunk).encode().unwrap();
+            let (name, mut terrain) = read_named(&mut raw.as_slice(), ReadLimits::trusted()).unwrap();
+            let mut items = [None; 27];
+            items[2] = Some(ItemStack::new(item_by_name("stone").unwrap(), count));
+            terrain.insert(
+                "block_entities",
+                List::Compound(vec![write_plain_chest(chest, &items).unwrap()]),
+            );
+            let mut exact = Vec::new();
+            write_named(&mut exact, &name, &terrain).unwrap();
+            exact
+        };
+        let raw = make_chest(7);
+        RegionFile::open_or_create(&path, region_pos)
+            .unwrap()
+            .write_chunk(chunk_pos, Compression::Uncompressed, 10, &raw)
+            .unwrap();
+        let original_file = fs::read(&path).unwrap();
+        let first = pending.observe_terrain(trusted, biome).unwrap();
+        assert_eq!(first.revision.nbt, pending_digest(&raw));
+        assert!(first.still_exact(pending, trusted, biome));
+        assert_eq!(fs::read(&path).unwrap(), original_file);
+
+        let replacement = region_dir.join("replacement.mca");
+        fs::write(&replacement, &original_file).unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        assert!(!first.still_exact(pending, trusted, biome));
+        let current = pending.observe_terrain(trusted, biome).unwrap();
+        RegionFile::open_for_update(&path, region_pos)
+            .unwrap()
+            .write_chunk(chunk_pos, Compression::Uncompressed, 11, &make_chest(8))
+            .unwrap();
+        assert!(same_handle(&current.file, &File::open(&path).unwrap()));
+        assert!(!current.still_exact(pending, trusted, biome));
+        assert_eq!(
+            pending.observe_terrain(trusted, biome).unwrap().revision.nbt,
+            pending_digest(&make_chest(8))
+        );
+
+        // A syntactically valid sidecar reference is not an inline participant.
+        let mut external = original_file.clone();
+        let slot = (chunk_pos.x.rem_euclid(32) + 32 * chunk_pos.z.rem_euclid(32)) as usize * 4;
+        let at = (u32::from_be_bytes(external[slot..slot + 4].try_into().unwrap()) >> 8) as usize * 4096;
+        external[at..at + 4].copy_from_slice(&1u32.to_be_bytes());
+        external[at + 4] = 0x80 | 3;
+        fs::write(&path, &external).unwrap();
+        assert!(pending.observe_terrain(trusted, biome).is_none());
+        assert_eq!(fs::read(&path).unwrap(), external);
+
+        let displaced = region_dir.with_file_name("retained-region");
+        fs::rename(&region_dir, &displaced).unwrap();
+        symlink(&displaced, &region_dir).unwrap();
+        assert!(pending.observe_terrain(trusted, biome).is_none());
+        fs::remove_file(&region_dir).unwrap();
+        fs::rename(&displaced, &region_dir).unwrap();
+        fs::remove_file(&path).unwrap();
+        let linked = region_dir.join("linked.mca");
+        fs::write(&linked, &original_file).unwrap();
+        symlink(&linked, &path).unwrap();
+        assert!(pending.observe_terrain(trusted, biome).is_none());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, &original_file).unwrap();
+        assert_eq!(fs::read(linked).unwrap(), original_file);
+        let final_observation = pending.observe_terrain(trusted, biome).unwrap();
+        assert_eq!(final_observation.revision.nbt, pending_digest(&raw));
+        assert_eq!(fs::read(&path).unwrap(), original_file);
+        (final_observation, biome, path, original_file)
+    }
+
+    #[cfg(test)]
     #[test]
     fn registered_offline_restart_inspection_refuses_stale_journal_and_session_without_writes() {
         use crate::game::{
@@ -586,6 +771,8 @@ mod paired_root_witness {
         assert_eq!(fs::read(&profile).unwrap(), exact_profile);
         assert_eq!(fs::read(&linked).unwrap(), exact_profile);
 
+        let (held_terrain, biome, mca, exact_region) = checked_terrain_fixture(&current, &trusted);
+
         let session = root.join(SESSION_FILE);
         let session_bytes = fs::read(&session).unwrap();
         let replacement = root.join("new.session");
@@ -593,6 +780,7 @@ mod paired_root_witness {
         fs::rename(&replacement, &session).unwrap();
         assert!(!current.still_exact(&trusted));
         assert!(!present.still_exact(&current, &trusted));
+        assert!(!held_terrain.still_exact(&current, &trusted, biome));
         assert!(RegisteredPending::inspect(&lease, &trusted, scope, digest).is_none());
         drop(lease);
         assert_eq!(fs::read(session).unwrap(), session_bytes);
@@ -600,6 +788,7 @@ mod paired_root_witness {
         assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), before_level);
         assert_eq!(fs::read(root.join(MARKER)).unwrap(), registration);
         assert_eq!(fs::read(profile).unwrap(), exact_profile);
+        assert_eq!(fs::read(mca).unwrap(), exact_region);
     }
 
     #[cfg(test)]

@@ -334,6 +334,55 @@ impl RecordRevision {
     }
 }
 
+/// The exact compressed Anvil record plus its original decompressed NBT
+/// digest. This is a read-only observation, never replay/admission evidence.
+#[cfg(all(test, target_os = "linux"))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct HeldChestRevision {
+    record: RecordRevision,
+    pub(super) nbt: [u8; 32],
+}
+
+/// Read an already pinned MCA entry without reopening its pathname, following
+/// an external sidecar, re-encoding original NBT, or performing any sync.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn observe_chest_handle(
+    file: File,
+    dimension: Dimension,
+    pos: BlockPos,
+    default_biome: u16,
+) -> Result<HeldChestRevision, WorldDiskError> {
+    let chunk = pos.chunk();
+    let mut region = RegionFile::from_read_handle(file, RegionPos::from_chunk(chunk))?;
+    let record = region
+        .read_chunk(chunk)?
+        .ok_or(WorldDiskError::MissingRetainedChest(pos))?;
+    let ChunkPayload::Inline(encoded) = record.payload else {
+        return Err(WorldDiskError::ExternalWrite(chunk));
+    };
+    let revision = RecordRevision::new(record.compression, record.timestamp, &encoded, false);
+    let raw = inflate_with_limit(
+        record.compression,
+        encoded,
+        super::chest_journal_record::MAX_CHUNK_NBT_LEN,
+    )?;
+    let document = ChunkNbt::decode_in_dimension(
+        &raw,
+        chunk,
+        dimension.min_y(),
+        dimension.height(),
+        default_biome,
+        dimension,
+    )?;
+    if document.retained_plain_chest(pos).is_none() {
+        return Err(WorldDiskError::MissingRetainedChest(pos));
+    }
+    Ok(HeldChestRevision {
+        record: revision,
+        nbt: Sha256::digest(&raw).into(),
+    })
+}
+
 /// A private checkpoint preflight observation, not a transaction permit.
 #[allow(dead_code)]
 struct CheckpointPairObservation {
