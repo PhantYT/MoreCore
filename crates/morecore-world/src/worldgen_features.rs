@@ -33,12 +33,18 @@ fn plan_glowstone<R: Clone>(
     if !(0..=127).contains(&y) {
         return None;
     }
-    if !read(origin)?.is_air()
-        || !matches!(
-            read([x, y + 1, z])?.block().name,
-            "netherrack" | "basalt" | "blackstone"
-        )
-    {
+    if !read(origin)?.is_air() {
+        return Some(Vec::new());
+    }
+    // A Nether snapshot ends at Y=127. An occupied cell is a known
+    // refusal, but an air cell here has no in-bounds ceiling to sample.
+    if y == 127 {
+        return None;
+    }
+    if !matches!(
+        read([x, y + 1, z])?.block().name,
+        "netherrack" | "basalt" | "blackstone"
+    ) {
         return Some(Vec::new());
     }
     if !(12..=126).contains(&y) {
@@ -2376,6 +2382,24 @@ mod tests {
         );
         assert_eq!(rng.next_u64(), LegacyRandom::from_seed(0).next_u64());
     }
+    #[test]
+    fn glowstone_top_air_never_reads_beyond_nether_snapshot() {
+        let origin = [15, 127, -16];
+        for (block, expected) in [("air", None), ("netherrack", Some(Vec::new()))] {
+            let mut rng = LegacyRandom::from_seed(13);
+            let mut reads = Vec::new();
+            assert_eq!(
+                plan_nether_glowstone(origin, &mut rng, |p| {
+                    reads.push(p);
+                    Some(BlockState::default_of(block).unwrap())
+                }),
+                expected,
+            );
+            assert_eq!(reads, [origin]);
+            assert_eq!(rng.next_u64(), LegacyRandom::from_seed(13).next_u64());
+        }
+    }
+
     #[test]
     fn owned_glowstone_placement_crosses_a_chunk_boundary() {
         use morecore_types::{ChunkPos, Dimension};
