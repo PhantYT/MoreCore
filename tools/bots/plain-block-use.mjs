@@ -524,6 +524,7 @@ async function check (server, actor, viewer, enabled) {
   if (daylightDetectorFixture) {
     const sensor = at(0, 2)
     const cap = sensor.offset(0, 2, 0)
+    const lamp = sensor.offset(1, 0, 0)
     const clock = []
     const asLong = value => Array.isArray(value)
       ? Number(BigInt.asIntN(64, (BigInt(value[0]) << 32n) | BigInt(value[1] >>> 0)))
@@ -540,6 +541,9 @@ async function check (server, actor, viewer, enabled) {
       'missing authoritative frozen noon time packet')
 
     await place('daylight_detector', 0, sensor)
+    await place('redstone_lamp', 1, lamp)
+    const lampUnchanged = () => both(state => block(state, lamp)?.name === 'redstone_lamp' &&
+      property(state, lamp, 'lit') === 'false')
     await actor.bot.creative.setInventorySlot(44, new Item(actor.bot.registry.itemsByName.paper.id, 2))
     select(8)
     await wait(() => actor.bot.inventory.slots[44]?.count === 2, 'missing controlled paper hand')
@@ -587,7 +591,23 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => exact(true, 0), 'opening the roof did not restore the immediate exact sample')
     assert.equal(actor.bot.inventory.slots[44]?.count, 2, 'click spent or rewrote held paper')
     assert.ok(clock.at(-1)?.phase === 6000 && clock.at(-1)?.advancing === false)
-    console.log(`PASS ${actor.version}: main-hand open-sky detector sampled frozen noon; roof/offhand/replay refused and hand intact.`)
+    assert.ok(lampUnchanged(), 'click-only sample must not publish lamp power')
+
+    // These profiles run in isolation from one another's global clock
+    // mutations. Before the new click, the old sampled state is unchanged.
+    actor.bot.chat('/time set midnight')
+    await wait(() => clock.some(sample => sample.phase === 18000 && sample.advancing === false),
+      'missing authoritative frozen midnight time packet')
+    await sendFence()
+    assert.ok(exact(true, 0), 'clock change must not periodically refresh the old detector sample')
+    tap()
+    await wait(() => exact(false, 0), 'midnight normal mode did not sample exact zero')
+    tap()
+    await wait(() => exact(true, 11), 'midnight inversion did not sample exact strength 11')
+    assert.ok(lampUnchanged(), 'midnight sample must not power an adjacent lamp')
+    assert.equal(actor.bot.inventory.slots[44]?.count, 2)
+
+    console.log(`PASS ${actor.version}: main-hand open-sky detector sampled frozen noon/midnight; roof/offhand/replay refused, lamp and hand intact.`)
     return
   }
   if (multipartCollision) {
@@ -7006,8 +7026,13 @@ async function check (server, actor, viewer, enabled) {
 try {
   for (const experimental of [false, true]) {
     const server = await launch(experimental ? 'opt-in' : 'default-off', experimental)
-    await Promise.all(versions.map((_, i) => check(server,
-      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experimental)))
+    const runProfile = (_, i) => check(server,
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experimental)
+    if (daylightDetectorFixture) {
+      for (const [i, version] of versions.entries()) await runProfile(version, i)
+    } else {
+      await Promise.all(versions.map(runProfile))
+    }
     await stop(server, true)
   }
 } catch (error) {

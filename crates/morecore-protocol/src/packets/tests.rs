@@ -778,6 +778,37 @@ fn block_update_remaps_state() {
     }
 }
 
+#[test]
+fn daylight_detector_block_update_preserves_all_32_exact_three_version_states() {
+    // Independent wire-state ranges from the checked-in raw versioned block
+    // registries: daylight_detector, inverted=true then false, power=0..15.
+    // The local native client registry decodes the same tuples at these IDs.
+    let registries = [(V1_16_5, 6_698), (V1_21_4, 9_990), (V1_21_11, 11_077)];
+    let pos = BlockPos::new(-33, 64, 18);
+    for inverted in [true, false] {
+        for power in 0..=15 {
+            let state = morecore_data::BlockState::parse(&format!(
+                "daylight_detector[inverted={inverted},power={power}]"
+            ))
+            .unwrap();
+            assert_eq!(state.block().name, "daylight_detector");
+            let offset = i32::from(!inverted) * 16 + power;
+            assert_eq!(i32::from(state.0), 11_077 + offset);
+            for (version, first) in registries {
+                let b = body(&BlockUpdate { pos, state: state.0 }, version);
+                let mut wire = Reader::new(&b);
+                assert_eq!(wire.position().unwrap(), pos);
+                assert_eq!(
+                    wire.varint().unwrap(),
+                    first + offset,
+                    "{version}: {inverted}/{power}"
+                );
+                assert_eq!(wire.remaining(), 0);
+            }
+        }
+    }
+}
+
 fn play_id(v: ProtocolVersion, k: PlayC2S) -> i32 {
     k.id(v).unwrap()
 }
