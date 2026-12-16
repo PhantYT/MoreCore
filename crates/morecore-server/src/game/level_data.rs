@@ -50,6 +50,8 @@ pub enum LevelDataError {
     UnrepresentableLegacySpawn,
     #[error("invalid level.dat NBT: {0}")]
     Nbt(#[from] NbtError),
+    #[error("level.dat replacement is visible, but directory durability was not confirmed: {0}")]
+    VisibleUnconfirmed(#[source] io::Error),
     #[error("level.dat I/O: {0}")]
     Io(#[from] io::Error),
 }
@@ -202,19 +204,32 @@ impl LevelData {
     /// Replace a regular file only after the new gzip stream has been fully written and synced.
     /// The caller serializes access to the world directory. This is storage-worker I/O.
     pub fn write_atomic(&self, path: &Path) -> Result<(), LevelDataError> {
+        self.write_atomic_with_directory_fence(path, |dir| {
+            #[cfg(unix)]
+            {
+                File::open(dir)?.sync_all()
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = dir;
+                Ok(())
+            }
+        })
+    }
+
+    fn write_atomic_with_directory_fence(
+        &self,
+        path: &Path,
+        fence: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), LevelDataError> {
         self.replace_synced_file(path)?;
-        #[cfg(unix)]
         if let Some(parent) = path.parent() {
-            // The replacement is already committed, so a failed directory sync is a durability
-            // warning: returning a hard error would falsely indicate no replacement occurred.
             let dir = if parent.as_os_str().is_empty() {
                 Path::new(".")
             } else {
                 parent
             };
-            if let Err(error) = File::open(dir).and_then(|d| d.sync_all()) {
-                tracing::warn!(%error, "cannot sync level.dat directory");
-            }
+            fence(dir).map_err(LevelDataError::VisibleUnconfirmed)?;
         }
         Ok(())
     }
@@ -1075,6 +1090,35 @@ mod tests {
 
         level.write_atomic(&path).unwrap();
         assert_eq!(LevelData::read(&path).unwrap(), level);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn level_atomic_replace_reports_visible_unconfirmed_directory_failure() {
+        let dir = std::env::temp_dir().join(format!("morecore-leveldat-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("level.dat");
+        let before = LevelData::from_root(
+            String::new(),
+            Compound::new().with("Data", Compound::new().with("Time", 123i64)),
+        )
+        .unwrap();
+        before.write_atomic(&path).unwrap();
+        let level = modern();
+        let error = level
+            .write_atomic_with_directory_fence(&path, |parent| {
+                assert_eq!(parent, dir);
+                assert_eq!(LevelData::read(&path).unwrap(), level);
+                Err(io::Error::other("fixture directory fence failure"))
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            LevelDataError::VisibleUnconfirmed(error)
+                if error.to_string() == "fixture directory fence failure"
+        ));
+        assert_eq!(LevelData::read(&path).unwrap(), level);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 
