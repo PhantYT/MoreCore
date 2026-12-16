@@ -999,6 +999,244 @@ pub fn fortress_entrance_intents_with_supports(
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FortressDryFenceShapeChange {
+    pub pos: [i32; 3],
+    pub before_nesw: u8,
+    pub after_nesw: u8,
+}
+
+/// Resolve generated fence marks against the complete owned scratch write
+/// list and explicitly observed neighbors, including across chunk seams.
+/// This is only the dry air/brick/nether-fence subset of the native shape
+/// calculation. Changes are returned in section/list order; no ticks,
+/// propagation, block-entity work, upgrade work, or writes are performed.
+pub fn fortress_dry_fence_shape_changes(
+    intents: &[FortressChunkIntent],
+    chunk_origin: [i32; 2],
+    min_y: i32,
+    max_y: i32,
+    mut observe: impl FnMut([i32; 3]) -> Option<StartBlock>,
+) -> Option<Vec<FortressDryFenceShapeChange>> {
+    use std::collections::BTreeMap;
+
+    let [x, z] = chunk_origin;
+    if intents.len() > 262_144
+        || x.rem_euclid(16) != 0
+        || z.rem_euclid(16) != 0
+        || !(0..384).contains(&max_y.checked_sub(min_y)?)
+    {
+        return None;
+    }
+    let inside = |[px, py, pz]: [i32; 3]| {
+        px.div_euclid(16) == x.div_euclid(16)
+            && pz.div_euclid(16) == z.div_euclid(16)
+            && (min_y..=max_y).contains(&py)
+    };
+    let mut snapshot = BTreeMap::new();
+    let mut marks = Vec::new();
+    let mut expected = None;
+    for &intent in intents {
+        match intent {
+            FortressChunkIntent::SetBlock { pos, block } if expected.is_none() && inside(pos) => {
+                match block {
+                    StartBlock::Air | StartBlock::NetherBricks => {}
+                    StartBlock::DryFence(bits) if bits < 16 => expected = Some(pos),
+                    _ => return None,
+                }
+                snapshot.insert(pos, block);
+            }
+            FortressChunkIntent::MarkFenceShape { pos } if expected == Some(pos) => {
+                expected = None;
+                marks.push(pos);
+            }
+            _ => return None,
+        }
+    }
+    if expected.is_some() {
+        return None;
+    }
+
+    // Generated per-section mark lists preserve insertion order within a section.
+    marks.sort_by_key(|pos| pos[1].div_euclid(16));
+    let mut changes = Vec::new();
+    for pos in marks {
+        let before_nesw = match *snapshot.get(&pos)? {
+            StartBlock::DryFence(bits) => bits,
+            // A later placement can overwrite a marked fence with an
+            // invariant dry block before the postprocessing pass.
+            StartBlock::Air | StartBlock::NetherBricks => continue,
+            _ => return None,
+        };
+        let mut after_nesw = 0;
+        // Block.updateFromNeighbourShapes visits W/E/N/S/down/up. Vertical
+        // samples cannot change this fence but still must be in our domain.
+        for ([dx, dy, dz], bit) in [
+            ([-1, 0, 0], 8),
+            ([1, 0, 0], 2),
+            ([0, 0, -1], 1),
+            ([0, 0, 1], 4),
+            ([0, -1, 0], 0),
+            ([0, 1, 0], 0),
+        ] {
+            let at = [
+                pos[0].checked_add(dx)?,
+                pos[1].checked_add(dy)?,
+                pos[2].checked_add(dz)?,
+            ];
+            let seen = snapshot.get(&at).copied().or_else(|| observe(at))?;
+            match seen {
+                StartBlock::Air => {}
+                StartBlock::NetherBricks => after_nesw |= bit,
+                StartBlock::DryFence(bits) if bits < 16 => after_nesw |= bit,
+                _ => return None,
+            }
+        }
+        if after_nesw != before_nesw {
+            snapshot.insert(pos, StartBlock::DryFence(after_nesw));
+            changes.push(FortressDryFenceShapeChange {
+                pos,
+                before_nesw,
+                after_nesw,
+            });
+        }
+    }
+    Some(changes)
+}
+
+#[cfg(test)]
+mod dry_fence_shape_tests {
+    use super::*;
+    use FortressChunkIntent::{MarkFenceShape, SetBlock};
+    use StartBlock::{Air, DryFence, NetherBricks};
+
+    #[test]
+    fn native_dry_fence_shape_exhausts_owned_neighbor_palette() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-dry-fence-shape-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 162);
+        let pos = [15, 47, 0];
+        let nesw = [[15, 47, -1], [16, 47, 0], [15, 47, 1], [14, 47, 0]];
+        for line in cases.lines() {
+            let f = line
+                .split_whitespace()
+                .map(|s| s.parse::<u8>().unwrap())
+                .collect::<Vec<_>>();
+            let [layout, before_nesw, after_nesw] = f[..] else {
+                panic!("{line}")
+            };
+            let mut code = layout;
+            let states = [0u8, 1, 2, 3].map(|i| {
+                let state = match code % 3 {
+                    0 => Air,
+                    1 => NetherBricks,
+                    _ => DryFence((layout + i * 7) & 15),
+                };
+                code /= 3;
+                state
+            });
+            let mut intents = vec![
+                SetBlock {
+                    pos,
+                    block: DryFence(before_nesw),
+                },
+                MarkFenceShape { pos },
+            ];
+            let mut sampled_after_writes = Vec::new();
+            for i in [2, 3] {
+                if !matches!(states[i], DryFence(_)) {
+                    intents.push(SetBlock {
+                        pos: nesw[i],
+                        block: states[i],
+                    });
+                }
+            }
+            let actual = fortress_dry_fence_shape_changes(&intents, [0, 0], 0, 127, |at| {
+                sampled_after_writes.push(at);
+                if let Some(i) = nesw.iter().position(|&p| p == at) {
+                    assert!(
+                        i < 2 || matches!(states[i], DryFence(_)),
+                        "sampled an owned write"
+                    );
+                    Some(states[i])
+                } else {
+                    Some(match at {
+                        [15, 46, 0] => NetherBricks,
+                        [15, 48, 0] => Air,
+                        _ => panic!("unexpected neighbor"),
+                    })
+                }
+            })
+            .unwrap();
+            assert!(sampled_after_writes.contains(&nesw[0]) && sampled_after_writes.contains(&nesw[1]));
+            if before_nesw == after_nesw {
+                assert!(actual.is_empty(), "{line}");
+            } else {
+                assert_eq!(
+                    actual,
+                    [FortressDryFenceShapeChange {
+                        pos,
+                        before_nesw,
+                        after_nesw
+                    }],
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn postprocessing_is_bounded_and_refuses_unknown_neighbors() {
+        let upper = [15, 63, 0];
+        let lower = [15, 47, 0];
+        let fence = |pos| {
+            [
+                SetBlock {
+                    pos,
+                    block: DryFence(0),
+                },
+                MarkFenceShape { pos },
+            ]
+        };
+        let mut events = [fence(upper), fence(lower), fence(lower)].concat();
+        let resolved = fortress_dry_fence_shape_changes(&events, [0, 0], 0, 127, |[x, _, _]| {
+            Some(if x == 16 { NetherBricks } else { Air })
+        })
+        .unwrap();
+        assert_eq!(
+            resolved.iter().map(|change| change.pos).collect::<Vec<_>>(),
+            [lower, upper]
+        );
+        assert!(resolved.iter().all(|change| change.after_nesw == 2));
+        assert!(
+            fortress_dry_fence_shape_changes(&events, [0, 0], 0, 127, |[x, _, _]| {
+                if x == 16 { None } else { Some(Air) }
+            })
+            .is_none()
+        );
+        assert!(
+            fortress_dry_fence_shape_changes(&events, [0, 0], 0, 127, |[x, _, _]| {
+                Some(if x == 16 { StartBlock::SourceLava } else { Air })
+            })
+            .is_none()
+        );
+        events.push(SetBlock {
+            pos: upper,
+            block: NetherBricks,
+        });
+        events.push(SetBlock {
+            pos: lower,
+            block: Air,
+        });
+        assert!(
+            fortress_dry_fence_shape_changes(&events, [0, 0], 0, 127, |_| panic!())
+                .unwrap()
+                .is_empty()
+        );
+        events.extend(fence([16, 47, 0]));
+        assert!(fortress_dry_fence_shape_changes(&events, [0, 0], 0, 127, |_| panic!()).is_none());
+    }
+}
+
 /// Preview a flat list of crossing and bridge-end-filler pieces for one
 /// full-height chunk. Select as StructureStart does, then apply each modeled
 /// piece to a private overlay in its original container order. The optional
