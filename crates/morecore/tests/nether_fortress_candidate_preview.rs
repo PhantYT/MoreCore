@@ -690,3 +690,108 @@ fn actual_fortress_turns_clip_pending_chests_without_applying_loot() {
     }
     assert!(scratch.0.read_dir().unwrap().next().is_none());
 }
+
+#[test]
+fn actual_fortress_typed_fence_shapes_match_native_and_do_not_apply_updates() {
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = EmptyWorkdir(std::env::temp_dir().join(format!(
+        "morecore-typed-fence-shapes-{}-{nonce}",
+        std::process::id()
+    )));
+    fs::create_dir(&scratch.0).unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&scratch.0)
+            .args(["nether-fortress-plan", "--biome-checked-fence-shapes"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let vectors = include_str!("../../../tools/datagen/nether-fortress-generated-typed-shape-1.21.11.txt");
+    assert_eq!(vectors.lines().count(), 6);
+    let mut matched = [0; 2];
+    for line in vectors.lines() {
+        let f = line.split_whitespace().collect::<Vec<_>>();
+        let output = invoke(&[f[0], f[1], f[2], f[3], f[4], "--synthetic-ground", "32"]);
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{line}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(text.contains("synthetic-dry-fence-shape-changes-only"));
+        assert!(!text.contains("set-block") && !text.contains("tick"));
+        let fallback = usize::from(f[5] == "1");
+        if fallback == 1 {
+            assert!(text.contains("biome-route\tfortress-after-bastion-biome-rejection\n"));
+            assert!(text.contains(&format!("rejected-bastion-biome\t{}\n", f[7])));
+        } else {
+            assert!(text.contains("biome-route\tfortress-first\n"));
+        }
+        assert!(text.contains(&format!("fortress-biome\t{}\n", f[6])));
+        assert!(text.contains(&format!("piece-count\t{}\n", f[8])));
+        let indices = f[9].replace(',', "\t");
+        assert!(text.contains(&format!("selected-indices\t{indices}\n")));
+        assert!(text.contains(&format!("shape-change-count\t{}\n", f[10])));
+        let mut hash = 0xcbf29ce484222325_u64;
+        let mut changes = 0;
+        for row in text
+            .lines()
+            .skip_while(|line| !line.starts_with("index\t"))
+            .skip(1)
+        {
+            let col = row.split('\t').collect::<Vec<_>>();
+            assert_eq!(col.len(), 6);
+            assert_eq!(col[0].parse::<usize>().unwrap(), changes);
+            changes += 1;
+            let words = [1, 2, 3, 4, 5].map(|i| col[i].parse::<i32>().unwrap());
+            assert_ne!(words[3], words[4]);
+            assert!((0..16).contains(&words[3]) && (0..16).contains(&words[4]));
+            for word in words {
+                hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+            }
+        }
+        assert_eq!(changes, f[10].parse::<usize>().unwrap(), "{line}");
+        assert_eq!(hash, u64::from_str_radix(f[11], 16).unwrap(), "{line}");
+        assert!(
+            f[13].parse::<usize>().unwrap() > 0,
+            "native must read adjacent stairs"
+        );
+        assert!(
+            f[15].parse::<usize>().unwrap() > 0,
+            "native must read beyond clip"
+        );
+        assert!(
+            f[17].parse::<usize>().unwrap() > 0,
+            "native scratch must contain wart"
+        );
+        matched[fallback] += 1;
+    }
+    assert_eq!(matched, [3, 3]);
+    for (input, message) in [
+        (
+            "915884948 -87 -108 -86 -113 --synthetic-ground unknown",
+            "known synthetic ground",
+        ),
+        (
+            "915884948 -87 -108 -85 -114 --synthetic-ground 32",
+            "no complete supported clip",
+        ),
+        (
+            "0 -106 -102 -107 -97 --synthetic-ground 32",
+            "no complete supported clip",
+        ),
+        ("0 -27 -10 15 3 --synthetic-ground 32", "Bastion passed"),
+    ] {
+        let output = invoke(&input.split_whitespace().collect::<Vec<_>>());
+        assert!(!output.status.success() && output.stdout.is_empty(), "{input}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{input}"
+        );
+    }
+    assert!(scratch.0.read_dir().unwrap().next().is_none());
+}

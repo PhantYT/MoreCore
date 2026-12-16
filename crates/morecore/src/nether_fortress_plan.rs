@@ -2,8 +2,8 @@ use std::{ffi::OsString, fmt::Write};
 
 use morecore_types::ChunkPos;
 use morecore_world::worldgen_fortress_start_blocks::{
-    FortressBiomeOverlayRefusal, fortress_biome_checked_candidate_chunk_overlay_intents,
-    fortress_candidate_chunk_overlay_intents,
+    FortressBiomeOverlayRefusal, StartBlock, fortress_biome_checked_candidate_chunk_overlay_intents,
+    fortress_candidate_chunk_overlay_intents, fortress_dry_typed_fence_shape_changes,
 };
 use morecore_world::worldgen_structure_candidates::{
     FortressCastlePieceKind, FortressFacing, FortressFirstExpansionPiece, NetherComplexStructure,
@@ -19,11 +19,20 @@ const CANDIDATE_OVERLAY_SCOPE: &str = "Geometry and intent preview only; no biom
 
 const BIOME_OVERLAY_USAGE: &str = "Usage: morecore nether-fortress-plan --biome-checked-candidate-overlay <seed> <start-chunk-x> <start-chunk-z> <clip-chunk-x> <clip-chunk-z> --synthetic-ground <solid-at-or-below-y|unknown>";
 
-fn run_candidate_overlay(args: &[OsString], biome_checked: bool) -> Result<String, String> {
-    let usage = if biome_checked {
-        BIOME_OVERLAY_USAGE
-    } else {
-        CANDIDATE_OVERLAY_USAGE
+const BIOME_FENCE_SHAPES_USAGE: &str = "Usage: morecore nether-fortress-plan --biome-checked-fence-shapes <seed> <start-chunk-x> <start-chunk-z> <clip-chunk-x> <clip-chunk-z> --synthetic-ground <solid-at-or-below-y>";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CandidateOutput {
+    Intents,
+    BiomeIntents,
+    BiomeFenceShapes,
+}
+
+fn run_candidate_overlay(args: &[OsString], mode: CandidateOutput) -> Result<String, String> {
+    let usage = match mode {
+        CandidateOutput::Intents => CANDIDATE_OVERLAY_USAGE,
+        CandidateOutput::BiomeIntents => BIOME_OVERLAY_USAGE,
+        CandidateOutput::BiomeFenceShapes => BIOME_FENCE_SHAPES_USAGE,
     };
     let [seed, start_x, start_z, clip_x, clip_z, ground, terrain] = args else {
         return Err(usage.to_owned());
@@ -38,8 +47,12 @@ fn run_candidate_overlay(args: &[OsString], biome_checked: bool) -> Result<Strin
     let candidate = ChunkPos::new(diagnostic_coordinate(start_x)?, diagnostic_coordinate(start_z)?);
     let clip = ChunkPos::new(diagnostic_coordinate(clip_x)?, diagnostic_coordinate(clip_z)?);
     let solid_y = synthetic_overlay::parse_terrain(terrain, usage)?;
+    let shapes_only = mode == CandidateOutput::BiomeFenceShapes;
+    if shapes_only && solid_y.is_none() {
+        return Err("typed fence shapes require known synthetic ground".to_owned());
+    }
     let ground = |pos: [i32; 3]| solid_y.map(|level| pos[1] > level);
-    let (mut out, result) = if biome_checked {
+    let (mut out, result) = if mode != CandidateOutput::Intents {
         let (evidence, overlay) =
             fortress_biome_checked_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, ground)
                 .map_err(|why| match why {
@@ -53,9 +66,11 @@ fn run_candidate_overlay(args: &[OsString], biome_checked: bool) -> Result<Strin
                         "Fortress candidate overlay refused: no complete supported clip"
                     }
                 })?;
-        let mut header = String::from(
-            "scope\tcandidate-geometry-and-synthetic-intents-only; default-nether-biome-checked; world-admission-not-checked\n",
-        );
+        let mut header = String::from(if shapes_only {
+            "scope\tsynthetic-dry-fence-shape-changes-only; default-nether-biome-checked; world-admission-not-checked\n"
+        } else {
+            "scope\tcandidate-geometry-and-synthetic-intents-only; default-nether-biome-checked; world-admission-not-checked\n"
+        });
         if let Some(bastion) = evidence.rejected_bastion {
             writeln!(header, "biome-route\tfortress-after-bastion-biome-rejection").unwrap();
             writeln!(header, "rejected-bastion-biome\t{}", bastion.biome).unwrap();
@@ -82,7 +97,37 @@ fn run_candidate_overlay(args: &[OsString], biome_checked: bool) -> Result<Strin
         write!(out, "\t{index}").unwrap();
     }
     out.push('\n');
-    synthetic_overlay::append_intents(&mut out, result.intents)?;
+    if shapes_only {
+        let changes = fortress_dry_typed_fence_shape_changes(
+            &result.intents,
+            [clip.x * 16, clip.z * 16],
+            0,
+            127,
+            |pos| {
+                ground(pos).map(|air| {
+                    if air {
+                        StartBlock::Air
+                    } else {
+                        StartBlock::NetherBricks
+                    }
+                })
+            },
+        )
+        .ok_or("Fortress fence shape preview refused: unsupported marked block or neighbor")?;
+        writeln!(out, "shape-change-count\t{}", changes.len()).unwrap();
+        out.push_str("index\tx\ty\tz\tbefore-nesw-bits\tafter-nesw-bits\n");
+        for (index, change) in changes.into_iter().enumerate() {
+            let [x, y, z] = change.pos;
+            writeln!(
+                out,
+                "{index}\t{x}\t{y}\t{z}\t{}\t{}",
+                change.before_nesw, change.after_nesw
+            )
+            .unwrap();
+        }
+    } else {
+        synthetic_overlay::append_intents(&mut out, result.intents)?;
+    }
     Ok(out)
 }
 
@@ -101,7 +146,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<String, String
     let args: Vec<_> = args.take(9).collect();
     if args.len() == 1 && args[0] == "--help" {
         return Ok(format!(
-            "{USAGE}\n{SCOPE}\n{}\n{}\n{}\n{CANDIDATE_OVERLAY_USAGE}\n{CANDIDATE_OVERLAY_SCOPE}\n{BIOME_OVERLAY_USAGE}\nUses vanilla 1.21.11 biome gates, including proven Bastion biome rejection. No saved-world, border, or custom-data admission.\n",
+            "{USAGE}\n{SCOPE}\n{}\n{}\n{}\n{CANDIDATE_OVERLAY_USAGE}\n{CANDIDATE_OVERLAY_SCOPE}\n{BIOME_OVERLAY_USAGE}\nUses vanilla 1.21.11 biome gates, including proven Bastion biome rejection. No saved-world, border, or custom-data admission.\n{BIOME_FENCE_SHAPES_USAGE}\nFence shapes only; known synthetic air/brick samples including across the clip seam. No updates are applied.\n",
             synthetic_overlay::OVERLAY_USAGE,
             synthetic_overlay::FENCED_USAGE,
             synthetic_overlay::OVERLAY_SCOPE
@@ -117,13 +162,19 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<String, String
         return synthetic_overlay::run(&args[1..], true);
     }
     if args.first().is_some_and(|arg| arg == "--candidate-overlay") {
-        return run_candidate_overlay(&args[1..], false);
+        return run_candidate_overlay(&args[1..], CandidateOutput::Intents);
     }
     if args
         .first()
         .is_some_and(|arg| arg == "--biome-checked-candidate-overlay")
     {
-        return run_candidate_overlay(&args[1..], true);
+        return run_candidate_overlay(&args[1..], CandidateOutput::BiomeIntents);
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--biome-checked-fence-shapes")
+    {
+        return run_candidate_overlay(&args[1..], CandidateOutput::BiomeFenceShapes);
     }
     let [seed, x, z] = args.as_slice() else {
         return Err(USAGE.to_owned());

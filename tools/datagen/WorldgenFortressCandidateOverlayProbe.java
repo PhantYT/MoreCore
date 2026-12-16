@@ -1,6 +1,8 @@
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Map;
 import java.util.Comparator;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,6 +35,10 @@ import net.minecraft.world.level.levelgen.structure.structures.NetherFortressStr
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.QuartPos;
+import net.minecraft.core.Holder;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
@@ -55,7 +61,9 @@ import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.structures.NetherFortressPieces;
 
 final class WorldgenFortressCandidateOverlayProbe {
-    private record Capture(long events, long hash, int marks, int stairs, int soulSand, int wart) {}
+    private record Capture(long events, long hash, int marks, int stairs, int soulSand, int wart,
+                          Map<BlockPos, BlockState> blocks, List<BlockPos> positionsMarked) {}
+    private record ShapeCapture(long changes, long hash, int stairReads, int cropReads, int seamReads) {}
     private static final class ChestIntent extends RuntimeException {
         final BlockPos pos;
         ChestIntent(BlockPos pos) { this.pos = pos.immutable(); }
@@ -105,7 +113,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var pending = TagLoader.loadTagsForExistingRegistries(resources, builtIn);
             var registries = RegistryDataLoader.load(resources, TagLoader.buildUpdatedLookups(builtIn, pending),
                 RegistryDataLoader.WORLDGEN_REGISTRIES);
-            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room", "--balcony", "--dry-turn").contains(args[0]))
+            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room", "--balcony", "--dry-turn", "--typed-fence-shapes").contains(args[0]))
                 runWeightedClips(args[0], registries, builtIn, resources);
             else run(args, registries);
         }
@@ -198,7 +206,11 @@ final class WorldgenFortressCandidateOverlayProbe {
             boolean turns = mode.equals("--dry-turn");
             // Turn rows carry the native insertion index, pending flag and
             // optional in-clip chest position that the proxy must never read.
-            int[][] rows = turns ? new int[][]{
+            boolean shapes = mode.equals("--typed-fence-shapes");
+            int[][] rows = shapes ? new int[][]{
+                    {915884948,-87,-108,-86,-113}, {915884948,-87,-108,-85,-113}, {915884948,-87,-108,-87,-112},
+                    {915884948,-66,0,-59,5}, {915884948,-66,0,-59,6}, {915884948,-93,-35,-96,-38}}
+                : turns ? new int[][]{
                     {915884948,-87,-108,-85,-112,35,0}, {915884948,-87,-108,-86,-114,79,1},
                     {915884948,-87,-108,-85,-114,79,1,-1360,60,-1818},
                     {915884948,-93,-35,-95,-36,29,0}, {915884948,-105,120,-100,123,72,1},
@@ -262,10 +274,22 @@ final class WorldgenFortressCandidateOverlayProbe {
                     if (all.get(i) instanceof NetherFortressPieces.CastleCorridorTBalconyPiece)
                         balconyOrientations.add(i + ":" + all.get(i).getOrientation().getName());
                 }
-                int required = turns ? 4096 : balconies ? 2048 : stalkRooms ? 1024 : entrances ? 512 : 256;
+                int required = shapes ? 1024 : turns ? 4096 : balconies ? 2048 : stalkRooms ? 1024 : entrances ? 512 : 256;
                 if ((mask & required) == 0 || (mask & 64) != 0 || indices.size() > 8)
                     throw new AssertionError("clip outside supported piece palette");
-                if (turns) {
+                if (shapes) {
+                    var captured = capture(start, generator, factory, heights, chunk, clip, true);
+                    if (captured.stairs() == 0 || captured.wart() == 0 || captured.marks() == 0)
+                        throw new AssertionError("expected actual typed shape snapshot");
+                    var post = shapeChanges(captured, clip);
+                    if (post.changes() == 0 || post.stairReads() == 0 || post.seamReads() == 0)
+                        throw new AssertionError("expected typed seam observations and shape changes");
+                    System.out.printf("%d %d %d %d %d %d %s %s %d %s %d %016x %d %d %d %d %d %d%n",
+                        seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
+                        fortressBiome, rejectedBiome, all.size(), String.join(",", indices),
+                        post.changes(), post.hash(), captured.marks(), post.stairReads(), post.cropReads(),
+                        post.seamReads(), captured.stairs(), captured.wart());
+                } else if (turns) {
                     int turnIndex = row[5];
                     boolean pending = row[6] != 0;
                     var turn = all.get(turnIndex);
@@ -350,12 +374,14 @@ final class WorldgenFortressCandidateOverlayProbe {
         long[] write = {0, 0xcbf29ce484222325L};
         int[] specialWrites = {0,0,0};
         int[] marks = {0};
+        var positionsMarked = new ArrayList<BlockPos>();
         var protoChunk = new ProtoChunk(chunk, UpgradeData.EMPTY, height, factory, null) {
             @Override public void markPosForPostprocessing(BlockPos p) {
                 var written = blocks.get(p);
                 if (written == null || !written.is(Blocks.NETHER_BRICK_FENCE)) throw new AssertionError(p);
                 event(write, p, 32);
                 marks[0]++;
+                positionsMarked.add(p.immutable());
             }
         };
         var level = (WorldGenLevel) Proxy.newProxyInstance(WorldGenLevel.class.getClassLoader(),
@@ -391,7 +417,63 @@ final class WorldgenFortressCandidateOverlayProbe {
         start.placeInChunk(level,null,generator,placementRandom,clip,chunk);
         if (placementRandom.nextInt() != new LegacyRandomSource(42).nextInt())
             throw new AssertionError("placement RNG changed");
-        return new Capture(write[0], write[1], marks[0], specialWrites[0], specialWrites[1], specialWrites[2]);
+        return new Capture(write[0], write[1], marks[0], specialWrites[0], specialWrites[1], specialWrites[2],
+            blocks, positionsMarked);
+    }
+
+    private static ShapeCapture shapeChanges(Capture captured, BoundingBox clip) throws Exception {
+        var bind = Holder.Reference.class.getDeclaredMethod("bindTags", Collection.class);
+        bind.setAccessible(true);
+        var holder = Blocks.NETHER_BRICK_FENCE.builtInRegistryHolder();
+        var tags = new ArrayList<>(holder.tags().toList());
+        if (!tags.contains(BlockTags.FENCES)) tags.add(BlockTags.FENCES);
+        bind.invoke(holder, tags);
+        if (!Blocks.NETHER_BRICK_FENCE.defaultBlockState().is(BlockTags.FENCES)
+                || Blocks.NETHER_BRICK_FENCE.defaultBlockState().is(BlockTags.WOODEN_FENCES))
+            throw new AssertionError("incorrect owned tag binding");
+
+        // Explicit dry snapshot only. There are no native shape writes or
+        // notifications: apply results to the private read map, then hash.
+        var blocks = new HashMap<>(captured.blocks());
+        var marks = new ArrayList<>(captured.positionsMarked());
+        marks.sort(Comparator.comparingInt(pos -> Math.floorDiv(pos.getY(), 16)));
+        long[] result = {0, 0xcbf29ce484222325L};
+        int[] seen = {0,0,0};
+        var random = new LegacyRandomSource(43);
+        var level = (LevelAccessor) Proxy.newProxyInstance(LevelAccessor.class.getClassLoader(),
+            new Class<?>[]{LevelAccessor.class}, (p,m,a) -> switch (m.getName()) {
+                case "getRandom" -> random;
+                case "getBlockState" -> {
+                    var pos = (BlockPos)a[0];
+                    if (!clip.isInside(pos)) seen[2]++;
+                    var dry = blocks.get(pos);
+                    if (dry == null) yield pos.getY() > 32 ? Blocks.AIR.defaultBlockState()
+                        : Blocks.NETHER_BRICKS.defaultBlockState();
+                    int kind = kind(dry);
+                    if (kind >= 40 && kind < 44) seen[0]++;
+                    if (kind >= 44) seen[1]++;
+                    yield dry;
+                }
+                default -> throw new AssertionError(m);
+            });
+        for (var pos : marks) {
+            var before = blocks.get(pos);
+            if (before == null) throw new AssertionError("no prior mark state");
+            if (before.is(Blocks.AIR) || before.is(Blocks.NETHER_BRICKS)) continue;
+            if (!before.is(Blocks.NETHER_BRICK_FENCE)) throw new AssertionError("unmodeled overwritten mark");
+            var after = Block.updateFromNeighbourShapes(before, level, pos);
+            if (after != before) {
+                blocks.put(pos, after);
+                int oldBits = kind(before) - 16;
+                int newBits = kind(after) - 16;
+                result[0]++;
+                for (int word : new int[]{pos.getX(),pos.getY(),pos.getZ(),oldBits,newBits})
+                    result[1] = (result[1] ^ Integer.toUnsignedLong(word))*0x100000001b3L;
+            }
+        }
+        if (random.nextInt() != new LegacyRandomSource(43).nextInt())
+            throw new AssertionError("fence shape pass consumed RNG");
+        return new ShapeCapture(result[0], result[1], seen[0], seen[1], seen[2]);
     }
 
     private static int pieceMask(StructurePiece p) {
