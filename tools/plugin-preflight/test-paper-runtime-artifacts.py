@@ -4,6 +4,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -55,6 +57,18 @@ class ArtifactPins(unittest.TestCase):
         before = [path.read_bytes() for path in paths]
         self.assertEqual(self.verify(), (9, 3))
         self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_rehearsal_never_launches_even_when_pins_match(self):
+        command = [sys.executable, "-B", str(HERE / "check-paper-native-rehearsal.py"),
+                   str(self.root), str(self.manifest)]
+        missing = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("blocked before launch", missing.stderr)
+        self.assertEqual(self.verify(), (9, 3))
+        matched = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        self.assertEqual(matched.returncode, 2)
+        self.assertIn("3 local pins matched", matched.stderr)
+        self.assertIn("compilation and native launch were not run", matched.stderr)
 
     def test_missing_and_unpinned_cache_entries(self):
         self.cached.unlink()

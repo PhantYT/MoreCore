@@ -1,0 +1,4 @@
+name: MoreCoreNativePaperProbe
+version: '1.0'
+main: org.morecore.fixture.paper.NativePaperLifecycleProbe
+api-version: '1.21.11'
