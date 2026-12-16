@@ -368,3 +368,7 @@ pub(super) mod lamp_lease;
 pub(super) mod pulse_budget;
 
 pub(super) mod pulse_queue;
+
+// Pure release-debt rehearsal; no live lamp consumer.
+#[cfg(test)]
+mod daylight_lamp_release;

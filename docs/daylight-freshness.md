@@ -68,3 +68,24 @@ The four-tick native duration is world age. The outer tick advances before
 work that can return early (such as live chest reservation); use the world
 clock or prove scope excludes every divergence rather than borrowing that
 counter by assumption.
+
+## Owned rehearsal of the release debt
+
+The isolated test queue is bounded and retains one exact enrolled release
+obligation per lamp. Its clock is world age. The owner must first establish a
+positive with exact lamp holder/incarnation, expected state, and
+source/incarnation/route generation. A first confirmed zero after periodic
+sampling arms age + 4; repeated zero cannot move that deadline. Returning
+power, or a gap in trusted evidence after the sampling phase, breaks the
+obligation. Renewed confirmed zero then restarts the full four ages rather
+than crediting time spent with an unobserved route. Evidence before periodic
+sampling cannot arm, release, extend or cancel an obligation. Deletion or
+route changes retire the exact old enrollment; no mismatched callback can
+cancel or discharge a new one. An exact unchanged binding emits only one
+decision and must be explicitly retired; the emitted decision is not a
+world mutation.
+
+The rehearsal is not wired. Exact per-cell incarnation is a prerequisite
+that must come from the write owner: holder plus encoded state is not
+sufficient to identify a lamp replaced with the same state. The evidence
+phase selector in the owned test does not certify real scheduler ordering.
