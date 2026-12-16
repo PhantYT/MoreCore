@@ -1082,6 +1082,210 @@ mod tests {
     }
 
     #[test]
+    fn exclusively_borrowed_worker_binds_actual_outcome_without_caller_classification() {
+        use std::{
+            io,
+            time::{Duration, Instant},
+        };
+
+        use crate::game::{
+            chest_fence::{AcceptedWrite, CacheLane, ChestFence, FencePhase, FenceTarget, WriteOutcome},
+            chest_prepare::PreparedTransfer,
+            persistent_chunks::PersistentChunks,
+            player_io::PlayerIo,
+            region::Region,
+            regions::Regionizer,
+            storage_io::{DiskReply, Ticket},
+            world::WorldInfo,
+        };
+
+        // Worker tickets are queue-local. The only completion feeding this
+        // private adapter comes from the same exclusive terrain borrow that
+        // admitted the job; no arbitrary Completion parameter is exposed.
+        struct LiveLane<'a> {
+            terrain: &'a mut PersistentChunks,
+            fence: ChestFence,
+            accepted: AcceptedWrite,
+            ticket: Ticket,
+            target: FenceTarget,
+            expected: PreparedTransfer,
+        }
+
+        impl LiveLane<'_> {
+            fn submit<'a>(
+                terrain: &'a mut PersistentChunks,
+                player: &PlayerIo,
+                work: Box<LiveChestWork>,
+            ) -> LiveLane<'a> {
+                let request = &work.request;
+                let target = FenceTarget {
+                    player: request.uuid,
+                    chest: request.pos,
+                };
+                let expected =
+                    prepare_transfer(&request.expected_player, &request.expected_chest, request.source)
+                        .unwrap();
+                let mut fence = ChestFence::default();
+                let id = fence.begin(target).unwrap();
+                let (player_drained, terrain_drained) =
+                    (player.participant_is_drained(target.player), terrain.is_drained());
+                assert!(fence.may_submit(&id, player_drained, terrain_drained));
+                let ticket = terrain
+                    .try_submit_live_chest_transfer(work)
+                    .map_err(|error| error.why)
+                    .unwrap();
+                let accepted = fence
+                    .accepted(&id, player_drained, terrain_drained, ticket)
+                    .unwrap();
+                LiveLane {
+                    terrain,
+                    fence,
+                    accepted,
+                    ticket,
+                    target,
+                    expected,
+                }
+            }
+
+            fn matches(&self, receipt: &LiveChestReceipt) -> bool {
+                receipt.uuid == self.target.player
+                    && receipt.pos == self.target.chest
+                    && receipt.adoption.pos() == self.target.chest
+                    && receipt.player_before == self.expected.player_before
+                    && receipt.player_after == self.expected.player_after
+                    && receipt.chest_after == self.expected.chest_after
+            }
+
+            fn receive(
+                &mut self,
+                regions: &mut Regionizer<Region>,
+                info: &WorldInfo,
+            ) -> io::Result<Option<Box<LiveChestReceipt>>> {
+                self.terrain.poll_completions(regions, info, 1)?;
+                let Some(done) = self.terrain.take_chest_completion() else {
+                    return Ok(None);
+                };
+                if done.ticket != self.ticket {
+                    // There is no authority to release the accepted write.
+                    return Err(io::Error::other("unexpected live write ticket"));
+                }
+                let (outcome, receipt) = match done.result {
+                    Ok(DiskReply::ChestTransferLive(LiveChestOutcome::Applied(receipt)))
+                        if self.matches(&receipt) =>
+                    {
+                        (WriteOutcome::Applied, Some(receipt))
+                    }
+                    Ok(DiskReply::ChestTransferLive(LiveChestOutcome::RejectedNoJournal(_))) => {
+                        (WriteOutcome::NotStarted, None)
+                    }
+                    _ => (WriteOutcome::Uncertain, None),
+                };
+                if !self.fence.complete(&self.accepted, done.ticket, outcome) {
+                    return Err(io::Error::other("unexpected live write phase"));
+                }
+                Ok(receipt)
+            }
+        }
+
+        for case in 0..3 {
+            let (dir, mut world, mut request) = fixture();
+            let dim = world.dimension();
+            let biome = request.default_biome;
+            let info = WorldInfo::flat_overworld(Default::default());
+            let mut regions = Regionizer::<Region>::new(false);
+            let mut terrain = PersistentChunks::start(&dir.0, dim, false).unwrap();
+            let player = PlayerIo::start(&dir.0).unwrap();
+            let checkpoint = world
+                .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+                .unwrap()
+                .unwrap();
+            let mut live_cache = checkpoint.clone();
+            let mut player_cache = world.load_player(UUID).unwrap().unwrap();
+            if case == 1 {
+                // Both snapshots are valid planner inputs, but the live player
+                // slots on disk do not match this request.
+                request.expected_player[35] = stone(6);
+            }
+            if case == 2 {
+                prepare_pending(world.root(), b"indeterminate prior transaction").unwrap();
+            }
+            let before = observed(&mut world, biome);
+            let mut lane = LiveLane::submit(
+                &mut terrain,
+                &player,
+                Box::new(LiveChestWork { request, checkpoint }),
+            );
+            assert_eq!(lane.fence.phase(), FencePhase::InFlight);
+            assert!(!lane.fence.ordinary_admission_open());
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut receipt = None;
+            while lane.fence.phase() == FencePhase::InFlight {
+                receipt = lane.receive(&mut regions, &info).unwrap();
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            match case {
+                0 => {
+                    let mut receipt = receipt.unwrap();
+                    assert_eq!(lane.fence.phase(), FencePhase::Adopting);
+                    assert!(!lane.fence.ordinary_admission_open());
+                    // These checks exercise the exact same predicate used at
+                    // the private mailbox boundary, using the real receipt.
+                    receipt.uuid += 1;
+                    assert!(!lane.matches(&receipt));
+                    receipt.uuid -= 1;
+                    let original = receipt.player_after;
+                    receipt.player_after[0] = stone(3);
+                    assert!(!lane.matches(&receipt));
+                    receipt.player_after = original;
+                    assert!(lane.matches(&receipt));
+                    let terrain_adopted = live_cache.apply_retained_chest_adoption(&receipt.adoption);
+                    assert!(terrain_adopted);
+                    assert!(
+                        lane.fence
+                            .adopt(&lane.accepted, CacheLane::Terrain, terrain_adopted)
+                    );
+                    assert!(!lane.fence.ordinary_admission_open());
+                    assert_eq!(
+                        std::array::from_fn::<_, 36, _>(|i| player_cache.inventory.get(i + 9)),
+                        receipt.player_before
+                    );
+                    for (i, &slot) in receipt.player_after.iter().enumerate() {
+                        player_cache.inventory.set(i + 9, slot);
+                    }
+                    let adopted = std::array::from_fn::<_, 36, _>(|i| player_cache.inventory.get(i + 9));
+                    assert!(lane.fence.adopt(
+                        &lane.accepted,
+                        CacheLane::Player,
+                        adopted == receipt.player_after
+                    ));
+                    assert!(lane.fence.ordinary_admission_open());
+                    assert!(lane.terrain.acknowledge_chest_adoption(lane.ticket, true));
+                    assert!(read_pending(world.root()).unwrap().is_none());
+                }
+                1 => {
+                    assert!(receipt.is_none());
+                    assert_eq!(lane.fence.phase(), FencePhase::Idle);
+                    assert_eq!(observed(&mut world, biome), before);
+                    assert!(read_pending(world.root()).unwrap().is_none());
+                    assert!(!lane.terrain.acknowledge_chest_adoption(lane.ticket, true));
+                }
+                _ => {
+                    assert!(receipt.is_none());
+                    assert_eq!(lane.fence.phase(), FencePhase::Poisoned);
+                    assert!(!lane.fence.ordinary_admission_open());
+                    assert_eq!(observed(&mut world, biome), before);
+                    assert!(read_pending(world.root()).unwrap().is_some());
+                    assert!(!lane.terrain.acknowledge_chest_adoption(lane.ticket, true));
+                }
+            }
+            let recovery = case == 2;
+            assert_eq!(terrain.finish(&mut regions, &info, 2).is_err(), recovery);
+            player.finish().unwrap();
+        }
+    }
+
+    #[test]
     fn invalid_live_checkpoint_is_rejected_before_publication() {
         let (_dir, mut world, request) = fixture();
         let dim = world.dimension();
