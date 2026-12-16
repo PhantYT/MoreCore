@@ -399,6 +399,171 @@ mod tests {
     }
 
     #[test]
+    fn actual_guard_separates_committed_stale_and_recovery_receipts_from_an_ordinary_save() {
+        use std::time::{Duration, Instant};
+
+        use morecore_types::ChunkPos;
+
+        use crate::game::{
+            persistent_chunks::PersistentChunks, player_io::PlayerIo, region::Region, regions::Regionizer,
+            storage_io::DiskReply, world::WorldInfo,
+        };
+
+        #[derive(Clone, Copy)]
+        enum Case {
+            Accepted,
+            Stale,
+            Recovery,
+        }
+
+        for case in [Case::Accepted, Case::Stale, Case::Recovery] {
+            let (dir, mut world, request) = fixture();
+            let dim = world.dimension();
+            let biome = request.default_biome;
+            let info = WorldInfo::flat_overworld(Default::default());
+            assert_eq!(dim, info.dimension);
+            let mut regions = Regionizer::<Region>::new(false);
+            let mut terrain = PersistentChunks::start(&dir.0, dim, false).unwrap();
+            let mut player = PlayerIo::start(&dir.0).unwrap();
+            let unrelated = UUID + 1;
+            let unrelated_pos = [32.5, 65.0, -0.5];
+            player.queue_save(PlayerData::new(
+                unrelated,
+                unrelated_pos,
+                [0.0; 2],
+                GameMode::Survival,
+                dim.key(),
+            ));
+
+            let checkpoint = world
+                .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+                .unwrap()
+                .unwrap();
+            let mut retained = checkpoint.clone();
+            let mut player_cache = request.expected_player;
+            // Keep the submitted request unchanged; physically advance one of
+            // its two snapshots before the worker gets the retained request.
+            if let Case::Stale = case {
+                let mut newer = world.load_player(UUID).unwrap().unwrap();
+                newer.inventory.set(44, stone(6));
+                world.save_player(&newer).unwrap();
+            }
+            let prior_marker = b"existing corrupt marker";
+            if let Case::Recovery = case {
+                prepare_pending(world.root(), prior_marker).unwrap();
+            }
+            let before = observed(&mut world, biome);
+            let terrain_path = dir
+                .0
+                .join("region")
+                .join(RegionPos::from_chunk(POS.chunk()).file_name());
+            let profile_path = dir
+                .0
+                .join("playerdata")
+                .join(format!("{}.dat", crate::profile::uuid_string(UUID)));
+            let physical_before = (fs::read(&terrain_path).unwrap(), fs::read(&profile_path).unwrap());
+            drop(world);
+
+            let ticket = terrain
+                .try_submit_live_chest_transfer(Box::new(LiveChestWork { checkpoint, request }))
+                .map_err(|error| error.why)
+                .unwrap();
+            let next_chunk = ChunkPos::new(1, 0);
+            assert!(!terrain.preload_portal(next_chunk, &info).unwrap());
+            assert!(!terrain.acknowledge_chest_adoption(ticket, true));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !terrain.is_drained() {
+                terrain.poll_completions(&mut regions, &info, 1).unwrap();
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert!(
+                !terrain.acknowledge_chest_adoption(ticket, true),
+                "unread completion"
+            );
+            assert!(!terrain.preload_portal(next_chunk, &info).unwrap());
+            let completion = terrain.take_chest_completion().unwrap();
+            assert_eq!(completion.ticket, ticket);
+            assert!(terrain.take_chest_completion().is_none());
+            let mut world = WorldDisk::open(&dir.0).unwrap();
+            match (case, completion.result) {
+                (Case::Accepted, Ok(DiskReply::ChestTransferLive(LiveChestOutcome::Applied(receipt)))) => {
+                    let after = observed(&mut world, biome);
+                    assert_ne!(after.0, before.0);
+                    assert_ne!(after.1, before.1);
+                    assert!(read_pending(world.root()).unwrap().is_none());
+                    assert!(!terrain.preload_portal(next_chunk, &info).unwrap());
+                    assert!(!terrain.acknowledge_chest_adoption(ticket + 1, true));
+                    assert_eq!(player_cache, receipt.player_before);
+                    assert!(retained.apply_retained_chest_adoption(&receipt.adoption));
+                    player_cache = receipt.player_after;
+                    assert!(player_cache.iter().all(Option::is_none));
+                    assert_eq!(retained.retained_plain_chest(POS), Some(receipt.chest_after));
+                    assert!(terrain.acknowledge_chest_adoption(ticket, true));
+                    assert!(!terrain.acknowledge_chest_adoption(ticket, true));
+                    assert!(terrain.preload_portal(next_chunk, &info).unwrap());
+                    terrain.finish(&mut regions, &info, 2).unwrap();
+                }
+                (
+                    Case::Stale,
+                    Ok(DiskReply::ChestTransferLive(LiveChestOutcome::RejectedNoJournal(
+                        LiveChestRejection::Fenced(OfflinePrepareError::StaleSnapshots {
+                            chest: false,
+                            player: true,
+                        }),
+                    ))),
+                ) => {
+                    assert_eq!(observed(&mut world, biome), before);
+                    assert_eq!(
+                        (fs::read(&terrain_path).unwrap(), fs::read(&profile_path).unwrap()),
+                        physical_before
+                    );
+                    assert!(read_pending(world.root()).unwrap().is_none());
+                    assert!(!terrain.acknowledge_chest_adoption(ticket, true));
+                    assert!(terrain.preload_portal(next_chunk, &info).unwrap());
+                    terrain.finish(&mut regions, &info, 2).unwrap();
+                }
+                (
+                    Case::Recovery,
+                    Ok(DiskReply::ChestTransferLive(LiveChestOutcome::NeedsRecovery(
+                        LiveChestRecoveryReason::Fenced(FencedChestRecoveryReason::ExistingJournal),
+                    ))),
+                ) => {
+                    assert_eq!(observed(&mut world, biome), before);
+                    assert_eq!(
+                        (fs::read(&terrain_path).unwrap(), fs::read(&profile_path).unwrap()),
+                        physical_before
+                    );
+                    assert_eq!(
+                        read_pending(world.root()).unwrap().as_deref(),
+                        Some(prior_marker.as_slice())
+                    );
+                    assert!(!terrain.acknowledge_chest_adoption(ticket, true));
+                    assert!(!terrain.preload_portal(next_chunk, &info).unwrap());
+                    assert!(
+                        terrain
+                            .finish(&mut regions, &info, 2)
+                            .unwrap_err()
+                            .to_string()
+                            .contains("requires recovery")
+                    );
+                }
+                _ => panic!("worker completion did not match the owned test case"),
+            }
+
+            // No guard or completion path has drained the unrelated save. Its
+            // original coordinator still writes it when independently advanced.
+            assert!(player.has_pending_writes());
+            assert!(world.load_player(unrelated).unwrap().is_none());
+            player.finish().unwrap();
+            assert_eq!(
+                world.load_player(unrelated).unwrap().unwrap().position,
+                unrelated_pos
+            );
+        }
+    }
+
+    #[test]
     fn invalid_live_checkpoint_is_rejected_before_publication() {
         let (_dir, mut world, request) = fixture();
         let dim = world.dimension();
