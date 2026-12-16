@@ -1117,10 +1117,10 @@ async function check (server, actor, viewer, enabled) {
   await wait(() => states.every(client => block(client, slabTop)?.name === 'soul_torch'),
     'standing soul torch fixture missing on double slab')
   if (!enabled) await dig(uprightLantern)
-  await place('stone', 0, uprightChain)
+  await place('oak_planks', 0, uprightChain)
   ladder(uprightChain, 1, 'torch')
   await wait(() => states.every(client => block(client, uprightLantern)?.name === 'torch'),
-    'standing torch fixture missing on stone')
+    'standing torch fixture missing on oak planks')
   await dig(slab)
   await sendFence()
   assert.ok(states.every(client =>
@@ -1130,8 +1130,8 @@ async function check (server, actor, viewer, enabled) {
   await dig(uprightChain)
   await sendFence()
   assert.ok(states.every(client => block(client, uprightLantern)?.name === (enabled ? 'air' : 'torch')),
-    'stone torch opt-in/default mismatch')
-  console.log(`PASS ${actor.version}: direct standing torch support breaks (neighbor flag ${enabled}).`)
+    'oak-plank torch opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: oak-plank and double-slab standing torch support breaks (neighbor flag ${enabled}).`)
 
   const wallLight = uprightChain.offset(1, 0, 0)
   const decoyWall = wallLight.offset(0, 0, -1)

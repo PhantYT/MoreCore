@@ -880,7 +880,7 @@ pub(in crate::game) fn standing_torch_uses_support(
     }
     let base = support.block().name;
     matches!(torch.block().name, "torch" | "soul_torch")
-        && (base == "stone" || is_slab(support) || base.ends_with("_stairs"))
+        && (matches!(base, "stone" | "oak_planks") || is_slab(support) || base.ends_with("_stairs"))
         && button_or_lever_support(support, face)
 }
 
@@ -3398,12 +3398,14 @@ mod soil_tests {
             let torch = block(torch);
             for support in [
                 "stone",
+                "oak_planks",
                 "oak_slab[type=double]",
                 "oak_slab[type=top]",
                 "oak_stairs[half=top]",
             ] {
                 assert!(standing_torch_uses_support(torch, block(support), Up));
                 assert!(!standing_torch_uses_support(torch, block(support), Down));
+                assert!(!standing_torch_uses_support(torch, block(support), East));
             }
             for support in ["air", "oak_slab[type=bottom]", "oak_stairs[half=bottom]"] {
                 assert!(!standing_torch_uses_support(torch, block(support), Up));
