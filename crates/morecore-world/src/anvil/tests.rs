@@ -88,6 +88,40 @@ fn stale_anvil_writer_refuses_to_overwrite_another_slots_sectors() {
 }
 
 #[test]
+fn anvil_update_and_confirmation_refuse_truncated_neighbor_with_same_header() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    let mut existing = RegionFile::open_or_create(&path, REGION).unwrap();
+    existing
+        .write_chunk(A, Compression::Uncompressed, 5, b"preserve this slot")
+        .unwrap();
+    let mut reopened = RegionFile::open_for_update(&path, REGION).unwrap();
+    let intact = std::fs::read(&path).unwrap();
+
+    // Remove the published payload without changing either header sector.
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(HEADER as u64)
+        .unwrap();
+    let truncated = std::fs::read(&path).unwrap();
+    assert_eq!(truncated, intact[..HEADER]);
+    for handle in [&mut existing, &mut reopened] {
+        let confirm = handle.confirm_current_data().unwrap_err();
+        assert_eq!(confirm.kind(), io::ErrorKind::InvalidData);
+        assert!(confirm.to_string().contains("file shrank after opening"));
+        let write = handle
+            .write_chunk(B, Compression::Uncompressed, 6, b"new slot")
+            .unwrap_err();
+        assert_eq!(write.kind(), io::ErrorKind::InvalidData);
+        assert!(write.to_string().contains("file shrank after opening"));
+        assert_eq!(std::fs::read(&path).unwrap(), truncated);
+    }
+    assert!(RegionFile::open(&path, REGION).is_err());
+}
+
+#[test]
 fn save_reopen_and_reuse_previous_extents_without_touching_neighbors() {
     let dir = Temp::new();
     let file = dir.file(REGION);

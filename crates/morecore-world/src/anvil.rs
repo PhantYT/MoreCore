@@ -125,6 +125,7 @@ pub struct RegionFile {
     pos: RegionPos,
     slots: Box<[Location; SLOTS]>,
     write_header: Option<Box<[u8; HEADER]>>,
+    write_len_floor: u64,
     publication_failed: bool,
 }
 
@@ -202,11 +203,12 @@ impl RegionFile {
 
     fn load(mut file: File, pos: RegionPos, mode: OpenMode) -> io::Result<Self> {
         let mut header = [0; HEADER];
-        let len = file.metadata()?.len();
+        let mut len = file.metadata()?.len();
         if len == 0 {
             if matches!(mode, OpenMode::Create) {
                 file.write_all(&header)?;
                 file.sync_data()?;
+                len = HEADER as u64;
             }
         } else {
             if len < HEADER as u64 {
@@ -247,6 +249,7 @@ impl RegionFile {
             pos,
             slots,
             write_header: (!matches!(mode, OpenMode::Read)).then(|| Box::new(header)),
+            write_len_floor: len,
             publication_failed: false,
         })
     }
@@ -389,6 +392,9 @@ impl RegionFile {
         let at = slot * 4;
         header[at..at + 4].copy_from_slice(&location.packed().to_be_bytes());
         header[SECTOR + at..SECTOR + at + 4].copy_from_slice(&timestamp.to_be_bytes());
+        self.write_len_floor = self
+            .write_len_floor
+            .max(location.offset() + u64::from(count) * SECTOR as u64);
         self.publication_failed = false;
         Ok(())
     }
@@ -410,7 +416,8 @@ impl RegionFile {
     fn require_current_write_header(&mut self) -> io::Result<()> {
         let expected = self.write_header.as_ref().expect("checked writable handle");
         let mut observed = [0; HEADER];
-        if self.file.metadata()?.len() != 0 {
+        let len = self.file.metadata()?.len();
+        if len != 0 {
             self.file.seek(SeekFrom::Start(0))?;
             self.file.read_exact(&mut observed)?;
         }
@@ -418,6 +425,11 @@ impl RegionFile {
             return Err(invalid(
                 "Anvil header changed after opening; reopen before writing",
             ));
+        }
+        // A truncation can leave the entire header intact while removing a
+        // neighbor's sectors. Do not silently fill that missing span with zeros.
+        if len < self.write_len_floor {
+            return Err(invalid("Anvil file shrank after opening; reopen before writing"));
         }
         Ok(())
     }
