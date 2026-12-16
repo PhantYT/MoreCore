@@ -560,6 +560,158 @@ pub fn fortress_stalk_room_intents_with_supports(
     )
 }
 
+/// Caller observation at the native chest attempt point, after earlier block intents.
+/// An unknown target is represented by None rather than a guessed empty block.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TurnChestTarget {
+    ExistingChest,
+    WritableWithChestEntity,
+    WritableWithoutChestEntity,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TurnChestIntent {
+    pub position: [i32; 3],
+    pub clear_pending: bool,
+    pub write_chest: bool,
+    /// When present, seed for the vanilla Nether Bridge loot table.
+    pub nether_bridge_loot_seed: Option<i64>,
+}
+
+/// Plan only the chest attempt, not its block state, neighbouring reads, or loot contents.
+/// Unknown observation/invalid geometry refuses without advancing RNG; an inactive or
+/// clipped attempt returns Some(None) without sampling the target.
+pub fn fortress_corridor_turn_chest_intent(
+    piece: FortressCastleSelection,
+    facing: FortressFacing,
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+    random: &mut crate::worldgen_random::LegacyRandom,
+    observe: impl FnOnce([i32; 3]) -> Option<TurnChestTarget>,
+) -> Option<Option<TurnChestIntent>> {
+    let x = match piece.kind {
+        Some(FortressCastlePieceKind::LeftTurn) => 3,
+        Some(FortressCastlePieceKind::RightTurn) => 1,
+        _ => return None,
+    };
+    let [a, b, c] = piece.min;
+    let [d, _, e] = piece.max;
+    if piece.filler_seed.is_some()
+        || [a.checked_add(4)?, b.checked_add(6)?, c.checked_add(4)?] != piece.max
+        || (0..3).any(|axis| clip_min[axis] > clip_max[axis])
+    {
+        return None;
+    }
+    let position = match facing {
+        FortressFacing::North => [a + x, b + 2, e - 3],
+        FortressFacing::South => [a + x, b + 2, c + 3],
+        FortressFacing::West => [d - 3, b + 2, c + x],
+        FortressFacing::East => [a + 3, b + 2, c + x],
+    };
+    if !piece.chest_pending || !(0..3).all(|axis| (clip_min[axis]..=clip_max[axis]).contains(&position[axis]))
+    {
+        return Some(None);
+    }
+    let target = observe(position)?;
+    Some(Some(TurnChestIntent {
+        position,
+        clear_pending: true,
+        write_chest: target != TurnChestTarget::ExistingChest,
+        nether_bridge_loot_seed: (target == TurnChestTarget::WritableWithChestEntity)
+            .then(|| random.next_u64() as i64),
+    }))
+}
+
+#[cfg(test)]
+mod pending_chest_tests {
+    use super::*;
+    use crate::worldgen_random::LegacyRandom;
+
+    #[test]
+    fn native_turn_chest_intent_matches_position_clip_and_exact_loot_draw() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-pending-chest-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 32);
+        for line in cases.lines() {
+            let f = line.split_ascii_whitespace().collect::<Vec<_>>();
+            let num = |i: usize| f[i].parse::<i32>().unwrap();
+            let facing = match f[1] {
+                "north" => FortressFacing::North,
+                "south" => FortressFacing::South,
+                "west" => FortressFacing::West,
+                "east" => FortressFacing::East,
+                _ => panic!("{line}"),
+            };
+            let mut piece = FortressCastleSelection {
+                kind: Some(match f[0] {
+                    "left" => FortressCastlePieceKind::LeftTurn,
+                    "right" => FortressCastlePieceKind::RightTurn,
+                    _ => panic!("{line}"),
+                }),
+                min: [-21, 48, 29],
+                max: [-17, 54, 33],
+                chest_pending: true,
+                filler_seed: None,
+            };
+            let pos = [num(3), num(4), num(5)];
+            let mode = num(2);
+            let mut rng = LegacyRandom::from_seed(42);
+            let mut reference = LegacyRandom::from_seed(42);
+            assert_eq!(
+                fortress_corridor_turn_chest_intent(
+                    piece,
+                    facing,
+                    [100; 3],
+                    [115; 3],
+                    &mut rng,
+                    |_| panic!()
+                ),
+                Some(None)
+            );
+            assert_eq!(
+                fortress_corridor_turn_chest_intent(piece, facing, piece.min, piece.max, &mut rng, |_| None),
+                None
+            );
+            let (lo, hi) = if mode == 1 {
+                (pos, pos)
+            } else {
+                (piece.min, piece.max)
+            };
+            let intent = fortress_corridor_turn_chest_intent(piece, facing, lo, hi, &mut rng, |observed| {
+                assert_eq!(observed, pos);
+                Some(match mode {
+                    0 | 1 => TurnChestTarget::WritableWithChestEntity,
+                    2 => TurnChestTarget::ExistingChest,
+                    3 => TurnChestTarget::WritableWithoutChestEntity,
+                    _ => panic!("{line}"),
+                })
+            })
+            .unwrap()
+            .unwrap();
+            assert!(intent.clear_pending);
+            assert_eq!(intent.position, pos);
+            assert_eq!(intent.write_chest, num(6) != 0);
+            let expected = (mode <= 1).then(|| f[7].parse::<i64>().unwrap());
+            assert_eq!(intent.nether_bridge_loot_seed, expected);
+            if mode <= 1 {
+                assert_eq!(Some(reference.next_u64() as i64), expected);
+            }
+            piece.chest_pending = false;
+            assert_eq!(
+                fortress_corridor_turn_chest_intent(
+                    piece,
+                    facing,
+                    piece.min,
+                    piece.max,
+                    &mut rng,
+                    |_| panic!()
+                ),
+                Some(None)
+            );
+            assert_eq!(rng.next_u64(), reference.next_u64());
+        }
+    }
+}
+
 /// Native small castle corridor turns without a pending chest.
 /// Pending chest requires a separate world-sensitive placement plan.
 pub fn fortress_corridor_turn_intents_with_supports(
