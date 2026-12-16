@@ -324,6 +324,96 @@ pub fn fortress_crossing_intents_with_supports(
     )
 }
 
+/// Compose the proven crossing subset in the caller's native insertion order.
+/// Other pieces (including spawners, chests, and lava ticks) fail closed before
+/// the first terrain sample. This diagnostic never changes backing terrain.
+pub fn fortress_crossing_chunk_overlay(
+    pieces: &[FortressBridgePiece],
+    chunk_origin: [i32; 2],
+    min_y: i32,
+    max_y: i32,
+    mut replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    use std::collections::BTreeMap;
+
+    let [x, z] = chunk_origin;
+    if pieces.len() > 8
+        || x.rem_euclid(16) != 0
+        || z.rem_euclid(16) != 0
+        || !(0..384).contains(&max_y.checked_sub(min_y)?)
+        || pieces
+            .iter()
+            .any(|piece| piece.kind != FortressBridgePieceKind::Crossing)
+    {
+        return None;
+    }
+    let lo = [x, min_y, z];
+    let hi = [x.checked_add(15)?, max_y, z.checked_add(15)?];
+    let mut overlay = BTreeMap::new();
+    let mut result = Vec::new();
+    for &piece in pieces {
+        // A crossing's two banks of support columns are disjoint, and
+        // always start below its body: they only depend on earlier pieces.
+        let writes =
+            fortress_crossing_intents_with_supports(piece, lo, hi, min_y, |pos| match overlay.get(&pos) {
+                Some(StartBlock::Air) => Some(true),
+                Some(StartBlock::NetherBricks) => Some(false),
+                Some(_) => None,
+                None => replaceable(pos),
+            })?;
+        overlay.extend(writes.iter().copied());
+        result.extend(writes);
+    }
+    Some(result)
+}
+
+#[cfg(test)]
+mod crossing_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn native_crossing_chunk_overlay_observes_preceding_piece_in_order() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-crossing-overlay-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 8);
+        for line in cases.lines() {
+            let f = line.split_ascii_whitespace().collect::<Vec<_>>();
+            let facing = match f[0] {
+                "north" => FortressFacing::North,
+                "south" => FortressFacing::South,
+                "west" => FortressFacing::West,
+                "east" => FortressFacing::East,
+                _ => panic!("{line}"),
+            };
+            let order = if f[1] == "0" { [38, 59] } else { [59, 38] };
+            let pieces = order.map(|y| FortressBridgePiece {
+                kind: FortressBridgePieceKind::Crossing,
+                facing,
+                min: [0, y, 0],
+                max: [18, y + 9, 18],
+            });
+            let actual =
+                fortress_crossing_chunk_overlay(&pieces, [0, 0], 0, 127, |p| Some(p[1] > 32)).unwrap();
+            assert_eq!(actual.len(), f[2].parse::<usize>().unwrap(), "{line}");
+            let mut hash = 0xcbf29ce484222325_u64;
+            for ([x, y, z], block) in actual {
+                let kind = match block {
+                    StartBlock::Air => 0,
+                    StartBlock::NetherBricks => 1,
+                    _ => panic!(),
+                };
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[3], 16).unwrap(), "{line}");
+            assert!(fortress_crossing_chunk_overlay(&pieces, [0, 0], 0, 127, |_| None).is_none());
+            let mut unsupported = pieces;
+            unsupported[1].kind = FortressBridgePieceKind::Throne;
+            assert!(fortress_crossing_chunk_overlay(&unsupported, [0, 0], 0, 127, |_| panic!()).is_none());
+        }
+    }
+}
+
 /// Ordered writes for the straight bridge, including downward supports
 /// and rotated dry fence states. Shape rechecks are separate world work.
 pub fn fortress_straight_intents_with_supports(
