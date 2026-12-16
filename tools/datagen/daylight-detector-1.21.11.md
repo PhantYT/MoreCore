@@ -73,3 +73,24 @@ absolute game-time modulo 20, daytime, the two observed detector powers, and
 the two adjacent dust powers. This covers the periodic detector refresh in
 the loaded clear-sky fixture, not chunk load, weather, or player right-click
 behavior.
+
+
+## Native direct redstone lamp faces
+
+Run the same server driver with `--direct-lamps` and compare against
+`daylight-detector-direct-lamps-1.21.11.txt`. A normal detector directly
+touches five lamps (north, south, west, east, and below) in one loaded chunk.
+No wire or repeater connects them, and no block covers the source's sky
+column. A separate detector has just one lamp immediately above it; this
+roof control is not an open-sky case and actually produces 14 at noon
+instead of the clear detector's 15.
+
+The test freezes world ticks, advances to exact measured ticks, and verifies
+daytime and unchanged game time across each read. At offset 20 after setting
+midnight, both sources lose power. All lamps remain lit for offsets 20–23
+and release at offset 24. Returning to noon relights the lamps in the same
+observed world tick that source power returns, at offset 40. Output columns
+are leg, offset from the native anchor, absolute game time modulo 20,
+daytime, clear/covered detector powers, and lit flags for north, south, west,
+east, below, and the separate roof control. This is native direct lamp
+evidence, not a chain, chunk-edge, cancellation, or gameplay wiring claim.

@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 
-def verify_periodic(send, wait):
+def frozen_clock(send, wait):
     def native_time(kind):
         send(f"time query {kind}")
         return int(wait(r"The time is (\d+)")[1])
@@ -32,6 +32,12 @@ def verify_periodic(send, wait):
                 raise RuntimeError(f"ticking overshot: {now} > {target}")
             time.sleep(0.02)
         raise RuntimeError(f"native world did not step to {target}")
+
+    return native_time, step_to
+
+
+def verify_periodic(send, wait):
+    native_time, step_to = frozen_clock(send, wait)
 
     def sample(label, phase, target, daytime, expected):
         before = native_time("gametime")
@@ -89,11 +95,82 @@ def verify_periodic(send, wait):
                (6, 1, 6, 1) if offset < 40 else (2, 7, 2, 7))
 
 
+def verify_direct_lamps(send, wait):
+    native_time, step_to = frozen_clock(send, wait)
+
+    # Five source faces leave its vertical sky column open. The sixth
+    # (above the source) is measured on a separate detector and is not
+    # eligible as an open-sky consumer.
+    lamps = {
+        "north": (3, 100, 2),
+        "south": (3, 100, 4),
+        "west": (2, 100, 3),
+        "east": (4, 100, 3),
+        "below": (3, 99, 3),
+        "roof": (12, 101, 3),
+    }
+    send("tick freeze")
+    wait(r"The game is frozen")
+    initial = native_time("gametime")
+    setup = initial + (-initial % 20)
+    step_to(setup)
+    send("fill 11 99 2 13 99 4 minecraft:stone",
+         "setblock 12 100 3 minecraft:daylight_detector[inverted=false]",
+         *(f"setblock {x} {y} {z} minecraft:redstone_lamp" for x, y, z in lamps.values()),
+         "time set 6000", "say lamps-ready")
+    wait("lamps-ready")
+    # Give freshly placed/light-dirty chunks two real detector opportunities.
+    anchor = setup + 40
+
+    def snapshot(label, offset, expected_day, expected_power, expected_lamps, expected_roof_lit):
+        target = anchor + offset
+        step_to(target)
+        before = native_time("gametime")
+        day = native_time("daytime")
+        for label_pos, (x, y, z) in {"clear": (3, 100, 3), "covered": (12, 100, 3)}.items():
+            send(*(f"execute if block {x} {y} {z} minecraft:daylight_detector[inverted=false,power={power}] run say sample-{label_pos}-{power}"
+                   for power in range(16)))
+        for face, (x, y, z) in lamps.items():
+            send(*(f"execute if block {x} {y} {z} minecraft:redstone_lamp[lit={bit}] run say sample-{face}-{num}"
+                   for num, bit in enumerate(("false", "true"))))
+        send("say sample-end")
+        seen = {}
+        while True:
+            result = wait(r"sample-end|sample-([a-z]+)-(\d+)")
+            if not result[1]:
+                break
+            if result[1] in seen:
+                raise RuntimeError(f"duplicate {result[1]}")
+            seen[result[1]] = int(result[2])
+        after = native_time("gametime")
+        if (before, after, day) != (target, target, expected_day):
+            raise RuntimeError(f"sample {label} not at frozen target: {before}, {after}, {day}")
+        powers = (seen["clear"], seen["covered"])
+        lit = tuple(seen[face] for face in lamps)
+        if powers != (expected_power, 14 if expected_power else 0) or lit != (expected_lamps,) * 5 + (expected_roof_lit,):
+            raise RuntimeError(f"sample {label} saw unexpected clear power/lamps: {powers}, {lit}")
+        print(label, offset, target % 20, day, *powers, *lit, flush=True)
+
+    snapshot("noon", 0, 6000, 15, 1, 1)
+    step_to(anchor + 1)
+    send("time set 18000")
+    for offset in (1, 19, 20, 21, 22, 23, 24, 25):
+        snapshot("release", offset, 18000, 15 if offset < 20 else 0,
+                 int(offset < 24), int(offset < 24))
+
+    step_to(anchor + 27)
+    send("time set 6000")
+    for offset in (27, 39, 40, 41):
+        snapshot("relight", offset, 6000, 0 if offset < 40 else 15,
+                 int(offset >= 40), int(offset >= 40))
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("java", type=pathlib.Path)
 parser.add_argument("official_1_21_11_server_jar", type=pathlib.Path)
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--periodic", action="store_true", help="measure native 20-world-tick detector refresh")
+mode.add_argument("--direct-lamps", action="store_true", help="measure native five open-sky lamp faces and covered top control")
 mode.add_argument("--timeline-predictions", type=pathlib.Path,
                     help="compare vanilla detector/dust around all proposed transition instants")
 parser.add_argument("--accept-eula", action="store_true", required=True,
@@ -175,8 +252,10 @@ level-seed=1
             wait("detector-ready")
             if args.periodic:
                 verify_periodic(send, wait)
+            if args.direct_lamps:
+                verify_direct_lamps(send, wait)
             mismatches = 0
-            for when in (() if args.periodic else samples):
+            for when in (() if args.periodic or args.direct_lamps else samples):
                 send(f"time set {when}", "tick sprint 22")
                 wait(r"Sprint completed with")
                 checks = [(3, 3, "minecraft:daylight_detector", "normal", "inverted=false,"),
