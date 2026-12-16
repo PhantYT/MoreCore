@@ -1041,6 +1041,32 @@ pub fn fortress_dry_fence_shape_changes(
     chunk_origin: [i32; 2],
     min_y: i32,
     max_y: i32,
+    observe: impl FnMut([i32; 3]) -> Option<StartBlock>,
+) -> Option<Vec<FortressDryFenceShapeChange>> {
+    fortress_dry_fence_shape_changes_impl(intents, chunk_origin, min_y, max_y, false, observe)
+}
+
+/// Resolve only marked, dry Nether brick fences while allowing observed dry
+/// bottom-half straight stairs, soul sand and age-zero Nether wart neighbors.
+/// Unmarked tiles are never modified. The whole preview is refused if a
+/// later write leaves one of these additional kinds on a marked coordinate,
+/// or if any required neighbor is unknown or outside the supported palette.
+pub fn fortress_dry_typed_fence_shape_changes(
+    intents: &[FortressChunkIntent],
+    chunk_origin: [i32; 2],
+    min_y: i32,
+    max_y: i32,
+    observe: impl FnMut([i32; 3]) -> Option<StartBlock>,
+) -> Option<Vec<FortressDryFenceShapeChange>> {
+    fortress_dry_fence_shape_changes_impl(intents, chunk_origin, min_y, max_y, true, observe)
+}
+
+fn fortress_dry_fence_shape_changes_impl(
+    intents: &[FortressChunkIntent],
+    chunk_origin: [i32; 2],
+    min_y: i32,
+    max_y: i32,
+    allow_typed: bool,
     mut observe: impl FnMut([i32; 3]) -> Option<StartBlock>,
 ) -> Option<Vec<FortressDryFenceShapeChange>> {
     use std::collections::BTreeMap;
@@ -1067,6 +1093,10 @@ pub fn fortress_dry_fence_shape_changes(
                 match block {
                     StartBlock::Air | StartBlock::NetherBricks => {}
                     StartBlock::DryFence(bits) if bits < 16 => expected = Some(pos),
+                    StartBlock::DryStraightStair(_)
+                    | StartBlock::SoulSand
+                    | StartBlock::NetherWartAgeZero
+                        if allow_typed => {}
                     _ => return None,
                 }
                 snapshot.insert(pos, block);
@@ -1079,6 +1109,17 @@ pub fn fortress_dry_fence_shape_changes(
         }
     }
     if expected.is_some() {
+        return None;
+    }
+
+    // A native mark can outlive the fence that generated it. Only resolve
+    // marks that still point to fences or prior verified invariant blocks.
+    if marks.iter().any(|pos| {
+        !matches!(
+            snapshot.get(pos),
+            Some(StartBlock::Air | StartBlock::NetherBricks | StartBlock::DryFence(_))
+        )
+    }) {
         return None;
     }
 
@@ -1114,6 +1155,19 @@ pub fn fortress_dry_fence_shape_changes(
                 StartBlock::Air => {}
                 StartBlock::NetherBricks => after_nesw |= bit,
                 StartBlock::DryFence(bits) if bits < 16 => after_nesw |= bit,
+                StartBlock::SoulSand if allow_typed => after_nesw |= bit,
+                StartBlock::NetherWartAgeZero if allow_typed => {}
+                StartBlock::DryStraightStair(facing) if allow_typed => {
+                    // The single full horizontal face of the straight
+                    // bottom-half stair faces its ascending direction.
+                    let opposite_from_fence = match facing {
+                        FortressFacing::North => 4,
+                        FortressFacing::East => 8,
+                        FortressFacing::South => 1,
+                        FortressFacing::West => 2,
+                    };
+                    after_nesw |= bit & opposite_from_fence;
+                }
                 _ => return None,
             }
         }
@@ -1127,6 +1181,147 @@ pub fn fortress_dry_fence_shape_changes(
         }
     }
     Some(changes)
+}
+
+#[cfg(test)]
+mod typed_dry_fence_shape_tests {
+    use super::*;
+    use FortressChunkIntent::{MarkFenceShape, SetBlock};
+    use FortressFacing::{East, North, South, West};
+    use StartBlock::{Air, DryFence, DryStraightStair, NetherBricks, NetherWartAgeZero, SoulSand};
+
+    #[test]
+    fn native_dry_fence_shapes_match_sturdy_stairs_and_crop_neighbors() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-typed-fence-shape-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 344);
+        let pos = [15, 47, 0];
+        let neighbors = [
+            [15, 47, -1],
+            [16, 47, 0],
+            [15, 47, 1],
+            [14, 47, 0],
+            [15, 46, 0],
+            [15, 48, 0],
+        ];
+        let mapping = [
+            Air,
+            NetherBricks,
+            DryFence(9),
+            DryStraightStair(North),
+            DryStraightStair(East),
+            DryStraightStair(South),
+            DryStraightStair(West),
+            SoulSand,
+            NetherWartAgeZero,
+        ];
+        for line in cases.lines() {
+            let f = line
+                .split_whitespace()
+                .map(|s| s.parse::<u8>().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(f.len(), 8);
+            let states = [0, 1, 2, 3, 4, 5].map(|i| mapping[usize::from(f[i])]);
+            let (before_nesw, after_nesw) = (f[6], f[7]);
+            let mut intents = vec![
+                SetBlock {
+                    pos,
+                    block: DryFence(before_nesw),
+                },
+                MarkFenceShape { pos },
+            ];
+            // Keep seam samples external, use the completed scratch overlay
+            // for all other types except a second, independently marked fence.
+            for i in 2..6 {
+                if !matches!(states[i], DryFence(_)) {
+                    intents.push(SetBlock {
+                        pos: neighbors[i],
+                        block: states[i],
+                    });
+                }
+            }
+            let mut external = Vec::new();
+            let actual = fortress_dry_typed_fence_shape_changes(&intents, [0, 0], 0, 127, |at| {
+                let i = neighbors.iter().position(|&p| p == at).unwrap();
+                assert!(i < 2 || matches!(states[i], DryFence(_)));
+                external.push(i);
+                Some(states[i])
+            })
+            .unwrap();
+            assert!(external.contains(&0) && external.contains(&1));
+            if before_nesw == after_nesw {
+                assert!(actual.is_empty(), "{line}");
+            } else {
+                assert_eq!(
+                    actual,
+                    [FortressDryFenceShapeChange {
+                        pos,
+                        before_nesw,
+                        after_nesw
+                    }],
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn typed_shape_pass_does_not_process_stairs_or_crops_as_mark_centers() {
+        let first = [15, 47, 0];
+        let second = [15, 63, 0];
+        let marked = |pos| {
+            [
+                SetBlock {
+                    pos,
+                    block: DryFence(0),
+                },
+                MarkFenceShape { pos },
+            ]
+        };
+        for block in [DryStraightStair(East), SoulSand, NetherWartAgeZero] {
+            let plain = SetBlock { pos: second, block };
+            assert!(
+                fortress_dry_typed_fence_shape_changes(&[plain], [0, 0], 0, 127, |_| panic!(
+                    "unmarked dry tile sampled terrain"
+                ))
+                .unwrap()
+                .is_empty()
+            );
+            let mut events = [marked(first), marked(second)].concat();
+            events.push(plain);
+            assert!(
+                fortress_dry_typed_fence_shape_changes(&events, [0, 0], 0, 127, |_| panic!(
+                    "unmodeled overwritten mark sampled terrain"
+                ))
+                .is_none()
+            );
+        }
+
+        let events = marked(first);
+        assert!(
+            fortress_dry_typed_fence_shape_changes(&events, [0, 0], 0, 127, |[x, _, _]| if x == 16 {
+                None
+            } else {
+                Some(Air)
+            })
+            .is_none()
+        );
+        assert!(
+            fortress_dry_typed_fence_shape_changes(&events, [0, 0], 0, 127, |[x, _, _]| Some(if x == 16 {
+                StartBlock::SourceLava
+            } else {
+                Air
+            }))
+            .is_none()
+        );
+        assert!(
+            fortress_dry_typed_fence_shape_changes(&events, [0, 0], 0, 127, |[x, _, _]| Some(if x == 16 {
+                DryFence(16)
+            } else {
+                Air
+            }))
+            .is_none()
+        );
+    }
 }
 
 #[cfg(test)]
