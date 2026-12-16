@@ -11,9 +11,16 @@ const SCOPE: &str = "Java 1.21.11 geometry only. Requires Fortress first in the 
 const MAX_CHUNK: u32 = 1_874_998;
 
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
-    let args: Vec<_> = args.take(4).collect();
+    let args: Vec<_> = args.take(5).collect();
     if args.len() == 1 && args[0] == "--help" {
-        return Ok(format!("{USAGE}\n{SCOPE}\n"));
+        return Ok(format!(
+            "{USAGE}\n{SCOPE}\n{}\n{}\n",
+            synthetic_overlay::OVERLAY_USAGE,
+            synthetic_overlay::OVERLAY_SCOPE
+        ));
+    }
+    if args.first().is_some_and(|arg| arg == "--synthetic-overlay") {
+        return synthetic_overlay::run(&args[1..]);
     }
     let [seed, x, z] = args.as_slice() else {
         return Err(USAGE.to_owned());
@@ -120,5 +127,139 @@ mod tests {
         assert!(invoke("0 2147483647 0").unwrap_err().contains("diagnostic range"));
         assert!(invoke("bad 0 0").unwrap_err().contains("seed"));
         assert!(invoke("0 15 2 extra").is_err());
+    }
+}
+
+mod synthetic_overlay {
+    use super::{OsString, Write};
+    use morecore_world::worldgen_fortress_start_blocks::{StartBlock, fortress_simple_start_chunk_overlay};
+    use morecore_world::worldgen_structure_candidates::{
+        FortressBridgePiece,
+        FortressBridgePieceKind::{Crossing, EndFiller},
+        FortressFacing::{East, North, South, West},
+    };
+    pub(super) const OVERLAY_USAGE: &str = "Usage: morecore nether-fortress-plan --synthetic-overlay <north|south|west|east> <forward|reverse> <solid-at-or-below-y|unknown>";
+    pub(super) const OVERLAY_SCOPE: &str = "Owned synthetic fixture, chunk 0,0 and Y 0..127. Ordered placement intents only; no world reads or writes.";
+
+    pub(super) fn run(args: &[OsString]) -> Result<String, String> {
+        let [facing, order, terrain] = args else {
+            return Err(OVERLAY_USAGE.to_owned());
+        };
+        let (facing, opposite) = match facing.to_str() {
+            Some("north") => (North, South),
+            Some("south") => (South, North),
+            Some("west") => (West, East),
+            Some("east") => (East, West),
+            _ => return Err(OVERLAY_USAGE.to_owned()),
+        };
+        let reverse = match order.to_str() {
+            Some("forward") => false,
+            Some("reverse") => true,
+            _ => return Err(OVERLAY_USAGE.to_owned()),
+        };
+        let solid_y = match terrain.to_str() {
+            Some("unknown") => None,
+            Some(text) => Some(
+                text.parse::<i32>()
+                    .ok()
+                    .filter(|y| (0..=127).contains(y))
+                    .ok_or("synthetic solid Y must be in 0..127, or unknown")?,
+            ),
+            None => return Err(OVERLAY_USAGE.to_owned()),
+        };
+
+        let piece = |kind, facing, min, max| FortressBridgePiece {
+            kind,
+            facing,
+            min,
+            max,
+        };
+        let mut pieces = [
+            (piece(Crossing, South, [0, 128, 0], [18, 137, 18]), None),
+            (piece(Crossing, facing, [0, 38, 0], [18, 47, 18]), None),
+            (piece(EndFiller, South, [16, 46, 0], [20, 55, 7]), None),
+            (
+                piece(EndFiller, South, [7, 46, 0], [11, 55, 7]),
+                Some(-1_155_099_828),
+            ),
+            (piece(Crossing, opposite, [0, 59, 0], [18, 68, 18]), None),
+        ];
+        if reverse {
+            pieces.reverse();
+        }
+        let intents = fortress_simple_start_chunk_overlay(&pieces, [0, 0], 0, 127, |p| {
+            solid_y.map(|level| p[1] > level)
+        })
+        .ok_or("synthetic Fortress overlay refused; no complete plan")?;
+        let mut out = format!(
+            "scope\tsynthetic-intents-only\nchunk\t0\t0\nwrite-count\t{}\nindex\tx\ty\tz\tblock\n",
+            intents.len()
+        );
+        for (index, ([x, y, z], block)) in intents.into_iter().enumerate() {
+            let block = match block {
+                StartBlock::Air => "minecraft:air",
+                StartBlock::NetherBricks => "minecraft:nether_bricks",
+                _ => return Err("unsupported synthetic overlay block".to_owned()),
+            };
+            writeln!(out, "{index}\t{x}\t{y}\t{z}\t{block}").unwrap();
+        }
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn synthetic_cli_matches_native_fixture_and_refuses_unknown() {
+            let native = include_str!("../../../tools/datagen/nether-fortress-start-overlay-1.21.11.txt");
+            assert_eq!(native.lines().count(), 16);
+            let invoke = |line: &str| super::super::run(line.split_ascii_whitespace().map(OsString::from));
+            for line in native.lines() {
+                let f = line.split_whitespace().collect::<Vec<_>>();
+                let order = if f[1] == "0" { "forward" } else { "reverse" };
+                let args = format!("--synthetic-overlay {} {order}", f[0]);
+                if f[3] == "unknown" {
+                    assert!(invoke(&format!("{args} unknown")).is_err());
+                    continue;
+                }
+
+                let result = invoke(&format!("{args} 32")).unwrap();
+                let rows = result.lines().skip(4).collect::<Vec<_>>();
+                assert_eq!(rows.len(), f[3].parse::<usize>().unwrap(), "{line}");
+                assert!(result.contains(&format!("write-count\t{}\n", rows.len())));
+                let mut hash = 0xcbf29ce484222325_u64;
+                for (index, row) in rows.into_iter().enumerate() {
+                    let col = row.split('\t').collect::<Vec<_>>();
+                    assert_eq!(col[0].parse::<usize>().unwrap(), index);
+                    let kind = match col[4] {
+                        "minecraft:air" => 0,
+                        "minecraft:nether_bricks" => 1,
+                        _ => panic!("{row}"),
+                    };
+                    for word in [
+                        col[1].parse::<i32>().unwrap(),
+                        col[2].parse().unwrap(),
+                        col[3].parse().unwrap(),
+                        kind,
+                    ] {
+                        hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                    }
+                }
+                assert_eq!(hash, u64::from_str_radix(f[4], 16).unwrap(), "{line}");
+            }
+
+            for args in [
+                "--synthetic-overlay",
+                "--synthetic-overlay up forward 32",
+                "--synthetic-overlay north sorted 32",
+                "--synthetic-overlay north forward -1",
+                "--synthetic-overlay north forward 128",
+                "--synthetic-overlay north forward 32 extra",
+            ] {
+                assert!(invoke(args).is_err(), "{args}");
+            }
+            assert!(invoke("--help").unwrap().contains(OVERLAY_SCOPE));
+        }
     }
 }
