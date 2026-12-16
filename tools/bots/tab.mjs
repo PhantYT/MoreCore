@@ -757,9 +757,12 @@ try {
       (name === 'title' && data.action === 4) || (name === 'clear_titles' && data.reset === false)))
     assert.ok(clients.filter(c => c !== guest).every(c => !JSON.stringify(c.title).includes(tProbe)))
     const namedProbe = `tellraw-probe-named-${i}`
-    admin.client.chat(`/tellraw ${guest.username} {"text":"${namedProbe}","color":"gold","bold":true}`)
+    admin.client.chat(`/tellraw ${guest.username} {"text":"${namedProbe}","color":"gold","bold":true,"font":"alt"}`)
     await until(() => guest.tellraw.some(p => p.includes(namedProbe)), 'Named tellraw did not reach target')
     assert.ok(guest.tellraw.find(p => p.includes(namedProbe)).includes('gold'))
+    assert.ok(guest.tellraw.find(p => p.includes(namedProbe)).includes('minecraft:alt'))
+    await expectCommand(admin, '/tellraw @a {"text":"tellraw-probe-denied-font","font":"minecraft:"}', /Expected a supported JSON text component/)
+    console.log(`PASS ${version}: bounded tellraw font is sent only to its target; invalid font refused.`)
     const arrayProbe = `tellraw-probe-array-${i}`
     admin.client.chat(`/tellraw ${guest.username} [{"text":"${arrayProbe}","color":"gold","extra":[" first-child"]},[" nested"," suffix"],{"text":" final-child","color":"red"}]`)
     await until(() => guest.tellraw.some(p => p.includes(arrayProbe)), 'Tellraw array did not reach target')

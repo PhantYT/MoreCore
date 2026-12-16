@@ -1723,6 +1723,17 @@ fn parse_tellraw(input: &str) -> Option<Text> {
                 for (key, value) in object {
                     match key.as_str() {
                         "color" => text.style.color = Some(morecore_text::Color::parse(value.as_str()?)?),
+                        "font" => {
+                            let name = value.as_str()?;
+                            if name.len() > 128 {
+                                return None;
+                            }
+                            let font = morecore_types::Identifier::parse(name).ok()?;
+                            if font.path().is_empty() {
+                                return None;
+                            }
+                            text.style.font = Some(font.to_string());
+                        }
                         "bold" => text.style.bold = Some(value.as_bool()?),
                         "italic" => text.style.italic = Some(value.as_bool()?),
                         "underlined" => text.style.underlined = Some(value.as_bool()?),
@@ -7786,6 +7797,27 @@ mod tests {
         for invalid in ["", "-1", "3m", "1e2", "NaN", "4d", "72001", "1.2.3", "т"] {
             assert_eq!(title_time(invalid), None, "{invalid}");
         }
+    }
+
+    #[test]
+    fn bounded_component_fonts_are_normalized_without_enabling_events() {
+        let t = parse_tellraw(
+            r#"{"text":"font","font":"alt","extra":[{"text":"child","font":"pack:icons/tool"}]}"#,
+        )
+        .expect("bounded resource identifiers");
+        assert_eq!(t.style.font.as_deref(), Some("minecraft:alt"));
+        assert_eq!(t.extra[0].style.font.as_deref(), Some("pack:icons/tool"));
+        for invalid in [
+            r#"{"text":"x","font":false}"#,
+            r#"{"text":"x","font":"minecraft:"}"#,
+            r#"{"text":"x","font":"Bad:font"}"#,
+            r#"{"text":"x","font":"pack:two:colons"}"#,
+            r#"{"text":"x","font":"alt","click_event":{"action":"run_command","command":"/stop"}}"#,
+        ] {
+            assert!(parse_tellraw(invalid).is_none());
+        }
+        let oversized = format!(r#"{{"text":"x","font":"{}"}}"#, "x".repeat(129));
+        assert!(parse_tellraw(&oversized).is_none());
     }
 
     #[test]
