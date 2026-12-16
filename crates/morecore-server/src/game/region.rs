@@ -3428,6 +3428,92 @@ mod tests {
     }
 
     #[test]
+    fn opposite_daylight_detectors_handoff_same_lamp_without_release() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{regions::Regionizer, world::WorldInfo};
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::{FlatSettings, daylight_detector::daylight_detector_open_sky_1_21_11};
+        use std::path::Path;
+
+        fn ctx<'a>(config: &'a ServerConfig, world: &'a WorldInfo) -> Shared<'a> {
+            Shared {
+                config,
+                world,
+                tick: 100 + world.age as u64,
+                encoder: FrameEncoder::new(None, 4),
+                has_ops: false,
+                ground_drop_id: None,
+            }
+        }
+
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        core.world.experimental_block_use = true;
+        core.world.experimental_direct_redstone = true;
+        core.world.experimental_daylight_detector_use = true;
+        core.world.experimental_daylight_detector_periodic = true;
+        core.world.experimental_daylight_detector_lamps = true;
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+
+        let lamp = BlockPos::new(8, 4, 8);
+        let off = BlockState::parse("redstone_lamp[lit=false]").unwrap();
+        let on = off.with("lit", "true").unwrap();
+        let normal_zero = BlockState::parse("daylight_detector[inverted=false,power=0]").unwrap();
+        let inverted_zero = BlockState::parse("daylight_detector[inverted=true,power=0]").unwrap();
+        for direction in [-1, 1] {
+            let normal = lamp.offset(direction, 0, 0);
+            let inverted = lamp.offset(-direction, 0, 0);
+            let mut world = WorldInfo::flat_overworld(FlatSettings::default());
+            world.set_day_time_command(false, 6000);
+            let mut regions = Regionizer::<Region>::new(false);
+            let id = regions.create();
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(lamp.chunk()));
+            regions.resolve(0);
+            let region = regions.get_mut(id).unwrap();
+            let initial = ctx(&config, &world);
+            for (p, state) in [(normal, normal_zero), (inverted, inverted_zero), (lamp, off)] {
+                assert_eq!(region.set_block(p, state, &initial), Some(BlockState::AIR));
+            }
+            region.chunks.add_viewer(lamp.chunk());
+            for p in [normal, inverted] {
+                region.watch_daylight_detector(&initial, p);
+            }
+            // Sample each source in both roles; mirror the layout so either
+            // coordinate order can contain the falling edge.
+            for age in 0..=45 {
+                world.age = age;
+                let daytime = if (20..40).contains(&age) { 18000 } else { 6000 };
+                world.day_time = i64::from(daytime);
+                region.tick(&ctx(&config, &world), 0, None);
+                let power = daylight_detector_open_sky_1_21_11(daytime).unwrap();
+                assert_ne!(power.normal > 0, power.inverted > 0);
+                assert_eq!(
+                    region.chunks.block(normal),
+                    normal_zero.with("power", &power.normal.to_string())
+                );
+                assert_eq!(
+                    region.chunks.block(inverted),
+                    inverted_zero.with("power", &power.inverted.to_string())
+                );
+                assert_eq!(
+                    region.chunks.block(lamp),
+                    Some(on),
+                    "age {age}, direction {direction}"
+                );
+                assert!(
+                    region.buttons.peek(lamp).is_none(),
+                    "age {age}, direction {direction}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn observer_lease_survives_daylight_fall_and_does_not_transfer_to_identical_replacement() {
         use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
         use crate::game::{regions::Regionizer, world::WorldInfo};
