@@ -195,10 +195,14 @@ const WOOL_CARPETS: [(&str, &str); 16] = [
     ("black_wool", "black_carpet"),
 ];
 
-pub(super) fn primary_dye(input: &str) -> Option<&'static str> {
+pub(super) fn primary_dye(input: &str) -> Option<(&'static str, i32)> {
     match input {
-        "ink_sac" | "wither_rose" => Some("black_dye"),
-        "lapis_lazuli" | "cornflower" => Some("blue_dye"),
+        "ink_sac" | "wither_rose" => Some(("black_dye", 1)),
+        "lapis_lazuli" | "cornflower" => Some(("blue_dye", 1)),
+        "dandelion" => Some(("yellow_dye", 1)),
+        "sunflower" => Some(("yellow_dye", 2)),
+        "orange_tulip" => Some(("orange_dye", 1)),
+        "lily_of_the_valley" => Some(("white_dye", 1)),
         _ => None,
     }
 }
@@ -544,7 +548,8 @@ impl Ingredient {
             "emerald" => Some(Self::Emerald),
             "emerald_block" => Some(Self::EmeraldBlock),
             "lapis_lazuli" => Some(Self::Lapis),
-            "ink_sac" | "wither_rose" | "cornflower" => Some(Self::PrimaryDyeSource),
+            "ink_sac" | "wither_rose" | "cornflower" | "dandelion" | "sunflower" | "orange_tulip"
+            | "lily_of_the_valley" => Some(Self::PrimaryDyeSource),
             "lapis_block" => Some(Self::LapisBlock),
             "leather" => Some(Self::Leather),
             "flint" => Some(Self::Flint),
@@ -1660,7 +1665,7 @@ impl Workbench {
                 let name = self.exact_material(&materials, |item| {
                     matches!(item, Ingredient::Lapis | Ingredient::PrimaryDyeSource)
                 })?;
-                (primary_dye(name)?, 1)
+                primary_dye(name)?
             }
             m if m.count_ones() == 1 && uniform(Ingredient::IronBlock) => ("iron_ingot", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::GoldBlock) => ("gold_ingot", 9),
@@ -6171,11 +6176,15 @@ mod tests {
 
     #[test]
     fn exact_primary_dyes_workbench_need_one_visible_ingredient() {
-        for (input, output) in [
-            ("ink_sac", "black_dye"),
-            ("wither_rose", "black_dye"),
-            ("cornflower", "blue_dye"),
-            ("lapis_lazuli", "blue_dye"),
+        for (input, output, count) in [
+            ("ink_sac", "black_dye", 1),
+            ("wither_rose", "black_dye", 1),
+            ("cornflower", "blue_dye", 1),
+            ("lapis_lazuli", "blue_dye", 1),
+            ("dandelion", "yellow_dye", 1),
+            ("sunflower", "yellow_dye", 2),
+            ("orange_tulip", "orange_dye", 1),
+            ("lily_of_the_valley", "white_dye", 1),
         ] {
             for cell in 1..=9 {
                 let mut backpack = [None; BACKPACK];
@@ -6184,10 +6193,10 @@ mod tests {
                 assert!(bench.pickup(37, 0));
                 assert!(bench.pickup(cell, 1));
                 assert!(bench.pickup(37, 0));
-                assert_eq!(bench.result(), Some(item(output, 1)));
+                assert_eq!(bench.result(), Some(item(output, count)));
                 let plan = bench.craft_plan(false).unwrap();
                 assert_eq!(plan.backpack[27], Some(item(input, 2)));
-                assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                assert_eq!(plan.backpack[35], Some(item(output, count)));
                 assert_eq!(bench.backpack, backpack);
                 assert!(bench.pickup(37, 0));
                 assert!(bench.pickup(cell % 9 + 1, 1));
@@ -6197,6 +6206,7 @@ mod tests {
         }
         assert!(primary_dye("glow_ink_sac").is_none());
         assert!(primary_dye("blue_orchid").is_none());
+        assert!(primary_dye("white_tulip").is_none());
     }
 
     #[test]

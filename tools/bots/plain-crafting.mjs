@@ -31,7 +31,8 @@ const testWorkbenchChest = testTrappedChest || process.env.MC_PLAIN_WORKBENCH_CH
 const testWorkbenchTripwire = process.env.MC_PLAIN_WORKBENCH_TRIPWIRE === '1'
 const testWorkbenchIronUtilities = process.env.MC_PLAIN_WORKBENCH_IRON_UTILITIES === '1'
 const testWorkbenchIronBars = testWorkbenchIronUtilities || process.env.MC_PLAIN_WORKBENCH_IRON_BARS === '1'
-const testWorkbenchPrimaryDyes = process.env.MC_PLAIN_WORKBENCH_PRIMARY_DYES === '1'
+const testWorkbenchFlowerDyes = process.env.MC_PLAIN_WORKBENCH_FLOWER_DYES === '1'
+const testWorkbenchPrimaryDyes = testWorkbenchFlowerDyes || process.env.MC_PLAIN_WORKBENCH_PRIMARY_DYES === '1'
 const testWorkbenchColoredCarpet = process.env.MC_PLAIN_WORKBENCH_COLORED_CARPET === '1'
 const testWorkbenchAmethyst = process.env.MC_PLAIN_WORKBENCH_AMETHYST === '1'
 const testWorkbenchBuildingCompression = process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
@@ -1984,38 +1985,51 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchPrimaryDyes) {
-      for (const [ingredient, slot] of [['ink_sac', 37], ['lapis_lazuli', 38], ['wither_rose', 39], ['cornflower', 40]]) {
-        await receiveFurnaceMaterial(ingredient, 2, slot, true)
+      const fixture = testWorkbenchFlowerDyes ? {
+        inputs: ['dandelion', 'orange_tulip', 'sunflower', 'lily_of_the_valley'],
+        outputs: ['yellow_dye', 'orange_dye', 'yellow_dye', 'white_dye'],
+        counts: [1, 1, 2, 1],
+        result: { 42: 'white_dye:1', 43: 'orange_dye:1', 44: 'yellow_dye:3' },
+        name: 'four flower dye recipes, including two units from one sunflower'
+      } : {
+        inputs: ['ink_sac', 'lapis_lazuli', 'wither_rose', 'cornflower'],
+        outputs: ['black_dye', 'blue_dye', 'black_dye', 'blue_dye'],
+        counts: [1, 1, 1, 1],
+        result: { 43: 'blue_dye:2', 44: 'black_dye:2' },
+        name: 'black and blue dye sources'
+      }
+      for (const [index, ingredient] of fixture.inputs.entries()) {
+        await receiveFurnaceMaterial(ingredient, 2, 37 + index, true)
       }
       const personal = async (slot, options, changes, label) => {
         const expected = { ...liveState(), ...changes }
         for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
         await perform(slot, options, true, expected, label)
       }
-      for (const [source, cell, input, output, target] of [
-        [37, 1, 'ink_sac', 'black_dye', 44], [38, 4, 'lapis_lazuli', 'blue_dye', 43]
-      ]) {
+      for (const [index, cell, target] of [[0, 1, 44], [1, 4, 43]]) {
+        const source = 37 + index
+        const input = fixture.inputs[index]
+        const output = `${fixture.outputs[index]}:${fixture.counts[index]}`
         await personal(source, {}, { [source]: null, cursor: `${input}:2` }, 'lift one native dye source')
         await personal(cell, { mouseButton: 1 }, { [cell]: `${input}:1`, cursor: `${input}:1`,
-          0: `${output}:1` }, 'produce exact dye preview')
+          0: output }, 'produce exact dye preview')
         await personal(source, {}, { [source]: `${input}:1`, cursor: null }, 'return spare')
-        await personal(0, { mode: 1 }, { 0: null, [cell]: null, [target]: `${output}:1` }, 'craft dye once')
+        await personal(0, { mode: 1 }, { 0: null, [cell]: null, [target]: output }, 'craft dye once')
       }
-      for (const [source, cell, output] of [[40, 2, 'black_dye'], [41, 9, 'blue_dye']]) {
+      for (const [index, cell] of [[2, 2], [3, 9]]) {
+        const source = 38 + index
         let live = await action(await open(), source, 0, 0)
         live = await action(live, cell, 0, 1)
         live = await action(live, source, 0, 0)
-        assert.equal(itemName(live.items[0]), `${output}:1`)
+        assert.equal(itemName(live.items[0]), `${fixture.outputs[index]}:${fixture.counts[index]}`)
         live = await action(live, 0, 1, 0)
         assert.equal(itemName(live.items[0]), null)
         await close(live)
       }
-      assert.deepEqual(liveState(), {
-        36: 'cobblestone:9', 37: 'ink_sac:1', 38: 'lapis_lazuli:1', 39: 'wither_rose:1', 40: 'cornflower:1',
-        43: 'blue_dye:2', 44: 'black_dye:2'
-      })
+      const spare = Object.fromEntries(fixture.inputs.map((input, index) => [37 + index, `${input}:1`]))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', ...spare, ...fixture.result })
       assertFurnaceGround()
-      console.log(`PASS ${state.version}: black and blue dye sources preserve exact survival counts.`)
+      console.log(`PASS ${state.version}: ${fixture.name} preserve exact survival counts.`)
       return
     }
 

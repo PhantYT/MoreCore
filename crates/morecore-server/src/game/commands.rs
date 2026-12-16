@@ -1172,6 +1172,10 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "ink_sac",
     "wither_rose",
     "cornflower",
+    "dandelion",
+    "sunflower",
+    "orange_tulip",
+    "lily_of_the_valley",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",

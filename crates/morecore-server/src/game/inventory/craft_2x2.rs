@@ -288,7 +288,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("pumpkin")) => ("pumpkin_seeds", 4),
         _ if mask.count_ones() == 1 && materials.contains(&Some("beetroot")) => ("red_dye", 1),
         _ if mask.count_ones() == 1 && first_material.and_then(primary_dye).is_some() => {
-            (primary_dye(first_material?)?, 1)
+            primary_dye(first_material?)?
         }
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_meal")) => ("white_dye", 1),
         0b1111 if materials == [materials[0]; 4] => (cut_copper_result(materials[0]?)?, 4),
@@ -1194,23 +1194,33 @@ mod tests {
 
     #[test]
     fn exact_primary_dye_personal_grid_debits_only_one_native_source() {
-        for (input, output) in [
-            ("ink_sac", "black_dye"),
-            ("wither_rose", "black_dye"),
-            ("cornflower", "blue_dye"),
-            ("lapis_lazuli", "blue_dye"),
+        for (input, output, count) in [
+            ("ink_sac", "black_dye", 1),
+            ("wither_rose", "black_dye", 1),
+            ("cornflower", "blue_dye", 1),
+            ("lapis_lazuli", "blue_dye", 1),
+            ("dandelion", "yellow_dye", 1),
+            ("sunflower", "yellow_dye", 2),
+            ("orange_tulip", "orange_dye", 1),
+            ("lily_of_the_valley", "white_dye", 1),
         ] {
             for slot in 0..4 {
                 let mut grid = [None; 4];
                 grid[slot] = Some(item(input, 2));
                 let result = plan(grid).unwrap();
-                assert_eq!(result.output, item(output, 1));
+                assert_eq!(result.output, item(output, count));
                 assert_eq!(result.remaining[slot], Some(item(input, 1)));
                 grid[(slot + 1) % 4] = Some(item(input, 1));
                 assert!(plan(grid).is_none());
             }
         }
-        for wrong in ["glow_ink_sac", "blue_orchid", "black_dye", "blue_dye"] {
+        for wrong in [
+            "glow_ink_sac",
+            "blue_orchid",
+            "black_dye",
+            "blue_dye",
+            "white_tulip",
+        ] {
             assert!(plan([Some(item(wrong, 1)), None, None, None]).is_none());
         }
     }
