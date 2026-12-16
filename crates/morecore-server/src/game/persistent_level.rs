@@ -344,6 +344,33 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    fn read_registered_journal(
+        marker: &File,
+        scope: (Dimension, BlockPos, u128),
+        expected: [u8; 32],
+    ) -> Option<crate::game::chest_journal_record::JournalRecord> {
+        use crate::game::{
+            chest_journal_file::{MAX_PENDING_BYTES, pending_digest},
+            chest_journal_record::JournalRecord,
+        };
+        // Open a separate cursor for the exact held inode, not the marker name.
+        let cursor = File::open(held_path(marker)).ok()?;
+        if !same_handle(marker, &cursor) {
+            return None;
+        }
+        let mut raw = Vec::new();
+        cursor
+            .take((MAX_PENDING_BYTES + 1) as u64)
+            .read_to_end(&mut raw)
+            .ok()?;
+        if raw.len() > MAX_PENDING_BYTES || pending_digest(&raw) != expected {
+            return None;
+        }
+        let record = JournalRecord::decode(&raw).ok()?;
+        (scope == (record.dimension, record.pos, record.player_uuid)).then_some(record)
+    }
+
+    #[cfg(test)]
     impl RegisteredPending<'_> {
         fn inspect<'a>(
             lease: &'a OfflineWorldLease,
@@ -351,25 +378,14 @@ mod paired_root_witness {
             scope: (Dimension, BlockPos, u128),
             expected: [u8; 32],
         ) -> Option<RegisteredPending<'a>> {
-            use crate::game::{
-                chest_journal_file::{MARKER as PENDING, MAX_PENDING_BYTES, pending_digest},
-                chest_journal_record::JournalRecord,
-            };
+            use crate::game::chest_journal_file::MARKER as PENDING;
             let (directory, world) = prove_session_root(&lease.root, &lease._session, trusted).ok()?;
             let held = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
             let marker = open_ordinary_source_read_handle(&held.join(PENDING)).ok()?;
-            let mut raw = Vec::new();
-            (&marker)
-                .take((MAX_PENDING_BYTES + 1) as u64)
-                .read_to_end(&mut raw)
-                .ok()?;
-            if raw.len() > MAX_PENDING_BYTES || pending_digest(&raw) != expected {
+            if lease.dimension() != scope.0 {
                 return None;
             }
-            let record = JournalRecord::decode(&raw).ok()?;
-            if scope != (record.dimension, record.pos, record.player_uuid) || lease.dimension() != scope.0 {
-                return None;
-            }
+            let record = read_registered_journal(&marker, scope, expected)?;
             let again = open_ordinary_source_read_handle(&held.join(PENDING)).ok()?;
             if key(&again.metadata().ok()?) != key(&marker.metadata().ok()?) {
                 return None;
@@ -599,7 +615,61 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    #[derive(Debug, PartialEq, Eq)]
+    enum ObservedAllowedFields {
+        ExactCandidate,
+        BeforeImagesUnavailable,
+        CandidateRejected,
+        StaleEvidence,
+    }
+
+    #[cfg(test)]
     impl ObservedPair<'_, '_> {
+        /// Check the exact held prior bytes of both participants. A version-one
+        /// journal carries only before digests, so mixed/after states cannot
+        /// reconstruct lost preimages or validate the candidate by this path.
+        /// This verdict does not authorize or perform any write.
+        fn observe_allowed_fields(
+            &self,
+            trusted: &Registration,
+            biome: u16,
+            source: crate::game::chest_prepare::TransferSource,
+        ) -> ObservedAllowedFields {
+            use crate::game::{
+                chest_disk_prepare::allowed_fields::{TerrainBefore, validate_pair},
+                chest_journal_file::pending_digest,
+                playerdata::read_inventory_handle_image,
+                world_disk::read_chest_handle_image,
+            };
+
+            if !self.still_exact(trusted, biome) {
+                return ObservedAllowedFields::StaleEvidence;
+            }
+            if self.status != ObservedPairStatus::BothBefore {
+                return ObservedAllowedFields::BeforeImagesUnavailable;
+            }
+            let exact = || {
+                let pending = self.pending;
+                let (dimension, pos, uuid) = pending.scope;
+                let record = read_registered_journal(&pending.marker, pending.scope, pending.expected)?;
+                let terrain = File::open(held_path(&self.terrain.file)).ok()?;
+                if !same_handle(&terrain, &self.terrain.file) {
+                    return None;
+                }
+                let (revision, terrain) = read_chest_handle_image(terrain, dimension, pos, biome).ok()?;
+                let player = read_inventory_handle_image(&self.player.file, uuid, dimension).ok()?;
+                if revision != self.terrain.revision || pending_digest(&player) != self.player.digest {
+                    return None;
+                }
+                Some(validate_pair(&record, TerrainBefore::Inline(&terrain), &player, source, biome).is_ok())
+            };
+            match (exact(), self.still_exact(trusted, biome)) {
+                (Some(true), true) => ObservedAllowedFields::ExactCandidate,
+                (Some(false), true) => ObservedAllowedFields::CandidateRejected,
+                _ => ObservedAllowedFields::StaleEvidence,
+            }
+        }
+
         fn still_exact(&self, trusted: &Registration, biome: u16) -> bool {
             self.terrain.still_exact(self.pending, trusted, biome)
                 && self.player.still_exact(self.pending, trusted)
@@ -614,6 +684,7 @@ mod paired_root_witness {
             game::{
                 chest_journal_file::{MARKER as PENDING, pending_digest, prepare_pending},
                 chest_journal_record::JournalRecord,
+                chest_prepare::TransferSource,
                 playerdata::PlayerData,
             },
             profile::uuid_string,
@@ -752,11 +823,24 @@ mod paired_root_witness {
             fs::write(&player_path, &players[p].1).unwrap();
             if let Some(old) = previous.take() {
                 assert!(!old.still_exact(&trusted, biome));
+                assert_eq!(
+                    old.observe_allowed_fields(&trusted, biome, TransferSource::Player(35)),
+                    ObservedAllowedFields::StaleEvidence,
+                );
             }
             let exact = (fs::read(&mca).unwrap(), fs::read(&player_path).unwrap());
             let pair = pending.observe_pair(&trusted, biome).unwrap();
             assert_eq!(pair.status, status);
             assert!(pair.still_exact(&trusted, biome));
+            let exact_fields = if status == BothBefore {
+                ObservedAllowedFields::ExactCandidate
+            } else {
+                ObservedAllowedFields::BeforeImagesUnavailable
+            };
+            assert_eq!(
+                pair.observe_allowed_fields(&trusted, biome, TransferSource::Player(35)),
+                exact_fields
+            );
             assert_eq!((fs::read(&mca).unwrap(), fs::read(&player_path).unwrap()), exact);
             assert_eq!(fs::read(root.join(PENDING)).unwrap(), marker);
             assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), before_level);
@@ -769,7 +853,40 @@ mod paired_root_witness {
         fs::rename(&next_profile, &player_path).unwrap();
         assert!(!previous.take().unwrap().still_exact(&trusted, biome));
         assert_eq!(pending.observe_pair(&trusted, biome).unwrap().status, Conflicting);
-        assert_eq!(fs::read(player_path).unwrap(), exact_profile);
+        assert_eq!(fs::read(&player_path).unwrap(), exact_profile);
+
+        // Same durable before states, but a newly pinned, structurally valid
+        // marker whose player result also changes rotation. Status may still
+        // report BothBefore; pair-wide allowed fields must refuse that marker.
+        let bad = JournalRecord::new(
+            dimension,
+            chest,
+            uuid,
+            pending_digest(&terrains[0]),
+            pending_digest(&players[0].0),
+            terrains[1].clone(),
+            players[2].0.clone(),
+        )
+        .unwrap()
+        .encode()
+        .unwrap();
+        fs::remove_file(root.join(PENDING)).unwrap();
+        prepare_pending(&root, &bad).unwrap();
+        RegionFile::open_for_update(&mca, region_pos)
+            .unwrap()
+            .write_chunk(chest.chunk(), Compression::Uncompressed, 10, &terrains[0])
+            .unwrap();
+        fs::write(&player_path, &players[0].1).unwrap();
+        let bad_pending = RegisteredPending::inspect(&lease, &trusted, scope, pending_digest(&bad)).unwrap();
+        let pair = bad_pending.observe_pair(&trusted, biome).unwrap();
+        assert_eq!(pair.status, BothBefore);
+        let before = (fs::read(&mca).unwrap(), fs::read(&player_path).unwrap());
+        assert_eq!(
+            pair.observe_allowed_fields(&trusted, biome, TransferSource::Player(35)),
+            ObservedAllowedFields::CandidateRejected,
+        );
+        assert_eq!((fs::read(mca).unwrap(), fs::read(player_path).unwrap()), before);
+        assert_eq!(fs::read(root.join(PENDING)).unwrap(), bad);
     }
 
     #[cfg(test)]

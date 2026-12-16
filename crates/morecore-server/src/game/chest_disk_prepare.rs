@@ -161,13 +161,13 @@ fn prepare_disk_chest_transfer_inner(
 }
 
 #[cfg(test)]
-mod allowed_fields {
+pub(super) mod allowed_fields {
     use super::*;
     use crate::game::chest_journal_record::MAX_CHUNK_NBT_LEN;
 
     // This is a detached fixture input, not a way to attest inline origin:
     // any actual recovery actor still needs a held, nonexternal Anvil record.
-    enum TerrainBefore<'a> {
+    pub(in crate::game) enum TerrainBefore<'a> {
         Inline(&'a [u8]),
         External,
     }
@@ -176,7 +176,7 @@ mod allowed_fields {
     /// preimages. Journal hashes alone say nothing about permitted fields.
     /// The transfer source must come from independent trusted preparation.
     /// This proof is deliberately not callable by the existing replay path.
-    fn validate_pair(
+    pub(in crate::game) fn validate_pair(
         record: &JournalRecord,
         old_chest: TerrainBefore<'_>,
         old_player: &[u8],

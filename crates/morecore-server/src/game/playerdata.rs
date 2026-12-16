@@ -717,6 +717,15 @@ pub(super) fn observe_inventory_handle(
     uuid: u128,
     dimension: morecore_types::Dimension,
 ) -> Result<[u8; 32], Error> {
+    Ok(Sha256::digest(read_inventory_handle_image(file, uuid, dimension)?).into())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn read_inventory_handle_image(
+    file: &File,
+    uuid: u128,
+    dimension: morecore_types::Dimension,
+) -> Result<Vec<u8>, Error> {
     use std::os::unix::fs::FileExt as _;
 
     let meta = file.metadata()?;
@@ -737,7 +746,7 @@ pub(super) fn observe_inventory_handle(
     if data.dimension != dimension.key() {
         return Err(Error::Invalid("playerdata dimension does not match the journal"));
     }
-    Ok(Sha256::digest(&raw).into())
+    Ok(raw)
 }
 
 /// Detached reproduction of the permitted inventory edit. It checks the

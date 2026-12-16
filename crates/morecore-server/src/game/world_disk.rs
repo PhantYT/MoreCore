@@ -352,6 +352,16 @@ pub(super) fn observe_chest_handle(
     pos: BlockPos,
     default_biome: u16,
 ) -> Result<HeldChestRevision, WorldDiskError> {
+    read_chest_handle_image(file, dimension, pos, default_biome).map(|(revision, _)| revision)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn read_chest_handle_image(
+    file: File,
+    dimension: Dimension,
+    pos: BlockPos,
+    default_biome: u16,
+) -> Result<(HeldChestRevision, Vec<u8>), WorldDiskError> {
     let chunk = pos.chunk();
     let mut region = RegionFile::from_read_handle(file, RegionPos::from_chunk(chunk))?;
     let record = region
@@ -377,10 +387,13 @@ pub(super) fn observe_chest_handle(
     if document.retained_plain_chest(pos).is_none() {
         return Err(WorldDiskError::MissingRetainedChest(pos));
     }
-    Ok(HeldChestRevision {
-        record: revision,
-        nbt: Sha256::digest(&raw).into(),
-    })
+    Ok((
+        HeldChestRevision {
+            record: revision,
+            nbt: Sha256::digest(&raw).into(),
+        },
+        raw,
+    ))
 }
 
 /// A private checkpoint preflight observation, not a transaction permit.
