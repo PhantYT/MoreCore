@@ -143,7 +143,62 @@ fn cancelled_pair_discards_both_orders_without_writes_and_allows_exact_successor
     use morecore_types::ProtocolVersion;
     use std::{collections::BTreeMap, fs, net::Ipv4Addr, path::Path, sync::Arc};
 
-    use super::{JoinRequest, player_io::LoginReady};
+    use super::{
+        JoinRequest,
+        pair_drain_state::{AttemptId, Lane, Outcome, PairDrain, Scope, Ticket as LaneTicket},
+        player_io::LoginReady,
+        storage_io::Ticket as WorkerTicket,
+    };
+
+    // Test-only attribution for two separately owned worker instances. The real
+    // pending maps supply ticket numbers; those numbers can overlap across lanes.
+    struct Bound {
+        scope: Scope,
+        attempt: AttemptId,
+        player: (WorkerTicket, LaneTicket),
+        terrain: (WorkerTicket, LaneTicket),
+    }
+
+    impl Bound {
+        fn register(
+            state: &mut PairDrain,
+            scope: Scope,
+            player: &PlayerIo,
+            terrain: &PersistentChunks,
+        ) -> Self {
+            let attempt = state.begin(scope).unwrap();
+            let player = (
+                player.fixture_pending_login_ticket(scope.login).unwrap(),
+                state.submitted(&attempt, scope, Lane::Player).unwrap(),
+            );
+            let terrain = (
+                terrain.fixture_pending_probe_ticket(scope.login).unwrap(),
+                state.submitted(&attempt, scope, Lane::Terrain).unwrap(),
+            );
+            Self {
+                scope,
+                attempt,
+                player,
+                terrain,
+            }
+        }
+
+        fn player_ack(&self, state: &mut PairDrain, id: u64, ticket: WorkerTicket, ok: bool) -> bool {
+            id == self.scope.login
+                && ticket == self.player.0
+                && state.acknowledge(self.scope, Lane::Player, &self.player.1, ok)
+        }
+
+        fn poll_terrain_ack(&self, state: &mut PairDrain, terrain: &mut PersistentChunks, cancelled: bool) {
+            if let Some((ticket, login, chunk, dimension, ok)) = terrain.fixture_take_probe_ack() {
+                assert_eq!(ticket, self.terrain.0);
+                assert_eq!(login, (!cancelled).then_some(self.scope.login));
+                assert_eq!(chunk, self.scope.chunk);
+                assert_eq!(dimension.key(), self.scope.dimension);
+                assert!(state.acknowledge(self.scope, Lane::Terrain, &self.terrain.1, ok));
+            }
+        }
+    }
 
     // Include every file (not only the expected player path) so a new marker,
     // a staged image, a changed profile, or a new region all fail the comparison.
@@ -270,9 +325,31 @@ fn cancelled_pair_discards_both_orders_without_writes_and_allows_exact_successor
                 .try_restore_probe(pair.connection, target, &world)
                 .unwrap()
         );
+        let mut state = PairDrain::default();
+        let scope = Scope {
+            login: pair.connection,
+            dimension: world.dimension.key(),
+            chunk: target,
+            generation: 1,
+        };
+        let bound = Bound::register(&mut state, scope, &player, &terrain);
+        assert!(!bound.player_ack(&mut state, scope.login + 1, bound.player.0, true));
+        assert!(!bound.player_ack(&mut state, scope.login, bound.player.0.wrapping_add(1), true));
         if player_first {
             wait(|| {
                 for reply in player.advance().unwrap() {
+                    assert!(bound.player_ack(
+                        &mut state,
+                        reply.request.id,
+                        reply.worker_ticket,
+                        reply.result.is_ok()
+                    ));
+                    assert!(!bound.player_ack(
+                        &mut state,
+                        reply.request.id,
+                        reply.worker_ticket,
+                        reply.result.is_ok()
+                    ));
                     pair.accept_profile(reply);
                 }
                 pair.profile.is_some()
@@ -281,6 +358,7 @@ fn cancelled_pair_discards_both_orders_without_writes_and_allows_exact_successor
         } else {
             wait(|| {
                 terrain.poll_completions(&mut regions, &world, 1).unwrap();
+                bound.poll_terrain_ack(&mut state, &mut terrain, false);
                 if let Some(reply) = terrain.take_restore_probe(pair.connection) {
                     pair.accept_terrain(reply);
                 }
@@ -290,7 +368,9 @@ fn cancelled_pair_discards_both_orders_without_writes_and_allows_exact_successor
         }
         assert!(!pair.ready());
 
+        assert_eq!(state.finish(), None);
         pair.cancel(&mut player, &mut terrain);
+        assert!(state.cancel(&bound.attempt, scope));
         let admit_successor = |pair: &PendingPair, player: &mut PlayerIo, terrain: &mut PersistentChunks| {
             if !pair.release(player, terrain, uuid) {
                 return None;
@@ -300,13 +380,27 @@ fn cancelled_pair_discards_both_orders_without_writes_and_allows_exact_successor
             Some(PendingPair::new(42))
         };
         assert!(admit_successor(&pair, &mut player, &mut terrain).is_none());
+        let next_scope = Scope {
+            login: 42,
+            generation: 2,
+            ..scope
+        };
+        assert!(state.begin(next_scope).is_none());
+        assert_eq!(state.finish(), None);
         assert_eq!(snapshot(&fixture.0), before);
 
         wait(|| {
             for reply in player.advance().unwrap() {
+                assert!(bound.player_ack(
+                    &mut state,
+                    reply.request.id,
+                    reply.worker_ticket,
+                    reply.result.is_ok()
+                ));
                 pair.accept_profile(reply); // In-flight load still delivers; never adopt it.
             }
             terrain.poll_completions(&mut regions, &world, 1).unwrap();
+            bound.poll_terrain_ack(&mut state, &mut terrain, true);
             assert_eq!(terrain.take_restore_probe(pair.connection), None);
             pair.release(&player, &terrain, uuid)
         });
@@ -315,18 +409,33 @@ fn cancelled_pair_discards_both_orders_without_writes_and_allows_exact_successor
         assert!(pair.terrain.is_none());
         assert_eq!(snapshot(&fixture.0), before);
 
+        assert_eq!(state.finish(), Some(Outcome::Released));
         let mut successor = admit_successor(&pair, &mut player, &mut terrain).unwrap();
+        assert!(player.advance().unwrap().is_empty()); // Bind the new real admission, not its later reply.
+        let next = Bound::register(&mut state, next_scope, &player, &terrain);
+        assert!(!next.player_ack(&mut state, scope.login, bound.player.0, true));
+        assert!(!next.player_ack(&mut state, next_scope.login, bound.player.0, true));
+        assert!(!state.acknowledge(next_scope, Lane::Player, &bound.player.1, true));
+        assert!(!state.cancel(&bound.attempt, next_scope));
         assert!(!successor.ready());
         wait(|| {
             for reply in player.advance().unwrap() {
+                assert!(next.player_ack(
+                    &mut state,
+                    reply.request.id,
+                    reply.worker_ticket,
+                    reply.result.is_ok()
+                ));
                 successor.accept_profile(reply);
             }
             terrain.poll_completions(&mut regions, &world, 1).unwrap();
+            next.poll_terrain_ack(&mut state, &mut terrain, false);
             if let Some(reply) = terrain.take_restore_probe(successor.connection) {
                 successor.accept_terrain(reply);
             }
             successor.ready()
         });
+        assert_eq!(state.finish(), Some(Outcome::Ready));
         let saved = successor.profile.unwrap().result.unwrap().unwrap();
         assert_eq!(saved.position, position);
         assert_eq!(successor.terrain, Some(RestoreResult::Missing));

@@ -4,21 +4,21 @@ use std::sync::Arc;
 use morecore_types::ChunkPos;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Scope {
-    login: u64,
-    dimension: &'static str,
-    chunk: ChunkPos,
-    generation: u64,
+pub(super) struct Scope {
+    pub(super) login: u64,
+    pub(super) dimension: &'static str,
+    pub(super) chunk: ChunkPos,
+    pub(super) generation: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Lane {
+pub(super) enum Lane {
     Player = 0,
     Terrain = 1,
 }
 
 #[derive(Clone)]
-struct Ticket {
+pub(super) struct Ticket {
     id: Arc<()>,
     lane: Lane,
     scope: Scope,
@@ -30,7 +30,7 @@ enum LaneState {
     Acknowledged,
 }
 
-struct AttemptId(Arc<()>);
+pub(super) struct AttemptId(Arc<()>);
 
 struct Attempt {
     id: Arc<()>,
@@ -40,18 +40,18 @@ struct Attempt {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum Outcome {
+pub(super) enum Outcome {
     Ready,
     Released,
 }
 
 #[derive(Default)]
-struct PairDrain {
+pub(super) struct PairDrain {
     active: Option<Attempt>,
 }
 
 impl PairDrain {
-    fn begin(&mut self, scope: Scope) -> Option<AttemptId> {
+    pub(super) fn begin(&mut self, scope: Scope) -> Option<AttemptId> {
         if self.active.is_some() {
             return None;
         }
@@ -67,7 +67,7 @@ impl PairDrain {
 
     /// Register only after a worker accepts the submission, on the same
     /// serialized owner turn. Delivery has to return this exact handle.
-    fn submitted(&mut self, attempt: &AttemptId, scope: Scope, lane: Lane) -> Option<Ticket> {
+    pub(super) fn submitted(&mut self, attempt: &AttemptId, scope: Scope, lane: Lane) -> Option<Ticket> {
         let active = self.active.as_mut()?;
         let state = &mut active.lanes[lane as usize];
         if !Arc::ptr_eq(&active.id, &attempt.0)
@@ -82,7 +82,7 @@ impl PairDrain {
         Some(Ticket { id, lane, scope })
     }
 
-    fn cancel(&mut self, attempt: &AttemptId, scope: Scope) -> bool {
+    pub(super) fn cancel(&mut self, attempt: &AttemptId, scope: Scope) -> bool {
         let Some(active) = self
             .active
             .as_mut()
@@ -96,7 +96,7 @@ impl PairDrain {
 
     /// A failed completion still drains its own lane, but no failed attempt
     /// can yield Ready. An unknown envelope never drains anything.
-    fn acknowledge(&mut self, scope: Scope, lane: Lane, ticket: &Ticket, success: bool) -> bool {
+    pub(super) fn acknowledge(&mut self, scope: Scope, lane: Lane, ticket: &Ticket, success: bool) -> bool {
         let Some(active) = self.active.as_mut() else {
             return false;
         };
@@ -114,7 +114,7 @@ impl PairDrain {
     }
 
     /// Taking the outcome, not observing an intermediate ack, unlocks reuse.
-    fn finish(&mut self) -> Option<Outcome> {
+    pub(super) fn finish(&mut self) -> Option<Outcome> {
         let active = self.active.as_ref()?;
         let outcome = if active.cancelled {
             if active

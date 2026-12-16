@@ -23,6 +23,8 @@ enum Pending {
 }
 
 pub(super) struct LoginReady {
+    #[cfg(test)]
+    pub(super) worker_ticket: Ticket,
     pub request: Box<JoinRequest>,
     pub result: Result<Option<Box<PlayerData>>, WorldDiskError>,
 }
@@ -53,6 +55,14 @@ impl PlayerIo {
 
     pub fn may_queue(&self, uuid: u128) -> bool {
         !self.joining.contains(&uuid) && self.joining.len() + self.saving.len() < MAX_WAITING
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_pending_login_ticket(&self, id: PlayerId) -> Option<Ticket> {
+        self.pending.iter().find_map(|(&ticket, pending)| match pending {
+            Pending::Load(req) if req.id == id => Some(ticket),
+            _ => None,
+        })
     }
 
     pub fn queue_join(&mut self, req: Box<JoinRequest>) {
@@ -174,7 +184,12 @@ impl PlayerIo {
                     Err(fail) => Err(fail.error),
                     _ => return Err(io::Error::other("unexpected player load reply")),
                 };
-                Ok(Some(LoginReady { request, result }))
+                Ok(Some(LoginReady {
+                    #[cfg(test)]
+                    worker_ticket: done.ticket,
+                    request,
+                    result,
+                }))
             }
             Some(Pending::Save(uuid)) => match done.result {
                 Ok(DiskReply::Saved) => {

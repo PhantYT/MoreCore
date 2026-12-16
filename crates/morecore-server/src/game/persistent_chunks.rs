@@ -124,6 +124,8 @@ pub(super) struct PersistentChunks {
     portal_reads: usize,
     restore_reads: usize,
     restore_done: FxHashMap<PlayerId, RestoreResult>,
+    #[cfg(test)]
+    fixture_probe_ack: Option<(Ticket, Option<PlayerId>, ChunkPos, Dimension, bool)>,
     failed_portal_loads: VecDeque<(ChunkPos, Instant)>,
     pub(super) pregen: Pregen,
 }
@@ -144,6 +146,8 @@ impl PersistentChunks {
             portal_reads: 0,
             restore_reads: 0,
             restore_done: FxHashMap::default(),
+            #[cfg(test)]
+            fixture_probe_ack: None,
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
         })
@@ -334,6 +338,23 @@ impl PersistentChunks {
     #[allow(dead_code, reason = "reserved for the pregen-only login coordinator")]
     pub(super) fn take_restore_probe(&mut self, player: PlayerId) -> Option<RestoreResult> {
         self.restore_done.remove(&player)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_pending_probe_ticket(&self, id: PlayerId) -> Option<Ticket> {
+        self.pending.iter().find_map(|(&ticket, pending)| match pending {
+            Pending::RestoreProbe {
+                player: Some(got), ..
+            } if *got == id => Some(ticket),
+            _ => None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_take_probe_ack(
+        &mut self,
+    ) -> Option<(Ticket, Option<PlayerId>, ChunkPos, Dimension, bool)> {
+        self.fixture_probe_ack.take()
     }
 
     /// Submit a speculative portal read after normal tick admission. Calls never block.
@@ -722,6 +743,16 @@ impl PersistentChunks {
                     }
                     _ => return Err(io::Error::other("mismatched saved terrain reply")),
                 };
+                #[cfg(test)]
+                {
+                    self.fixture_probe_ack = Some((
+                        work.ticket,
+                        player,
+                        pos,
+                        dimension,
+                        !matches!(result, RestoreResult::Refused(_)),
+                    ));
+                }
                 if let (false, Some(player)) = (closing, player) {
                     self.restore_done.insert(player, result);
                 }
