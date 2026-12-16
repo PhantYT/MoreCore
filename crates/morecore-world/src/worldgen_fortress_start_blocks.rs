@@ -1721,6 +1721,9 @@ fn fortress_start_chunk_overlay_impl(
                     if !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) {
                         return None;
                     }
+                    // The native upper fence extends above the saved box.
+                    // Reject an unrepresentable ceiling before other pieces sample.
+                    piece.max[1].checked_add(1)?;
                     let center = fortress_throne_spawner_position(piece)?;
                     if (0..3).all(|axis| (lo[axis]..=hi[axis]).contains(&center[axis])) {
                         return None;
@@ -2612,6 +2615,46 @@ mod fenced_start_chunk_overlay_tests {
     use FortressBridgePieceKind::{Room, Straight, Throne};
     use FortressChunkIntent::{MarkFenceShape, SetBlock};
     use FortressFacing::{East, North, South, West};
+
+    #[test]
+    fn unrepresentable_throne_ceiling_refuses_before_other_piece_terrain_reads() {
+        let ceiling = i32::MAX;
+        let floor = ceiling - 50;
+        let first = (
+            FortressBridgePiece {
+                kind: Straight,
+                facing: South,
+                min: [0, ceiling - 30, 0],
+                max: [4, ceiling - 21, 18],
+            },
+            None,
+        );
+        let invalid = (
+            FortressBridgePiece {
+                kind: Throne,
+                facing: South,
+                min: [15, ceiling - 7, 0],
+                max: [21, ceiling, 8],
+            },
+            None,
+        );
+        assert_eq!(fortress_throne_spawner_position(invalid.0).unwrap()[0], 18);
+        let mut reads = 0;
+        assert!(
+            fortress_start_chunk_overlay_intents(&[first], [0, 0], floor, ceiling, |_| {
+                reads += 1;
+                Some(false)
+            })
+            .is_some()
+        );
+        assert!(reads > 0);
+        assert!(
+            fortress_start_chunk_overlay_intents(&[first, invalid], [0, 0], floor, ceiling, |_| {
+                panic!("invalid selected throne must be refused before terrain observation")
+            })
+            .is_none()
+        );
+    }
 
     #[test]
     fn native_straight_and_room_overlay_matches_ordered_fence_marks() {
