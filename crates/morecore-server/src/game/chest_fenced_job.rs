@@ -564,6 +564,180 @@ mod tests {
     }
 
     #[test]
+    fn exact_fresh_checkpoint_survives_stale_terrain_and_unrelated_region_is_byte_stable() {
+        use std::time::{Duration, Instant};
+
+        use morecore_types::ChunkPos;
+
+        use crate::game::{
+            persistent_chunks::PersistentChunks,
+            player_io::PlayerIo,
+            region::Region,
+            regions::Regionizer,
+            storage_io::{Completion, DiskReply},
+            world::WorldInfo,
+        };
+
+        fn receive(
+            terrain: &mut PersistentChunks,
+            regions: &mut Regionizer<Region>,
+            info: &WorldInfo,
+        ) -> Completion {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                terrain.poll_completions(regions, info, 1).unwrap();
+                if let Some(done) = terrain.take_chest_completion() {
+                    return done;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        }
+
+        let (dir, mut world, request) = fixture();
+        let dim = world.dimension();
+        let biome = request.default_biome;
+        let info = WorldInfo::flat_overworld(Default::default());
+        let mut regions = Regionizer::<Region>::new(false);
+        let mut terrain = PersistentChunks::start(&dir.0, dim, false).unwrap();
+        let mut player = PlayerIo::start(&dir.0).unwrap();
+        let old = world
+            .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+
+        // Simulate a different physical Anvil revision in the owned
+        // fixture without bypassing restrictions on editing retained chests.
+        // Payload remains exact; the header timestamp alone invalidates CAS.
+        let region = RegionPos::from_chunk(POS.chunk());
+        let path = dir.0.join("region").join(region.file_name());
+        let mut file = RegionFile::open_or_create(path, region).unwrap();
+        let record = file.read_chunk(POS.chunk()).unwrap().unwrap();
+        let morecore_world::anvil::ChunkPayload::Inline(data) = record.payload else {
+            panic!("owned fixture must have an inline record");
+        };
+        file.write_chunk(POS.chunk(), record.compression, record.timestamp + 1, &data)
+            .unwrap();
+        drop(file);
+        let other_pos = ChunkPos::new(-33, 0);
+        let other_region = RegionPos::from_chunk(other_pos);
+        assert_ne!(other_region, RegionPos::from_chunk(POS.chunk()));
+        let mut other = StoredChunk::new(Chunk::new(other_pos, dim.min_y(), dim.height(), biome));
+        world.save_chunk(&mut other).unwrap();
+
+        // Let the real ordinary player worker durably advance non-inventory
+        // fields before retry. Chest receipts must not silently roll them back.
+        let mut ordinary = world.load_player(UUID).unwrap().unwrap();
+        ordinary.rotation[0] = 45.0;
+        player.queue_save(ordinary);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while player.has_pending_writes() {
+            assert!(player.advance().unwrap().is_empty());
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let profile_path = dir
+            .0
+            .join("playerdata")
+            .join(format!("{}.dat", crate::profile::uuid_string(UUID)));
+        let terrain_path = dir
+            .0
+            .join("region")
+            .join(RegionPos::from_chunk(POS.chunk()).file_name());
+        let sentinel_path = dir.0.join("region").join(other_region.file_name());
+        let sentinel = fs::read(&sentinel_path).unwrap();
+        let before = (fs::read(&terrain_path).unwrap(), fs::read(&profile_path).unwrap());
+        let retry = FencedChestRequest {
+            pos: request.pos,
+            uuid: request.uuid,
+            source: request.source,
+            default_biome: request.default_biome,
+            expected_player: request.expected_player,
+            expected_chest: request.expected_chest,
+        };
+        let mut stale_cache = old.clone();
+        let rejected = terrain
+            .try_submit_live_chest_transfer(Box::new(LiveChestWork {
+                request,
+                checkpoint: old,
+            }))
+            .map_err(|error| error.why)
+            .unwrap();
+        let done = receive(&mut terrain, &mut regions, &info);
+        assert_eq!(done.ticket, rejected);
+        assert!(matches!(
+            done.result,
+            Ok(DiskReply::ChestTransferLive(LiveChestOutcome::RejectedNoJournal(
+                LiveChestRejection::CheckpointMismatch,
+            )))
+        ));
+        assert!(!terrain.acknowledge_chest_adoption(rejected, true));
+        assert_eq!(
+            (fs::read(&terrain_path).unwrap(), fs::read(&profile_path).unwrap()),
+            before
+        );
+        assert_eq!(fs::read(&sentinel_path).unwrap(), sentinel);
+        assert!(read_pending(world.root()).unwrap().is_none());
+
+        // Re-load the actual retained revision and retain its exact in-memory
+        // provenance. Equal bytes loaded separately do not authorize adoption.
+        let mut reloaded = WorldDisk::open(&dir.0).unwrap();
+        let checkpoint = reloaded
+            .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+        let mut fresh_cache = checkpoint.clone();
+        let mut independent = reloaded
+            .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+        let fresh_terrain = fresh_cache.snapshot();
+        let mut player_cache = reloaded.load_player(UUID).unwrap().unwrap();
+        let accepted = terrain
+            .try_submit_live_chest_transfer(Box::new(LiveChestWork {
+                request: retry,
+                checkpoint,
+            }))
+            .map_err(|error| error.why)
+            .unwrap();
+        assert_ne!(accepted, rejected);
+        let done = receive(&mut terrain, &mut regions, &info);
+        assert_eq!(done.ticket, accepted);
+        let Ok(DiskReply::ChestTransferLive(LiveChestOutcome::Applied(receipt))) = done.result else {
+            panic!("expected successful retry from a fresh retained checkpoint");
+        };
+        assert!(!stale_cache.apply_retained_chest_adoption(&receipt.adoption));
+        assert!(!independent.apply_retained_chest_adoption(&receipt.adoption));
+        assert!(!terrain.acknowledge_chest_adoption(rejected, true));
+        assert!(fresh_cache.apply_retained_chest_adoption(&receipt.adoption));
+        assert!(std::sync::Arc::ptr_eq(&fresh_terrain, &fresh_cache.snapshot()));
+        assert!(!fresh_cache.apply_retained_chest_adoption(&receipt.adoption));
+        // Compare before adopting the inventory; use the existing complete
+        // player object so the ordinary update does not get replaced.
+        assert_eq!(
+            std::array::from_fn::<_, 36, _>(|i| player_cache.inventory.get(i + 9)),
+            receipt.player_before
+        );
+        for (i, &slot) in receipt.player_after.iter().enumerate() {
+            player_cache.inventory.set(i + 9, slot);
+        }
+        assert_eq!(player_cache.rotation[0], 45.0);
+        assert_eq!(reloaded.load_player(UUID).unwrap().unwrap().rotation[0], 45.0);
+        assert_eq!(
+            std::array::from_fn::<_, 36, _>(|i| player_cache.inventory.get(i + 9)),
+            receipt.player_after
+        );
+        assert_eq!(fresh_cache.retained_plain_chest(POS), Some(receipt.chest_after));
+        assert!(terrain.acknowledge_chest_adoption(accepted, true));
+        assert!(!terrain.acknowledge_chest_adoption(accepted, true));
+        assert!(terrain.take_chest_completion().is_none());
+        assert_eq!(fs::read(&sentinel_path).unwrap(), sentinel);
+        assert!(read_pending(world.root()).unwrap().is_none());
+        terrain.finish(&mut regions, &info, 2).unwrap();
+        player.finish().unwrap();
+    }
+
+    #[test]
     fn invalid_live_checkpoint_is_rejected_before_publication() {
         let (_dir, mut world, request) = fixture();
         let dim = world.dimension();
