@@ -773,6 +773,192 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    #[test]
+    fn held_registered_terrain_never_cross_resolves_dimension_region_or_slot() {
+        use crate::game::{
+            chest_journal_file::{MARKER as PENDING, pending_digest, prepare_pending},
+            chest_journal_record::JournalRecord,
+        };
+        use morecore_data::{BlockState, biome_by_name, item_by_name};
+        use morecore_nbt::{List, ReadLimits, read_named, write_named};
+        use morecore_protocol::packets::play::ItemStack;
+        use morecore_world::{
+            Chunk,
+            anvil::{Compression, RegionFile, RegionPos},
+            chest_nbt::write_plain_chest,
+            chunk_nbt::ChunkNbt,
+        };
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "morecore-pair-dimension-isolation-{:032x}",
+            rand::random::<u128>()
+        )));
+        fs::create_dir(&scratch.0).unwrap();
+        let open = |dimension| {
+            PersistentLevel::open_in_dimension(
+                &scratch.0,
+                &FlatSettings::default(),
+                "Registered dimension routing",
+                GameMode::Survival,
+                dimension,
+            )
+        };
+        let cases = [
+            (
+                Dimension::Overworld,
+                BlockPos::new(-33 * 16 + 1, -48, 16 + 3),
+                "plains",
+            ),
+            (
+                Dimension::Nether,
+                BlockPos::new(-47 * 16 + 2, 42, 18 * 16 + 4),
+                "nether_wastes",
+            ),
+            (
+                Dimension::End,
+                BlockPos::new(-62 * 16 + 3, 64, 27 * 16 + 5),
+                "the_end",
+            ),
+        ];
+        let stone = item_by_name("stone").unwrap();
+        let mut registrations = Vec::new();
+        for (i, (dim, chest, biome_name)) in cases.into_iter().enumerate() {
+            let biome = biome_by_name(biome_name).unwrap();
+            let world = open(dim).unwrap();
+            let root = world.world_root().to_owned();
+            let trusted = Registration {
+                directory: key(&root.metadata().unwrap()),
+                world: [31 + i as u8; 32],
+                owner: fs::read(root.join(OWNER_FILE)).unwrap().try_into().unwrap(),
+            };
+            let root_marker = [MARKER_MAGIC.as_slice(), &trusted.world, &trusted.owner].concat();
+            fs::write(root.join(MARKER), &root_marker).unwrap();
+            let image = |pos: BlockPos, count| {
+                let mut chunk = Chunk::new_in_dimension(pos.chunk(), dim.min_y(), dim.height(), biome, dim);
+                chunk
+                    .set_block(
+                        pos.x.rem_euclid(16),
+                        pos.y,
+                        pos.z.rem_euclid(16),
+                        BlockState::parse("chest[facing=north,type=single]").unwrap(),
+                    )
+                    .unwrap();
+                let raw = ChunkNbt::from_chunk(chunk).encode().unwrap();
+                let (name, mut terrain) = read_named(&mut raw.as_slice(), ReadLimits::trusted()).unwrap();
+                let mut slots = [None; 27];
+                slots[2] = Some(ItemStack::new(stone, count));
+                terrain.insert(
+                    "block_entities",
+                    List::Compound(vec![write_plain_chest(pos, &slots).unwrap()]),
+                );
+                let mut exact = Vec::new();
+                write_named(&mut exact, &name, &terrain).unwrap();
+                exact
+            };
+            let true_before = image(chest, 3 + i as i32);
+            let true_after = image(chest, 6 + i as i32);
+            let marker = JournalRecord::new(
+                dim,
+                chest,
+                42,
+                pending_digest(&true_before),
+                [1; 32],
+                true_after.clone(),
+                vec![2],
+            )
+            .unwrap()
+            .encode()
+            .unwrap();
+            let digest = pending_digest(&marker);
+            prepare_pending(&root, &marker).unwrap();
+            drop(world);
+            let other = if dim == Dimension::Overworld {
+                Dimension::Nether
+            } else {
+                Dimension::Overworld
+            };
+            assert!(OfflineWorldLease::acquire(&root, other).is_err());
+            let lease = OfflineWorldLease::acquire(&root, dim).unwrap();
+            for wrong_dimension in Dimension::ALL.into_iter().filter(|given| *given != dim) {
+                assert!(
+                    RegisteredPending::inspect(&lease, &trusted, (wrong_dimension, chest, 42), digest)
+                        .is_none()
+                );
+            }
+            if let Some(foreign) = registrations.last() {
+                assert!(RegisteredPending::inspect(&lease, foreign, (dim, chest, 42), digest).is_none());
+            }
+            let pending = RegisteredPending::inspect(&lease, &trusted, (dim, chest, 42), digest).unwrap();
+            let dir = dimension_terrain_root(&root, dim).join("region");
+            let wrong_dir = dimension_terrain_root(&root, other).join("region");
+            fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(&wrong_dir).unwrap();
+            let correct_region = RegionPos::from_chunk(chest.chunk());
+            let correct_path = dir.join(correct_region.file_name());
+            let wrong_path = wrong_dir.join(correct_region.file_name());
+            // The incorrect dimension has a perfect candidate (same record
+            // and expected digest) but must never act as a fallback.
+            RegionFile::open_or_create(&wrong_path, correct_region)
+                .unwrap()
+                .write_chunk(chest.chunk(), Compression::Uncompressed, 10, &true_after)
+                .unwrap();
+
+            let sibling = BlockPos::new(chest.x, chest.y, chest.z + 16);
+            let other_region = BlockPos::new(chest.x + 512, chest.y, chest.z);
+            assert_eq!(RegionPos::from_chunk(sibling.chunk()), correct_region);
+            let other_region_pos = RegionPos::from_chunk(other_region.chunk());
+            assert_ne!(other_region_pos, correct_region);
+            assert_eq!(
+                chest.chunk().x.rem_euclid(32),
+                other_region.chunk().x.rem_euclid(32)
+            );
+            let alias_path = dir.join(other_region_pos.file_name());
+            let mut selected = RegionFile::open_or_create(&correct_path, correct_region).unwrap();
+            let sibling_bytes = image(sibling, 10);
+            selected
+                .write_chunk(sibling.chunk(), Compression::Uncompressed, 10, &sibling_bytes)
+                .unwrap();
+            RegionFile::open_or_create(&alias_path, other_region_pos)
+                .unwrap()
+                .write_chunk(
+                    other_region.chunk(),
+                    Compression::Uncompressed,
+                    10,
+                    &image(other_region, 11),
+                )
+                .unwrap();
+            let baseline = [&correct_path, &wrong_path, &alias_path].map(|path| fs::read(path).unwrap());
+            assert!(pending.observe_terrain(&trusted, biome).is_none());
+            assert_eq!(
+                [&correct_path, &wrong_path, &alias_path].map(|path| fs::read(path).unwrap()),
+                baseline
+            );
+
+            selected
+                .write_chunk(chest.chunk(), Compression::Uncompressed, 10, &true_before)
+                .unwrap();
+            drop(selected);
+            let exact = fs::read(&correct_path).unwrap();
+            let observation = pending.observe_terrain(&trusted, biome).unwrap();
+            assert_eq!(observation.revision.nbt, pending_digest(&true_before));
+            assert_ne!(observation.revision.nbt, pending_digest(&true_after));
+            assert!(observation.still_exact(&pending, &trusted, biome));
+            assert_eq!(fs::read(&correct_path).unwrap(), exact);
+            assert_eq!(fs::read(wrong_path).unwrap(), baseline[1]);
+            assert_eq!(fs::read(alias_path).unwrap(), baseline[2]);
+            assert_eq!(fs::read(root.join(PENDING)).unwrap(), marker);
+            assert_eq!(fs::read(root.join(MARKER)).unwrap(), root_marker);
+            registrations.push(trusted);
+        }
+    }
+
+    #[cfg(test)]
     fn checked_terrain_fixture(
         pending: &RegisteredPending<'_>,
         trusted: &Registration,
