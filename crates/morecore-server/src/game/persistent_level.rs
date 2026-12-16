@@ -261,17 +261,31 @@ mod paired_root_witness {
         level: &'a PersistentLevel,
         trusted: &Registration,
     ) -> Result<Proof<'a>, PersistentLevelError> {
+        let (directory, id) = prove_session_root(&level.root, &level._session, trusted)?;
+        Ok(Proof {
+            _level: level,
+            _directory: directory,
+            id,
+        })
+    }
+
+    #[allow(dead_code)]
+    fn prove_session_root(
+        root: &Path,
+        session: &WorldSession,
+        trusted: &Registration,
+    ) -> Result<(File, CheckpointWorldId), PersistentLevelError> {
         let reject = || PersistentLevelError::Unowned("paired checkpoint root identity mismatch");
         let id = CheckpointWorldId::from_registered_bytes(trusted.world).ok_or_else(reject)?;
         let owner = std::str::from_utf8(&trusted.owner).map_err(|_| reject())?;
         if !owner.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(reject());
         }
-        level._session.verify()?;
+        session.verify()?;
         let directory = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&level.root)?;
+            .open(root)?;
         if key(&directory.metadata()?) != trusted.directory {
             return Err(reject());
         }
@@ -300,19 +314,168 @@ mod paired_root_witness {
         )?)?;
         owned_marker(&on_disk, owner)?;
         let held_session = open_ordinary_source_read_handle(&held.join(SESSION_FILE))?;
-        if key(&held_session.metadata()?) != key(&level._session.claimed.metadata()?) {
+        if key(&held_session.metadata()?) != key(&session.claimed.metadata()?) {
             return Err(PersistentLevelError::LostSession);
         }
-        level._session.verify()?;
-        let final_root = level.root.symlink_metadata()?;
+        session.verify()?;
+        let final_root = root.symlink_metadata()?;
         if !final_root.is_dir() || key(&final_root) != trusted.directory {
             return Err(reject());
         }
-        Ok(Proof {
-            _level: level,
-            _directory: directory,
-            id,
-        })
+        Ok((directory, id))
+    }
+
+    /// Restart inspection only. The caller must bring a trusted registration
+    /// and exact marker digest from outside the world; the decoded frame is
+    /// not an admission or replay authority. No participant is opened.
+    #[cfg(test)]
+    struct RegisteredPending<'a> {
+        lease: &'a OfflineWorldLease,
+        _directory: File,
+        marker: File,
+        scope: (Dimension, BlockPos, u128),
+        world: CheckpointWorldId,
+        expected: [u8; 32],
+    }
+
+    #[cfg(test)]
+    impl RegisteredPending<'_> {
+        fn inspect<'a>(
+            lease: &'a OfflineWorldLease,
+            trusted: &Registration,
+            scope: (Dimension, BlockPos, u128),
+            expected: [u8; 32],
+        ) -> Option<RegisteredPending<'a>> {
+            use crate::game::{
+                chest_journal_file::{MARKER as PENDING, MAX_PENDING_BYTES, pending_digest},
+                chest_journal_record::JournalRecord,
+            };
+            let (directory, world) = prove_session_root(&lease.root, &lease._session, trusted).ok()?;
+            let held = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+            let marker = open_ordinary_source_read_handle(&held.join(PENDING)).ok()?;
+            let mut raw = Vec::new();
+            (&marker)
+                .take((MAX_PENDING_BYTES + 1) as u64)
+                .read_to_end(&mut raw)
+                .ok()?;
+            if raw.len() > MAX_PENDING_BYTES || pending_digest(&raw) != expected {
+                return None;
+            }
+            let record = JournalRecord::decode(&raw).ok()?;
+            if scope != (record.dimension, record.pos, record.player_uuid) || lease.dimension() != scope.0 {
+                return None;
+            }
+            let again = open_ordinary_source_read_handle(&held.join(PENDING)).ok()?;
+            if key(&again.metadata().ok()?) != key(&marker.metadata().ok()?) {
+                return None;
+            }
+            let (_, after_world) = prove_session_root(&lease.root, &lease._session, trusted).ok()?;
+            if world != after_world {
+                return None;
+            }
+            Some(RegisteredPending {
+                lease,
+                _directory: directory,
+                marker,
+                scope,
+                world,
+                expected,
+            })
+        }
+
+        fn still_exact(&self, trusted: &Registration) -> bool {
+            Self::inspect(self.lease, trusted, self.scope, self.expected).is_some_and(|again| {
+                self.world == again.world
+                    && self
+                        .marker
+                        .metadata()
+                        .ok()
+                        .zip(again.marker.metadata().ok())
+                        .is_some_and(|(before, after)| key(&before) == key(&after))
+            })
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn registered_offline_restart_inspection_refuses_stale_journal_and_session_without_writes() {
+        use crate::game::{
+            chest_journal_file::{MARKER as PENDING, pending_digest, prepare_pending},
+            chest_journal_record::JournalRecord,
+        };
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "morecore-pair-restart-inspect-{:032x}",
+            rand::random::<u128>()
+        )));
+        fs::create_dir(&scratch.0).unwrap();
+        let open = || {
+            PersistentLevel::open(
+                &scratch.0,
+                &FlatSettings::default(),
+                "Registered restart inspection",
+                GameMode::Survival,
+            )
+        };
+        let world = open().unwrap();
+        let root = world.world_root().to_owned();
+        let trusted = Registration {
+            directory: key(&root.metadata().unwrap()),
+            world: [17; 32],
+            owner: fs::read(root.join(OWNER_FILE)).unwrap().try_into().unwrap(),
+        };
+        let registration = [MARKER_MAGIC.as_slice(), &trusted.world, &trusted.owner].concat();
+        fs::write(root.join(MARKER), &registration).unwrap();
+        let scope = (Dimension::Overworld, BlockPos::new(1, 0, 1), 42);
+        // Structurally valid journal envelope, intentionally not a valid NBT
+        // replay. Offline inspection must never use these bytes to write.
+        let raw = JournalRecord::new(scope.0, scope.1, scope.2, [1; 32], [2; 32], vec![3], vec![4])
+            .unwrap()
+            .encode()
+            .unwrap();
+        let digest = pending_digest(&raw);
+        prepare_pending(&root, &raw).unwrap();
+        drop(world);
+        assert!(matches!(
+            open(),
+            Err(PersistentLevelError::PendingChestJournal { .. })
+        ));
+
+        let lease = OfflineWorldLease::acquire(&root, Dimension::Overworld).unwrap();
+        assert!(matches!(open(), Err(PersistentLevelError::Locked)));
+        let expected = RegisteredPending::inspect(&lease, &trusted, scope, digest).unwrap();
+        assert!(expected.still_exact(&trusted));
+        assert!(RegisteredPending::inspect(&lease, &trusted, (scope.0, scope.1, 43), digest).is_none());
+        assert!(RegisteredPending::inspect(&lease, &trusted, scope, [0; 32]).is_none());
+        let before_level = fs::read(root.join(LEVEL_FILE)).unwrap();
+        assert!(!root.join("playerdata").exists());
+        let marker = root.join(PENDING);
+        let replacement = root.join("new.pending");
+        fs::write(&replacement, &raw).unwrap();
+        fs::rename(&replacement, &marker).unwrap();
+        assert!(!expected.still_exact(&trusted));
+        let current = RegisteredPending::inspect(&lease, &trusted, scope, digest).unwrap();
+        assert!(current.still_exact(&trusted));
+
+        let session = root.join(SESSION_FILE);
+        let session_bytes = fs::read(&session).unwrap();
+        let replacement = root.join("new.session");
+        fs::write(&replacement, &session_bytes).unwrap();
+        fs::rename(&replacement, &session).unwrap();
+        assert!(!current.still_exact(&trusted));
+        assert!(RegisteredPending::inspect(&lease, &trusted, scope, digest).is_none());
+        drop(lease);
+        assert_eq!(fs::read(session).unwrap(), session_bytes);
+        assert_eq!(fs::read(marker).unwrap(), raw);
+        assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), before_level);
+        assert_eq!(fs::read(root.join(MARKER)).unwrap(), registration);
+        assert!(!root.join("playerdata").exists());
     }
 
     #[cfg(test)]

@@ -19,7 +19,7 @@ use std::{
 use sha2::{Digest, Sha256};
 
 pub const MAX_PENDING_BYTES: usize = 19 * 1024 * 1024;
-const MARKER: &str = "morecore-chest-transfer.pending";
+pub(super) const MARKER: &str = "morecore-chest-transfer.pending";
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn invalid(message: &'static str) -> io::Error {
