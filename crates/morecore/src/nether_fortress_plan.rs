@@ -360,6 +360,8 @@ mod synthetic_overlay {
                         StartBlock::Air => ("minecraft:air", None),
                         StartBlock::NetherBricks => ("minecraft:nether_bricks", None),
                         StartBlock::DryFence(bits) => ("minecraft:nether_brick_fence", Some(bits)),
+                        StartBlock::SoulSand => ("minecraft:soul_sand", None),
+                        StartBlock::NetherWartAgeZero => ("minecraft:nether_wart[age=0]", None),
                         StartBlock::DryStraightStair(facing) => (
                             match facing {
                                 North => {
@@ -396,6 +398,28 @@ mod synthetic_overlay {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn typed_intent_tsv_preserves_stalk_room_soil_and_age_zero() {
+            let mut out = String::new();
+            append_intents(
+                &mut out,
+                vec![
+                    FortressChunkIntent::SetBlock {
+                        pos: [1, 2, 3],
+                        block: StartBlock::SoulSand,
+                    },
+                    FortressChunkIntent::SetBlock {
+                        pos: [1, 3, 3],
+                        block: StartBlock::NetherWartAgeZero,
+                    },
+                ],
+            )
+            .unwrap();
+            assert!(out.contains("0\t1\t2\t3\tset-block\tminecraft:soul_sand\t-\n"));
+            assert!(out.contains("1\t1\t3\t3\tset-block\tminecraft:nether_wart[age=0]\t-\n"));
+            assert!(!out.contains("shape") && !out.contains("tick"));
+        }
 
         #[test]
         fn typed_intent_tsv_preserves_dry_straight_stair_state_without_shape_mark() {

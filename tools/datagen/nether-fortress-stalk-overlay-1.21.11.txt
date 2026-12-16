@@ -1,0 +1,16 @@
+north 0 4075 43fb78aa333df431 92 10 10
+north 0 unknown
+north 1 4500 cca6534acb0e22ae 92 0 0
+north 1 unknown
+south 0 4075 8adab160a37f01dd 92 10 10
+south 0 unknown
+south 1 4500 382224722ec75092 92 0 0
+south 1 unknown
+west 0 4075 5a040ec27221bf8d 92 10 10
+west 0 unknown
+west 1 4500 eebc0f26644761aa 92 0 0
+west 1 unknown
+east 0 4075 176bf5564cb8b921 92 10 10
+east 0 unknown
+east 1 4500 b18a933e4f4584c6 92 0 0
+east 1 unknown

@@ -1315,7 +1315,8 @@ pub enum FortressChunkPiece {
 
 /// Preview supported bridge pieces, small castle corridors, small castle
 /// corridor crossings, and castle corridor stairs in original container order.
-/// Entrance geometry is supported only when its lava source is outside the clip. Any other selected
+/// Stalk rooms preserve dry crop states without growth. Entrance geometry is
+/// supported only when its lava source is outside the clip. Any other selected
 /// program is refused before sampling terrain.
 pub fn fortress_mixed_start_chunk_overlay_intents(
     pieces: &[FortressChunkPiece],
@@ -1382,20 +1383,23 @@ fn fortress_start_chunk_overlay_impl(
                             FortressCastlePieceKind::Corridor
                                 | FortressCastlePieceKind::Crossing
                                 | FortressCastlePieceKind::Stairs
+                                | FortressCastlePieceKind::StalkRoom
                         )
                     )
                     && !piece.chest_pending
                     && piece.filler_seed.is_none()
                     && (1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) =>
             {
-                if piece.kind == Some(FortressCastlePieceKind::Stairs) {
-                    if matches!(facing, FortressFacing::East | FortressFacing::West) {
-                        [9, 13, 4]
-                    } else {
-                        [4, 13, 9]
+                match piece.kind {
+                    Some(FortressCastlePieceKind::Stairs) => {
+                        if matches!(facing, FortressFacing::East | FortressFacing::West) {
+                            [9, 13, 4]
+                        } else {
+                            [4, 13, 9]
+                        }
                     }
-                } else {
-                    [4, 6, 4]
+                    Some(FortressCastlePieceKind::StalkRoom) => [12, 13, 12],
+                    _ => [4, 6, 4],
                 }
             }
             FortressChunkPiece::Castle { .. } => return None,
@@ -1464,9 +1468,13 @@ fn fortress_start_chunk_overlay_impl(
         // their columns are disjoint, so only preceding pieces can affect reads.
         let sample = |pos| match overlay.get(&pos) {
             Some(StartBlock::Air) => Some(true),
-            Some(StartBlock::NetherBricks | StartBlock::DryFence(_) | StartBlock::DryStraightStair(_)) => {
-                Some(false)
-            }
+            Some(
+                StartBlock::NetherBricks
+                | StartBlock::DryFence(_)
+                | StartBlock::DryStraightStair(_)
+                | StartBlock::SoulSand
+                | StartBlock::NetherWartAgeZero,
+            ) => Some(false),
             Some(_) => None,
             None => replaceable(pos),
         };
@@ -1480,6 +1488,9 @@ fn fortress_start_chunk_overlay_impl(
                 }
                 Some(FortressCastlePieceKind::Stairs) => {
                     fortress_castle_stairs_intents_with_supports(piece, facing, lo, hi, world_min_y, sample)?
+                }
+                Some(FortressCastlePieceKind::StalkRoom) => {
+                    fortress_stalk_room_intents_with_supports(piece, facing, lo, hi, world_min_y, sample)?
                 }
                 _ => return None,
             },
@@ -1516,12 +1527,137 @@ fn fortress_start_chunk_overlay_impl(
             result.push(FortressChunkIntent::SetBlock { pos, block });
             match block {
                 StartBlock::DryFence(_) => result.push(FortressChunkIntent::MarkFenceShape { pos }),
-                StartBlock::Air | StartBlock::NetherBricks | StartBlock::DryStraightStair(_) => {}
+                StartBlock::Air
+                | StartBlock::NetherBricks
+                | StartBlock::DryStraightStair(_)
+                | StartBlock::SoulSand
+                | StartBlock::NetherWartAgeZero => {}
                 _ => return None,
             }
         }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod stalk_room_overlay_tests {
+    use super::*;
+    use FortressCastlePieceKind::{Crossing, LeftTurn, StalkRoom};
+    use FortressChunkIntent::{MarkFenceShape, SetBlock};
+    use FortressChunkPiece::Castle;
+    use FortressFacing::{East, North, South, West};
+
+    #[test]
+    fn native_stalk_overlay_preserves_age_zero_and_stops_supports_on_dry_crops() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-stalk-overlay-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 16);
+        let mut crop_reads = [0; 2];
+        for line in cases.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let (facing, opposite) = match f[0] {
+                "north" => (North, South),
+                "south" => (South, North),
+                "west" => (West, East),
+                "east" => (East, West),
+                _ => panic!("{line}"),
+            };
+            let castle = |kind, facing, min, max| Castle {
+                piece: FortressCastleSelection {
+                    kind: Some(kind),
+                    min,
+                    max,
+                    chest_pending: false,
+                    filler_seed: None,
+                },
+                facing,
+            };
+            let (w, s) = if matches!(facing, East | West) {
+                ([4, 44, 2], [4, 43, 8])
+            } else {
+                ([2, 44, 4], [8, 43, 4])
+            };
+            let max = |[x, y, z]: [i32; 3]| [x + 4, y + 6, z + 4];
+            let mut pieces = [
+                castle(StalkRoom, facing, [0, 38, 0], [12, 51, 12]),
+                castle(Crossing, opposite, w, max(w)),
+                castle(LeftTurn, facing, [16, 54, 0], [20, 60, 4]),
+                castle(Crossing, facing, s, max(s)),
+            ];
+            if f[1] == "1" {
+                pieces.reverse();
+            }
+            let actual = fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |p| {
+                if f[2] == "unknown" { None } else { Some(p[1] > 32) }
+            });
+            if f[2] == "unknown" {
+                assert!(actual.is_none(), "{line}");
+                continue;
+            }
+
+            let actual = actual.unwrap();
+            assert_eq!(actual.len(), f[2].parse::<usize>().unwrap(), "{line}");
+            assert!(fortress_dry_fence_shape_changes(&actual, [0, 0], 0, 127, |_| panic!()).is_none());
+            let mut hash = 0xcbf29ce484222325_u64;
+            let mut marks = 0;
+            let mut crops = [0, 0];
+            for step in actual {
+                let ([x, y, z], kind) = match step {
+                    SetBlock {
+                        pos,
+                        block: StartBlock::Air,
+                    } => (pos, 0),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherBricks,
+                    } => (pos, 1),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryFence(bits),
+                    } => (pos, 16 + i32::from(bits)),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryStraightStair(facing),
+                    } => (
+                        pos,
+                        40 + match facing {
+                            North => 0,
+                            East => 1,
+                            South => 2,
+                            West => 3,
+                        },
+                    ),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::SoulSand,
+                    } => {
+                        crops[0] += 1;
+                        (pos, 44)
+                    }
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherWartAgeZero,
+                    } => {
+                        crops[1] += 1;
+                        (pos, 45)
+                    }
+                    MarkFenceShape { pos } => {
+                        marks += 1;
+                        (pos, 32)
+                    }
+                    _ => panic!("{line}"),
+                };
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[3], 16).unwrap(), "{line}");
+            assert_eq!(marks, f[4].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(crops, [20, 20], "{line}");
+            crop_reads[0] += f[5].parse::<usize>().unwrap();
+            crop_reads[1] += f[6].parse::<usize>().unwrap();
+        }
+        assert!(crop_reads.into_iter().all(|count| count > 0));
+    }
 }
 
 #[cfg(test)]
