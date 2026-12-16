@@ -58,7 +58,36 @@ impl SampleStamp {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SourceGeneration(u64);
+
+#[cfg(test)]
+fn next_source() -> SourceGeneration {
+    use std::sync::atomic::AtomicU64;
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let mut current = NEXT.load(Ordering::Relaxed);
+    loop {
+        let next = current.checked_add(1).expect("source generation exhausted");
+        match NEXT.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return SourceGeneration(current),
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+#[cfg(test)]
+type Edit = (BlockPos, BlockState, BlockState);
+
 struct Watch {
+    #[cfg(test)]
+    generation: SourceGeneration,
+    #[cfg(test)]
+    enrollment: SourceGeneration,
+    #[cfg(test)]
+    edits: u64,
+    #[cfg(test)]
+    last_edit: Option<Edit>,
     holder: u64,
     sample: Option<SampleStamp>,
     _slot: Slot,
@@ -92,6 +121,12 @@ impl DaylightWatches {
             if watch.holder != holder {
                 watch.holder = holder;
                 watch.sample = None;
+                #[cfg(test)]
+                {
+                    watch.generation = next_source();
+                    watch.enrollment = next_source();
+                    watch.last_edit = None;
+                }
             }
         } else if let Some(slot) = budget.slot() {
             self.0.insert(
@@ -99,6 +134,14 @@ impl DaylightWatches {
                 Watch {
                     holder,
                     sample: None,
+                    #[cfg(test)]
+                    generation: next_source(),
+                    #[cfg(test)]
+                    enrollment: next_source(),
+                    #[cfg(test)]
+                    edits: 0,
+                    #[cfg(test)]
+                    last_edit: None,
                     _slot: slot,
                 },
             );
@@ -115,6 +158,53 @@ impl DaylightWatches {
         self.0.get(&key(at)).is_some_and(|watch| {
             watch.holder == holder && watch.sample.is_some_and(|prior| prior.is_current(sample))
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn source_snapshot(
+        &self,
+        at: BlockPos,
+    ) -> Option<(u64, SourceGeneration, u64, SourceGeneration)> {
+        self.0
+            .get(&key(at))
+            .map(|w| (w.holder, w.generation, w.edits, w.enrollment))
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_source_edit(&mut self, at: BlockPos, old: BlockState, new: BlockState) {
+        for (&(x, y, z), watch) in &mut self.0 {
+            if x == at.x && z == at.z && (y == at.y || (y < at.y && old != new)) {
+                watch.generation = next_source();
+                watch.edits = watch.edits.checked_add(1).expect("source edit count exhausted");
+                watch.last_edit = Some((at, old, new));
+            }
+        }
+    }
+
+    // Only the synchronous periodic edit owner can carry a generation across
+    // an exact own write. Additional edits, holder changes and replacement
+    // of the watch cannot carry forward the old identity.
+    #[cfg(test)]
+    pub(super) fn preserve_periodic_source(
+        &mut self,
+        at: BlockPos,
+        old: BlockState,
+        new: BlockState,
+        before: (u64, SourceGeneration, u64, SourceGeneration),
+    ) {
+        let Some(watch) = self.0.get_mut(&key(at)) else {
+            return;
+        };
+        let (holder, prior, edits, enrollment) = before;
+        if watch.holder == holder
+            && watch.enrollment == enrollment
+            && edits.checked_add(1) == Some(watch.edits)
+            && watch.last_edit == Some((at, old, new))
+            && watch.sample.is_some()
+        {
+            watch.generation = prior;
+            watch.last_edit = None;
+        }
     }
 
     pub(super) fn invalidate_edit(&mut self, at: BlockPos, above_also: bool) {
@@ -288,6 +378,42 @@ pub(super) mod lamp_cells {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_owned_publication_carries_route_but_an_extra_roof_edit_does_not() {
+        let p = BlockPos::new(1, 4, 2);
+        let roof = BlockPos::new(1, 5, 2);
+        let old = BlockState(123);
+        let next = BlockState(124);
+        let budget = DaylightBudget::default();
+        let mut book = DaylightWatches::default();
+        book.watch(p, 7, &budget);
+        let stamp = SampleStamp {
+            state: next,
+            world_age: 20,
+            clock_epoch: 0,
+        };
+        let before = book.source_snapshot(p).unwrap();
+        book.record_source_edit(p, old, next);
+        book.certify(p, 7, stamp);
+        book.preserve_periodic_source(p, old, next, before);
+        assert_eq!(book.source_snapshot(p).unwrap().1, before.1);
+
+        let before = book.source_snapshot(p).unwrap();
+        book.record_source_edit(roof, old, next);
+        book.record_source_edit(p, old, next);
+        book.certify(p, 7, stamp);
+        book.preserve_periodic_source(p, old, next, before);
+        assert_ne!(book.source_snapshot(p).unwrap().1, before.1);
+
+        let before = book.source_snapshot(p).unwrap();
+        book.forget(p);
+        book.watch(p, 7, &budget);
+        book.record_source_edit(p, old, next);
+        book.certify(p, 7, stamp);
+        book.preserve_periodic_source(p, old, next, before);
+        assert_ne!(book.source_snapshot(p).unwrap().1, before.1);
+    }
 
     #[test]
     fn detector_budget_survives_split_absorb_and_refuses_duplicate_overlap() {

@@ -1127,6 +1127,8 @@ impl Region {
             // Even an accepted same-state detector command is not a sample.
             // Roof insertion/removal invalidates, never resurrects after removal.
             self.daylight_watches.invalidate_edit(pos, old != state);
+            #[cfg(test)]
+            self.daylight_watches.record_source_edit(pos, old, state);
             if super::block::toggle_use::is_daylight_detector(old)
                 && !super::block::toggle_use::is_daylight_detector(state)
             {
@@ -1341,12 +1343,23 @@ impl Region {
                 && self.chunks.loaded_surface_open_sky(pos)
                 && let Some(old) = detector
                 && let Some(next) = sample_daylight_detector_stable_mode(old, ctx.world.day_time)
-                && (next == old || self.change_blocks(ctx, &[(pos, next)], None))
             {
+                #[cfg(test)]
+                let before = self.daylight_watches.source_snapshot(pos);
+                if next != old && !self.change_blocks(ctx, &[(pos, next)], None) {
+                    continue;
+                }
                 // An unchanged result of an actual admitted sample also counts.
                 // Re-read exact state and holder after the normal mutation path.
                 if self.chunks.daylight_holder(pos.chunk()) == Some((expected_holder, true)) {
                     self.certify_daylight_sample(ctx, pos, next);
+                    #[cfg(test)]
+                    if next != old
+                        && let Some(before) = before
+                    {
+                        self.daylight_watches
+                            .preserve_periodic_source(pos, old, next, before);
+                    }
                 }
             }
         }
@@ -3000,7 +3013,12 @@ mod tests {
 
             world.age = 20;
             world.day_time = 12_031; // Native first-dusk periodic witness.
+            let generation_before = region.daylight_watches.source_snapshot(detector).map(|s| s.1);
             region.tick_daylight_detector_watches(&scene(&config, &world, 41));
+            assert_eq!(
+                region.daylight_watches.source_snapshot(detector).map(|s| s.1),
+                generation_before
+            );
             let sampled = initial.with("power", "6").unwrap();
             assert_eq!(
                 region.chunks.block(detector),
@@ -3032,6 +3050,7 @@ mod tests {
             world.age = 60;
             region.tick_daylight_detector_watches(&scene(&config, &world, 41));
             assert!(region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
+            let before_roof = region.daylight_watches.source_snapshot(detector).unwrap().1;
             let sky_test = BlockState::default_of("glass").unwrap();
             region
                 .set_block(roof, sky_test, &scene(&config, &world, 41))
@@ -3041,6 +3060,10 @@ mod tests {
                 .set_block(roof, BlockState::AIR, &scene(&config, &world, 41))
                 .unwrap();
             assert!(!region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
+            assert_ne!(
+                region.daylight_watches.source_snapshot(detector).unwrap().1,
+                before_roof
+            );
             world.age = 80;
             region.tick_daylight_detector_watches(&scene(&config, &world, 41));
             assert!(region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
