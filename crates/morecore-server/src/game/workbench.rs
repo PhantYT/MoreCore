@@ -424,6 +424,7 @@ enum Ingredient {
     SoulTorch,
     BrewingStone,
     BlazeRod,
+    PoppedChorusFruit,
     BlazePowder,
     Gunpowder,
     EnderPearl,
@@ -548,6 +549,7 @@ impl Ingredient {
             "soul_torch" => Some(Self::SoulTorch),
             "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
             "blaze_rod" => Some(Self::BlazeRod),
+            "popped_chorus_fruit" => Some(Self::PoppedChorusFruit),
             "blaze_powder" => Some(Self::BlazePowder),
             "gunpowder" => Some(Self::Gunpowder),
             "ender_pearl" => Some(Self::EnderPearl),
@@ -1040,6 +1042,16 @@ impl Workbench {
                 } =>
             {
                 ("cookie", 8)
+            }
+            m if m.count_ones() == 2 && {
+                let top = m.trailing_zeros() as usize;
+                top < 6
+                    && m == (0b1001 << top)
+                    && materials[top] == Some(Ingredient::BlazeRod)
+                    && materials[top + 3] == Some(Ingredient::PoppedChorusFruit)
+            } =>
+            {
+                ("end_rod", 4)
             }
             m if m.count_ones() == 1 && uniform(Ingredient::BlazeRod) => ("blaze_powder", 2),
             m if m.count_ones() == 2
@@ -4723,6 +4735,42 @@ mod tests {
                 assert_eq!(plan.backpack[28], Some(item(insert, 1)));
             } else {
                 assert!(bench.craft_plan(false).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn end_rod_recipe_requires_vertical_order_and_consumes_one_each() {
+        for version in ProtocolVersion::ALL {
+            for (rod, fruit, valid) in [
+                (1, 4, true),
+                (2, 5, true),
+                (3, 6, true),
+                (4, 7, true),
+                (5, 8, true),
+                (6, 9, true),
+                (4, 1, false),
+                (1, 2, false),
+                (1, 7, false),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item("blaze_rod", 2));
+                backpack[28] = Some(item("popped_chorus_fruit", 2));
+                let mut bench = Workbench::for_version(1, BlockPos::new(0, 0, 0), backpack, version);
+                for (source, cell) in [(37, rod), (38, fruit)] {
+                    assert!(bench.pickup(source, 0));
+                    assert!(bench.pickup(cell, 1));
+                    assert!(bench.pickup(source, 0));
+                }
+                assert_eq!(bench.result(), valid.then(|| item("end_rod", 4)));
+                if valid {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[35], Some(item("end_rod", 4)));
+                    assert_eq!(plan.backpack[27], Some(item("blaze_rod", 1)));
+                    assert_eq!(plan.backpack[28], Some(item("popped_chorus_fruit", 1)));
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                }
             }
         }
     }
