@@ -1176,6 +1176,10 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "cornflower",
     "dandelion",
     "sunflower",
+    "blue_orchid",
+    "lilac",
+    "peony",
+    "rose_bush",
     "orange_tulip",
     "lily_of_the_valley",
 ];

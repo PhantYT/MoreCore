@@ -195,6 +195,7 @@ const WOOL_CARPETS: [(&str, &str); 16] = [
     ("black_wool", "black_carpet"),
 ];
 
+/// Exact Java 1.21.11 shapeless single-cell dye recipes in this branch.
 pub(super) fn primary_dye(input: &str) -> Option<(&'static str, i32)> {
     match input {
         "ink_sac" | "wither_rose" => Some(("black_dye", 1)),
@@ -203,6 +204,19 @@ pub(super) fn primary_dye(input: &str) -> Option<(&'static str, i32)> {
         "sunflower" => Some(("yellow_dye", 2)),
         "orange_tulip" => Some(("orange_dye", 1)),
         "lily_of_the_valley" => Some(("white_dye", 1)),
+        "cocoa_beans" => Some(("brown_dye", 1)),
+        "pitcher_plant" => Some(("cyan_dye", 2)),
+        "closed_eyeblossom" => Some(("gray_dye", 1)),
+        "blue_orchid" => Some(("light_blue_dye", 1)),
+        "azure_bluet" | "oxeye_daisy" | "white_tulip" => Some(("light_gray_dye", 1)),
+        "allium" => Some(("magenta_dye", 1)),
+        "lilac" => Some(("magenta_dye", 2)),
+        "open_eyeblossom" | "torchflower" => Some(("orange_dye", 1)),
+        "cactus_flower" | "pink_petals" | "pink_tulip" => Some(("pink_dye", 1)),
+        "peony" => Some(("pink_dye", 2)),
+        "poppy" | "red_tulip" => Some(("red_dye", 1)),
+        "rose_bush" => Some(("red_dye", 2)),
+        "wildflowers" => Some(("yellow_dye", 1)),
         _ => None,
     }
 }
@@ -582,8 +596,7 @@ impl Ingredient {
             "emerald" => Some(Self::Emerald),
             "emerald_block" => Some(Self::EmeraldBlock),
             "lapis_lazuli" => Some(Self::Lapis),
-            "ink_sac" | "wither_rose" | "cornflower" | "dandelion" | "sunflower" | "orange_tulip"
-            | "lily_of_the_valley" => Some(Self::PrimaryDyeSource),
+            name if primary_dye(name).is_some() => Some(Self::PrimaryDyeSource),
             "lapis_block" => Some(Self::LapisBlock),
             "leather" => Some(Self::Leather),
             "flint" => Some(Self::Flint),
@@ -1698,12 +1711,18 @@ impl Workbench {
                 }))?
             }
             m if m.count_ones() == 1
-                && materials
-                    .iter()
-                    .any(|item| matches!(item, Some(Ingredient::Lapis | Ingredient::PrimaryDyeSource))) =>
+                && materials.iter().any(|item| {
+                    matches!(
+                        item,
+                        Some(Ingredient::Lapis | Ingredient::CocoaBeans | Ingredient::PrimaryDyeSource)
+                    )
+                }) =>
             {
                 let name = self.exact_material(&materials, |item| {
-                    matches!(item, Ingredient::Lapis | Ingredient::PrimaryDyeSource)
+                    matches!(
+                        item,
+                        Ingredient::Lapis | Ingredient::CocoaBeans | Ingredient::PrimaryDyeSource
+                    )
                 })?;
                 primary_dye(name)?
             }
@@ -6225,6 +6244,25 @@ mod tests {
             ("sunflower", "yellow_dye", 2),
             ("orange_tulip", "orange_dye", 1),
             ("lily_of_the_valley", "white_dye", 1),
+            ("allium", "magenta_dye", 1),
+            ("azure_bluet", "light_gray_dye", 1),
+            ("blue_orchid", "light_blue_dye", 1),
+            ("cactus_flower", "pink_dye", 1),
+            ("closed_eyeblossom", "gray_dye", 1),
+            ("cocoa_beans", "brown_dye", 1),
+            ("lilac", "magenta_dye", 2),
+            ("open_eyeblossom", "orange_dye", 1),
+            ("oxeye_daisy", "light_gray_dye", 1),
+            ("peony", "pink_dye", 2),
+            ("pink_petals", "pink_dye", 1),
+            ("pink_tulip", "pink_dye", 1),
+            ("pitcher_plant", "cyan_dye", 2),
+            ("poppy", "red_dye", 1),
+            ("red_tulip", "red_dye", 1),
+            ("rose_bush", "red_dye", 2),
+            ("torchflower", "orange_dye", 1),
+            ("white_tulip", "light_gray_dye", 1),
+            ("wildflowers", "yellow_dye", 1),
         ] {
             for cell in 1..=9 {
                 let mut backpack = [None; BACKPACK];
@@ -6245,8 +6283,8 @@ mod tests {
             }
         }
         assert!(primary_dye("glow_ink_sac").is_none());
-        assert!(primary_dye("blue_orchid").is_none());
-        assert!(primary_dye("white_tulip").is_none());
+        assert!(primary_dye("crimson_fungus").is_none());
+        assert!(primary_dye("yellow_dye").is_none());
     }
 
     #[test]

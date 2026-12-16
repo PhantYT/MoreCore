@@ -1206,6 +1206,25 @@ mod tests {
             ("sunflower", "yellow_dye", 2),
             ("orange_tulip", "orange_dye", 1),
             ("lily_of_the_valley", "white_dye", 1),
+            ("allium", "magenta_dye", 1),
+            ("azure_bluet", "light_gray_dye", 1),
+            ("blue_orchid", "light_blue_dye", 1),
+            ("cactus_flower", "pink_dye", 1),
+            ("closed_eyeblossom", "gray_dye", 1),
+            ("cocoa_beans", "brown_dye", 1),
+            ("lilac", "magenta_dye", 2),
+            ("open_eyeblossom", "orange_dye", 1),
+            ("oxeye_daisy", "light_gray_dye", 1),
+            ("peony", "pink_dye", 2),
+            ("pink_petals", "pink_dye", 1),
+            ("pink_tulip", "pink_dye", 1),
+            ("pitcher_plant", "cyan_dye", 2),
+            ("poppy", "red_dye", 1),
+            ("red_tulip", "red_dye", 1),
+            ("rose_bush", "red_dye", 2),
+            ("torchflower", "orange_dye", 1),
+            ("white_tulip", "light_gray_dye", 1),
+            ("wildflowers", "yellow_dye", 1),
         ] {
             for slot in 0..4 {
                 let mut grid = [None; 4];
@@ -1219,10 +1238,10 @@ mod tests {
         }
         for wrong in [
             "glow_ink_sac",
-            "blue_orchid",
+            "crimson_fungus",
             "black_dye",
             "blue_dye",
-            "white_tulip",
+            "yellow_dye",
         ] {
             assert!(plan([Some(item(wrong, 1)), None, None, None]).is_none());
         }

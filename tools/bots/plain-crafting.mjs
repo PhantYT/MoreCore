@@ -34,7 +34,8 @@ const testWorkbenchIronBars = testWorkbenchIronUtilities || process.env.MC_PLAIN
 const testWorkbenchMultiDyeBlends = process.env.MC_PLAIN_WORKBENCH_MULTI_DYE_BLENDS === '1'
 const testWorkbenchDyeBlends = process.env.MC_PLAIN_WORKBENCH_DYE_BLENDS === '1'
 const testWorkbenchFlowerDyes = process.env.MC_PLAIN_WORKBENCH_FLOWER_DYES === '1'
-const testWorkbenchPrimaryDyes = testWorkbenchFlowerDyes || process.env.MC_PLAIN_WORKBENCH_PRIMARY_DYES === '1'
+const testWorkbenchNativeFlowerDyes = process.env.MC_PLAIN_WORKBENCH_NATIVE_FLOWER_DYES === '1'
+const testWorkbenchPrimaryDyes = testWorkbenchNativeFlowerDyes || testWorkbenchFlowerDyes || process.env.MC_PLAIN_WORKBENCH_PRIMARY_DYES === '1'
 const testWorkbenchColoredCarpet = process.env.MC_PLAIN_WORKBENCH_COLORED_CARPET === '1'
 const testWorkbenchAmethyst = process.env.MC_PLAIN_WORKBENCH_AMETHYST === '1'
 const testWorkbenchBuildingCompression = process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
@@ -2074,7 +2075,13 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchPrimaryDyes) {
-      const fixture = testWorkbenchFlowerDyes ? {
+      const fixture = testWorkbenchNativeFlowerDyes ? {
+        inputs: ['blue_orchid', 'lilac', 'peony', 'rose_bush'],
+        outputs: ['light_blue_dye', 'magenta_dye', 'pink_dye', 'red_dye'],
+        counts: [1, 2, 2, 2],
+        result: { 41: 'red_dye:2', 42: 'pink_dye:2', 43: 'magenta_dye:2', 44: 'light_blue_dye:1' },
+        name: 'one orchid and three double-output tall flowers'
+      } : testWorkbenchFlowerDyes ? {
         inputs: ['dandelion', 'orange_tulip', 'sunflower', 'lily_of_the_valley'],
         outputs: ['yellow_dye', 'orange_dye', 'yellow_dye', 'white_dye'],
         counts: [1, 1, 2, 1],
