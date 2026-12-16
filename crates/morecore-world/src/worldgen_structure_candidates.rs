@@ -80,6 +80,175 @@ pub fn nether_complex_attempt_order(seed: i64, pos: ChunkPos) -> Option<NetherCo
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NetherStructureBiomeSample {
+    pub block: [i32; 3],
+    pub quart: [i32; 3],
+    pub biome: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetherComplexBiomeRoute {
+    FortressFirst {
+        fortress: NetherStructureBiomeSample,
+    },
+    FortressAfterBastionBiomeRejection {
+        bastion: NetherStructureBiomeSample,
+        fortress: NetherStructureBiomeSample,
+    },
+    /// The Bastion biome gate passed. No jigsaw assembly or winner is implied.
+    BastionBiomeEligible {
+        bastion: NetherStructureBiomeSample,
+    },
+}
+
+/// Java 1.21.11 default Nether-complex biome gate for an exact random-spread
+/// candidate. The selected structure samples the vanilla noise biome at its
+/// own generation stub, not at the clip, block biome, or final bounding box.
+/// Unresolved climate ties and out-of-scope coordinates refuse. This does
+/// not query saved starts, world borders, mods/datapacks, or place anything.
+pub fn nether_complex_biome_route(seed: i64, pos: ChunkPos) -> Option<NetherComplexBiomeRoute> {
+    use crate::worldgen_climate::LegacyNetherClimate;
+
+    if pos.x.unsigned_abs() > 1_874_998 || pos.z.unsigned_abs() > 1_874_998 {
+        return None;
+    }
+    let order = nether_complex_attempt_order(seed, pos)?;
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    let fortress = || {
+        let block = [pos.x.checked_mul(16)?, 64, pos.z.checked_mul(16)?];
+        let sample = sample_structure_biome(&climate, block)?;
+        NetherComplexStructure::Fortress
+            .allows_biome(sample.biome)?
+            .then_some(sample)
+    };
+    if order.first == NetherComplexStructure::Fortress {
+        return Some(NetherComplexBiomeRoute::FortressFirst {
+            fortress: fortress()?,
+        });
+    }
+    let bastion = sample_structure_biome(&climate, bastion_biome_stub(seed, pos)?.0)?;
+    if NetherComplexStructure::BastionRemnant.allows_biome(bastion.biome)? {
+        Some(NetherComplexBiomeRoute::BastionBiomeEligible { bastion })
+    } else {
+        Some(NetherComplexBiomeRoute::FortressAfterBastionBiomeRejection {
+            bastion,
+            fortress: fortress()?,
+        })
+    }
+}
+
+fn sample_structure_biome(
+    climate: &crate::worldgen_climate::LegacyNetherClimate,
+    block: [i32; 3],
+) -> Option<NetherStructureBiomeSample> {
+    let quart = block.map(|axis| axis.div_euclid(4));
+    let biome = crate::worldgen_climate::nether_biome(climate.sample(quart)?)?;
+    Some(NetherStructureBiomeSample { block, quart, biome })
+}
+
+const BASTION_START_SIZES: [[i32; 3]; 4] = [[46, 24, 46], [30, 24, 48], [38, 48, 38], [16, 32, 32]];
+
+fn bastion_biome_stub(seed: i64, pos: ChunkPos) -> Option<([i32; 3], i32, usize)> {
+    // Default Bastion uses absolute Y=33, no projection/named jigsaw,
+    // a separate generation RNG, then random rotation and one of four
+    // equal start templates in registered pool order.
+    let mut random = structure_feature_random(seed, pos);
+    let rotation = random.next_bounded(4)?;
+    let slot = usize::try_from(random.next_bounded(4)?).ok()?;
+    let [width, _, depth] = BASTION_START_SIZES[slot];
+    let (dx, dz) = (width - 1, depth - 1);
+    let (rx, rz) = match rotation {
+        0 => (dx, dz),
+        1 => (-dz, dx),
+        2 => (-dx, -dz),
+        3 => (dz, -dx),
+        _ => return None,
+    };
+    // Java divides (max + min) by two toward zero, even for a negative chunk.
+    let center = |axis: i32, delta: i32| axis.checked_mul(32)?.checked_add(delta).map(|value| value / 2);
+    Some(([center(pos.x, rx)?, 33, center(pos.z, rz)?], rotation, slot))
+}
+
+#[cfg(test)]
+mod native_biome_gate_tests {
+    use super::*;
+    use crate::worldgen_climate::LegacyNetherClimate;
+
+    #[test]
+    fn native_nether_biome_gate_uses_both_generation_stubs_and_exact_fallback() {
+        let rows = include_str!("../../../tools/datagen/nether-native-biome-gate-1.21.11.txt");
+        let mut lines = rows.lines();
+        for (i, expected) in BASTION_START_SIZES.into_iter().enumerate() {
+            let f = lines.next().unwrap().split_whitespace().collect::<Vec<_>>();
+            assert_eq!(f[0], "size");
+            assert_eq!(f[1].parse::<usize>().unwrap(), i);
+            assert_eq!(expected, [2, 3, 4].map(|i| f[i].parse::<i32>().unwrap()));
+        }
+        let mut routes = [0; 3];
+        let mut count = 0;
+        for line in lines {
+            count += 1;
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let read = |i: usize| f[i].parse::<i32>().unwrap();
+            let seed = f[0].parse().unwrap();
+            let pos = ChunkPos::new(read(3), read(4));
+            assert_eq!(
+                nether_complex_candidate(seed, ChunkPos::new(read(1), read(2))),
+                Some(pos)
+            );
+            let (block, rotation, slot) = bastion_biome_stub(seed, pos).unwrap();
+            assert_eq!(
+                (block, rotation, slot),
+                ([read(8), read(9), read(10)], read(6), read(7) as usize),
+                "{line}"
+            );
+            assert_eq!(
+                nether_complex_attempt_order(seed, pos).unwrap().first_roll,
+                read(5)
+            );
+            let climate = LegacyNetherClimate::from_seed(seed).unwrap();
+            let bastion = sample_structure_biome(&climate, block).unwrap();
+            assert_eq!(bastion.biome, f[12], "{line}");
+            let fortress = sample_structure_biome(&climate, [pos.x * 16, 64, pos.z * 16]).unwrap();
+            assert_eq!(fortress.biome, f[11], "{line}");
+            match nether_complex_biome_route(seed, pos).unwrap() {
+                NetherComplexBiomeRoute::FortressFirst { fortress: actual } => {
+                    routes[0] += 1;
+                    assert_eq!(actual, fortress);
+                    assert!(read(5) < 2);
+                }
+                NetherComplexBiomeRoute::FortressAfterBastionBiomeRejection {
+                    fortress: actual,
+                    bastion: rejected,
+                } => {
+                    routes[1] += 1;
+                    assert_eq!((actual, rejected), (fortress, bastion));
+                    assert_eq!(rejected.biome, "minecraft:basalt_deltas");
+                    assert!(read(5) >= 2);
+                }
+                NetherComplexBiomeRoute::BastionBiomeEligible { bastion: actual } => {
+                    routes[2] += 1;
+                    assert_eq!(actual, bastion);
+                    assert_eq!(f[13], "bastion_remnant");
+                    assert!(read(5) >= 2);
+                    continue;
+                }
+            }
+            assert_eq!(f[13], "fortress");
+            assert_eq!(
+                nether_fortress_height_plan(seed, pos).unwrap().queue.pieces.len() + 1,
+                read(14) as usize,
+                "{line}"
+            );
+        }
+        assert_eq!(count, 17);
+        assert!(routes.into_iter().all(|count| count > 0));
+        assert!(nether_complex_biome_route(0, ChunkPos::new(0, 0)).is_none());
+        assert!(nether_complex_biome_route(0, ChunkPos::new(i32::MAX, 0)).is_none());
+    }
+}
+
 fn structure_feature_random(seed: i64, pos: ChunkPos) -> LegacyRandom {
     let mut random = LegacyRandom::from_seed(seed);
     let x = random.next_u64() as i64;

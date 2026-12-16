@@ -1,0 +1,21 @@
+size 0 46 24 46
+size 1 30 24 48
+size 2 38 48 38
+size 3 16 32 32
+0 0 0 15 2 1 1 2 221 33 50 minecraft:nether_wastes minecraft:nether_wastes fortress 129
+0 -1 -1 -27 -10 3 2 1 -446 33 -183 minecraft:nether_wastes minecraft:nether_wastes bastion_remnant 98
+915884948 -1 -1 -25 -26 4 2 0 -422 33 -438 minecraft:basalt_deltas minecraft:basalt_deltas fortress 107
+1 -27 27 -13 35 1 2 0 -230 33 537 minecraft:crimson_forest minecraft:crimson_forest fortress 137
+0 27 -27 45 -15 3 0 0 742 33 -217 minecraft:nether_wastes minecraft:nether_wastes bastion_remnant 83
+0 -27 27 -20 46 0 3 1 -296 33 721 minecraft:crimson_forest minecraft:nether_wastes fortress 137
+0 -28 -28 -32 -45 0 2 2 -530 33 -738 minecraft:crimson_forest minecraft:crimson_forest fortress 64
+0 56 -85 66 -102 1 2 0 1033 33 -1654 minecraft:crimson_forest minecraft:nether_wastes fortress 95
+0 112 56 118 66 0 2 3 1880 33 1040 minecraft:crimson_forest minecraft:crimson_forest fortress 17
+0 -170 180 -167 167 4 2 3 -2679 33 2656 minecraft:warped_forest minecraft:warped_forest bastion_remnant 53
+1 0 0 12 0 2 0 2 210 33 18 minecraft:soul_sand_valley minecraft:soul_sand_valley bastion_remnant 176
+1 -1 -1 -16 -27 4 3 1 -232 33 -446 minecraft:nether_wastes minecraft:nether_wastes bastion_remnant 93
+1 27 -27 33 -9 2 1 0 505 33 -121 minecraft:nether_wastes minecraft:nether_wastes bastion_remnant 83
+1 -28 -28 -35 -47 4 0 0 -537 33 -729 minecraft:nether_wastes minecraft:nether_wastes bastion_remnant 82
+1 56 -85 64 -104 0 3 0 1046 33 -1686 minecraft:soul_sand_valley minecraft:soul_sand_valley fortress 147
+1 112 56 116 64 4 2 0 1833 33 1001 minecraft:nether_wastes minecraft:warped_forest bastion_remnant 89
+1 -170 180 -169 165 3 1 0 -2726 33 2662 minecraft:soul_sand_valley minecraft:crimson_forest bastion_remnant 70
