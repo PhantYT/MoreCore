@@ -205,6 +205,29 @@ impl ButtonQueue {
     /// Due time then x/y/z order, independent of insertion, merge and split order.
     /// No allocation and just a tree minimum lookup if no timer is due.
     pub(super) fn take_due(&mut self, now: u64) -> Vec<ButtonRelease> {
+        self.take_due_matching(now, None::<fn(&ButtonRelease) -> bool>)
+    }
+
+    /// Take only eligible due entries, ordered as usual. Skipped entries
+    /// retain their original deadline, ownership and coordinate reservation.
+    pub(super) fn take_due_matching(
+        &mut self,
+        now: u64,
+        filter: Option<impl FnMut(&ButtonRelease) -> bool>,
+    ) -> Vec<ButtonRelease> {
+        if let Some(mut eligible) = filter {
+            let due: Vec<_> = self
+                .ordered
+                .range(..=(now, i32::MAX, i32::MAX, i32::MAX))
+                .map(|(_, entry)| entry)
+                .filter(|entry| eligible(entry))
+                .copied()
+                .collect();
+            for entry in &due {
+                self.cancel(entry.pos);
+            }
+            return due;
+        }
         let mut due = Vec::new();
         while self
             .ordered
@@ -379,6 +402,39 @@ mod tests {
         assert!(queue.schedule_lamp_off(pos, expected, released, 15));
         assert!(queue.cancel(pos));
         assert!(queue.take_due(19).is_empty());
+    }
+
+    #[test]
+    fn deferred_lamps_do_not_head_block_other_due_timers_or_lose_their_slot() {
+        let mut queue = ButtonQueue::default();
+        let lamp = ButtonRelease {
+            kind: ReleaseKind::Lamp,
+            ..release(-5, 0, 0, 8)
+        };
+        let other_lamp = ButtonRelease {
+            kind: ReleaseKind::Lamp,
+            ..release(5, 0, 0, 8)
+        };
+        let button = release(0, 0, 0, 8);
+        let later = release(4, 0, 0, 9);
+        for entry in [button, later, other_lamp, lamp] {
+            assert!(queue.schedule(entry));
+        }
+        assert_eq!(
+            queue.take_due_matching(8, Some(|e: &ButtonRelease| e.kind != ReleaseKind::Lamp)),
+            vec![button]
+        );
+        assert_eq!(queue.peek(lamp.pos), Some(lamp));
+        assert!(!queue.schedule(ButtonRelease { due: 10, ..lamp }));
+        // An independent power refresh can cancel a retained lamp before
+        // the later phase. It must not be reinserted by that phase.
+        assert!(queue.cancel(other_lamp.pos));
+        assert_eq!(
+            queue.take_due_matching(8, Some(|e: &ButtonRelease| e.kind == ReleaseKind::Lamp)),
+            vec![lamp]
+        );
+        assert_eq!(queue.take_due(8), vec![]);
+        assert_eq!(queue.take_due(9), vec![later]);
     }
 
     #[test]
