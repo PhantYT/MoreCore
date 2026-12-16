@@ -1,0 +1,128 @@
+"""Owned synthetic tests for the static verifier, not a Paper lifecycle test."""
+
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+import zipfile
+
+
+HERE = Path(__file__).parent
+SPEC = importlib.util.spec_from_file_location("paper_runtime_artifacts", HERE / "check-paper-runtime-artifacts.py")
+CHECK = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(CHECK)
+
+
+@unittest.skipUnless(os.name == "posix", "requires no-follow POSIX handles")
+class ArtifactPins(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        home = Path(self.temp.name)
+        self.root = home / "inputs"
+        self.root.mkdir()
+        (self.root / "cache" / "nested").mkdir(parents=True)
+        self.server = self.root / "paper.jar"
+        self.api = self.root / "paper-api.jar"
+        self.cached = self.root / "cache" / "nested" / "prepared.bin"
+        self.write_jar(self.server, CHECK.SERVER_CLASSES)
+        self.write_jar(self.api, CHECK.API_CLASSES)
+        self.cached.write_bytes(b"synthetic local cache")
+        self.manifest = home / "pins.json"
+        self.pins = {
+            "schema": 1, "minecraft": "1.21.11", "paper_build": 9,
+            "server": self.pin(self.server), "api": self.pin(self.api), "cache": [self.pin(self.cached)],
+        }
+
+    def write_jar(self, path, markers):
+        with zipfile.ZipFile(path, "w") as jar:
+            for marker in markers:
+                jar.writestr(marker, bytes.fromhex("cafebabe"))
+            jar.writestr("not-for-execution", "synthetic fixture only")
+
+    def pin(self, path):
+        return {"path": path.relative_to(self.root).as_posix(), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+    def verify(self):
+        self.manifest.write_text(json.dumps(self.pins), encoding="utf-8")
+        return CHECK.verify(self.root, self.manifest)
+
+    def test_exact_pins_match_read_only(self):
+        paths = (self.server, self.api, self.cached)
+        before = [path.read_bytes() for path in paths]
+        self.assertEqual(self.verify(), (9, 3))
+        self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_missing_and_unpinned_cache_entries(self):
+        self.cached.unlink()
+        with self.assertRaisesRegex(ValueError, "missing pinned"):
+            self.verify()
+        extra = self.cached.with_name("untrusted.bin")
+        extra.write_bytes(b"dont inspect me")
+        with self.assertRaisesRegex(ValueError, "unpinned cache entry"):
+            self.verify()
+
+    def test_exact_hash_is_required_even_for_structurally_valid_zip(self):
+        self.cached.write_bytes(b"mutation")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.verify()
+        self.cached.write_bytes(b"synthetic local cache")
+        with zipfile.ZipFile(self.server, "a") as jar:
+            jar.writestr("extra", "modified")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.verify()
+
+    def test_roles_cannot_be_substituted_even_with_updated_pin(self):
+        self.server.write_bytes(self.api.read_bytes())
+        self.pins["server"] = self.pin(self.server)
+        with self.assertRaisesRegex(ValueError, "marker class"):
+            self.verify()
+
+    def test_symlink_and_physical_artifact_reuse_refused(self):
+        other = self.cached.with_name("alias.bin")
+        other.symlink_to(self.cached.name)
+        self.pins["cache"].append(dict(self.pins["cache"][0], path="cache/nested/alias.bin"))
+        with self.assertRaises(OSError):
+            self.verify()
+        other.unlink()
+        os.link(self.cached, other)
+        with self.assertRaisesRegex(ValueError, "physical artifact"):
+            self.verify()
+
+    def test_linked_cache_directory_refused(self):
+        nested = self.cached.parent
+        target = self.root.with_name("other")
+        nested.rename(target)
+        nested.symlink_to(target, target_is_directory=True)
+        with self.assertRaises(OSError):
+            self.verify()
+
+    def test_manifest_paths_types_and_duplicate_keys(self):
+        for bad in ("/cache/test", "cache/../test", "cache//test", "cache/test/.", "test"):
+            self.pins["cache"][0]["path"] = bad
+            with self.subTest(path=bad), self.assertRaises(ValueError):
+                self.verify()
+        self.pins["cache"] = [self.pin(self.cached)]
+        self.pins["cache"].append(dict(self.pins["cache"][0], path="cache/nested"))
+        with self.assertRaisesRegex(ValueError, "ancestor"):
+            self.verify()
+        del self.pins["cache"][-1]
+        self.pins["paper_build"] = True
+        with self.assertRaisesRegex(ValueError, "invalid Paper build"):
+            self.verify()
+        self.manifest.write_text('{"schema": 1, "schema": 1}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+            CHECK.verify(self.root, self.manifest)
+
+    def test_fifo_artifact_refused_without_blocking(self):
+        self.cached.unlink()
+        os.mkfifo(self.cached)
+        with self.assertRaisesRegex(ValueError, "ordinary bounded"):
+            self.verify()
+
+
+if __name__ == "__main__":
+    unittest.main()
