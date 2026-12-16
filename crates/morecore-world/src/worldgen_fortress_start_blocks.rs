@@ -1498,6 +1498,180 @@ mod simple_start_chunk_overlay_tests {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FortressCandidateChunkOverlay {
+    pub piece_count: usize,
+    /// Zero-based native insertion indices; zero is the fortress start.
+    pub selected_indices: Vec<usize>,
+    pub intents: Vec<FortressChunkIntent>,
+}
+
+/// Preview one explicit chunk clip of a deterministic first-choice Nether
+/// fortress candidate. This maps the real geometry plan, not an arbitrary
+/// list, and only evaluates supported selected pieces. Terrain observations
+/// come exclusively from the caller; this is not biome/start admission or a
+/// terrain generation hook. A clip with no pieces or with an unsupported
+/// selected piece is refused before sampling.
+pub fn fortress_candidate_chunk_overlay_intents(
+    seed: i64,
+    candidate: morecore_types::ChunkPos,
+    clip: morecore_types::ChunkPos,
+    world_min_y: i32,
+    world_max_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<FortressCandidateChunkOverlay> {
+    use crate::worldgen_structure_candidates::{
+        FortressFirstExpansionPiece, NetherComplexStructure, nether_complex_attempt_order,
+        nether_fortress_height_plan,
+    };
+    if !(0..384).contains(&world_max_y.checked_sub(world_min_y)?)
+        || nether_complex_attempt_order(seed, candidate)?.first != NetherComplexStructure::Fortress
+    {
+        return None;
+    }
+    let origin = [clip.x.checked_mul(16)?, clip.z.checked_mul(16)?];
+    let [x, z] = origin;
+    let clip_min = [x, world_min_y, z];
+    let clip_max = [x.checked_add(15)?, world_max_y, z.checked_add(15)?];
+    let plan = nether_fortress_height_plan(seed, candidate)?;
+    let center = FortressChunkPiece::Bridge {
+        piece: FortressBridgePiece {
+            kind: FortressBridgePieceKind::Crossing,
+            facing: plan.center.facing,
+            min: plan.center.min,
+            max: plan.center.max,
+        },
+        filler_seed: None,
+    };
+    let pieces = std::iter::once(center)
+        .chain(plan.queue.pieces.into_iter().map(|entry| match entry.piece {
+            FortressFirstExpansionPiece::Bridge { piece, filler_seed } => {
+                FortressChunkPiece::Bridge { piece, filler_seed }
+            }
+            FortressFirstExpansionPiece::Castle { piece, facing }
+                if piece.kind.is_none() && !piece.chest_pending =>
+            {
+                FortressChunkPiece::Bridge {
+                    piece: FortressBridgePiece {
+                        kind: FortressBridgePieceKind::EndFiller,
+                        facing,
+                        min: piece.min,
+                        max: piece.max,
+                    },
+                    filler_seed: piece.filler_seed,
+                }
+            }
+            FortressFirstExpansionPiece::Castle { piece, facing } => {
+                FortressChunkPiece::Castle { piece, facing }
+            }
+        }))
+        .collect::<Vec<_>>();
+    let bounds = pieces
+        .iter()
+        .map(|p| match p {
+            FortressChunkPiece::Bridge { piece, .. } => (piece.min, piece.max),
+            FortressChunkPiece::Castle { piece, .. } => (piece.min, piece.max),
+        })
+        .collect::<Vec<_>>();
+    let selected_indices = fortress_chunk_piece_indices(&bounds, clip_min, clip_max)?;
+    if selected_indices.is_empty() || selected_indices.len() > 8 {
+        return None;
+    }
+    let selected = selected_indices.iter().map(|&i| pieces[i]).collect::<Vec<_>>();
+    let intents =
+        fortress_mixed_start_chunk_overlay_intents(&selected, origin, world_min_y, world_max_y, replaceable)?;
+    Some(FortressCandidateChunkOverlay {
+        piece_count: pieces.len(),
+        selected_indices,
+        intents,
+    })
+}
+
+#[cfg(test)]
+mod candidate_chunk_overlay_tests {
+    use super::*;
+    use morecore_types::ChunkPos;
+
+    #[test]
+    fn native_generated_fortress_candidate_matches_supported_chunk_clips() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-candidate-overlay-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 7);
+        for line in cases.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let parse = |i: usize| f[i].parse::<i32>().unwrap();
+            let seed = f[0].parse().unwrap();
+            let candidate = ChunkPos::new(parse(1), parse(2));
+            let clip = ChunkPos::new(parse(3), parse(4));
+            if f[7] == "refused" {
+                assert!(
+                    fortress_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, |_| panic!(
+                        "unsupported selected piece sampled terrain"
+                    ))
+                    .is_none()
+                );
+                continue;
+            }
+
+            let result =
+                fortress_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, |p| Some(p[1] > 32))
+                    .unwrap();
+            assert_eq!(result.piece_count, parse(5) as usize, "{line}");
+            assert_eq!(result.selected_indices.len(), parse(6) as usize, "{line}");
+            assert!(result.selected_indices.is_sorted());
+            assert_eq!(result.intents.len(), parse(8) as usize, "{line}");
+            let mut marks = 0;
+            let mut hash = 0xcbf29ce484222325_u64;
+            for step in result.intents {
+                use FortressChunkIntent::{MarkFenceShape, SetBlock};
+                let ([x, y, z], kind) = match step {
+                    SetBlock {
+                        pos,
+                        block: StartBlock::Air,
+                    } => (pos, 0),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherBricks,
+                    } => (pos, 1),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryFence(bits),
+                    } => (pos, 16 + i32::from(bits)),
+                    MarkFenceShape { pos } => {
+                        marks += 1;
+                        (pos, 32)
+                    }
+                    _ => panic!(),
+                };
+                assert_eq!((x.div_euclid(16), z.div_euclid(16)), (clip.x, clip.z));
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[9], 16).unwrap(), "{line}");
+            assert_eq!(marks, parse(10), "{line}");
+        }
+
+        let no_sample = |_| panic!("rejected candidate sampled terrain");
+        let preview =
+            |candidate, clip| fortress_candidate_chunk_overlay_intents(0, candidate, clip, 0, 127, no_sample);
+        assert!(preview(ChunkPos::new(0, 0), ChunkPos::new(10, 6)).is_none());
+        assert!(preview(ChunkPos::new(-27, -10), ChunkPos::new(10, 6)).is_none());
+        assert!(preview(ChunkPos::new(15, 2), ChunkPos::new(500, 500)).is_none());
+        assert!(preview(ChunkPos::new(15, 2), ChunkPos::new(i32::MAX, 0)).is_none());
+        assert!(
+            fortress_candidate_chunk_overlay_intents(
+                0,
+                ChunkPos::new(15, 2),
+                ChunkPos::new(15, 3),
+                0,
+                127,
+                |_| None
+            )
+            .is_none()
+        );
+    }
+}
+
 fn start_intents(
     piece: FortressFirstPiece,
     shape: Shape,
