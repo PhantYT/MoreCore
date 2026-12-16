@@ -25,3 +25,31 @@ normal dust power, and inverted dust power. Diagnostics go to stderr.
 The inverted detector is not simply 15 minus normal output. This records the
 behavior of each inversion state, not the player right-click path, a signal
 formula, scheduling parity, shade, weather transitions, or other dimensions.
+
+
+## Native timeline differential
+
+The optional source launcher `DaylightTimelineNative.java` reads the stock
+`minecraft:day` timeline via its public API. Run it with JDK 25 and the locally
+mapped vanilla Java 1.21.11 game plus its libraries on the classpath:
+
+```sh
+java -cp "$MAPPED_1_21_11_CLASSPATH" tools/datagen/DaylightTimelineNative.java > predictions.txt
+python3 tools/datagen/verify-daylight-detector.py /path/to/java /path/to/server.jar \
+  --accept-eula --timeline-predictions predictions.txt > differential.txt
+diff -u tools/datagen/daylight-detector-transitions-1.21.11.txt differential.txt
+```
+
+The proposed read-only calculation uses the native public timeline values
+`SKY_LIGHT_LEVEL` and `SUN_ANGLE`: truncate `(1 - level) * 15` for inverted
+power; for normal power, multiply the remaining sky power by the game's
+cosine of the sun angle moved 20% toward the day's nearest solar noon, then
+round and clamp to 0–15. This is a candidate formula tested against the
+official server, not a pure Rust reimplementation of timeline interpolation
+or a claim on any other light environment.
+
+The server checks each predicted transition at the immediately preceding,
+exact and following fixed daytime, plus interior, wrap and twilight controls.
+All positions are open-sky and clear-weather. Native /tick sprint advances 22
+world ticks without advancing daytime, not a wall-clock sleep. The output
+contains daytime, two observed powers, two proposed powers, and verdict.

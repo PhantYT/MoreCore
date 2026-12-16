@@ -14,10 +14,29 @@ import time
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("java", type=pathlib.Path)
 parser.add_argument("official_1_21_11_server_jar", type=pathlib.Path)
+parser.add_argument("--timeline-predictions", type=pathlib.Path,
+                    help="compare vanilla detector/dust around all proposed transition instants")
 parser.add_argument("--accept-eula", action="store_true", required=True,
                     help="confirm acceptance of Minecraft’s EULA for this disposable server")
 args = parser.parse_args()
 java, jar = (str(path.resolve(strict=True)) for path in (args.java, args.official_1_21_11_server_jar))
+prediction = {}
+baseline = (0, 1000, 3000, 6000, 9000, 11500, 12000, 13000, 18000, 23000)
+samples = baseline
+if args.timeline_predictions:
+    for row in args.timeline_predictions.read_text().splitlines():
+        t, _, _, normal, inverted = row.split()
+        time_index = int(t)
+        if time_index in prediction or not (0 <= int(normal) <= 15 and 0 <= int(inverted) <= 15):
+            raise ValueError(f"invalid prediction row: {row}")
+        prediction[time_index] = (int(normal), int(inverted))
+    if list(prediction) != list(range(24000)):
+        raise ValueError("prediction must list every daytime tick in order")
+    boundaries = [t for t, powers in prediction.items() if powers != prediction[(t - 1) % 24000]]
+    samples = sorted({(t + d) % 24000 for t in boundaries for d in (-1, 0, 1)}
+                     | set(range(0, 24000, 1277))
+                     | {0, 133, 1000, 3000, 6000, 9000, 11500, 11867, 12000,
+                        13000, 13670, 18000, 22330, 23000, 23999})
 with socket.socket() as reservation:
     reservation.bind(("127.0.0.1", 0))
     port = reservation.getsockname()[1]
@@ -39,10 +58,8 @@ simulation-distance=2
 level-seed=1
 """)
     with subprocess.Popen([java, "-Xms128m", "-Xmx512m", "-XX:ActiveProcessorCount=2",
-                           "-Djava.net.useSystemProxies=false",
-                           "-Dhttp.proxyHost=127.0.0.1", "-Dhttp.proxyPort=1",
-                           "-Dhttps.proxyHost=127.0.0.1", "-Dhttps.proxyPort=1",
-                           "-jar", jar, "nogui"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           "-Djava.net.useSystemProxies=false", "-Dhttp.proxyHost=127.0.0.1", "-Dhttp.proxyPort=1",
+                           "-Dhttps.proxyHost=127.0.0.1", "-Dhttps.proxyPort=1", "-jar", jar, "nogui"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, bufsize=1) as proc:
         lines = queue.Queue()
         def relay():
@@ -76,10 +93,10 @@ level-seed=1
                  "setblock 3 100 4 minecraft:redstone_wire", "setblock 8 100 4 minecraft:redstone_wire",
                  "say detector-ready")
             wait("detector-ready")
-            for when in (0, 1000, 3000, 6000, 9000, 11500, 12000, 13000, 18000, 23000):
-                send(f"time set {when}", f"say detector-time-{when}")
-                wait(f"detector-time-{when}")
-                time.sleep(2.55)  # > two twenty-tick detector opportunities under 20 TPS.
+            mismatches = 0
+            for when in samples:
+                send(f"time set {when}", "tick sprint 22")
+                wait(r"Sprint completed with")
                 checks = [(3, 3, "minecraft:daylight_detector", "normal", "inverted=false,"),
                           (8, 3, "minecraft:daylight_detector", "inverted", "inverted=true,"),
                           (3, 4, "minecraft:redstone_wire", "normalwire", ""),
@@ -102,7 +119,15 @@ level-seed=1
                         break
                 assert observed_time == when, (observed_time, when)
                 assert len(seen) == 4 and seen["normal"] == seen["normalwire"] and seen["inverted"] == seen["invertedwire"], seen
-                print(when, *(seen[name] for _, _, _, name, _ in checks), flush=True)
+                if prediction:
+                    actual = (seen["normal"], seen["inverted"])
+                    expected = prediction[when]
+                    mismatches += actual != expected
+                    print(when, *actual, *expected, "exact" if actual == expected else "mismatch", flush=True)
+                else:
+                    print(when, *(seen[name] for _, _, _, name, _ in checks), flush=True)
+            if mismatches:
+                raise RuntimeError(f"{mismatches} mismatching native detector samples")
         finally:
             if proc.poll() is None:
                 send("stop")
