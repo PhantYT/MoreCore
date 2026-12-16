@@ -46,6 +46,8 @@ pub(crate) mod ops;
 mod pair_checkpoint_recovery;
 #[cfg(test)]
 mod pair_drain_fixture;
+#[cfg(test)]
+mod pair_drain_state;
 mod passive_fixture;
 mod persistent_chunks;
 pub mod persistent_level;
