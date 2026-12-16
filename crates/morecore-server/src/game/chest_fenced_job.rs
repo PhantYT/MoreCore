@@ -744,8 +744,13 @@ mod tests {
         use morecore_types::ChunkPos;
 
         use crate::game::{
-            persistent_chunks::PersistentChunks, player_io::PlayerIo, region::Region, regions::Regionizer,
-            storage_io::DiskReply, world::WorldInfo,
+            chest_fence::{CacheLane, ChestFence, FencePhase, FenceTarget, WriteOutcome},
+            persistent_chunks::PersistentChunks,
+            player_io::PlayerIo,
+            region::Region,
+            regions::Regionizer,
+            storage_io::DiskReply,
+            world::WorldInfo,
         };
 
         let (dir, mut world, request) = fixture();
@@ -777,10 +782,25 @@ mod tests {
         assert!(player.advance().unwrap().is_empty()); // Ordinary but independent worker job is admitted.
         assert!(player.has_pending_writes());
 
+        let target = FenceTarget {
+            player: request.uuid,
+            chest: request.pos,
+        };
+        let mut lifecycle = ChestFence::default();
+        let reservation = lifecycle.begin(target).unwrap();
+        let (player_drained, terrain_drained) =
+            (player.participant_is_drained(target.player), terrain.is_drained());
+        assert!(lifecycle.may_submit(&reservation, player_drained, terrain_drained));
+        assert!(!lifecycle.ordinary_admission_open());
         let ticket = terrain
             .try_submit_live_chest_transfer(Box::new(LiveChestWork { request, checkpoint }))
             .map_err(|error| error.why)
             .unwrap();
+        let accepted = lifecycle
+            .accepted(&reservation, player_drained, terrain_drained, ticket)
+            .unwrap();
+        assert_eq!(lifecycle.phase(), FencePhase::InFlight);
+        assert!(!lifecycle.adopt(&accepted, CacheLane::Terrain, true));
         // Queue, but deliberately do not advance, an overlapping checkpoint.
         // The actors have no shared live fence yet: this owned test is the
         // caller responsible for not admitting or flushing this work.
@@ -801,7 +821,17 @@ mod tests {
         let Ok(DiskReply::ChestTransferLive(LiveChestOutcome::Applied(receipt))) = done.result else {
             panic!("expected successful owned disk transfer");
         };
-        assert!(terrain_cache.apply_retained_chest_adoption(&receipt.adoption));
+        assert_eq!((receipt.uuid, receipt.pos), (target.player, target.chest));
+        assert_eq!(receipt.adoption.pos(), target.chest);
+        assert!(!lifecycle.complete(&accepted, done.ticket + 1, WriteOutcome::Applied));
+        assert!(lifecycle.complete(&accepted, done.ticket, WriteOutcome::Applied));
+        assert_eq!(lifecycle.phase(), FencePhase::Adopting);
+        assert!(!lifecycle.ordinary_admission_open());
+        let terrain_adopted = terrain_cache.apply_retained_chest_adoption(&receipt.adoption);
+        assert!(terrain_adopted);
+        assert!(lifecycle.adopt(&accepted, CacheLane::Terrain, terrain_adopted));
+        assert!(!lifecycle.adopt(&accepted, CacheLane::Terrain, terrain_adopted));
+        assert!(!lifecycle.ordinary_admission_open());
         assert_eq!(terrain_cache.retained_plain_chest(POS), Some(receipt.chest_after));
         let next = ChunkPos::new(1, 0);
         assert!(!terrain.preload_portal(next, &info).unwrap());
@@ -810,7 +840,12 @@ mod tests {
         // Reporting false after only the first adoption cannot release the gate.
         player_cache.inventory.set(44, stone(6));
         let cache_before = std::array::from_fn::<_, 36, _>(|i| player_cache.inventory.get(i + 9));
-        assert_ne!(cache_before, receipt.player_before);
+        let player_match = cache_before == receipt.player_before;
+        assert!(!player_match);
+        assert!(lifecycle.adopt(&accepted, CacheLane::Player, player_match));
+        assert_eq!(lifecycle.phase(), FencePhase::Poisoned);
+        assert!(!lifecycle.ordinary_admission_open());
+        assert!(!lifecycle.adopt(&accepted, CacheLane::Player, true));
         assert!(!terrain.acknowledge_chest_adoption(ticket + 1, false));
         assert!(terrain.acknowledge_chest_adoption(ticket, false));
         assert!(!terrain.acknowledge_chest_adoption(ticket, true));
@@ -876,6 +911,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         use crate::game::{
+            chest_fence::{CacheLane, ChestFence, FencePhase, FenceTarget, WriteOutcome},
             persistent_chunks::PersistentChunks,
             player_io::PlayerIo,
             region::Region,
@@ -900,10 +936,25 @@ mod tests {
         let mut regions = Regionizer::<Region>::new(false);
         let mut terrain = PersistentChunks::start(&dir.0, dim, false).unwrap();
         let mut player = PlayerIo::start(&dir.0).unwrap();
+        let target = FenceTarget {
+            player: request.uuid,
+            chest: request.pos,
+        };
+        let mut lifecycle = ChestFence::default();
+        let reservation = lifecycle.begin(target).unwrap();
+        let (player_drained, terrain_drained) =
+            (player.participant_is_drained(target.player), terrain.is_drained());
+        assert!(lifecycle.may_submit(&reservation, player_drained, terrain_drained));
+        assert!(!lifecycle.ordinary_admission_open());
         let ticket = terrain
             .try_submit_live_chest_transfer(Box::new(LiveChestWork { request, checkpoint }))
             .map_err(|error| error.why)
             .unwrap();
+        let accepted = lifecycle
+            .accepted(&reservation, player_drained, terrain_drained, ticket)
+            .unwrap();
+        assert_eq!(lifecycle.phase(), FencePhase::InFlight);
+        assert!(!lifecycle.adopt(&accepted, CacheLane::Terrain, true));
 
         // A retained chest chunk is not an ordinary terrain-edit target.
         // Test actual queue admission using an independent generated chunk.
@@ -935,7 +986,17 @@ mod tests {
             panic!("expected successful owned disk transfer");
         };
         assert!(!terrain.acknowledge_chest_adoption(ticket + 1, true));
-        assert!(terrain_cache.apply_retained_chest_adoption(&receipt.adoption));
+        assert_eq!((receipt.uuid, receipt.pos), (target.player, target.chest));
+        assert_eq!(receipt.adoption.pos(), target.chest);
+        assert!(!lifecycle.complete(&accepted, done.ticket + 1, WriteOutcome::Applied));
+        assert!(lifecycle.complete(&accepted, done.ticket, WriteOutcome::Applied));
+        assert_eq!(lifecycle.phase(), FencePhase::Adopting);
+        assert!(!lifecycle.ordinary_admission_open());
+        let terrain_adopted = terrain_cache.apply_retained_chest_adoption(&receipt.adoption);
+        assert!(terrain_adopted);
+        assert!(lifecycle.adopt(&accepted, CacheLane::Terrain, terrain_adopted));
+        assert!(!lifecycle.adopt(&accepted, CacheLane::Terrain, terrain_adopted));
+        assert!(!lifecycle.ordinary_admission_open());
         assert_eq!(terrain_cache.retained_plain_chest(POS), Some(receipt.chest_after));
         let id = regions.owner_of(SectionPos::of(edit.chunk())).unwrap();
         let chunks = &mut regions.get_mut(id).unwrap().chunks;
@@ -961,6 +1022,7 @@ mod tests {
         for tick in 2..5 {
             terrain.before_tick(&mut regions, &info, biome, tick).unwrap();
             assert!(terrain.is_drained());
+            assert!(!lifecycle.ordinary_admission_open());
             assert!(player.has_pending_writes());
             assert!(!ordinary_path.exists());
             assert_eq!(
@@ -976,8 +1038,17 @@ mod tests {
         // Rebase the queued ordinary logout (still not admitted) onto the
         // adopted inventory; preserve its pending non-inventory change.
         player_cache.rotation[0] = 90.0;
+        let adopted_inventory = std::array::from_fn::<_, 36, _>(|i| player_cache.inventory.get(i + 9));
         player.queue_save(player_cache);
-        assert!(terrain.acknowledge_chest_adoption(ticket, true));
+        assert!(!lifecycle.ordinary_admission_open());
+        assert!(lifecycle.adopt(
+            &accepted,
+            CacheLane::Player,
+            adopted_inventory == receipt.player_after
+        ));
+        assert!(lifecycle.ordinary_admission_open());
+        assert_eq!(lifecycle.phase(), FencePhase::Idle);
+        assert!(terrain.acknowledge_chest_adoption(ticket, lifecycle.ordinary_admission_open()));
         assert!(!terrain.acknowledge_chest_adoption(ticket, true));
         terrain.before_tick(&mut regions, &info, biome, 5).unwrap();
         assert!(!terrain.is_drained(), "ordinary terrain edit is now admitted");
