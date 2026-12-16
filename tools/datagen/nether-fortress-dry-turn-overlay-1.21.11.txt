@@ -1,0 +1,64 @@
+left north 0 dry 1070 de2fde84f367d31c 16 100
+left north 0 pending-out 997 7cf0ed1d38b5145d 14 70
+left north 0 pending-in
+left north 0 unknown
+left north 1 dry 1150 49ac0464287fbf78 16 20
+left north 1 pending-out 1062 5368bd55d90f6b40 14 15
+left north 1 pending-in
+left north 1 unknown
+left south 0 dry 1070 006c30dcb07aa204 16 100
+left south 0 pending-out 997 b868c91490cc1ad5 14 70
+left south 0 pending-in
+left south 0 unknown
+left south 1 dry 1150 d5e569252fcdbd00 16 20
+left south 1 pending-out 1062 55258a57a7987350 14 15
+left south 1 pending-in
+left south 1 unknown
+left west 0 dry 948 f31a5caf9d5aa289 18 40
+left west 0 pending-out 875 027d7c42e95f31c2 16 10
+left west 0 pending-in
+left west 0 unknown
+left west 1 dry 998 947438a75ebd8d94 18 10
+left west 1 pending-out 910 82e74973a05e2b44 16 5
+left west 1 pending-in
+left west 1 unknown
+left east 0 dry 1070 3cc651efe125e004 16 100
+left east 0 pending-out 997 5e7669ad051870a1 14 70
+left east 0 pending-in
+left east 0 unknown
+left east 1 dry 1150 55b1e3cca3c5326c 16 20
+left east 1 pending-out 1062 255ac76e5391c21c 14 15
+left east 1 pending-in
+left east 1 unknown
+right north 0 dry 948 4776727d338e8755 18 40
+right north 0 pending-out 875 c9f1d3d6d0b660ba 16 10
+right north 0 pending-in
+right north 0 unknown
+right north 1 dry 998 e90ffbd2b55b0b38 18 10
+right north 1 pending-out 910 012f80a9a0aa2e1c 16 5
+right north 1 pending-in
+right north 1 unknown
+right south 0 dry 948 d008cea4698512e5 18 40
+right south 0 pending-out 875 585c5fb4e58e2b82 16 10
+right south 0 pending-in
+right south 0 unknown
+right south 1 dry 998 66248872214aaab0 18 10
+right south 1 pending-out 910 b019ddf9048dfb0c 16 5
+right south 1 pending-in
+right south 1 unknown
+right west 0 dry 948 48d435d6fbfee5f9 18 40
+right west 0 pending-out 875 4043821f7472dc22 16 10
+right west 0 pending-in
+right west 0 unknown
+right west 1 dry 998 bf3b76a0dc0c09d4 18 10
+right west 1 pending-out 910 af524906c35d9d0c 16 5
+right west 1 pending-in
+right west 1 unknown
+right east 0 dry 1070 1f0a953cf407c8ac 16 100
+right east 0 pending-out 997 87f5f5638a863229 14 70
+right east 0 pending-in
+right east 0 unknown
+right east 1 dry 1150 d179e87db1c0832c 16 20
+right east 1 pending-out 1062 148c01cf703772c4 14 15
+right east 1 pending-in
+right east 1 unknown

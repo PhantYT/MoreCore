@@ -746,25 +746,10 @@ pub fn fortress_corridor_turn_chest_intent(
     random: &mut crate::worldgen_random::LegacyRandom,
     observe: impl FnOnce([i32; 3]) -> Option<TurnChestTarget>,
 ) -> Option<Option<TurnChestIntent>> {
-    let x = match piece.kind {
-        Some(FortressCastlePieceKind::LeftTurn) => 3,
-        Some(FortressCastlePieceKind::RightTurn) => 1,
-        _ => return None,
-    };
-    let [a, b, c] = piece.min;
-    let [d, _, e] = piece.max;
-    if piece.filler_seed.is_some()
-        || [a.checked_add(4)?, b.checked_add(6)?, c.checked_add(4)?] != piece.max
-        || (0..3).any(|axis| clip_min[axis] > clip_max[axis])
-    {
+    if (0..3).any(|axis| clip_min[axis] > clip_max[axis]) {
         return None;
     }
-    let position = match facing {
-        FortressFacing::North => [a + x, b + 2, e - 3],
-        FortressFacing::South => [a + x, b + 2, c + 3],
-        FortressFacing::West => [d - 3, b + 2, c + x],
-        FortressFacing::East => [a + 3, b + 2, c + x],
-    };
+    let position = fortress_corridor_turn_chest_position(piece, facing)?;
     if !piece.chest_pending || !(0..3).all(|axis| (clip_min[axis]..=clip_max[axis]).contains(&position[axis]))
     {
         return Some(None);
@@ -777,6 +762,44 @@ pub fn fortress_corridor_turn_chest_intent(
         nether_bridge_loot_seed: (target == TurnChestTarget::WritableWithChestEntity)
             .then(|| random.next_u64() as i64),
     }))
+}
+
+fn fortress_corridor_turn_chest_position(
+    piece: FortressCastleSelection,
+    facing: FortressFacing,
+) -> Option<[i32; 3]> {
+    let x = match piece.kind {
+        Some(FortressCastlePieceKind::LeftTurn) => 3,
+        Some(FortressCastlePieceKind::RightTurn) => 1,
+        _ => return None,
+    };
+    let [a, b, c] = piece.min;
+    let [d, _, e] = piece.max;
+    if piece.filler_seed.is_some() || [a.checked_add(4)?, b.checked_add(6)?, c.checked_add(4)?] != piece.max {
+        return None;
+    }
+    Some(match facing {
+        FortressFacing::North => [a + x, b + 2, e - 3],
+        FortressFacing::South => [a + x, b + 2, c + 3],
+        FortressFacing::West => [d - 3, b + 2, c + x],
+        FortressFacing::East => [a + 3, b + 2, c + x],
+    })
+}
+
+fn dry_turn_in_clip(
+    mut piece: FortressCastleSelection,
+    facing: FortressFacing,
+    lo: [i32; 3],
+    hi: [i32; 3],
+) -> Option<FortressCastleSelection> {
+    let pos = fortress_corridor_turn_chest_position(piece, facing)?;
+    if piece.chest_pending && (0..3).all(|axis| (lo[axis]..=hi[axis]).contains(&pos[axis])) {
+        return None;
+    }
+    // A clipped-out chest does not consume native RNG or clear pending state.
+    // Normalize only this private value for the geometry-only primitive.
+    piece.chest_pending = false;
+    Some(piece)
 }
 
 #[cfg(test)]
@@ -1315,7 +1338,8 @@ pub enum FortressChunkPiece {
 
 /// Preview supported bridge pieces, small castle corridors, small castle
 /// corridor crossings, castle corridor stairs and balconies in native list order.
-/// Stalk rooms preserve dry crop states without growth. Entrance geometry is
+/// Stalk rooms preserve dry crop states without growth. Corridor turns allow
+/// only no pending chest or a pending chest outside the clip. Entrance geometry is
 /// supported only when its lava source is outside the clip. Any other selected
 /// program is refused before sampling terrain.
 pub fn fortress_mixed_start_chunk_overlay_intents(
@@ -1403,6 +1427,17 @@ fn fortress_start_chunk_overlay_impl(
                     Some(FortressCastlePieceKind::Balcony) => [8, 6, 8],
                     _ => [4, 6, 4],
                 }
+            }
+            FortressChunkPiece::Castle { piece, facing }
+                if admit_fences
+                    && matches!(
+                        piece.kind,
+                        Some(FortressCastlePieceKind::LeftTurn | FortressCastlePieceKind::RightTurn)
+                    )
+                    && (1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) =>
+            {
+                dry_turn_in_clip(piece, facing, lo, hi)?;
+                [4, 6, 4]
             }
             FortressChunkPiece::Castle { .. } => return None,
             FortressChunkPiece::Bridge {
@@ -1497,6 +1532,10 @@ fn fortress_start_chunk_overlay_impl(
                 Some(FortressCastlePieceKind::Balcony) => {
                     fortress_balcony_intents_with_supports(piece, facing, lo, hi, world_min_y, sample)?
                 }
+                Some(FortressCastlePieceKind::LeftTurn | FortressCastlePieceKind::RightTurn) => {
+                    let dry = dry_turn_in_clip(piece, facing, lo, hi)?;
+                    fortress_corridor_turn_intents_with_supports(dry, facing, lo, hi, world_min_y, sample)?
+                }
                 _ => return None,
             },
             FortressChunkPiece::Bridge {
@@ -1542,6 +1581,132 @@ fn fortress_start_chunk_overlay_impl(
         }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod dry_turn_overlay_tests {
+    use super::*;
+    use FortressBridgePieceKind::Room;
+    use FortressCastlePieceKind::{Balcony, LeftTurn, RightTurn};
+    use FortressChunkIntent::{MarkFenceShape, SetBlock};
+    use FortressChunkPiece::{Bridge, Castle};
+    use FortressFacing::{East, North, South, West};
+
+    #[test]
+    fn native_turns_match_dry_clip_without_chest_access_or_pending_consumption() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-dry-turn-overlay-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 64);
+        let mut observed = 0;
+        for line in cases.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let (facing, opposite) = match f[1] {
+                "north" => (North, South),
+                "south" => (South, North),
+                "west" => (West, East),
+                "east" => (East, West),
+                _ => panic!("{line}"),
+            };
+            let (kind, local_x) = if f[0] == "left" {
+                (LeftTurn, 3)
+            } else {
+                (RightTurn, 1)
+            };
+            let offset = match facing {
+                North | South => local_x,
+                East => 3,
+                West => 1,
+            };
+            let x = if f[3] == "pending-out" { 16 } else { 15 } - offset;
+            let turn = FortressCastleSelection {
+                kind: Some(kind),
+                min: [x, 48, 0],
+                max: [x + 4, 54, 4],
+                chest_pending: f[3].starts_with("pending"),
+                filler_seed: None,
+            };
+            let mut pieces = [
+                Bridge {
+                    piece: FortressBridgePiece {
+                        kind: Room,
+                        facing: opposite,
+                        min: [9, 39, 0],
+                        max: [15, 47, 6],
+                    },
+                    filler_seed: None,
+                },
+                Castle {
+                    piece: FortressCastleSelection {
+                        kind: Some(Balcony),
+                        min: [16, 54, 0],
+                        max: [24, 60, 8],
+                        chest_pending: false,
+                        filler_seed: None,
+                    },
+                    facing,
+                },
+                Castle { piece: turn, facing },
+            ];
+            if f[2] == "1" {
+                pieces.reverse();
+            }
+            if f[3] == "pending-in" {
+                assert!(
+                    fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |_| panic!(
+                        "in-clip pending chest sampled terrain"
+                    ))
+                    .is_none(),
+                    "{line}"
+                );
+                continue;
+            }
+            let actual = fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |p| {
+                if f[3] == "unknown" { None } else { Some(p[1] > 32) }
+            });
+            if f[3] == "unknown" {
+                assert!(actual.is_none(), "{line}");
+                continue;
+            }
+            if f[3] == "pending-out" {
+                assert!(
+                    pieces
+                        .iter()
+                        .any(|p| matches!(p, Castle { piece, .. } if piece.chest_pending))
+                );
+            }
+            let actual = actual.unwrap();
+            assert_eq!(actual.len(), f[4].parse::<usize>().unwrap(), "{line}");
+            let mut hash = 0xcbf29ce484222325_u64;
+            let mut marks = 0;
+            for step in actual {
+                let ([x, y, z], kind) = match step {
+                    SetBlock {
+                        pos,
+                        block: StartBlock::Air,
+                    } => (pos, 0),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherBricks,
+                    } => (pos, 1),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryFence(bits),
+                    } => (pos, 16 + i32::from(bits)),
+                    MarkFenceShape { pos } => {
+                        marks += 1;
+                        (pos, 32)
+                    }
+                    _ => panic!("{line}"),
+                };
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[5], 16).unwrap(), "{line}");
+            assert_eq!(marks, f[6].parse::<usize>().unwrap(), "{line}");
+            observed += f[7].parse::<usize>().unwrap();
+        }
+        assert!(observed > 0);
+    }
 }
 
 #[cfg(test)]
@@ -2085,6 +2250,9 @@ mod castle_start_chunk_overlay_tests {
             assert_eq!(hash, u64::from_str_radix(f[3], 16).unwrap(), "{line}");
 
             pieces[3] = castle(LeftTurn, facing, [0, 54, 0], [4, 60, 4]);
+            if let Castle { piece, .. } = &mut pieces[3] {
+                piece.chest_pending = true;
+            }
             assert!(
                 fortress_mixed_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |_| panic!()).is_none()
             );
