@@ -1319,7 +1319,7 @@ impl Region {
             };
             let chunk = pos.chunk();
             if !self.may_use(chunk)
-                || (!lightless && !self.chunks.crop_has_open_sky(pos))
+                || (!lightless && !self.chunks.loaded_surface_open_sky(pos))
                 || !self.has_active_terrain_viewer(chunk, range, viewer_start)
             {
                 continue;

@@ -883,6 +883,7 @@ mod tests {
             block_ack: None,
             last_crop_harvest_sequence: None,
             last_cake_bite_sequence: None,
+            last_daylight_use_sequence: None,
             last_floor_bell_ring: None,
             last_note_attack: None,
             last_cauldron_use: None,

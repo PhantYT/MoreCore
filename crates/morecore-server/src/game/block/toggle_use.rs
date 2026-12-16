@@ -21,6 +21,36 @@ pub(in super::super) fn toggle_single(state: BlockState) -> Option<BlockState> {
     state.with(property, next)
 }
 
+/// One canonical clear/open-sky sample at use time, not a ticking redstone source.
+pub(in crate::game) fn sample_daylight_detector_click(
+    state: BlockState,
+    day_time: i64,
+) -> Option<BlockState> {
+    use morecore_world::daylight_detector::daylight_detector_open_sky_1_21_11;
+
+    if !state.is_valid() || state.block().name != "daylight_detector" {
+        return None;
+    }
+    let next_inverted = match state.get("inverted")? {
+        "false" => true,
+        "true" => false,
+        _ => return None,
+    };
+    let daytime = day_time.rem_euclid(24_000) as u32;
+    let power = daylight_detector_open_sky_1_21_11(daytime)?;
+    let strength = if next_inverted {
+        power.inverted
+    } else {
+        power.normal
+    };
+    const LEVEL: [&str; 16] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+    ];
+    state
+        .with("inverted", if next_inverted { "true" } else { "false" })?
+        .with("power", LEVEL.get(usize::from(strength))?)
+}
+
 /// Ordinary trapdoors that admit manual use and preserve that choice without a power edge.
 pub(in crate::game) fn hand_openable_trapdoor(state: BlockState) -> bool {
     state.is_valid()
@@ -2070,6 +2100,28 @@ mod tests {
         }
         assert_eq!(candle_cake_variant("not_a_candle"), None);
         assert_eq!(candle_cake_variant("red_torch"), None);
+    }
+
+    #[test]
+    fn daylight_detector_click_samples_exact_target_mode_and_ignores_old_power() {
+        for inverted in [false, true] {
+            for power in 0..=15 {
+                let state =
+                    BlockState::parse(&format!("daylight_detector[inverted={inverted},power={power}]"))
+                        .unwrap();
+                for time in [6_000, 30_000, -18_000] {
+                    let next = sample_daylight_detector_click(state, time).unwrap();
+                    assert_eq!(
+                        next.get("inverted"),
+                        Some(if inverted { "false" } else { "true" })
+                    );
+                    assert_eq!(next.get("power"), Some(if inverted { "15" } else { "0" }));
+                }
+                let midnight = sample_daylight_detector_click(state, 18_000).unwrap();
+                assert_eq!(midnight.get("power"), Some(if inverted { "0" } else { "11" }));
+            }
+        }
+        assert!(sample_daylight_detector_click(BlockState::AIR, 6_000).is_none());
     }
 
     #[test]

@@ -120,6 +120,7 @@ pub struct ServerConfig {
     pub experimental_survival_cactus_planting: bool,
     pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
+    pub experimental_daylight_detector_use: bool,
     pub experimental_survival_cauldron_water: bool,
     pub experimental_survival_cauldron_powder_snow: bool,
     pub experimental_survival_cauldron_lava_draw: bool,
@@ -581,6 +582,11 @@ impl ServerConfig {
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
+            experimental_daylight_detector_use: core.world.experimental_daylight_detector_use
+                && core.world.experimental_block_use
+                && !core.world.experimental_weather
+                && !core.world.persistent
+                && !pregen_only,
             experimental_plain_flower_pots: core.world.experimental_plain_flower_pots
                 && !core.world.persistent,
             experimental_static_armor_stand: core.world.experimental_static_armor_stand
@@ -1834,6 +1840,21 @@ mod tests {
             core.world.persistent = flags & 4 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_death, flags == 3);
+        }
+    }
+
+    #[test]
+    fn daylight_detector_use_requires_explicit_volatile_block_use_without_weather() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..16 {
+            core.world.experimental_daylight_detector_use = flags & 1 != 0;
+            core.world.experimental_block_use = flags & 2 != 0;
+            core.world.experimental_weather = flags & 4 != 0;
+            core.world.persistent = flags & 8 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_daylight_detector_use, flags == 3);
         }
     }
 

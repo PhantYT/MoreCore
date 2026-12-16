@@ -48,6 +48,9 @@ legacy-sends-per-tick = 16
 [world]
 # Optional nearby block-placement audio for a small wood/stone/glass whitelist.
 experimental-placement-sound = false
+# Optional main-hand daylight detector inversion with a one-shot clear-sky sample.
+# Requires volatile block use and disabled experimental weather; no updates over time.
+experimental-daylight-detector-use = false
 # Optional horizontal comparators. Requires volatile block use and direct redstone.
 experimental-comparators = false
 # Operator test fixtures for static server-created ground items (no drops/physics).
@@ -234,6 +237,7 @@ pub struct WorldSection {
     pub experimental_survival_cactus_planting: bool,
     pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
+    pub experimental_daylight_detector_use: bool,
     pub experimental_survival_cauldron_water: bool,
     pub experimental_survival_cauldron_powder_snow: bool,
     pub experimental_survival_cauldron_lava_draw: bool,
@@ -419,6 +423,7 @@ impl Default for WorldSection {
             experimental_survival_cactus_planting: false,
             experimental_survival_berry_planting: false,
             experimental_block_use: false,
+            experimental_daylight_detector_use: false,
             experimental_survival_cauldron_water: false,
             experimental_survival_cauldron_powder_snow: false,
             experimental_survival_cauldron_lava_draw: false,

@@ -241,6 +241,7 @@ const seededContainedDrain = signDrainFixture || lanternDrainFixture || pickleDr
 const wetCandleFloorFixture = process.env.MC_PLAIN_WET_CANDLE_FLOOR === '1'
 const candleBucketFixture = wetCandleFloorFixture || process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
 const cakeFixture = cakeHeldFixture || process.env.MC_PLAIN_CAKE_USE === '1'
+const daylightDetectorFixture = process.env.MC_PLAIN_DAYLIGHT_DETECTOR_USE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-block-use-'))
 const binary = process.env.MC_PLAIN_BLOCK_USE_BINARY
   ? resolve(process.env.MC_PLAIN_BLOCK_USE_BINARY)
@@ -281,7 +282,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || wetRailFloorFixture || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetCopperDecorationFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || daylightDetectorFixture || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || wetRailFloorFixture || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetCopperDecorationFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       ((wetRailFloorFixture || seededContainedDrain) ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone,minecraft:water"\n' : '') +
       ((floorBellFixture || poweredFloorBellFixture) && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
@@ -365,7 +366,7 @@ async function launch (label, experimental) {
       ((concreteWetSlabFixture || (railBucketFixture && experimental)) ? 'experimental-water-bucket-slab = true\n' : '') +
       ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || concreteWetCandleFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || daylightDetectorFixture || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (((poweredFloorBellFixture || poweredCeilingBellFixture || poweredWallBellFixture) && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
@@ -383,6 +384,7 @@ async function launch (label, experimental) {
       (verticalPistonFixture && experimental ? 'experimental-vertical-empty-pistons = true\n' : '') +
       (pistonPushFixture && experimental ? 'experimental-piston-single-push = true\n' : '') +
       (cakeHeldFixture ? 'experimental-ground-items = true\n' : '') +
+      (daylightDetectorFixture && experimental ? 'experimental-daylight-detector-use = true\n' : '') +
       (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -518,6 +520,75 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (daylightDetectorFixture) {
+    const sensor = at(0, 2)
+    const cap = sensor.offset(0, 2, 0)
+    const clock = []
+    const asLong = value => Array.isArray(value)
+      ? Number(BigInt.asIntN(64, (BigInt(value[0]) << 32n) | BigInt(value[1] >>> 0)))
+      : Number(value)
+    actor.bot._client.on('update_time', packet => {
+      const raw = asLong(packet.time)
+      clock.push({ phase: Math.abs(raw), advancing: actor.legacy ? raw >= 0 : packet.tickDayTime })
+    })
+    const rule = actor.version === '1.21.11' ? 'minecraft:advance_time' : 'doDaylightCycle'
+    actor.bot.chat(`/gamerule ${rule} false`)
+    await wait(() => actor.messages.some(m => m.includes('Time advancement: false')), 'clock did not freeze')
+    actor.bot.chat('/time set noon')
+    await wait(() => clock.some(sample => sample.phase === 6000 && sample.advancing === false),
+      'missing authoritative frozen noon time packet')
+
+    await place('daylight_detector', 0, sensor)
+    await actor.bot.creative.setInventorySlot(44, new Item(actor.bot.registry.itemsByName.paper.id, 2))
+    select(8)
+    await wait(() => actor.bot.inventory.slots[44]?.count === 2, 'missing controlled paper hand')
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival')
+    await sendFence()
+    const exact = (inverted, power) => both(state =>
+      block(state, sensor)?.name === 'daylight_detector' &&
+      property(state, sensor, 'inverted') === String(inverted) &&
+      property(state, sensor, 'power') === String(power)
+    )
+    const tap = (hand = 0, sequence = ++actor.sequence) => actor.bot._client.write('block_place', {
+      hand, location: sensor, direction: 2, cursorX: 0.5, cursorY: 0.25, cursorZ: 0,
+      insideBlock: false, worldBorderHit: false, sequence
+    })
+    assert.ok(exact(false, 0), 'placement must not sample daylight')
+    tap(1)
+    await sendFence()
+    assert.ok(exact(false, 0), 'off-hand tap must not sample or toggle')
+    const sequence = ++actor.sequence
+    tap(0, sequence)
+    if (!enabled) {
+      await sendFence()
+      assert.ok(exact(false, 0), 'ordinary block-use opt-in alone enabled the detector')
+      assert.equal(actor.bot.inventory.slots[44]?.count, 2)
+      console.log(`PASS ${actor.version}: daylight detector remains off without its dedicated opt-in.`)
+      return
+    }
+    await wait(() => exact(true, 0), 'noon inversion was not replicated with exact power zero')
+    if (!actor.legacy) {
+      tap(0, sequence)
+      await sendFence()
+      assert.ok(exact(true, 0), 'a duplicate modern sequence toggled the exact detector')
+    }
+    tap()
+    await wait(() => exact(false, 15), 'clear noon normal mode did not sample exact power 15')
+    actor.bot.chat(`/setblock ${cap.x} ${cap.y} ${cap.z} glass`)
+    await wait(() => both(state => block(state, cap)?.name === 'glass'), 'missing transparent roof')
+    tap()
+    await sendFence()
+    assert.ok(exact(false, 15), 'even the transparent roof must refuse the strict open-sky click')
+    actor.bot.chat(`/setblock ${cap.x} ${cap.y} ${cap.z} air`)
+    await wait(() => both(state => block(state, cap)?.name === 'air'), 'roof did not disappear')
+    tap()
+    await wait(() => exact(true, 0), 'opening the roof did not restore the immediate exact sample')
+    assert.equal(actor.bot.inventory.slots[44]?.count, 2, 'click spent or rewrote held paper')
+    assert.ok(clock.at(-1)?.phase === 6000 && clock.at(-1)?.advancing === false)
+    console.log(`PASS ${actor.version}: main-hand open-sky detector sampled frozen noon; roof/offhand/replay refused and hand intact.`)
+    return
   }
   if (multipartCollision) {
     // Genuine second client occupies only the upper door cube. The lower

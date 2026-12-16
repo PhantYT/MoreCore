@@ -7291,6 +7291,56 @@ impl Region {
         true
     }
 
+    /// Handle a known visible detector without loading terrain or changing a hand.
+    /// A recognized but refused main-hand click only corrects client prediction.
+    fn try_sample_daylight_detector(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+        sequence: i32,
+    ) -> bool {
+        let p = &self.players[player];
+        if !self.may_use(pos.chunk()) || !p.view.sent.contains(&pos.chunk()) {
+            return false;
+        }
+        let Some(old) = self
+            .chunks
+            .loaded_terrain_block(pos)
+            .filter(|s| s.is_valid() && s.block().name == "daylight_detector")
+        else {
+            return false;
+        };
+        let modern = p.version != ProtocolVersion::V1_16_5;
+        let [x, y, z] = p.pos;
+        let admitted = ctx.world.dimension == Dimension::Overworld
+            && matches!(p.game_mode, GameMode::Survival | GameMode::Creative)
+            && p.vitals.is_alive()
+            && (!modern
+                || (sequence >= 0 && p.last_daylight_use_sequence.is_none_or(|last| sequence > last)))
+            && self.vetted_terrain_item_target(ctx, player, pos)
+            && self.chunks.loaded_surface_open_sky(pos)
+            && clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+                self.may_use(sample.chunk())
+                    && self
+                        .chunks
+                        .loaded_terrain_block(sample)
+                        .is_some_and(BlockState::is_air)
+            });
+        if admitted
+            && let Some(next) = block::toggle_use::sample_daylight_detector_click(old, ctx.world.day_time)
+            && self.change_blocks(ctx, &[(pos, next)], None)
+        {
+            if modern {
+                self.players[player].last_daylight_use_sequence = Some(sequence);
+            }
+            return true;
+        }
+        self.players[player].conn.send(&BlockUpdate { pos, state: old.0 });
+        true
+    }
+
     fn try_toggle_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
         let p = &self.players[i];
         let (min, max) = self.build_limits(ctx, p);
@@ -7502,6 +7552,13 @@ impl Region {
             && ctx.config.experimental_block_use
             && hand == Hand::Main
             && self.try_use_creative_wood_or_copper(ctx, i, pos, face)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_daylight_detector_use
+            && hand == Hand::Main
+            && self.try_sample_daylight_detector(ctx, i, pos, face, sequence)
         {
             return;
         }

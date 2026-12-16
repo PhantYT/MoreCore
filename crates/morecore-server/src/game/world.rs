@@ -735,8 +735,8 @@ impl Chunks {
     }
 
     /// The actual signed terrain heightmap, not potentially delayed wire light.
-    /// Strict fallback: even transparent coverage rejects open-sky growth.
-    pub(super) fn crop_has_open_sky(&self, pos: BlockPos) -> bool {
+    /// Even transparent coverage rejects this strict open-sky check.
+    pub(super) fn loaded_surface_open_sky(&self, pos: BlockPos) -> bool {
         let Some(holder) = self.map.get(&pos.chunk()).filter(|h| !h.placeholder) else {
             return false;
         };
@@ -2113,14 +2113,14 @@ mod tests {
         let crop = BlockState::parse("potatoes[age=0]").unwrap();
         let stone = BlockState::parse("stone").unwrap();
         let cover = BlockPos::new(3, 7, 5);
-        assert!(!chunks.crop_has_open_sky(pos));
+        assert!(!chunks.loaded_surface_open_sky(pos));
         assert!(chunks.load(pos.chunk(), 0, &world));
         chunks.set_block(pos, crop).unwrap();
-        assert!(chunks.crop_has_open_sky(pos));
+        assert!(chunks.loaded_surface_open_sky(pos));
         chunks.set_block(cover, stone).unwrap();
-        assert!(!chunks.crop_has_open_sky(pos));
+        assert!(!chunks.loaded_surface_open_sky(pos));
         chunks.set_block(cover, BlockState::AIR).unwrap();
-        assert!(chunks.crop_has_open_sky(pos));
+        assert!(chunks.loaded_surface_open_sky(pos));
     }
 
     struct TestDir(std::path::PathBuf);
