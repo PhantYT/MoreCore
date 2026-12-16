@@ -1315,6 +1315,33 @@ impl Region {
             .is_some_and(|(holder, stamp)| self.daylight_watches.sampled(pos, holder, stamp))
     }
 
+    #[cfg(test)]
+    fn certified_lamp_source_route(
+        &self,
+        ctx: &Shared<'_>,
+        source: BlockPos,
+        lamp: BlockPos,
+    ) -> Option<(super::daylight_watches::CertifiedSourceRoute, u8)> {
+        use super::block::toggle_use::is_daylight_detector;
+        use morecore_types::Direction;
+        if source.chunk() != lamp.chunk()
+            || !Direction::ALL
+                .into_iter()
+                .any(|side| side != Direction::Up && source.relative(side) == lamp)
+        {
+            return None;
+        }
+        let state = self
+            .chunks
+            .loaded_terrain_block(source)
+            .filter(|&s| is_daylight_detector(s))?;
+        let (holder, stamp) = self.daylight_sample_stamp(ctx, source, state)?;
+        let route = self
+            .daylight_watches
+            .certified_source_route(source, holder, stamp)?;
+        Some((route, state.get("power")?.parse().ok()?))
+    }
+
     fn tick_daylight_detector_watches(&mut self, ctx: &Shared<'_>) {
         use super::block::toggle_use::{is_daylight_detector, sample_daylight_detector_stable_mode};
         if !ctx.config.experimental_daylight_detector_periodic
@@ -3278,7 +3305,7 @@ mod tests {
 
     #[test]
     fn owned_post_periodic_lamp_debt_accepts_same_receiver_but_not_identical_replacement() {
-        use super::super::block::daylight_lamp_release::{FixtureSourceRoute, OwnedLampRelease};
+        use super::super::block::daylight_lamp_release::OwnedLampRelease;
         use super::super::block::lamp_power::DaylightLampObservation::{KnownZero, Powered, Unknown};
         use super::super::daylight_watches::lamp_cells::Budget;
         use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
@@ -3323,15 +3350,7 @@ mod tests {
         regions.resolve(0);
         let region = regions.get_mut(id).unwrap();
 
-        // Fixture owns the detector route: no source/roof edits except the
-        // actual periodic update. Only receiver identities are proven by the
-        // real write owner; this number is not a production source receipt.
         world.set_day_time_command(false, 13_650);
-        let route = FixtureSourceRoute {
-            source,
-            incarnation: 1,
-            epoch: world.daylight_clock_epoch,
-        };
         let mut debt = OwnedLampRelease::default();
         for (pos, state) in [(source, detector), (kept, lamp), (replaced, lamp)] {
             assert_eq!(
@@ -3349,6 +3368,10 @@ mod tests {
             let stamp = region.chunks.rehearse_lamp_cell_enrollment(pos, &budget).unwrap();
             let input = region.observe_sampled_daylight_lamp(&scene(&config, &world), pos);
             assert_eq!(input, Some(Powered));
+            let (route, power) = region
+                .certified_lamp_source_route(&scene(&config, &world), source, pos)
+                .unwrap();
+            assert!(power > 0);
             assert!(debt.enroll_after_periodic(world.age, pos, stamp, route, input));
         }
 
@@ -3357,6 +3380,11 @@ mod tests {
         assert_eq!(
             region.observe_sampled_daylight_lamp(&scene(&config, &world), kept),
             Some(Unknown)
+        );
+        assert!(
+            region
+                .certified_lamp_source_route(&scene(&config, &world), source, kept)
+                .is_none()
         );
         region.tick_daylight_detector_watches(&scene(&config, &world));
         assert_eq!(region.chunks.block(source), detector.with("power", "0"));
@@ -3392,7 +3420,12 @@ mod tests {
                         age,
                         pos,
                         region.chunks.rehearsed_lamp_cell(pos),
-                        route,
+                        region
+                            .certified_lamp_source_route(&scene(&config, &world), source, pos)
+                            .map(|(route, power)| {
+                                assert_eq!(power, 0);
+                                route
+                            }),
                         input
                     ),
                     age == 24 && pos == kept
@@ -3404,13 +3437,17 @@ mod tests {
                 );
             }
         }
-        assert!(!debt.decide_after_periodic(
-            world.age,
-            kept,
-            region.chunks.rehearsed_lamp_cell(kept),
-            route,
-            Some(KnownZero)
-        ));
+        assert!(
+            !debt.decide_after_periodic(
+                world.age,
+                kept,
+                region.chunks.rehearsed_lamp_cell(kept),
+                region
+                    .certified_lamp_source_route(&scene(&config, &world), source, kept)
+                    .map(|(route, _)| route),
+                Some(KnownZero)
+            )
+        );
     }
 
     #[test]

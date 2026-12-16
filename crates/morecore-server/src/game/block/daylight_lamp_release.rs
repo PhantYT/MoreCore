@@ -21,6 +21,7 @@ struct Binding {
     lamp_incarnation: u64,
     expected_lit: BlockState,
     source: BlockPos,
+    source_holder: u64,
     source_incarnation: u64,
     // Invalidating the clock or sky/route proof requires retiring this binding.
     route_epoch: u64,
@@ -133,14 +134,7 @@ impl Queue {
 use super::lamp_power::DaylightLampObservation;
 use crate::game::daylight_watches::lamp_cells::Stamp;
 
-/// Only the lamp half is authenticated by this owned rehearsal. Source
-/// incarnation/route epoch are still explicit fixture assumptions.
-#[derive(Clone, Copy)]
-pub(in crate::game) struct FixtureSourceRoute {
-    pub(in crate::game) source: BlockPos,
-    pub(in crate::game) incarnation: u64,
-    pub(in crate::game) epoch: u64,
-}
+use crate::game::daylight_watches::CertifiedSourceRoute;
 
 #[derive(Default)]
 pub(in crate::game) struct OwnedLampRelease(Queue);
@@ -151,14 +145,15 @@ impl OwnedLampRelease {
         age: i64,
         lamp: BlockPos,
         stamp: Stamp,
-        source: FixtureSourceRoute,
+        source: CertifiedSourceRoute,
         input: Option<DaylightLampObservation>,
     ) -> bool {
         if input != Some(DaylightLampObservation::Powered) {
             return false;
         }
         let (holder, lamp_incarnation, expected_lit) = stamp.release_identity();
-        if expected_lit.get("lit") != Some("true") {
+        let (source, source_holder, source_incarnation, route_epoch) = source.identity();
+        if source_holder != holder || expected_lit.get("lit") != Some("true") {
             return false;
         }
         self.0.enroll_powered(
@@ -169,9 +164,10 @@ impl OwnedLampRelease {
                 holder,
                 lamp_incarnation,
                 expected_lit,
-                source: source.source,
-                source_incarnation: source.incarnation,
-                route_epoch: source.epoch,
+                source,
+                source_holder,
+                source_incarnation,
+                route_epoch,
             },
         )
     }
@@ -183,7 +179,7 @@ impl OwnedLampRelease {
         age: i64,
         lamp: BlockPos,
         actual: Option<Stamp>,
-        source: FixtureSourceRoute,
+        source: Option<CertifiedSourceRoute>,
         input: Option<DaylightLampObservation>,
     ) -> bool {
         let Some(binding) = self.0.binding_at(lamp) else {
@@ -191,9 +187,13 @@ impl OwnedLampRelease {
         };
         let expected = (binding.holder, binding.lamp_incarnation, binding.expected_lit);
         if actual.map(Stamp::release_identity) != Some(expected)
-            || binding.source != source.source
-            || binding.source_incarnation != source.incarnation
-            || binding.route_epoch != source.epoch
+            || source.map(CertifiedSourceRoute::identity)
+                != Some((
+                    binding.source,
+                    binding.source_holder,
+                    binding.source_incarnation,
+                    binding.route_epoch,
+                ))
         {
             // This bridge is used synchronously with a read from the owner.
             // A missing receiver is not observed zero, nor a delivery permit.
@@ -226,6 +226,7 @@ mod tests {
             lamp_incarnation: 16,
             expected_lit: BlockState(123),
             source: BlockPos::new(x - 1, 4, 8),
+            source_holder: 9,
             source_incarnation: 17,
             route_epoch: 2,
         }
@@ -235,11 +236,17 @@ mod tests {
     fn owned_bridge_requires_exact_receiver_even_when_the_ordinary_power_observation_is_zero() {
         use crate::game::daylight_watches::lamp_cells::{Budget, Lamps};
         let pos = BlockPos::new(8, 4, 8);
-        let source = FixtureSourceRoute {
-            source: BlockPos::new(7, 4, 8),
-            incarnation: 10,
-            epoch: 1,
+        use crate::game::daylight_watches::{DaylightBudget, DaylightWatches, SampleStamp};
+        let source_pos = BlockPos::new(7, 4, 8);
+        let mut sources = DaylightWatches::default();
+        sources.watch(source_pos, 21, &DaylightBudget::default());
+        let sample = SampleStamp {
+            state: BlockState::parse("daylight_detector[inverted=false,power=1]").unwrap(),
+            world_age: 19,
+            clock_epoch: 1,
         };
+        sources.certify(source_pos, 21, sample);
+        let source = sources.certified_source_route(source_pos, 21, sample).unwrap();
         let budget = Budget::default();
         let mut cells = Lamps::default();
         let mut release = OwnedLampRelease::default();
@@ -249,12 +256,12 @@ mod tests {
         let powered = Some(DaylightLampObservation::Powered);
         assert!(!release.enroll_after_periodic(19, pos, exact, source, zero));
         assert!(release.enroll_after_periodic(19, pos, exact, source, powered));
-        assert!(!release.decide_after_periodic(20, pos, Some(exact), source, zero));
+        assert!(!release.decide_after_periodic(20, pos, Some(exact), Some(source), zero));
         cells.retire_cell(pos);
         let replacement = cells.enroll(pos, 21, lamp, &budget).unwrap();
         assert_ne!(replacement, exact);
-        assert!(!release.decide_after_periodic(24, pos, Some(replacement), source, zero));
-        assert!(!release.decide_after_periodic(24, pos, Some(exact), source, zero));
+        assert!(!release.decide_after_periodic(24, pos, Some(replacement), Some(source), zero));
+        assert!(!release.decide_after_periodic(24, pos, Some(exact), Some(source), zero));
     }
 
     #[test]

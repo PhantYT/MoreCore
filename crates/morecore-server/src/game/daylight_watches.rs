@@ -62,6 +62,24 @@ impl SampleStamp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SourceGeneration(u64);
 
+/// Identity of a specific currently certified source, excluding sampled power
+/// so the same physical route survives its own periodic power transition.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CertifiedSourceRoute {
+    source: BlockPos,
+    holder: u64,
+    generation: SourceGeneration,
+    epoch: u64,
+}
+
+#[cfg(test)]
+impl CertifiedSourceRoute {
+    pub(super) fn identity(self) -> (BlockPos, u64, u64, u64) {
+        (self.source, self.holder, self.generation.0, self.epoch)
+    }
+}
+
 #[cfg(test)]
 fn next_source() -> SourceGeneration {
     use std::sync::atomic::AtomicU64;
@@ -157,6 +175,22 @@ impl DaylightWatches {
     pub(super) fn sampled(&self, at: BlockPos, holder: u64, sample: SampleStamp) -> bool {
         self.0.get(&key(at)).is_some_and(|watch| {
             watch.holder == holder && watch.sample.is_some_and(|prior| prior.is_current(sample))
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn certified_source_route(
+        &self,
+        at: BlockPos,
+        holder: u64,
+        current: SampleStamp,
+    ) -> Option<CertifiedSourceRoute> {
+        let watch = self.0.get(&key(at))?;
+        self.sampled(at, holder, current).then_some(CertifiedSourceRoute {
+            source: at,
+            holder,
+            generation: watch.generation,
+            epoch: current.clock_epoch,
         })
     }
 
