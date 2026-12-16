@@ -709,6 +709,37 @@ fn decode_inventory_image(raw: &[u8], uuid: u128) -> Result<(PlayerData, [Option
     Ok((data, inventory))
 }
 
+/// Bounded, offset-independent observation of an already held participant.
+/// No pathname opens or syncs; the caller checks the held file identity.
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn observe_inventory_handle(
+    file: &File,
+    uuid: u128,
+    dimension: morecore_types::Dimension,
+) -> Result<[u8; 32], Error> {
+    use std::os::unix::fs::FileExt as _;
+
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(Error::Invalid("playerdata participant is not a regular file"));
+    }
+    let size = usize::try_from(meta.len()).map_err(|_| Error::TooLarge)?;
+    if size > MAX_FILE_BYTES {
+        return Err(Error::TooLarge);
+    }
+    let mut compressed = vec![0; size];
+    file.read_exact_at(&mut compressed, 0)?;
+    if file.read_at(&mut [0], meta.len())? != 0 || file.metadata()?.len() != meta.len() {
+        return Err(Error::Invalid("playerdata changed while reading held file"));
+    }
+    let raw = decompress_gzip_image_impl(&compressed, true)?;
+    let (data, _) = decode_inventory_image(&raw, uuid)?;
+    if data.dimension != dimension.key() {
+        return Err(Error::Invalid("playerdata dimension does not match the journal"));
+    }
+    Ok(Sha256::digest(&raw).into())
+}
+
 /// Read the exact, decompressed on-disk bytes of a supported existing player
 /// participant after syncing its file and directory. This makes an observed
 /// post-image safe to use after a prior ambiguous rename. The caller must own

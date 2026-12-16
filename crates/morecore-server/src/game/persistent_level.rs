@@ -397,6 +397,67 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    struct ObservedPlayer {
+        directory: File,
+        file: File,
+        digest: [u8; 32],
+    }
+
+    #[cfg(test)]
+    impl RegisteredPending<'_> {
+        fn observe_player(&self, trusted: &Registration) -> Option<ObservedPlayer> {
+            use crate::{game::playerdata::observe_inventory_handle, profile::uuid_string};
+
+            if !self.still_exact(trusted) {
+                return None;
+            }
+            let held = PathBuf::from(format!("/proc/self/fd/{}", self._directory.as_raw_fd()));
+            let open_player_dir = || {
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                    .open(held.join("playerdata"))
+            };
+            let directory = open_player_dir().ok()?;
+            let held_players = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+            let name = held_players.join(format!("{}.dat", uuid_string(self.scope.2)));
+            let file = open_ordinary_source_read_handle(&name).ok()?;
+            let digest = observe_inventory_handle(&file, self.scope.2, self.scope.0).ok()?;
+            let again = open_ordinary_source_read_handle(&name).ok()?;
+            if key(&again.metadata().ok()?) != key(&file.metadata().ok()?)
+                || key(&open_player_dir().ok()?.metadata().ok()?) != key(&directory.metadata().ok()?)
+                || observe_inventory_handle(&again, self.scope.2, self.scope.0).ok()? != digest
+                || !self.still_exact(trusted)
+            {
+                return None;
+            }
+            Some(ObservedPlayer {
+                directory,
+                file,
+                digest,
+            })
+        }
+    }
+
+    #[cfg(test)]
+    impl ObservedPlayer {
+        fn still_exact(&self, pending: &RegisteredPending<'_>, trusted: &Registration) -> bool {
+            let same = |before: &File, after: &File| {
+                before
+                    .metadata()
+                    .ok()
+                    .zip(after.metadata().ok())
+                    .is_some_and(|(a, b)| key(&a) == key(&b))
+            };
+            pending.observe_player(trusted).is_some_and(|again| {
+                self.digest == again.digest
+                    && same(&self.file, &again.file)
+                    && same(&self.directory, &again.directory)
+            })
+        }
+    }
+
+    #[cfg(test)]
     #[test]
     fn registered_offline_restart_inspection_refuses_stale_journal_and_session_without_writes() {
         use crate::game::{
@@ -463,19 +524,82 @@ mod paired_root_witness {
         let current = RegisteredPending::inspect(&lease, &trusted, scope, digest).unwrap();
         assert!(current.still_exact(&trusted));
 
+        // Setup uses the ordinary codec; observations below never write or
+        // sync their source. A valid player need not be a journal endpoint.
+        use crate::{
+            game::playerdata::{PlayerData, observe_inventory_handle},
+            profile::uuid_string,
+        };
+        use std::{
+            io::{Seek, SeekFrom},
+            os::unix::fs::symlink,
+        };
+        let players = root.join("playerdata");
+        let profile = players.join(format!("{}.dat", uuid_string(scope.2)));
+        let mut player = PlayerData::new(
+            scope.2,
+            [1.5, 64.0, 1.5],
+            [0.0; 2],
+            GameMode::Survival,
+            scope.0.key(),
+        );
+        let exact_profile = player.encode_gzip().unwrap();
+        fs::create_dir(&players).unwrap();
+        fs::write(&profile, &exact_profile).unwrap();
+        let held = current.observe_player(&trusted).unwrap();
+        assert_eq!(held.digest, pending_digest(&player.encode().unwrap()));
+        assert!(held.still_exact(&current, &trusted));
+        let mut offset = File::open(&profile).unwrap();
+        offset.seek(SeekFrom::Start(7)).unwrap();
+        assert_eq!(
+            observe_inventory_handle(&offset, scope.2, scope.0).unwrap(),
+            held.digest
+        );
+        assert_eq!(offset.stream_position().unwrap(), 7);
+
+        let replacement = players.join("new.dat");
+        fs::write(&replacement, &exact_profile).unwrap();
+        fs::rename(&replacement, &profile).unwrap();
+        assert!(!held.still_exact(&current, &trusted)); // Byte-identical inode replacement.
+        let newer = current.observe_player(&trusted).unwrap();
+        player.rotation[0] = 45.0;
+        fs::write(&profile, player.encode_gzip().unwrap()).unwrap();
+        assert!(!newer.still_exact(&current, &trusted)); // Same inode, different bytes.
+
+        player.dimension = Dimension::Nether.key().to_owned();
+        fs::write(&profile, player.encode_gzip().unwrap()).unwrap();
+        assert!(current.observe_player(&trusted).is_none());
+        let displaced = root.join("retained-playerdata");
+        fs::rename(&players, &displaced).unwrap();
+        symlink(&displaced, &players).unwrap();
+        assert!(current.observe_player(&trusted).is_none());
+        fs::remove_file(&players).unwrap();
+        fs::rename(&displaced, &players).unwrap();
+        fs::remove_file(&profile).unwrap();
+        let linked = root.join("linked.dat");
+        fs::write(&linked, &exact_profile).unwrap();
+        symlink(&linked, &profile).unwrap();
+        assert!(current.observe_player(&trusted).is_none());
+        fs::remove_file(&profile).unwrap();
+        fs::write(&profile, &exact_profile).unwrap();
+        let present = current.observe_player(&trusted).unwrap();
+        assert_eq!(fs::read(&profile).unwrap(), exact_profile);
+        assert_eq!(fs::read(&linked).unwrap(), exact_profile);
+
         let session = root.join(SESSION_FILE);
         let session_bytes = fs::read(&session).unwrap();
         let replacement = root.join("new.session");
         fs::write(&replacement, &session_bytes).unwrap();
         fs::rename(&replacement, &session).unwrap();
         assert!(!current.still_exact(&trusted));
+        assert!(!present.still_exact(&current, &trusted));
         assert!(RegisteredPending::inspect(&lease, &trusted, scope, digest).is_none());
         drop(lease);
         assert_eq!(fs::read(session).unwrap(), session_bytes);
         assert_eq!(fs::read(marker).unwrap(), raw);
         assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), before_level);
         assert_eq!(fs::read(root.join(MARKER)).unwrap(), registration);
-        assert!(!root.join("playerdata").exists());
+        assert_eq!(fs::read(profile).unwrap(), exact_profile);
     }
 
     #[cfg(test)]
