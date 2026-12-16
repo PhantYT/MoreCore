@@ -176,6 +176,31 @@ pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
 /// Exact outputs for two vertically paired masonry slabs.
+const WOOL_CARPETS: [(&str, &str); 16] = [
+    ("white_wool", "white_carpet"),
+    ("orange_wool", "orange_carpet"),
+    ("magenta_wool", "magenta_carpet"),
+    ("light_blue_wool", "light_blue_carpet"),
+    ("yellow_wool", "yellow_carpet"),
+    ("lime_wool", "lime_carpet"),
+    ("pink_wool", "pink_carpet"),
+    ("gray_wool", "gray_carpet"),
+    ("light_gray_wool", "light_gray_carpet"),
+    ("cyan_wool", "cyan_carpet"),
+    ("purple_wool", "purple_carpet"),
+    ("blue_wool", "blue_carpet"),
+    ("brown_wool", "brown_carpet"),
+    ("green_wool", "green_carpet"),
+    ("red_wool", "red_carpet"),
+    ("black_wool", "black_carpet"),
+];
+
+pub(super) fn wool_carpet(wool: &str) -> Option<&'static str> {
+    WOOL_CARPETS
+        .iter()
+        .find_map(|&(input, output)| (input == wool).then_some(output))
+}
+
 pub(super) fn chiseled_masonry(slab: &str) -> Option<&'static str> {
     Some(match slab {
         "quartz_slab" => "chiseled_quartz_block",
@@ -779,6 +804,14 @@ impl Workbench {
                     && rail_sides(Iron) =>
             {
                 ("activator_rail", 6)
+            }
+            0b000_000_011 | 0b000_000_110 | 0b000_011_000 | 0b000_110_000 | 0b011_000_000 | 0b110_000_000
+                if uniform(Ingredient::Wool) =>
+            {
+                (
+                    wool_carpet(self.exact_material(&materials, |item| item == Ingredient::Wool)?)?,
+                    3,
+                )
             }
             0b000_000_011 | 0b000_000_110 | 0b000_011_000 | 0b000_110_000 | 0b011_000_000 | 0b110_000_000
                 if uniform(Plank) =>
@@ -6113,6 +6146,48 @@ mod tests {
                 assert!(bench.pickup(37, 0));
             }
             assert!(bench.result().is_none());
+        }
+    }
+
+    #[test]
+    fn exact_colored_carpet_workbench_accepts_every_horizontal_offset() {
+        for (wool, carpet) in WOOL_CARPETS {
+            let other = if wool == "white_wool" {
+                "red_wool"
+            } else {
+                "white_wool"
+            };
+            for (cells, second, exact) in [
+                ([1, 2], wool, true),
+                ([2, 3], wool, true),
+                ([4, 5], wool, true),
+                ([5, 6], wool, true),
+                ([7, 8], wool, true),
+                ([8, 9], wool, true),
+                ([1, 4], wool, false),
+                ([1, 3], wool, false),
+                ([1, 2], other, false),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(wool, 2));
+                backpack[28] = Some(item(second, 2));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                for (source, cell) in [37, 38].into_iter().zip(cells) {
+                    assert!(bench.pickup(source, 0));
+                    assert!(bench.pickup(cell, 1));
+                    assert!(bench.pickup(source, 0));
+                }
+                assert_eq!(bench.result(), exact.then(|| item(carpet, 3)));
+                if exact {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[27], Some(item(wool, 1)));
+                    assert_eq!(plan.backpack[28], Some(item(second, 1)));
+                    assert_eq!(plan.backpack[35], Some(item(carpet, 3)));
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                }
+                assert_eq!(bench.backpack, backpack);
+            }
         }
     }
 

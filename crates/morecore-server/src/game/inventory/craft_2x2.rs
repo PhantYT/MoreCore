@@ -4,7 +4,7 @@
 use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
-use super::super::workbench::{chiseled_masonry, cut_copper_result, wooden_controls};
+use super::super::workbench::{chiseled_masonry, cut_copper_result, wooden_controls, wool_carpet};
 
 const WOOD: [(&str, &str); 6] = [
     ("oak_log", "oak_planks"),
@@ -209,8 +209,14 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
             ("coarse_dirt", 4)
         }
         0b1111 if materials == [Some("snowball"); 4] => ("snow_block", 1),
-        0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "white_wool") => {
-            ("white_carpet", 3)
+        0b0011 | 0b1100
+            if first_material.and_then(wool_carpet).is_some()
+                && materials
+                    .iter()
+                    .flatten()
+                    .all(|&item| Some(item) == first_material) =>
+        {
+            (wool_carpet(first_material?)?, 3)
         }
         0b1111
             if materials.iter().filter(|&&m| m == Some("paper")).count() == 3
@@ -1178,6 +1184,23 @@ mod tests {
                 grid[(slot + 1) % 4] = Some(item(ingot, 1));
                 assert_eq!(plan(grid), None);
             }
+        }
+    }
+
+    #[test]
+    fn exact_colored_carpet_personal_grid_needs_matching_wool_in_one_row() {
+        for (wool, output) in [
+            ("red_wool", "red_carpet"),
+            ("light_blue_wool", "light_blue_carpet"),
+        ] {
+            let stack = Some(item(wool, 2));
+            for grid in [[stack, stack, None, None], [None, None, stack, stack]] {
+                let crafted = plan(grid).unwrap();
+                assert_eq!(crafted.output, item(output, 3));
+                assert_eq!(crafted.remaining, grid.map(|slot| slot.map(|_| item(wool, 1))));
+            }
+            assert!(plan([stack, None, stack, None]).is_none());
+            assert!(plan([stack, Some(item("white_wool", 1)), None, None]).is_none());
         }
     }
 
