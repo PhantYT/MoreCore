@@ -1,0 +1,16 @@
+north 0 2244 1f438574a54fd292 44 63 48 2
+north 0 unknown
+north 1 2708 ba626a1434ad674d 44 0 30 0
+north 1 unknown
+south 0 2244 cb3eaf125e77c38a 44 63 48 2
+south 0 unknown
+south 1 2708 d4f5000a72d4f105 44 0 30 0
+south 1 unknown
+west 0 2244 6df542de12a75c42 44 63 48 2
+west 0 unknown
+west 1 2708 91bef822fac5a685 44 0 30 0
+west 1 unknown
+east 0 2244 0d5595eb3f3820be 44 63 48 2
+east 0 unknown
+east 1 2708 1707f52417bd5119 44 0 30 0
+east 1 unknown

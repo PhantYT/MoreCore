@@ -1009,8 +1009,50 @@ pub fn fortress_simple_start_chunk_overlay(
     chunk_origin: [i32; 2],
     world_min_y: i32,
     world_max_y: i32,
-    mut replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
 ) -> Option<Vec<([i32; 3], StartBlock)>> {
+    fortress_start_chunk_overlay_impl(pieces, chunk_origin, world_min_y, world_max_y, false, replaceable)?
+        .into_iter()
+        .map(|intent| match intent {
+            FortressChunkIntent::SetBlock { pos, block } => Some((pos, block)),
+            FortressChunkIntent::MarkFenceShape { .. } => None,
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FortressChunkIntent {
+    SetBlock {
+        pos: [i32; 3],
+        block: StartBlock,
+    },
+    /// Schedule a fence shape recheck, not the result of performing it.
+    MarkFenceShape {
+        pos: [i32; 3],
+    },
+}
+
+/// Preview supported bridge crossing, end filler, straight bridge, and room
+/// crossing pieces in StructureStart order. Native fence marks are emitted
+/// immediately after their block intent, but are never executed here.
+pub fn fortress_start_chunk_overlay_intents(
+    pieces: &[(FortressBridgePiece, Option<i32>)],
+    chunk_origin: [i32; 2],
+    world_min_y: i32,
+    world_max_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<FortressChunkIntent>> {
+    fortress_start_chunk_overlay_impl(pieces, chunk_origin, world_min_y, world_max_y, true, replaceable)
+}
+
+fn fortress_start_chunk_overlay_impl(
+    pieces: &[(FortressBridgePiece, Option<i32>)],
+    chunk_origin: [i32; 2],
+    world_min_y: i32,
+    world_max_y: i32,
+    admit_fences: bool,
+    mut replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<Vec<FortressChunkIntent>> {
     use std::collections::BTreeMap;
 
     let [x, z] = chunk_origin;
@@ -1032,11 +1074,20 @@ pub fn fortress_simple_start_chunk_overlay(
     for &index in &selected {
         let (piece, seed) = pieces[index];
         let dimensions = match piece.kind {
-            FortressBridgePieceKind::Crossing if seed.is_none() => {
+            FortressBridgePieceKind::Crossing
+            | FortressBridgePieceKind::Straight
+            | FortressBridgePieceKind::Room
+                if seed.is_none() && (admit_fences || piece.kind == FortressBridgePieceKind::Crossing) =>
+            {
                 if !(1..=384).contains(&piece.min[1].checked_sub(world_min_y)?) {
                     return None;
                 }
-                [18, 9, 18]
+                match piece.kind {
+                    FortressBridgePieceKind::Crossing => [18, 9, 18],
+                    FortressBridgePieceKind::Room => [6, 8, 6],
+                    _ if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => [18, 9, 4],
+                    _ => [4, 9, 18],
+                }
             }
             FortressBridgePieceKind::EndFiller if seed.is_some() => {
                 if matches!(piece.facing, FortressFacing::East | FortressFacing::West) {
@@ -1056,23 +1107,131 @@ pub fn fortress_simple_start_chunk_overlay(
     let mut result = Vec::new();
     for index in selected {
         let (piece, seed) = pieces[index];
-        let writes = if piece.kind == FortressBridgePieceKind::Crossing {
-            // The crossing's support columns are below its own body and disjoint.
-            fortress_crossing_intents_with_supports(piece, lo, hi, world_min_y, |pos| {
-                match overlay.get(&pos) {
-                    Some(StartBlock::Air) => Some(true),
-                    Some(StartBlock::NetherBricks) => Some(false),
-                    Some(_) => None,
-                    None => replaceable(pos),
-                }
-            })?
-        } else {
-            fortress_end_filler_intents(piece, seed, lo, hi)?
+        // In the supported programs, supports start below the body and
+        // their columns are disjoint, so only preceding pieces can affect reads.
+        let sample = |pos| match overlay.get(&pos) {
+            Some(StartBlock::Air) => Some(true),
+            Some(StartBlock::NetherBricks | StartBlock::DryFence(_)) => Some(false),
+            Some(_) => None,
+            None => replaceable(pos),
         };
-        overlay.extend(writes.iter().copied());
-        result.extend(writes);
+        let writes = match piece.kind {
+            FortressBridgePieceKind::Crossing => {
+                fortress_crossing_intents_with_supports(piece, lo, hi, world_min_y, sample)?
+            }
+            FortressBridgePieceKind::Straight => {
+                fortress_straight_intents_with_supports(piece, lo, hi, world_min_y, sample)?
+            }
+            FortressBridgePieceKind::Room => {
+                fortress_room_intents_with_supports(piece, lo, hi, world_min_y, sample)?
+            }
+            FortressBridgePieceKind::EndFiller => fortress_end_filler_intents(piece, seed, lo, hi)?,
+            _ => return None,
+        };
+        for (pos, block) in writes {
+            overlay.insert(pos, block);
+            result.push(FortressChunkIntent::SetBlock { pos, block });
+            match block {
+                StartBlock::DryFence(_) => result.push(FortressChunkIntent::MarkFenceShape { pos }),
+                StartBlock::Air | StartBlock::NetherBricks => {}
+                _ => return None,
+            }
+        }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod fenced_start_chunk_overlay_tests {
+    use super::*;
+    use FortressBridgePieceKind::{Room, Straight, Throne};
+    use FortressChunkIntent::{MarkFenceShape, SetBlock};
+    use FortressFacing::{East, North, South, West};
+
+    #[test]
+    fn native_straight_and_room_overlay_matches_ordered_fence_marks() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-fenced-overlay-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 16);
+        for line in cases.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let (facing, opposite) = match f[0] {
+                "north" => (North, South),
+                "south" => (South, North),
+                "west" => (West, East),
+                "east" => (East, West),
+                _ => panic!("{line}"),
+            };
+            let (x, z) = if matches!(facing, East | West) {
+                (18, 4)
+            } else {
+                (4, 18)
+            };
+            let piece = |kind, facing, min, max| FortressBridgePiece {
+                kind,
+                facing,
+                min,
+                max,
+            };
+            let mut pieces = [
+                (piece(Straight, facing, [0, 38, 0], [x, 47, z]), None),
+                (piece(Straight, facing, [0, 43, 0], [x, 52, z]), None),
+                (piece(Throne, facing, [16, 54, 0], [22, 62, 6]), None),
+                (piece(Room, opposite, [0, 59, 0], [6, 67, 6]), None),
+            ];
+            if f[1] == "1" {
+                pieces.reverse();
+            }
+            let actual = fortress_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |p| {
+                if f[2] == "unknown" { None } else { Some(p[1] > 32) }
+            });
+            if f[2] == "unknown" {
+                assert!(actual.is_none(), "{line}");
+                continue;
+            }
+
+            let actual = actual.unwrap();
+            assert_eq!(actual.len(), f[2].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(
+                actual
+                    .iter()
+                    .filter(|e| matches!(e, MarkFenceShape { .. }))
+                    .count(),
+                f[4].parse::<usize>().unwrap(),
+                "{line}"
+            );
+            let mut hash = 0xcbf29ce484222325_u64;
+            for step in actual {
+                let ([x, y, z], kind) = match step {
+                    SetBlock {
+                        pos,
+                        block: StartBlock::Air,
+                    } => (pos, 0),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::NetherBricks,
+                    } => (pos, 1),
+                    SetBlock {
+                        pos,
+                        block: StartBlock::DryFence(bits),
+                    } => (pos, 16 + i32::from(bits)),
+                    MarkFenceShape { pos } => (pos, 32),
+                    _ => panic!(),
+                };
+                for word in [x, y, z, kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[3], 16).unwrap(), "{line}");
+            assert!(fortress_simple_start_chunk_overlay(&pieces, [0, 0], 0, 127, |_| panic!()).is_none());
+            pieces
+                .iter_mut()
+                .find(|(piece, _)| piece.kind == Throne)
+                .unwrap()
+                .0
+                .min[0] = 0;
+            assert!(fortress_start_chunk_overlay_intents(&pieces, [0, 0], 0, 127, |_| panic!()).is_none());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1997,7 +2156,7 @@ mod tests {
             );
             if reads > 0 {
                 assert!(
-                    fortress_small_corridor_intents_with_supports(piece, facing, lo, hi, 0, |_| None)
+                    fortress_small_corridor_intents_with_supports(piece, facing, lo, hi, 0, |_| { None })
                         .is_none()
                 );
             }
@@ -2111,7 +2270,7 @@ mod tests {
             );
             if reads > 0 {
                 assert!(
-                    fortress_small_crossing_intents_with_supports(piece, facing, lo, hi, 0, |_| None)
+                    fortress_small_crossing_intents_with_supports(piece, facing, lo, hi, 0, |_| { None })
                         .is_none()
                 );
             }
@@ -2453,7 +2612,7 @@ mod tests {
             );
             if reads > 0 {
                 assert!(
-                    fortress_corridor_turn_intents_with_supports(piece, facing, lo, hi, 0, |_| None)
+                    fortress_corridor_turn_intents_with_supports(piece, facing, lo, hi, 0, |_| { None })
                         .is_none()
                 );
             }
