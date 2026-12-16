@@ -554,3 +554,139 @@ fn actual_fortress_entrance_has_dry_clip_and_refuses_its_lava_center() {
     assert_eq!(matched, [[1, 1], [1, 1]]);
     assert!(scratch.0.read_dir().unwrap().next().is_none());
 }
+
+#[test]
+fn actual_fortress_turns_clip_pending_chests_without_applying_loot() {
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = EmptyWorkdir(std::env::temp_dir().join(format!(
+        "morecore-dry-fortress-turn-{}-{nonce}",
+        std::process::id()
+    )));
+    fs::create_dir(&scratch.0).unwrap();
+    let vectors = include_str!("../../../tools/datagen/nether-fortress-generated-dry-turn-1.21.11.txt");
+    assert_eq!(vectors.lines().count(), 6);
+    let mut matched = [[0; 3]; 2];
+    let mut boundary: [Vec<(&str, i32, i32)>; 2] = [Vec::new(), Vec::new()];
+    for line in vectors.lines() {
+        let f = line.split_whitespace().collect::<Vec<_>>();
+        let output = Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&scratch.0)
+            .args(["nether-fortress-plan", "--biome-checked-candidate-overlay"])
+            .args([f[0], f[1], f[2], f[3], f[4], "--synthetic-ground", "32"])
+            .output()
+            .unwrap();
+        let fallback = usize::from(f[5] == "1");
+        let (x, z) = (f[3].parse::<i32>().unwrap(), f[4].parse::<i32>().unwrap());
+        let identity = f[10].split(':').collect::<Vec<_>>();
+        assert_eq!(identity.len(), 4);
+        assert!(f[9].split(',').any(|i| i == identity[0]));
+        if identity[3] == "1" {
+            boundary[fallback].push((f[10], x, z));
+        }
+        if f[11] == "pending-in" {
+            assert_eq!(identity[3], "1");
+            assert!(!output.status.success() && output.stdout.is_empty(), "{line}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("no complete supported clip"));
+            assert_eq!(f[12].parse::<i32>().unwrap().div_euclid(16), x);
+            assert_eq!(f[14].parse::<i32>().unwrap().div_euclid(16), z);
+            matched[fallback][2] += 1;
+            continue;
+        }
+        assert_eq!(f[11], "dry");
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{line}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        assert!(!text.contains("minecraft:chest") && !text.contains("loot") && !text.contains("fluid-tick"));
+        if fallback == 1 {
+            assert!(text.contains("biome-route\tfortress-after-bastion-biome-rejection\n"));
+            assert!(text.contains(&format!("rejected-bastion-biome\t{}\n", f[7])));
+        } else {
+            assert!(text.contains("biome-route\tfortress-first\n"));
+        }
+        assert!(text.contains(&format!("fortress-biome\t{}\n", f[6])));
+        assert!(text.contains(&format!("piece-count\t{}\n", f[8])));
+        let indices = f[9].replace(',', "\t");
+        assert!(text.contains(&format!("selected-indices\t{indices}\n")));
+        assert!(text.contains(&format!("event-count\t{}\n", f[12])));
+        let mut hash = 0xcbf29ce484222325_u64;
+        let mut events = 0;
+        let mut marks = 0;
+        let mut stairs = 0;
+        let mut soil = 0;
+        let mut wart = 0;
+        for row in text
+            .lines()
+            .skip_while(|line| !line.starts_with("index\t"))
+            .skip(1)
+        {
+            let col = row.split('\t').collect::<Vec<_>>();
+            assert_eq!(col[0].parse::<usize>().unwrap(), events);
+            events += 1;
+            let kind = match (col[4], col[5], col[6]) {
+                ("set-block", "minecraft:air", "-") => 0,
+                ("set-block", "minecraft:nether_bricks", "-") => 1,
+                ("set-block", "minecraft:nether_brick_fence", bits) => 16 + bits.parse::<i32>().unwrap(),
+                ("mark-fence-shape", "-", "-") => {
+                    marks += 1;
+                    32
+                }
+                ("set-block", "minecraft:soul_sand", "-") => {
+                    soil += 1;
+                    44
+                }
+                ("set-block", "minecraft:nether_wart[age=0]", "-") => {
+                    wart += 1;
+                    45
+                }
+                ("set-block", stair, "-") => {
+                    let facing = stair
+                        .strip_prefix("minecraft:nether_brick_stairs[facing=")
+                        .and_then(|piece| {
+                            piece.strip_suffix(",half=bottom,shape=straight,waterlogged=false]")
+                        })
+                        .unwrap_or_else(|| panic!("{row}"));
+                    stairs += 1;
+                    40 + match facing {
+                        "north" => 0,
+                        "east" => 1,
+                        "south" => 2,
+                        "west" => 3,
+                        _ => panic!("{row}"),
+                    }
+                }
+                _ => panic!("{row}"),
+            };
+            for word in [
+                col[1].parse::<i32>().unwrap(),
+                col[2].parse().unwrap(),
+                col[3].parse().unwrap(),
+                kind,
+            ] {
+                hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+            }
+        }
+        assert_eq!(events, f[12].parse::<usize>().unwrap(), "{line}");
+        assert_eq!(hash, u64::from_str_radix(f[13], 16).unwrap(), "{line}");
+        assert_eq!(
+            [marks, stairs, soil, wart],
+            [14, 15, 16, 17].map(|i| f[i].parse::<usize>().unwrap()),
+            "{line}"
+        );
+        matched[fallback][identity[3].parse::<usize>().unwrap()] += 1;
+    }
+    assert_eq!(matched, [[1, 1, 1], [1, 1, 1]]);
+    for pair in boundary {
+        let [(t0, x0, z0), (t1, x1, z1)] = pair[..] else {
+            panic!("expected paired clips")
+        };
+        assert_eq!(t0, t1);
+        assert_eq!(x0.abs_diff(x1) + z0.abs_diff(z1), 1);
+    }
+    assert!(scratch.0.read_dir().unwrap().next().is_none());
+}

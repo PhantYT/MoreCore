@@ -56,6 +56,10 @@ import net.minecraft.world.level.levelgen.structure.structures.NetherFortressPie
 
 final class WorldgenFortressCandidateOverlayProbe {
     private record Capture(long events, long hash, int marks, int stairs, int soulSand, int wart) {}
+    private static final class ChestIntent extends RuntimeException {
+        final BlockPos pos;
+        ChestIntent(BlockPos pos) { this.pos = pos.immutable(); }
+    }
     private static final class LavaIntent extends RuntimeException {
         final BlockPos pos;
         LavaIntent(BlockPos pos) { this.pos = pos.immutable(); }
@@ -101,7 +105,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var pending = TagLoader.loadTagsForExistingRegistries(resources, builtIn);
             var registries = RegistryDataLoader.load(resources, TagLoader.buildUpdatedLookups(builtIn, pending),
                 RegistryDataLoader.WORLDGEN_REGISTRIES);
-            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room", "--balcony").contains(args[0]))
+            if (args.length == 1 && List.of("--castle-stairs", "--dry-entrance", "--stalk-room", "--balcony", "--dry-turn").contains(args[0]))
                 runWeightedClips(args[0], registries, builtIn, resources);
             else run(args, registries);
         }
@@ -146,7 +150,7 @@ final class WorldgenFortressCandidateOverlayProbe {
             var selected = start.getPieces().stream().filter(p -> p.getBoundingBox().intersects(clip)).toList();
             int mask = 0;
             for (var p : selected) mask |= pieceMask(p);
-            if ((mask & (64 | 256 | 512 | 1024 | 2048)) != 0) {
+            if ((mask & (64 | 256 | 512 | 1024 | 2048 | 4096)) != 0) {
                 if (!refused) {
                     refused = true;
                     System.out.printf("%d %d %d %d %d %d %d refused%n", seed, candidate.x, candidate.z,
@@ -191,7 +195,15 @@ final class WorldgenFortressCandidateOverlayProbe {
             boolean entrances = mode.equals("--dry-entrance");
             boolean stalkRooms = mode.equals("--stalk-room");
             boolean balconies = mode.equals("--balcony");
-            int[][] rows = balconies ? new int[][]{
+            boolean turns = mode.equals("--dry-turn");
+            // Turn rows carry the native insertion index, pending flag and
+            // optional in-clip chest position that the proxy must never read.
+            int[][] rows = turns ? new int[][]{
+                    {915884948,-87,-108,-85,-112,35,0}, {915884948,-87,-108,-86,-114,79,1},
+                    {915884948,-87,-108,-85,-114,79,1,-1360,60,-1818},
+                    {915884948,-93,-35,-95,-36,29,0}, {915884948,-105,120,-100,123,72,1},
+                    {915884948,-105,120,-100,122,72,1,-1599,61,1967}}
+                : balconies ? new int[][]{
                     {915884948,-60,49,-65,45}, {915884948,-60,49,-64,45}, {915884948,-80,-25,-78,-22},
                     {915884948,-66,0,-59,3}, {915884948,-66,0,-59,4}, {915884948,-93,-35,-95,-38}}
                 : stalkRooms ? new int[][]{
@@ -250,10 +262,36 @@ final class WorldgenFortressCandidateOverlayProbe {
                     if (all.get(i) instanceof NetherFortressPieces.CastleCorridorTBalconyPiece)
                         balconyOrientations.add(i + ":" + all.get(i).getOrientation().getName());
                 }
-                int required = balconies ? 2048 : stalkRooms ? 1024 : entrances ? 512 : 256;
+                int required = turns ? 4096 : balconies ? 2048 : stalkRooms ? 1024 : entrances ? 512 : 256;
                 if ((mask & required) == 0 || (mask & 64) != 0 || indices.size() > 8)
                     throw new AssertionError("clip outside supported piece palette");
-                if (balconies) {
+                if (turns) {
+                    int turnIndex = row[5];
+                    boolean pending = row[6] != 0;
+                    var turn = all.get(turnIndex);
+                    if (pieceMask(turn) != 4096 || !indices.contains(Integer.toString(turnIndex)))
+                        throw new AssertionError("expected native selected turn");
+                    var flag = turn.getClass().getDeclaredField("isNeedingChest");
+                    flag.setAccessible(true);
+                    if (flag.getBoolean(turn) != pending) throw new AssertionError("unexpected native pending flag");
+                    var prefix = String.format("%d %d %d %d %d %d %s %s %d %s %d:%s:%s:%d",
+                        seed, candidate.x, candidate.z, chunk.x, chunk.z, fallback ? 1 : 0,
+                        fortressBiome, rejectedBiome, all.size(), String.join(",", indices), turnIndex,
+                        turn instanceof NetherFortressPieces.CastleSmallCorridorLeftTurnPiece ? "left" : "right",
+                        turn.getOrientation().getName(), pending ? 1 : 0);
+                    try {
+                        var result = capture(start, generator, factory, heights, chunk, clip, true);
+                        if (row.length != 7 || flag.getBoolean(turn) != pending)
+                            throw new AssertionError("pending chest boundary was not preserved");
+                        System.out.printf("%s dry %d %016x %d %d %d %d%n", prefix, result.events(), result.hash(),
+                            result.marks(), result.stairs(), result.soulSand(), result.wart());
+                    } catch (ChestIntent chest) {
+                        if (row.length != 10 || !chest.pos.equals(new BlockPos(row[7],row[8],row[9])))
+                            throw new AssertionError("unexpected native chest placement attempt", chest);
+                        System.out.printf("%s pending-in %d %d %d%n", prefix,
+                            chest.pos.getX(), chest.pos.getY(), chest.pos.getZ());
+                    }
+                } else if (balconies) {
                     var result = capture(start, generator, factory, heights, chunk, clip);
                     if (result.marks() == 0) throw new AssertionError("expected visible dry fence marks");
                     System.out.printf("%d %d %d %d %d %d %s %s %d %s %d %016x %d %d %s%n",
@@ -302,6 +340,12 @@ final class WorldgenFortressCandidateOverlayProbe {
 
     private static Capture capture(StructureStart start, NoiseBasedChunkGenerator generator,
             PalettedContainerFactory factory, LevelHeightAccessor height, ChunkPos chunk, BoundingBox clip) {
+        return capture(start, generator, factory, height, chunk, clip, false);
+    }
+
+    private static Capture capture(StructureStart start, NoiseBasedChunkGenerator generator,
+            PalettedContainerFactory factory, LevelHeightAccessor height, ChunkPos chunk, BoundingBox clip,
+            boolean guardChest) {
         var blocks = new HashMap<BlockPos, BlockState>();
         long[] write = {0, 0xcbf29ce484222325L};
         int[] specialWrites = {0,0,0};
@@ -321,6 +365,9 @@ final class WorldgenFortressCandidateOverlayProbe {
                 case "getChunk" -> protoChunk;
                 case "getBlockState" -> {
                     var at = (BlockPos)a[0];
+                    if (guardChest && StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames -> frames.anyMatch(frame ->
+                            frame.getMethodName().equals("createChest") && frame.getDeclaringClass() == StructurePiece.class)))
+                        throw new ChestIntent(at);
                     var placed = blocks.get(at);
                     yield placed != null ? placed : at.getY() <= 32
                         ? Blocks.NETHERRACK.defaultBlockState() : Blocks.AIR.defaultBlockState();
@@ -359,6 +406,8 @@ final class WorldgenFortressCandidateOverlayProbe {
         if (p instanceof NetherFortressPieces.CastleEntrance) return 512;
         if (p instanceof NetherFortressPieces.CastleStalkRoom) return 1024;
         if (p instanceof NetherFortressPieces.CastleCorridorTBalconyPiece) return 2048;
+        if (p instanceof NetherFortressPieces.CastleSmallCorridorLeftTurnPiece
+            || p instanceof NetherFortressPieces.CastleSmallCorridorRightTurnPiece) return 4096;
         return 64;
     }
 }

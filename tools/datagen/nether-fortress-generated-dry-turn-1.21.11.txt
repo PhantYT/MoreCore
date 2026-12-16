@@ -1,0 +1,6 @@
+915884948 -87 -108 -85 -112 0 minecraft:nether_wastes - 158 35,37,38 35:left:east:0 dry 772 30c663cd37dadaad 10 0 0 0
+915884948 -87 -108 -86 -114 0 minecraft:nether_wastes - 158 51,76,77,79,84,85,92,129 79:left:north:1 dry 3765 46015f889f59730b 46 0 0 0
+915884948 -87 -108 -85 -114 0 minecraft:nether_wastes - 158 51,76,77,79,85,109,114 79:left:north:1 pending-in -1360 60 -1818
+915884948 -93 -35 -95 -36 1 minecraft:basalt_deltas minecraft:basalt_deltas 134 29,43,60,67,68,99 29:right:west:0 dry 4279 3b3d3a64173f6341 46 21 0 0
+915884948 -105 120 -100 123 1 minecraft:nether_wastes minecraft:basalt_deltas 148 72 72:left:east:1 dry 115 70ccc2a142e6cdaa 2 0 0 0
+915884948 -105 120 -100 122 1 minecraft:nether_wastes minecraft:basalt_deltas 148 53,59,60,61,62,63,65,72 72:left:east:1 pending-in -1599 61 1967
