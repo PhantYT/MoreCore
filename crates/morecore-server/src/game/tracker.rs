@@ -82,6 +82,9 @@ fn ground_item_fall_cell(state: morecore_data::BlockState) -> FallCell {
     if info.has_fluid() {
         return FallCell::Fluid;
     }
+    if morecore_data::block_has_tag(state.block_id(), "wool_carpets") {
+        return FallCell::WoolCarpet;
+    }
     if morecore_data::block_has_tag(state.block_id(), "slabs") {
         return match (state.get("type"), state.get("waterlogged")) {
             (Some("bottom"), Some("false")) => FallCell::LowerSlab,
@@ -927,6 +930,24 @@ mod tests {
             super::ground_item_fall_cell(BlockState(u16::MAX)),
             FallCell::Unknown
         );
+    }
+
+    #[test]
+    fn falling_items_classify_only_wool_carpets_as_sixteenth_block_surfaces() {
+        use morecore_data::BlockState;
+
+        for name in ["white_carpet", "red_carpet", "black_carpet"] {
+            assert_eq!(
+                super::ground_item_fall_cell(BlockState::parse(name).unwrap()),
+                FallCell::WoolCarpet
+            );
+        }
+        for name in ["moss_carpet", "pale_moss_carpet"] {
+            assert_eq!(
+                super::ground_item_fall_cell(BlockState::parse(name).unwrap()),
+                FallCell::Unknown
+            );
+        }
     }
 
     #[test]

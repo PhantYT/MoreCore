@@ -27,6 +27,7 @@ pub(super) enum FallCell {
     Air,
     FullSolid,
     LowerSlab,
+    WoolCarpet,
     /// Unloaded/unowned chunks, unsupported collision shapes, or undecodable states.
     Unknown,
     Fluid,
@@ -159,9 +160,12 @@ impl GroundItem {
         let z = z.floor() as i32;
         let occupied = old_y.floor() as i32;
         let occupied_cell = probe(BlockPos::new(x, occupied, z));
-        if occupied_cell != FallCell::Air
-            && !(occupied_cell == FallCell::LowerSlab && old_y >= f64::from(occupied) + 0.5 + FLOOR_CLEARANCE)
-        {
+        let within_partial_cell = match occupied_cell {
+            FallCell::LowerSlab => old_y >= f64::from(occupied) + 0.5 + FLOOR_CLEARANCE,
+            FallCell::WoolCarpet => old_y >= f64::from(occupied) + 1.0 / 16.0 + FLOOR_CLEARANCE,
+            _ => false,
+        };
+        if occupied_cell != FallCell::Air && !within_partial_cell {
             fall.down_speed = 0.0;
             return FallStep::Frozen;
         }
@@ -180,8 +184,12 @@ impl GroundItem {
             };
             match cell {
                 FallCell::Air => {}
-                FallCell::FullSolid | FallCell::LowerSlab => {
-                    let top = if cell == FallCell::LowerSlab { 0.5 } else { 1.0 };
+                FallCell::FullSolid | FallCell::LowerSlab | FallCell::WoolCarpet => {
+                    let top = match cell {
+                        FallCell::LowerSlab => 0.5,
+                        FallCell::WoolCarpet => 1.0 / 16.0,
+                        _ => 1.0,
+                    };
                     let resting_y = f64::from(y) + top + FLOOR_CLEARANCE;
                     if resting_y < next_y {
                         continue;
@@ -540,6 +548,40 @@ mod tests {
         item.pos[1] = 64.5;
         assert_eq!(item.step_fall(slab), FallStep::Frozen);
         assert_eq!(item.pos[1], 64.5);
+    }
+
+    #[test]
+    fn falling_item_lands_exactly_on_wool_carpet_then_resumes_after_removal() {
+        let start = [-0.5, 65.125, -16.1];
+        let mut item = GroundItem::new(1, 1, start, gold(3), 0, -64, 319).unwrap();
+        item.enable_fall();
+        let carpet = |pos: BlockPos| match pos.y {
+            64 => FallCell::WoolCarpet,
+            63 => FallCell::FullSolid,
+            _ => FallCell::Air,
+        };
+        assert_eq!(item.step_fall(carpet), FallStep::Moved);
+        for _ in 0..15 {
+            match item.step_fall(carpet) {
+                FallStep::Moved => assert!(item.pos[1] > 64.1875),
+                FallStep::Rested => break,
+                other => panic!("unexpected step: {other:?}"),
+            }
+        }
+        assert_eq!(item.pos, [-0.5, 64.1875, -16.1]);
+        assert_eq!(item.step_fall(carpet), FallStep::Rested);
+        let bare = |pos: BlockPos| {
+            if pos.y == 63 {
+                FallCell::FullSolid
+            } else {
+                FallCell::Air
+            }
+        };
+        assert_eq!(item.step_fall(bare), FallStep::Moved);
+        assert!(item.pos[1] < 64.1875);
+        assert_eq!(item.step_fall(bare), FallStep::Rested);
+        assert_eq!(item.pos, [-0.5, 64.125, -16.1]);
+        assert_eq!(item.stack(), Some(gold(3)));
     }
 
     #[test]
