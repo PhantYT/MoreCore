@@ -101,3 +101,21 @@ Unrelated cells don't affect the identity. Neither this fixture nor the
 release rehearsal has a live enrollment path; lighting, inventory and
 normal lamp behavior are unchanged. A future coordinator still needs to
 bind identities to its actual source receipts and ordered writes.
+
+## Owned lamp identity bound to a post-sample decision
+
+The combined owned fixture calls the real periodic detector sampler and
+the real load/holder-aware observation before asking the world-age debt.
+It crosses the native 13669→13670 transition; at the boundary, a read
+before periodic still has no sample. After certification two lit neighbors
+observe zero. Replacing just one with identical block bytes before the
+deadline vetoes that debt; the untouched lamp yields one decision and is
+not modified. No other timer reads this result.
+
+Only the receiver is authenticated here. The test owns a fixed source route
+and assumes its source incarnation. An actual consumer still needs an
+explicit default-off gate, a trusted per-route source incarnation that
+survives only its own accepted power refresh, and ordered end-to-end
+arbitration with the ordinary/observer lamp paths. In particular, do not
+make any captured certificate live across unmatched edits, a clock reset,
+or a roof ABA merely because the detector reads the same block again.

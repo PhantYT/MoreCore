@@ -206,6 +206,12 @@ pub(super) mod lamp_cells {
         incarnation: u64,
     }
 
+    impl Stamp {
+        pub(in crate::game) fn release_identity(self) -> (u64, u64, BlockState) {
+            (self.holder, self.incarnation, self.state)
+        }
+    }
+
     #[derive(Default)]
     pub(in crate::game) struct Lamps(BTreeMap<(i32, i32, i32), (Stamp, Slot)>);
 

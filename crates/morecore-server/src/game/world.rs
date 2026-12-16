@@ -771,7 +771,7 @@ impl Chunks {
     }
 
     #[cfg(test)]
-    fn rehearse_lamp_cell_enrollment(
+    pub(super) fn rehearse_lamp_cell_enrollment(
         &mut self,
         pos: BlockPos,
         budget: &super::daylight_watches::lamp_cells::Budget,
@@ -788,7 +788,10 @@ impl Chunks {
     }
 
     #[cfg(test)]
-    fn rehearsed_lamp_cell(&self, pos: BlockPos) -> Option<super::daylight_watches::lamp_cells::Stamp> {
+    pub(super) fn rehearsed_lamp_cell(
+        &self,
+        pos: BlockPos,
+    ) -> Option<super::daylight_watches::lamp_cells::Stamp> {
         let (holder, state) = self.lamp_cell_observation(pos)?;
         self.map
             .get(&pos.chunk())?

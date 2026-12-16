@@ -3254,6 +3254,143 @@ mod tests {
     }
 
     #[test]
+    fn owned_post_periodic_lamp_debt_accepts_same_receiver_but_not_identical_replacement() {
+        use super::super::block::daylight_lamp_release::{FixtureSourceRoute, OwnedLampRelease};
+        use super::super::block::lamp_power::DaylightLampObservation::{KnownZero, Powered, Unknown};
+        use super::super::daylight_watches::lamp_cells::Budget;
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::regions::Regionizer;
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        fn scene<'a>(config: &'a ServerConfig, world: &'a super::super::world::WorldInfo) -> Shared<'a> {
+            Shared {
+                config,
+                world,
+                tick: 1000 + world.age as u64,
+                encoder: FrameEncoder::new(None, 4),
+                has_ops: false,
+                ground_drop_id: None,
+            }
+        }
+
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        core.world.experimental_block_use = true;
+        core.world.experimental_daylight_detector_use = true;
+        core.world.experimental_daylight_detector_periodic = true;
+        core.world.experimental_direct_redstone = true;
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        let mut world = super::super::world::WorldInfo::flat_overworld(FlatSettings::default());
+        let source = BlockPos::new(8, 4, 8);
+        let kept = source.offset(-1, 0, 0);
+        let replaced = source.offset(1, 0, 0);
+        let detector = BlockState::parse("daylight_detector[inverted=false,power=1]").unwrap();
+        let lamp = BlockState::parse("redstone_lamp[lit=true]").unwrap();
+        let budget = Budget::default();
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        regions
+            .get_mut(id)
+            .unwrap()
+            .sections
+            .add_ref(SectionPos::of(source.chunk()));
+        regions.resolve(0);
+        let region = regions.get_mut(id).unwrap();
+
+        // Fixture owns the detector route: no source/roof edits except the
+        // actual periodic update. Only receiver identities are proven by the
+        // real write owner; this number is not a production source receipt.
+        world.set_day_time_command(false, 13_650);
+        let route = FixtureSourceRoute {
+            source,
+            incarnation: 1,
+            epoch: world.daylight_clock_epoch,
+        };
+        let mut debt = OwnedLampRelease::default();
+        for (pos, state) in [(source, detector), (kept, lamp), (replaced, lamp)] {
+            assert_eq!(
+                region.set_block(pos, state, &scene(&config, &world)),
+                Some(BlockState::AIR)
+            );
+        }
+        region.chunks.add_viewer(source.chunk());
+        region.watch_daylight_detector(&scene(&config, &world), source);
+        region.tick_daylight_detector_watches(&scene(&config, &world));
+
+        world.age = 19;
+        world.day_time = 13_669;
+        for pos in [kept, replaced] {
+            let stamp = region.chunks.rehearse_lamp_cell_enrollment(pos, &budget).unwrap();
+            let input = region.observe_sampled_daylight_lamp(&scene(&config, &world), pos);
+            assert_eq!(input, Some(Powered));
+            assert!(debt.enroll_after_periodic(world.age, pos, stamp, route, input));
+        }
+
+        world.age = 20;
+        world.day_time = 13_670;
+        assert_eq!(
+            region.observe_sampled_daylight_lamp(&scene(&config, &world), kept),
+            Some(Unknown)
+        );
+        region.tick_daylight_detector_watches(&scene(&config, &world));
+        assert_eq!(region.chunks.block(source), detector.with("power", "0"));
+
+        for age in 20..=24 {
+            world.age = age;
+            world.day_time = 13_650 + age;
+            if age == 22 {
+                let old = region.chunks.rehearsed_lamp_cell(replaced).unwrap();
+                assert_eq!(
+                    region.set_block(replaced, BlockState::AIR, &scene(&config, &world)),
+                    Some(lamp)
+                );
+                assert_eq!(
+                    region.set_block(replaced, lamp, &scene(&config, &world)),
+                    Some(BlockState::AIR)
+                );
+                let fresh = region
+                    .chunks
+                    .rehearse_lamp_cell_enrollment(replaced, &budget)
+                    .unwrap();
+                assert_ne!(
+                    fresh, old,
+                    "byte-identical replacement has a new receiver identity"
+                );
+            }
+            region.tick_daylight_detector_watches(&scene(&config, &world));
+            for pos in [kept, replaced] {
+                let input = region.observe_sampled_daylight_lamp(&scene(&config, &world), pos);
+                assert_eq!(input, Some(KnownZero));
+                assert_eq!(
+                    debt.decide_after_periodic(
+                        age,
+                        pos,
+                        region.chunks.rehearsed_lamp_cell(pos),
+                        route,
+                        input
+                    ),
+                    age == 24 && pos == kept
+                );
+                assert_eq!(
+                    region.chunks.block(pos),
+                    Some(lamp),
+                    "decision must never mutate terrain"
+                );
+            }
+        }
+        assert!(!debt.decide_after_periodic(
+            world.age,
+            kept,
+            region.chunks.rehearsed_lamp_cell(kept),
+            route,
+            Some(KnownZero)
+        ));
+    }
+
+    #[test]
     fn disabled_idle_timeout_skips_activity_clock_but_enabled_timeout_records_input() {
         let start = Instant::now();
         let later = start + Duration::from_secs(30);

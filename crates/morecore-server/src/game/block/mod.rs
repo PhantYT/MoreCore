@@ -371,4 +371,4 @@ pub(super) mod pulse_queue;
 
 // Pure release-debt rehearsal; no live lamp consumer.
 #[cfg(test)]
-mod daylight_lamp_release;
+pub(super) mod daylight_lamp_release;

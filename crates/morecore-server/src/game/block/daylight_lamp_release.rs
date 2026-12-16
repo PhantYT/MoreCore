@@ -115,6 +115,10 @@ impl Queue {
         }
     }
 
+    fn binding_at(&self, pos: BlockPos) -> Option<Binding> {
+        self.0.get(&key(pos)).map(|entry| entry.binding)
+    }
+
     fn retire_exact(&mut self, binding: Binding) -> bool {
         let pos = key(binding.lamp);
         if self.0.get(&pos).is_some_and(|entry| entry.binding == binding) {
@@ -123,6 +127,88 @@ impl Queue {
         } else {
             false
         }
+    }
+}
+
+use super::lamp_power::DaylightLampObservation;
+use crate::game::daylight_watches::lamp_cells::Stamp;
+
+/// Only the lamp half is authenticated by this owned rehearsal. Source
+/// incarnation/route epoch are still explicit fixture assumptions.
+#[derive(Clone, Copy)]
+pub(in crate::game) struct FixtureSourceRoute {
+    pub(in crate::game) source: BlockPos,
+    pub(in crate::game) incarnation: u64,
+    pub(in crate::game) epoch: u64,
+}
+
+#[derive(Default)]
+pub(in crate::game) struct OwnedLampRelease(Queue);
+
+impl OwnedLampRelease {
+    pub(in crate::game) fn enroll_after_periodic(
+        &mut self,
+        age: i64,
+        lamp: BlockPos,
+        stamp: Stamp,
+        source: FixtureSourceRoute,
+        input: Option<DaylightLampObservation>,
+    ) -> bool {
+        if input != Some(DaylightLampObservation::Powered) {
+            return false;
+        }
+        let (holder, lamp_incarnation, expected_lit) = stamp.release_identity();
+        if expected_lit.get("lit") != Some("true") {
+            return false;
+        }
+        self.0.enroll_powered(
+            Stage::AfterPeriodic,
+            age,
+            Binding {
+                lamp,
+                holder,
+                lamp_incarnation,
+                expected_lit,
+                source: source.source,
+                source_incarnation: source.incarnation,
+                route_epoch: source.epoch,
+            },
+        )
+    }
+
+    /// The caller reads the lamp again from the actual owner after periodic.
+    /// No replacement can satisfy the previous debt, even if its bytes match.
+    pub(in crate::game) fn decide_after_periodic(
+        &mut self,
+        age: i64,
+        lamp: BlockPos,
+        actual: Option<Stamp>,
+        source: FixtureSourceRoute,
+        input: Option<DaylightLampObservation>,
+    ) -> bool {
+        let Some(binding) = self.0.binding_at(lamp) else {
+            return false;
+        };
+        let expected = (binding.holder, binding.lamp_incarnation, binding.expected_lit);
+        if actual.map(Stamp::release_identity) != Some(expected)
+            || binding.source != source.source
+            || binding.source_incarnation != source.incarnation
+            || binding.route_epoch != source.epoch
+        {
+            // This bridge is used synchronously with a read from the owner.
+            // A missing receiver is not observed zero, nor a delivery permit.
+            self.0.retire_exact(binding);
+            return false;
+        }
+        let control = match input {
+            Some(DaylightLampObservation::Powered) => Input::Powered,
+            Some(DaylightLampObservation::KnownZero) => Input::KnownZero,
+            Some(DaylightLampObservation::Unknown) | None => Input::Unknown,
+        };
+        matches!(
+            self.0.observe(Stage::AfterPeriodic, age, binding, control),
+            Decision::Release(_)
+        )
     }
 }
 
@@ -143,6 +229,32 @@ mod tests {
             source_incarnation: 17,
             route_epoch: 2,
         }
+    }
+
+    #[test]
+    fn owned_bridge_requires_exact_receiver_even_when_the_ordinary_power_observation_is_zero() {
+        use crate::game::daylight_watches::lamp_cells::{Budget, Lamps};
+        let pos = BlockPos::new(8, 4, 8);
+        let source = FixtureSourceRoute {
+            source: BlockPos::new(7, 4, 8),
+            incarnation: 10,
+            epoch: 1,
+        };
+        let budget = Budget::default();
+        let mut cells = Lamps::default();
+        let mut release = OwnedLampRelease::default();
+        let lamp = BlockState::parse("redstone_lamp[lit=true]").unwrap();
+        let exact = cells.enroll(pos, 21, lamp, &budget).unwrap();
+        let zero = Some(DaylightLampObservation::KnownZero);
+        let powered = Some(DaylightLampObservation::Powered);
+        assert!(!release.enroll_after_periodic(19, pos, exact, source, zero));
+        assert!(release.enroll_after_periodic(19, pos, exact, source, powered));
+        assert!(!release.decide_after_periodic(20, pos, Some(exact), source, zero));
+        cells.retire_cell(pos);
+        let replacement = cells.enroll(pos, 21, lamp, &budget).unwrap();
+        assert_ne!(replacement, exact);
+        assert!(!release.decide_after_periodic(24, pos, Some(replacement), source, zero));
+        assert!(!release.decide_after_periodic(24, pos, Some(exact), source, zero));
     }
 
     #[test]
