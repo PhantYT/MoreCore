@@ -87,6 +87,18 @@ impl WorldInfo {
         }
     }
 
+    pub(super) fn set_day_time_command(&mut self, is_add: bool, value: i64) {
+        self.daylight_clock_epoch = self
+            .daylight_clock_epoch
+            .checked_add(1)
+            .expect("daylight clock epoch never wraps");
+        self.day_time = if is_add {
+            self.day_time.saturating_add(value)
+        } else {
+            value
+        };
+    }
+
     pub(super) fn flat_generator(&self) -> Arc<FlatGenerator> {
         Arc::clone(&self.generator)
     }

@@ -1270,13 +1270,11 @@ impl Region {
         pos: BlockPos,
         state: BlockState,
     ) -> Option<(u64, SampleStamp)> {
-        use super::block::toggle_use::sample_daylight_detector_stable_mode;
         if !ctx.config.experimental_daylight_detector_periodic
             || ctx.world.dimension != Dimension::Overworld
             || !self.may_use(pos.chunk())
             || self.chunks.loaded_terrain_block(pos) != Some(state)
             || !self.chunks.loaded_surface_open_sky(pos)
-            || sample_daylight_detector_stable_mode(state, ctx.world.day_time) != Some(state)
         {
             return None;
         }
@@ -1287,14 +1285,19 @@ impl Region {
             holder,
             SampleStamp {
                 state,
-                day_time: ctx.world.day_time,
+                world_age: ctx.world.age,
                 clock_epoch: ctx.world.daylight_clock_epoch,
             },
         ))
     }
 
     pub(super) fn certify_daylight_sample(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
-        if let Some((holder, stamp)) = self.daylight_sample_stamp(ctx, pos, state) {
+        // The evaluator guards minting only. A source read confirms the exact
+        // sampled display, not the value from recomputing it between phases.
+        use super::block::toggle_use::sample_daylight_detector_stable_mode;
+        if sample_daylight_detector_stable_mode(state, ctx.world.day_time) == Some(state)
+            && let Some((holder, stamp)) = self.daylight_sample_stamp(ctx, pos, state)
+        {
             self.daylight_watches.certify(pos, holder, stamp);
         }
     }
@@ -3004,7 +3007,11 @@ mod tests {
                 continue;
             }
             assert!(region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
-            world.daylight_clock_epoch += 1; // Even a command back to the same daytime invalidates.
+            // The same clock command helper as Game::set_time. Jump out and
+            // back without a tick: identical display/age/time is still stale.
+            world.set_day_time_command(false, 6000);
+            world.set_day_time_command(false, 12_031);
+            assert_eq!(world.day_time, 12_031);
             assert!(!region.sampled_daylight_is_current(&scene(&config, &world, 41), detector, sampled));
             world.age = 40;
             region.tick_daylight_detector_watches(&scene(&config, &world, 41));
@@ -3077,6 +3084,30 @@ mod tests {
             world.day_time = 6_000;
             region.tick_daylight_detector_watches(&scene(&config, &world, 50));
             assert_eq!(region.chunks.block(detector), Some(initial));
+
+            // Independently enrolled detector: the native normal output
+            // changes 15→14 at 7705, but display remains 15 until age 200.
+            world.age = 180;
+            world.set_day_time_command(false, 7_704);
+            region.watch_daylight_detector(&scene(&config, &world, 51), detector);
+            region.tick_daylight_detector_watches(&scene(&config, &world, 51));
+            let sun = initial.with("power", "15").unwrap();
+            assert!(region.sampled_daylight_is_current(&scene(&config, &world, 51), detector, sun));
+            for age in [181, 184, 199] {
+                world.age = age;
+                world.day_time = 7_704 + (age - 180);
+                assert_eq!(region.chunks.block(detector), Some(sun));
+                assert!(region.sampled_daylight_is_current(&scene(&config, &world, 52), detector, sun));
+            }
+            world.age = 200;
+            world.day_time += 1;
+            // An inbox or early-stage release sees no old sample at age 200.
+            assert!(!region.sampled_daylight_is_current(&scene(&config, &world, 53), detector, sun));
+            assert_eq!(region.chunks.block(detector), Some(sun));
+            region.tick_daylight_detector_watches(&scene(&config, &world, 53));
+            let refreshed = initial.with("power", "14").unwrap();
+            assert_eq!(region.chunks.block(detector), Some(refreshed));
+            assert!(region.sampled_daylight_is_current(&scene(&config, &world, 53), detector, refreshed));
         }
     }
 

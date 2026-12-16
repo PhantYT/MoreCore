@@ -11,6 +11,7 @@ use morecore_data::BlockState;
 use morecore_types::BlockPos;
 
 const LIMIT: usize = 64;
+const PERIOD: i64 = 20;
 
 #[derive(Default)]
 pub(super) struct DaylightBudget(Arc<AtomicUsize>);
@@ -43,8 +44,18 @@ impl Drop for Slot {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SampleStamp {
     pub(super) state: BlockState,
-    pub(super) day_time: i64,
+    pub(super) world_age: i64,
     pub(super) clock_epoch: u64,
+}
+
+impl SampleStamp {
+    fn is_current(self, now: Self) -> bool {
+        self.state == now.state
+            && self.clock_epoch == now.clock_epoch
+            && (0..i64::MAX).contains(&self.world_age)
+            && (self.world_age..i64::MAX).contains(&now.world_age)
+            && self.world_age / PERIOD == now.world_age / PERIOD
+    }
 }
 
 struct Watch {
@@ -65,7 +76,7 @@ fn pos((x, y, z): (i32, i32, i32)) -> BlockPos {
 }
 
 pub(super) fn periodic_daylight_due(world_age: i64) -> bool {
-    world_age >= 0 && world_age % 20 == 0
+    world_age >= 0 && world_age % PERIOD == 0
 }
 
 impl DaylightWatches {
@@ -101,9 +112,9 @@ impl DaylightWatches {
     }
 
     pub(super) fn sampled(&self, at: BlockPos, holder: u64, sample: SampleStamp) -> bool {
-        self.0
-            .get(&key(at))
-            .is_some_and(|watch| watch.holder == holder && watch.sample == Some(sample))
+        self.0.get(&key(at)).is_some_and(|watch| {
+            watch.holder == holder && watch.sample.is_some_and(|prior| prior.is_current(sample))
+        })
     }
 
     pub(super) fn invalidate_edit(&mut self, at: BlockPos, above_also: bool) {
@@ -203,7 +214,7 @@ mod tests {
         let at = BlockPos::new(1, 4, 2);
         let sample = SampleStamp {
             state: BlockState(123),
-            day_time: 6000,
+            world_age: 20,
             clock_epoch: 7,
         };
         watches.certify(at, 11, sample);
@@ -234,7 +245,7 @@ mod tests {
             at,
             11,
             SampleStamp {
-                day_time: 6001,
+                world_age: 40,
                 ..sample
             }
         ));
@@ -258,6 +269,39 @@ mod tests {
         watches.certify(at, 11, sample);
         watches.watch(at, 12, &budget);
         assert!(!watches.sampled(at, 12, sample));
+    }
+
+    #[test]
+    fn sample_is_exact_for_all_remaining_ages_in_its_phase_and_no_others() {
+        let open = SampleStamp {
+            state: BlockState(123),
+            world_age: 0,
+            clock_epoch: 7,
+        };
+        for age in 0..=60 {
+            let from = SampleStamp {
+                world_age: age,
+                ..open
+            };
+            for at in -1..=80 {
+                assert_eq!(
+                    from.is_current(SampleStamp {
+                        world_age: at,
+                        ..open
+                    }),
+                    at >= age && at / 20 == age / 20,
+                    "sample {age}, read {at}",
+                );
+            }
+        }
+        let terminal = SampleStamp {
+            world_age: i64::MAX,
+            ..open
+        };
+        assert!(
+            !terminal.is_current(terminal),
+            "saturated clocks cannot mint a permanent stamp"
+        );
     }
 
     #[test]

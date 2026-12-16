@@ -2004,16 +2004,7 @@ impl Game {
 
     pub(super) fn set_time(&mut self, dimension: Dimension, is_add: bool, value: i64) -> i64 {
         let world = self.worlds[dimension as usize].as_mut().expect("enabled world");
-        world.info.daylight_clock_epoch = world
-            .info
-            .daylight_clock_epoch
-            .checked_add(1)
-            .expect("daylight clock epoch never wraps");
-        world.info.day_time = if is_add {
-            world.info.day_time.saturating_add(value)
-        } else {
-            value
-        };
+        world.info.set_day_time_command(is_add, value);
         Self::send_time(world, self.encoder, self.advance_day_time);
         world.info.day_time
     }

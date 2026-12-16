@@ -1,28 +1,11 @@
-# Daylight detector scheduling and freshness boundary (design only)
+# Daylight detector scheduling and freshness boundary
 
-The detector is an experimental main-hand click sample. Its encoded block
-power is a display state, not an always-fresh input to lamps or wire. A clock
-change and later roof are not supposed to recalculate that state in the click
-slice. This note does not add a queue, source, tick hook or consumer.
-
-## Before scheduling
-
-Obtain native 1.21.11 evidence for first tick and cadence alignment (loaded
-block-entity tick versus global/section slot), clock freeze and command jumps,
-activation/unload order, and neighbor updates. Existing timeline evidence
-covers what values to sample, not the exact runtime tick phase that admits
-them. Until tested, do not implement a guessed period or tick offset.
-
-An initial scheduler should be volatile-only, Overworld-only, clear-sky-only
-and opt-in even when detector clicks are enabled. Index only admitted loaded
-detectors, not every world position. Each work entry would carry world and
-dimension, owned region/section incarnation, holder generation, position, exact
-detector mode and schedule generation. A work item must not load a missing
-chunk, move across an owner implicitly, or outlive unload/replace. Bound queue
-capacity, per-region examination and due work per tick, with fair resumption;
-for overload explicitly hold/refuse an experimental transition instead of
-quietly leaving an expired signal usable. Deferred work is not silently
-rescheduled as a fresh sample.
+An experimental main-hand click can sample a detector immediately. The
+separate default-off periodic mode admits only confirmed loaded placements
+and clicks in the supported volatile, clear-sky Overworld. Native 1.21.11
+evidence establishes the world-age modulo-20 phase. The bounded watch index
+does not scan, pin or load terrain. Its encoded block power remains a
+display state: no lamp or wire consumes it.
 
 ## Before consumers
 
@@ -37,3 +20,26 @@ clock jump, or owner loss; simply dropping an old queued update can leave a
 dependent lamp lit. Prove falling-edge behavior and asymmetric neighbor effects
 in an isolated native fixture before admitting lamp or dust consumers. A
 persistent or restored display power is not evidence that such a receipt exists.
+
+## Owned sample lifetime after periodic enrollment
+
+A successfully published click or world-age periodic sample certifies exact
+loaded detector display state for the remainder of its age/20 slot (with the
+same explicit clock-command epoch). This is a sample-and-hold observation,
+not extrapolation from current daytime. A natural daytime change never
+recomputes the display or invalidates it inside that slot. Reads still check
+current ownership, loaded/sent holder incarnation, exact display and strict
+open sky. Detector edits, roof-column edits and explicit time commands
+invalidate the old stamp, including replace/restore and clock ABA.
+
+Global world age advances before region ticks. Inboxes (including clicks) and
+chunk sending currently precede the periodic detector pass. At a boundary,
+the previous slot is invalid **before** the inbox; a newly accepted click may
+certify its own display, and periodic sampling can then recertify actual state.
+No query can infer that an expired, unavailable or rejected stamp means
+detector strength zero. Future release work straddling a boundary must not use
+the old sample or commit a falling edge solely because an early region stage
+cannot read it. At a minimum, release decisions that require the periodic
+sample must consult it after the periodic pass with edit/ownership rechecks;
+intermediate source transitions and pending timer cancellation need their
+own ordered proof. No consumer or release hook is installed here.
