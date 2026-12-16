@@ -1399,7 +1399,8 @@ pub(in crate::game) fn sea_pickle_after_wet_support_loss(
 }
 
 /// Banners check material solidity. The bounded update recognizes plain
-/// stone in either orientation and dry double stone slabs under floor banners.
+/// stone in either orientation, plus cobblestone and dry double stone slabs
+/// under floor banners.
 pub(in crate::game) fn banner_uses_stone_support(
     banner: BlockState,
     support: BlockState,
@@ -1417,6 +1418,7 @@ pub(in crate::game) fn banner_uses_stone_support(
             && name.ends_with("_banner")
             && banner.get("rotation").is_some()
             && (stone
+                || support.block().name == "cobblestone"
                 || (support.block().name == "stone_slab"
                     && support.get("type") == Some("double")
                     && support.get("waterlogged") == Some("false")))
@@ -4028,6 +4030,22 @@ mod soil_tests {
             East
         ));
         assert!(!banner_uses_stone_support(BlockState(u16::MAX), stone, Up));
+    }
+
+    #[test]
+    fn cobblestone_support_loss_only_detaches_the_standing_banner_above() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let upright = block("white_banner[rotation=7]");
+        let wall = block("red_wall_banner[facing=east]");
+        let support = block("cobblestone");
+        for face in Direction::ALL {
+            assert_eq!(banner_uses_stone_support(upright, support, face), face == Up);
+            assert!(!banner_uses_stone_support(wall, support, face));
+        }
+        assert!(!banner_uses_stone_support(block("oak_sign"), support, Up));
+        for other in ["mossy_cobblestone", "cobblestone_slab[type=top]"] {
+            assert!(!banner_uses_stone_support(upright, block(other), Up));
+        }
     }
 
     #[test]
