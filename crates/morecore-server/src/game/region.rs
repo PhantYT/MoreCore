@@ -3428,6 +3428,109 @@ mod tests {
     }
 
     #[test]
+    fn observer_lease_survives_daylight_fall_and_does_not_transfer_to_identical_replacement() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{regions::Regionizer, world::WorldInfo};
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        fn ctx<'a>(config: &'a ServerConfig, world: &'a WorldInfo) -> Shared<'a> {
+            Shared {
+                config,
+                world,
+                tick: 100 + world.age as u64,
+                encoder: FrameEncoder::new(None, 4),
+                has_ops: false,
+                ground_drop_id: None,
+            }
+        }
+
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        core.world.experimental_block_use = true;
+        core.world.experimental_direct_redstone = true;
+        core.world.experimental_observer_pulses = true;
+        core.world.experimental_observer_lamps = true;
+        core.world.experimental_daylight_detector_use = true;
+        core.world.experimental_daylight_detector_periodic = true;
+        core.world.experimental_daylight_detector_lamps = true;
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        assert!(config.experimental_observer_lamps && config.experimental_daylight_detector_lamps);
+
+        let source = BlockPos::new(8, 4, 8);
+        let lamp = source.offset(1, 0, 0);
+        let observer = source.offset(2, 0, 0);
+        let trigger = source.offset(3, 0, 0);
+        let light = BlockState::parse("daylight_detector[inverted=false,power=1]").unwrap();
+        let dark = light.with("power", "0").unwrap();
+        let off = BlockState::parse("redstone_lamp[lit=false]").unwrap();
+        let on = off.with("lit", "true").unwrap();
+        let listening = BlockState::parse("observer[facing=east,powered=false]").unwrap();
+        let pulsing = listening.with("powered", "true").unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        for replace in [false, true] {
+            let mut world = WorldInfo::flat_overworld(FlatSettings::default());
+            world.set_day_time_command(false, 13_650);
+            let mut regions = Regionizer::<Region>::new(false);
+            let id = regions.create();
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(source.chunk()));
+            regions.resolve(0);
+            let region = regions.get_mut(id).unwrap();
+            let initial = ctx(&config, &world);
+            for (p, state) in [(source, light), (lamp, off), (observer, listening)] {
+                assert_eq!(region.set_block(p, state, &initial), Some(BlockState::AIR));
+            }
+            region.chunks.add_viewer(source.chunk());
+            region.watch_daylight_detector(&initial, source);
+            region.tick(&initial, 0, None);
+            assert_eq!(region.chunks.block(lamp), Some(on));
+            assert!(!region.observer_lamps.contains(lamp));
+            for age in 17..=28 {
+                world.age = age;
+                world.day_time = 13_650 + age;
+                let shared = ctx(&config, &world);
+                if age == 17 {
+                    assert!(region.change_blocks(&shared, &[(trigger, stone)], None));
+                }
+                if replace && age == 24 {
+                    assert!(region.observer_lamps.contains(lamp));
+                    assert!(region.buttons.peek(lamp).is_none());
+                    assert!(region.change_blocks(&shared, &[(lamp, BlockState::AIR)], None));
+                    assert!(region.change_blocks(&shared, &[(lamp, on)], None));
+                    assert!(!region.observer_lamps.contains(lamp));
+                    assert_eq!(region.buttons.peek(lamp).map(|event| event.due), Some(128));
+                }
+                region.tick(&shared, 0, None);
+                if age == 20 {
+                    assert_eq!(region.chunks.block(source), Some(dark));
+                    assert_eq!(region.chunks.block(observer), Some(pulsing));
+                }
+                if age == 21 {
+                    assert_eq!(region.chunks.block(observer), Some(listening));
+                }
+                if (19..=23).contains(&age) {
+                    assert!(region.observer_lamps.contains(lamp), "age {age}");
+                    assert!(region.buttons.peek(lamp).is_none(), "age {age}");
+                }
+                let deadline = if replace { 28 } else { 25 };
+                assert_eq!(
+                    region.chunks.block(lamp),
+                    Some(if age < deadline { on } else { off }),
+                    "age {age}, replacement {replace}"
+                );
+            }
+            assert!(!region.observer_lamps.contains(lamp));
+            assert!(region.buttons.peek(lamp).is_none());
+        }
+    }
+
+    #[test]
     fn owned_post_periodic_lamp_debt_accepts_same_receiver_but_not_identical_replacement() {
         use super::super::block::daylight_lamp_release::OwnedLampRelease;
         use super::super::block::lamp_power::DaylightLampObservation::{KnownZero, Powered, Unknown};
