@@ -1561,11 +1561,15 @@ mod tests {
 
             let held_after_first_side = (fs::read(&path).unwrap(), fs::read(&player_path).unwrap());
             let gate = CheckpointPairGate::default();
+            // The disk root is canonical even when the OS temp directory is
+            // an alias or uses a non-verbatim spelling. Capture once before
+            // replay; do not make admission depend on re-resolving a path.
+            let trusted_root = fixture.open().root().to_owned();
             // Owned fixture oracle only: the caller holds this root exclusively
             // and explicitly withholds permission at an unconfirmed cut. A
             // caller-provided bool is not a real durability witness.
             let replay = |disk: &mut WorldDisk, confirmed: bool| -> Result<bool, WorldDiskError> {
-                if !confirmed || disk.root != fixture.0 || disk.dimension != key.dimension {
+                if !confirmed || disk.root() != trusted_root.as_path() || disk.dimension != key.dimension {
                     return Ok(false);
                 }
                 let Some(lease) = gate.try_pair(disk, POS, uuid, biome())? else {
