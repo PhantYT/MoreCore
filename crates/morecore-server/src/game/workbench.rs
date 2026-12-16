@@ -1196,6 +1196,7 @@ impl Workbench {
                 let name = self.exact_material(&materials, |item| item == Ingredient::TuffMasonry)?;
                 (
                     match name {
+                        "tuff" => "tuff_stairs",
                         "polished_tuff" => "polished_tuff_stairs",
                         "tuff_bricks" => "tuff_brick_stairs",
                         _ => return None,
@@ -1313,6 +1314,7 @@ impl Workbench {
                 let name = self.exact_material(&materials, |item| item == Ingredient::TuffMasonry)?;
                 (
                     match name {
+                        "tuff" => "tuff_wall",
                         "polished_tuff" => "polished_tuff_wall",
                         "tuff_bricks" => "tuff_brick_wall",
                         _ => return None,
@@ -4162,7 +4164,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_polished_and_brick_tuff_finishes_debit_only_the_homogeneous_shape() {
+    fn exact_tuff_finishes_debit_only_the_homogeneous_shape() {
         let stairs: &[&[i16]] = &[&[1, 4, 5, 7, 8, 9], &[3, 5, 6, 7, 8, 9]];
         let walls: &[&[i16]] = &[&[1, 2, 3, 4, 5, 6], &[4, 5, 6, 7, 8, 9]];
         let slabs: &[&[i16]] = &[&[1, 2, 3], &[4, 5, 6], &[7, 8, 9]];
@@ -4183,6 +4185,8 @@ mod tests {
             (backpack, bench)
         };
         for (source, output, count, shapes) in [
+            ("tuff", "tuff_stairs", 4, stairs),
+            ("tuff", "tuff_wall", 6, walls),
             ("polished_tuff", "polished_tuff_stairs", 4, stairs),
             ("tuff_bricks", "tuff_brick_stairs", 4, stairs),
             ("polished_tuff", "polished_tuff_wall", 6, walls),
@@ -4205,6 +4209,9 @@ mod tests {
             &[("polished_tuff", &[1, 4, 5, 7, 8]), ("tuff_bricks", &[9])],
             &[("tuff_bricks", &[4, 5, 6, 7, 8]), ("polished_tuff", &[9])],
             &[("polished_tuff", &[1, 2]), ("tuff", &[3])],
+            &[("tuff", &[1, 4, 5, 7, 8]), ("polished_tuff", &[9])],
+            &[("tuff", &[4, 5, 6, 7, 8]), ("tuff_bricks", &[9])],
+            &[("tuff", &[1, 4, 5, 7, 8])],
         ];
         for inputs in negative {
             let (backpack, bench) = stage(inputs);
