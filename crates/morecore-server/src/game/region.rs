@@ -910,8 +910,37 @@ impl Region {
         }
     }
 
-    fn release_due_buttons(&mut self, ctx: &Shared<'_>) {
-        for entry in self.buttons.take_due(ctx.tick) {
+    fn release_due_buttons(&mut self, ctx: &Shared<'_>, daylight_phase: bool) {
+        use super::block::toggle_use::is_daylight_detector;
+        use morecore_types::Direction;
+        let daylight =
+            ctx.config.experimental_daylight_detector_lamps && ctx.world.dimension == Dimension::Overworld;
+        let entries = if daylight_phase {
+            self.buttons
+                .take_due_matching(ctx.tick, Some(|e: &ButtonRelease| e.kind == ReleaseKind::Lamp))
+        } else if daylight {
+            let chunks = &self.chunks;
+            self.buttons.take_due_matching(
+                ctx.tick,
+                Some(|e: &ButtonRelease| {
+                    e.kind != ReleaseKind::Lamp
+                        || !chunks
+                            .daylight_holder(e.pos.chunk())
+                            .is_some_and(|(_, sent)| sent)
+                        || !Direction::ALL.into_iter().any(|side| {
+                            let source = e.pos.relative(side);
+                            side != Direction::Down
+                                && source.chunk() == e.pos.chunk()
+                                && chunks
+                                    .loaded_terrain_block(source)
+                                    .is_some_and(is_daylight_detector)
+                        })
+                }),
+            )
+        } else {
+            self.buttons.take_due(ctx.tick)
+        };
+        for entry in entries {
             self.sections.remove_ref(SectionPos::of(entry.pos.chunk()));
             if entry.kind == ReleaseKind::WeightedPlate {
                 self.sample_due_weighted_plate(ctx, entry);
@@ -979,7 +1008,7 @@ impl Region {
             if entry.kind == ReleaseKind::Lamp
                 && (!ctx.config.experimental_direct_redstone
                     || !matches!(
-                        self.lamp_action_at(ctx.config, entry.pos, entry.expected),
+                        self.lamp_action_with_daylight(ctx, entry.pos, entry.expected, true),
                         Some(super::block::lamp_power::LampAction::Unpowered(state)) if state == entry.released
                     ))
             {
@@ -1169,7 +1198,7 @@ impl Region {
     pub fn tick(&mut self, ctx: &Shared<'_>, difficulty: u8, passive_target: Option<i32>) {
         let started = Instant::now();
         if ctx.config.experimental_block_use {
-            self.release_due_buttons(ctx);
+            self.release_due_buttons(ctx, false);
         }
         if ctx.config.experimental_comparators {
             self.tick_comparators(ctx);
@@ -1182,7 +1211,7 @@ impl Region {
             self.tick_empty_pistons(ctx, passive_target.is_some());
         }
         if !self.observer_lamps.is_empty() || !self.block_hold_retirements.is_empty() {
-            self.tick_observer_lamps(ctx);
+            self.tick_observer_lamps(ctx, false);
         }
         if ctx.config.experimental_vitals {
             self.tick_hot_floor(ctx);
@@ -1215,6 +1244,12 @@ impl Region {
         self.resend_teleports(ctx);
         self.send_chunks(ctx);
         self.tick_daylight_detector_watches(ctx);
+        if ctx.config.experimental_daylight_detector_lamps && ctx.world.dimension == Dimension::Overworld {
+            if !self.observer_lamps.is_empty() {
+                self.tick_observer_lamps(ctx, true);
+            }
+            self.release_due_buttons(ctx, true);
+        }
         if ctx.config.experimental_natural_crop_growth {
             self.tick_natural_crops(ctx);
         }
@@ -1353,6 +1388,7 @@ impl Region {
         }
         // The global world budget bounds this entire pass. It never searches
         // terrain or allocates tickets for previously unseen blocks.
+        let mut verified_detectors = Vec::new();
         for (pos, expected_holder) in self.daylight_watches.snapshot() {
             let identity = self.chunks.daylight_holder(pos.chunk());
             let detector = self
@@ -1380,6 +1416,11 @@ impl Region {
                 // Re-read exact state and holder after the normal mutation path.
                 if self.chunks.daylight_holder(pos.chunk()) == Some((expected_holder, true)) {
                     self.certify_daylight_sample(ctx, pos, next);
+                    if ctx.config.experimental_daylight_detector_lamps
+                        && self.sampled_daylight_is_current(ctx, pos, next)
+                    {
+                        verified_detectors.push((pos, next));
+                    }
                     #[cfg(test)]
                     if next != old
                         && let Some(before) = before
@@ -1389,6 +1430,9 @@ impl Region {
                     }
                 }
             }
+        }
+        for detectors in verified_detectors.chunks(32) {
+            self.refresh_direct_lamps(ctx, detectors);
         }
     }
 
@@ -1839,7 +1883,9 @@ impl Region {
                     self.tasks.push(GlobalTask::Deferred(p.id));
                     break;
                 }
-                let Some(packet) = p.inbox.pop_front() else { break };
+                let Some(packet) = p.inbox.pop_front() else {
+                    break;
+                };
                 let (packet, stamp) = packet.unpack();
                 debug_assert!(stamp.is_none());
                 let before = self.players[i].claim;
@@ -2247,7 +2293,9 @@ impl Region {
         use morecore_types::Direction;
 
         let p = &self.players[i];
-        let Some(feet) = standing_cell(p.pos) else { return };
+        let Some(feet) = standing_cell(p.pos) else {
+            return;
+        };
         let chunk = feet.chunk();
         if p.game_mode != GameMode::Creative
             || p.sneaking
@@ -3301,6 +3349,82 @@ mod tests {
             Some(Unknown)
         );
         assert_eq!(region.chunks.block(boundary_lamp), Some(lamp));
+    }
+
+    #[test]
+    fn daylight_lamp_runtime_lights_and_releases_after_four_ticks_only_when_opted_in() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::regions::Regionizer;
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        fn ctx<'a>(config: &'a ServerConfig, world: &'a super::super::world::WorldInfo) -> Shared<'a> {
+            Shared {
+                config,
+                world,
+                tick: 100 + world.age as u64,
+                encoder: FrameEncoder::new(None, 4),
+                has_ops: false,
+                ground_drop_id: None,
+            }
+        }
+
+        for enabled in [false, true] {
+            let mut props = Properties::default();
+            props.fill_defaults();
+            let mut core = CoreFile::default();
+            core.world.experimental_block_use = true;
+            core.world.experimental_daylight_detector_use = true;
+            core.world.experimental_daylight_detector_periodic = true;
+            core.world.experimental_direct_redstone = true;
+            core.world.experimental_daylight_detector_lamps = enabled;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            let mut world = super::super::world::WorldInfo::flat_overworld(FlatSettings::default());
+            let source = BlockPos::new(8, 4, 8);
+            let lamp = source.offset(1, 0, 0);
+            let ordinary = source.offset(-3, 0, 0);
+            let dark = BlockState::parse("redstone_lamp[lit=false]").unwrap();
+            let lit = dark.with("lit", "true").unwrap();
+            let detector = BlockState::parse("daylight_detector[inverted=false,power=1]").unwrap();
+            let mut regions = Regionizer::<Region>::new(false);
+            let id = regions.create();
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(source.chunk()));
+            regions.resolve(0);
+            let region = regions.get_mut(id).unwrap();
+            world.set_day_time_command(false, 13_650);
+            region.set_block(source, detector, &ctx(&config, &world)).unwrap();
+            region.set_block(lamp, dark, &ctx(&config, &world)).unwrap();
+            region.set_block(ordinary, lit, &ctx(&config, &world)).unwrap();
+            region.chunks.add_viewer(source.chunk());
+            region.watch_daylight_detector(&ctx(&config, &world), source);
+            region.tick_daylight_detector_watches(&ctx(&config, &world));
+            assert_eq!(region.chunks.block(lamp), Some(if enabled { lit } else { dark }));
+            region.schedule_lamp_off(ordinary, lit, dark, 120);
+            for age in 20..=24 {
+                world.age = age;
+                world.day_time = 13_650 + age;
+                let shared = ctx(&config, &world);
+                region.release_due_buttons(&shared, false);
+                assert_eq!(
+                    region.chunks.block(ordinary),
+                    Some(if age == 24 { dark } else { lit }),
+                );
+                region.tick_daylight_detector_watches(&shared);
+                if enabled {
+                    assert_eq!(region.chunks.block(lamp), Some(lit));
+                    region.release_due_buttons(&shared, true);
+                }
+                assert_eq!(
+                    region.chunks.block(lamp),
+                    Some(if enabled && age < 24 { lit } else { dark })
+                );
+            }
+        }
     }
 
     #[test]

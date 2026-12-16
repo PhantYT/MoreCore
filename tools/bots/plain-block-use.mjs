@@ -241,7 +241,8 @@ const seededContainedDrain = signDrainFixture || lanternDrainFixture || pickleDr
 const wetCandleFloorFixture = process.env.MC_PLAIN_WET_CANDLE_FLOOR === '1'
 const candleBucketFixture = wetCandleFloorFixture || process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
 const cakeFixture = cakeHeldFixture || process.env.MC_PLAIN_CAKE_USE === '1'
-const periodicDaylightFixture = process.env.MC_PLAIN_DAYLIGHT_DETECTOR_PERIODIC === '1'
+const daylightLampFixture = process.env.MC_PLAIN_DAYLIGHT_DETECTOR_LAMPS === '1'
+const periodicDaylightFixture = daylightLampFixture || process.env.MC_PLAIN_DAYLIGHT_DETECTOR_PERIODIC === '1'
 const daylightDetectorFixture = periodicDaylightFixture || process.env.MC_PLAIN_DAYLIGHT_DETECTOR_USE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-block-use-'))
 const binary = process.env.MC_PLAIN_BLOCK_USE_BINARY
@@ -368,7 +369,7 @@ async function launch (label, experimental) {
       ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || concreteWetCandleFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || daylightDetectorFixture || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      (((poweredFloorBellFixture || poweredCeilingBellFixture || poweredWallBellFixture) && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      ((daylightLampFixture || ((poweredFloorBellFixture || poweredCeilingBellFixture || poweredWallBellFixture) && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
       (railPowerFixture && experimental ? 'experimental-direct-powered-rails = true\n' : '') +
@@ -385,8 +386,9 @@ async function launch (label, experimental) {
       (verticalPistonFixture && experimental ? 'experimental-vertical-empty-pistons = true\n' : '') +
       (pistonPushFixture && experimental ? 'experimental-piston-single-push = true\n' : '') +
       (cakeHeldFixture ? 'experimental-ground-items = true\n' : '') +
-      (daylightDetectorFixture && experimental ? 'experimental-daylight-detector-use = true\n' : '') +
-      (periodicDaylightFixture && experimental ? 'experimental-daylight-detector-periodic = true\n' : '') +
+      (daylightDetectorFixture && (experimental || daylightLampFixture) ? 'experimental-daylight-detector-use = true\n' : '') +
+      (periodicDaylightFixture && (experimental || daylightLampFixture) ? 'experimental-daylight-detector-periodic = true\n' : '') +
+      (daylightLampFixture && experimental ? 'experimental-daylight-detector-lamps = true\n' : '') +
       (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -546,6 +548,68 @@ async function check (server, actor, viewer, enabled) {
     await place('redstone_lamp', 1, lamp)
     const lampUnchanged = () => both(state => block(state, lamp)?.name === 'redstone_lamp' &&
       property(state, lamp, 'lit') === 'false')
+    if (daylightLampFixture) {
+      assert.equal(sensor.x >> 4, lamp.x >> 4)
+      assert.equal(sensor.z >> 4, lamp.z >> 4)
+      const sensorPower = value => both(state => property(state, sensor, 'power') === String(value))
+      const lampLit = () => both(state => property(state, lamp, 'lit') === 'true')
+      const timeline = new Map(states.map(state => [state, []]))
+      for (const state of states) {
+        state.bot.on('blockUpdate', (_prev, next) => {
+          if (!next) return
+          if (next.position.equals(sensor) && next.name === 'daylight_detector') {
+            timeline.get(state).push('source:' + next.getProperties().power)
+          } else if (next.position.equals(lamp) && next.name === 'redstone_lamp') {
+            timeline.get(state).push('lamp:' + next.getProperties().lit)
+          }
+        })
+      }
+      const setPhase = async (label, phase, power) => {
+        const firstClock = clock.length
+        actor.bot.chat('/time set ' + label)
+        await wait(() => clock.slice(firstClock).some(sample => sample.phase === phase && !sample.advancing),
+          'missing frozen ' + label + ' clock sample')
+        await wait(() => sensorPower(power), 'detector did not publish ' + label + ' power')
+      }
+      const waitTwoPeriods = async () => {
+        const start = clock.at(-1)?.age
+        assert.ok(Number.isSafeInteger(start))
+        await wait(() => clock.at(-1)?.age >= start + 40, 'missing two authoritative world-age periods')
+      }
+      await wait(() => sensorPower(15), 'clear-sky tracked detector did not publish noon power')
+      if (enabled) await wait(lampLit, 'daylight did not light adjacent lamp')
+      else assert.ok(lampUnchanged(), 'daylight lamp option leaked into the default lane')
+      for (const events of timeline.values()) events.length = 0
+
+      await setPhase('midnight', 18000, 0)
+      if (enabled) {
+        await wait(lampUnchanged, 'daylight-only lamp did not release')
+        for (const events of timeline.values()) {
+          assert.deepEqual(events.filter(e => e === 'source:0' || e === 'lamp:false'),
+            ['source:0', 'lamp:false'], 'fall packet must follow the detector zero packet exactly once')
+        }
+      } else {
+        await waitTwoPeriods()
+        for (const events of timeline.values()) assert.ok(!events.includes('lamp:true'), 'default lane powered lamp')
+      }
+
+      // An ordinary source works with either setting and keeps the receiver
+      // lit through a subsequent independently observed daylight fall.
+      const ordinary = lamp.offset(1, 0, 0)
+      await place('redstone_block', 2, ordinary)
+      await wait(lampLit, 'ordinary redstone did not light the lamp')
+      await setPhase('noon', 6000, 15)
+      for (const events of timeline.values()) events.length = 0
+      await setPhase('midnight', 18000, 0)
+      await waitTwoPeriods()
+      assert.ok(lampLit(), 'ordinary power did not hold after daylight zero')
+      for (const events of timeline.values()) assert.ok(!events.includes('lamp:false'), 'ordinary source allowed a spurious off packet')
+      actor.bot._client.write('block_dig', { status: 0, location: ordinary, face: 2, sequence: ++actor.sequence })
+      await wait(() => both(state => block(state, ordinary)?.name === 'air'), 'ordinary source did not remove')
+      await wait(lampUnchanged, 'lamp did not release after ordinary source removed')
+      console.log(`PASS ${actor.version}: daylight lamp wire ${enabled ? 'opt-in' : 'default-off'} and ordinary overlap.`)
+      return
+    }
     await actor.bot.creative.setInventorySlot(44, new Item(actor.bot.registry.itemsByName.paper.id, 2))
     select(8)
     await wait(() => actor.bot.inventory.slots[44]?.count === 2, 'missing controlled paper hand')

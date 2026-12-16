@@ -122,6 +122,7 @@ pub struct ServerConfig {
     pub experimental_block_use: bool,
     pub experimental_daylight_detector_use: bool,
     pub experimental_daylight_detector_periodic: bool,
+    pub experimental_daylight_detector_lamps: bool,
     pub experimental_survival_cauldron_water: bool,
     pub experimental_survival_cauldron_powder_snow: bool,
     pub experimental_survival_cauldron_lava_draw: bool,
@@ -591,6 +592,14 @@ impl ServerConfig {
             experimental_daylight_detector_periodic: core.world.experimental_daylight_detector_periodic
                 && core.world.experimental_daylight_detector_use
                 && core.world.experimental_block_use
+                && !core.world.experimental_weather
+                && !core.world.persistent
+                && !pregen_only,
+            experimental_daylight_detector_lamps: core.world.experimental_daylight_detector_lamps
+                && core.world.experimental_daylight_detector_periodic
+                && core.world.experimental_daylight_detector_use
+                && core.world.experimental_block_use
+                && core.world.experimental_direct_redstone
                 && !core.world.experimental_weather
                 && !core.world.persistent
                 && !pregen_only,

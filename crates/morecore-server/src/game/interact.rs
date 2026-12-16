@@ -923,7 +923,9 @@ impl Region {
         let [x, y, z] = [pos.x, pos.y, pos.z].map(f64::from);
         let mut staged = [None, None];
         for (index, stack) in loot.into_iter().flatten().enumerate() {
-            let Some(id) = ids.at(index) else { return false };
+            let Some(id) = ids.at(index) else {
+                return false;
+            };
             let Some(item) = super::ground_item::GroundItem::new(
                 id,
                 rand::random::<u128>().max(1),
@@ -3498,15 +3500,19 @@ impl Region {
         }
     }
 
-    /// Read only; the generic lamp queue and observer ownership are untouched.
-    #[allow(
-        dead_code,
-        reason = "reserved for a separately ordered daylight lamp consumer"
-    )]
     pub(super) fn observe_sampled_daylight_lamp(
         &self,
         ctx: &Shared<'_>,
         pos: BlockPos,
+    ) -> Option<block::lamp_power::DaylightLampObservation> {
+        self.observe_daylight_lamp_inner(ctx, pos, true)
+    }
+
+    fn observe_daylight_lamp_inner(
+        &self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        respect_observer_lease: bool,
     ) -> Option<block::lamp_power::DaylightLampObservation> {
         use super::block::{lamp_power, toggle_use::is_daylight_detector};
         if !ctx.config.experimental_direct_redstone
@@ -3536,6 +3542,11 @@ impl Region {
             .filter_map(|(face, state)| {
                 let state = state.filter(|&s| is_daylight_detector(s))?;
                 let from = pos.relative(face);
+                if ctx.config.experimental_daylight_detector_lamps
+                    && (face == Direction::Down || from.chunk() != pos.chunk())
+                {
+                    return None;
+                }
                 // Face is lamp → source. Lamp above the detector (Down here)
                 // closes its column and falls outside the five known routes.
                 let certified = face != Direction::Down
@@ -3551,6 +3562,7 @@ impl Region {
         let mut ordinary = self.lamp_action_from_neighbors(ctx.config, pos, lamp, neighbors);
         if matches!(ordinary, Some(lamp_power::LampAction::Unpowered(_)))
             && ctx.config.experimental_observer_lamps
+            && respect_observer_lease
             && (self.observer_lamps.contains(pos) || self.observer_powers_receiver(pos))
         {
             // Held/pending observer transitions have their own ownership;
@@ -3558,6 +3570,30 @@ impl Region {
             ordinary = Some(lamp_power::LampAction::Unknown);
         }
         lamp_power::observe_daylight_lamp(ordinary, detector_inputs)
+    }
+
+    pub(super) fn lamp_action_with_daylight(
+        &self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+        respect_observer_lease: bool,
+    ) -> Option<block::lamp_power::LampAction> {
+        use block::lamp_power::{DaylightLampObservation, LampAction};
+        if ctx.config.experimental_daylight_detector_lamps
+            && let Some(observation) = if respect_observer_lease {
+                self.observe_sampled_daylight_lamp(ctx, pos)
+            } else {
+                self.observe_daylight_lamp_inner(ctx, pos, false)
+            }
+        {
+            return match observation {
+                DaylightLampObservation::Powered => state.with("lit", "true").map(LampAction::Powered),
+                DaylightLampObservation::KnownZero => state.with("lit", "false").map(LampAction::Unpowered),
+                DaylightLampObservation::Unknown => Some(LampAction::Unknown),
+            };
+        }
+        self.lamp_action_at(ctx.config, pos, state)
     }
 
     pub(super) fn refresh_direct_lamps(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
@@ -3589,7 +3625,7 @@ impl Region {
             if self.observer_lamps.contains(pos) || self.try_hold_observer_lamp(ctx, pos, state) {
                 continue;
             }
-            match self.lamp_action_at(ctx.config, pos, state) {
+            match self.lamp_action_with_daylight(ctx, pos, state, true) {
                 Some(LampAction::Powered(on)) => {
                     // A returning source cancels the existing off timer even though
                     // the still-lit lamp need not be written again.
@@ -3693,7 +3729,7 @@ impl Region {
         }
     }
 
-    pub(super) fn tick_observer_lamps(&mut self, ctx: &Shared<'_>) {
+    pub(super) fn tick_observer_lamps(&mut self, ctx: &Shared<'_>, daylight_phase: bool) {
         use block::{
             lamp_lease::{Decision, Power},
             lamp_power::LampAction,
@@ -3702,6 +3738,24 @@ impl Region {
             self.release_block_hold_pin(pos, retired);
         }
         for pos in self.observer_lamps.positions() {
+            let daylight_route = ctx.config.experimental_daylight_detector_lamps
+                && ctx.world.dimension == morecore_types::Dimension::Overworld
+                && self
+                    .chunks
+                    .daylight_holder(pos.chunk())
+                    .is_some_and(|(_, sent)| sent)
+                && Direction::ALL.into_iter().any(|side| {
+                    let source = pos.relative(side);
+                    side != Direction::Down
+                        && source.chunk() == pos.chunk()
+                        && self
+                            .chunks
+                            .loaded_terrain_block(source)
+                            .is_some_and(block::toggle_use::is_daylight_detector)
+                });
+            if daylight_route != daylight_phase {
+                continue;
+            }
             if !self.may_use(pos.chunk()) {
                 self.observer_lamps.sample(pos, ctx.tick, None, Power::Unknown);
                 continue;
@@ -3710,7 +3764,7 @@ impl Region {
             let power = if self.observer_powers_receiver(pos) {
                 Power::On
             } else {
-                match state.and_then(|lamp| self.lamp_action_at(ctx.config, pos, lamp)) {
+                match state.and_then(|lamp| self.lamp_action_with_daylight(ctx, pos, lamp, false)) {
                     Some(LampAction::Powered(_)) => Power::On,
                     Some(LampAction::Unpowered(_)) => Power::Off,
                     _ => Power::Unknown,
@@ -4969,7 +5023,9 @@ impl Region {
         // arms one new pulse, after the current due batch; no generic power
         // propagation or terrain loads. The usual admission cap and pin apply.
         for (pos, old, new) in rises {
-            let Some(direction) = facing(new) else { continue };
+            let Some(direction) = facing(new) else {
+                continue;
+            };
             let rear = pos.relative(direction.opposite());
             if !self.may_use(rear.chunk()) {
                 continue;
@@ -5908,7 +5964,9 @@ impl Region {
     ) {
         use super::chest_storage::CHEST_SLOTS;
         use morecore_protocol::packets::play::{SetContainerContent, SetContainerSlot};
-        let Some(view) = p.open_chest.as_mut() else { return };
+        let Some(view) = p.open_chest.as_mut() else {
+            return;
+        };
         let window_id = view.window_id;
         let state_id = view.advance_state();
         if consume_inventory_delta {
@@ -7411,6 +7469,9 @@ impl Region {
             }
             self.watch_daylight_detector(ctx, pos);
             self.certify_daylight_sample(ctx, pos, next);
+            if ctx.config.experimental_daylight_detector_lamps {
+                self.refresh_direct_lamps(ctx, &[(pos, next)]);
+            }
             return true;
         }
         self.players[player].conn.send(&BlockUpdate { pos, state: old.0 });
@@ -9874,7 +9935,7 @@ mod tests {
         let region = regions.get_mut(id).unwrap();
         let run = |region: &mut Region, n| {
             region.tick_observer_pulses(&tick(n));
-            region.tick_observer_lamps(&tick(n));
+            region.tick_observer_lamps(&tick(n), false);
         };
 
         assert_eq!(
