@@ -864,7 +864,35 @@ mod paired_root_witness {
             .unwrap()
         };
         let mut registry = EphemeralRegistry::default();
-        assert!(!root.join(PENDING).exists());
+        let pending_entry = root.join(PENDING);
+        let absent_target = scratch.0.join("absent-journal-target");
+
+        // A dangling link looks absent to metadata that follows links. The
+        // detached admission must refuse it without filling the registry,
+        // creating the link target, or replacing the occupied journal slot.
+        std::os::unix::fs::symlink(&absent_target, &pending_entry).unwrap();
+        assert!(!pending_entry.exists());
+        assert!(
+            registry
+                .register_prepared(&world, &trusted, build_candidate())
+                .is_none()
+        );
+        assert_eq!(fs::read_link(&pending_entry).unwrap(), absent_target);
+        assert!(!absent_target.exists());
+        fs::remove_file(&pending_entry).unwrap();
+
+        // Other occupied entry types are also left alone. Once the fixture
+        // explicitly removes them, the same empty registry may admit once.
+        fs::create_dir(&pending_entry).unwrap();
+        assert!(
+            registry
+                .register_prepared(&world, &trusted, build_candidate())
+                .is_none()
+        );
+        assert!(pending_entry.is_dir());
+        assert_eq!(fs::read_dir(&pending_entry).unwrap().count(), 0);
+        fs::remove_dir(&pending_entry).unwrap();
+        assert!(!pending_entry.exists());
         let marker = registry
             .register_prepared(&world, &trusted, build_candidate())
             .unwrap();
