@@ -28,7 +28,7 @@ fn candidate_fortress_cli_matches_native_fixture_and_leaves_cwd_empty() {
             .unwrap()
     };
     let fixture = include_str!("../../../tools/datagen/nether-fortress-candidate-overlay-1.21.11.txt");
-    assert_eq!(fixture.lines().count(), 7);
+    assert_eq!(fixture.lines().count(), 15);
     for line in fixture.lines() {
         let f = line.split_whitespace().collect::<Vec<_>>();
         let args = [f[0], f[1], f[2], f[3], f[4], "--synthetic-ground", "32"];
@@ -138,6 +138,7 @@ fn biome_checked_fortress_cli_matches_native_first_and_fallback_clips() {
     let first = include_str!("../../../tools/datagen/nether-fortress-candidate-overlay-1.21.11.txt");
     let fallback = include_str!("../../../tools/datagen/nether-fortress-fallback-overlay-1.21.11.txt");
     let mut matched = [0; 2];
+    let mut stairs = [0; 2];
     let mut refused_clips = [0; 2];
     for (index, fixture) in [first, fallback].into_iter().enumerate() {
         for line in fixture.lines() {
@@ -215,10 +216,14 @@ fn biome_checked_fortress_cli_matches_native_first_and_fallback_clips() {
             assert_eq!(hash, u64::from_str_radix(f[9], 16).unwrap(), "{line}");
             assert_eq!(marks, f[10].parse::<usize>().unwrap(), "{line}");
             matched[index] += 1;
+            if f[7].parse::<i32>().unwrap() & 128 != 0 {
+                stairs[index] += 1;
+            }
         }
     }
-    assert!(matched.into_iter().all(|count| count >= 3));
+    assert_eq!(matched, [14, 10]);
     assert_eq!(refused_clips, [1, 1]);
+    assert_eq!(stairs, [8, 5]);
     for (args, reason) in [
         (
             "0 -27 -10 15 3 --synthetic-ground 32",

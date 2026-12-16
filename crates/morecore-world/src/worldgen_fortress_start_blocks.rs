@@ -1277,8 +1277,8 @@ pub enum FortressChunkIntent {
     },
 }
 
-/// Preview supported bridge crossing, end filler, straight bridge, and room
-/// crossing pieces in StructureStart order. Native fence marks are emitted
+/// Preview supported bridge crossing, end filler, straight bridge, room
+/// crossing, and bridge stair room pieces in StructureStart order. Native fence marks are emitted
 /// immediately after their block intent, but are never executed here.
 pub fn fortress_start_chunk_overlay_intents(
     pieces: &[(FortressBridgePiece, Option<i32>)],
@@ -1391,6 +1391,7 @@ fn fortress_start_chunk_overlay_impl(
                 FortressBridgePieceKind::Crossing
                 | FortressBridgePieceKind::Straight
                 | FortressBridgePieceKind::Room
+                | FortressBridgePieceKind::Stairs
                     if seed.is_none()
                         && (admit_fences || piece.kind == FortressBridgePieceKind::Crossing) =>
                 {
@@ -1400,6 +1401,7 @@ fn fortress_start_chunk_overlay_impl(
                     match piece.kind {
                         FortressBridgePieceKind::Crossing => [18, 9, 18],
                         FortressBridgePieceKind::Room => [6, 8, 6],
+                        FortressBridgePieceKind::Stairs => [6, 10, 6],
                         _ if matches!(piece.facing, FortressFacing::East | FortressFacing::West) => {
                             [18, 9, 4]
                         }
@@ -1455,6 +1457,9 @@ fn fortress_start_chunk_overlay_impl(
                 }
                 FortressBridgePieceKind::Room => {
                     fortress_room_intents_with_supports(piece, lo, hi, world_min_y, sample)?
+                }
+                FortressBridgePieceKind::Stairs => {
+                    fortress_bridge_stairs_intents_with_supports(piece, lo, hi, world_min_y, sample)?
                 }
                 FortressBridgePieceKind::EndFiller => fortress_end_filler_intents(piece, seed, lo, hi)?,
                 _ => return None,
@@ -1891,7 +1896,8 @@ mod candidate_chunk_overlay_tests {
     #[test]
     fn native_generated_fortress_candidate_matches_supported_chunk_clips() {
         let cases = include_str!("../../../tools/datagen/nether-fortress-candidate-overlay-1.21.11.txt");
-        assert_eq!(cases.lines().count(), 7);
+        let mut stair_clips = 0;
+        let mut previously_refused = false;
         for line in cases.lines() {
             let f = line.split_whitespace().collect::<Vec<_>>();
             let parse = |i: usize| f[i].parse::<i32>().unwrap();
@@ -1908,6 +1914,10 @@ mod candidate_chunk_overlay_tests {
                 continue;
             }
 
+            if parse(7) & 128 != 0 {
+                stair_clips += 1;
+                previously_refused |= clip == ChunkPos::new(15, 1);
+            }
             let result =
                 fortress_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, |p| Some(p[1] > 32))
                     .unwrap();
@@ -1946,6 +1956,9 @@ mod candidate_chunk_overlay_tests {
             assert_eq!(hash, u64::from_str_radix(f[9], 16).unwrap(), "{line}");
             assert_eq!(marks, parse(10), "{line}");
         }
+
+        assert_eq!(stair_clips, 8);
+        assert!(previously_refused);
 
         let no_sample = |_| panic!("rejected candidate sampled terrain");
         let preview =

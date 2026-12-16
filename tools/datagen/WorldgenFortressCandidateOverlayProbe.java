@@ -119,7 +119,9 @@ final class WorldgenFortressCandidateOverlayProbe {
                 }
                 continue;
             }
-            if (selected.isEmpty() || selected.size() > 8 || ((mask & ~seenKinds) == 0 && witnessed >= 3))
+            // Keep each newly supported stair clip as a separate exact witness.
+            if (selected.isEmpty() || selected.size() > 8
+                    || ((mask & 128) == 0 && (mask & ~seenKinds) == 0 && witnessed >= 3))
                 continue;
             seenKinds |= mask;
             witnessed++;
@@ -175,6 +177,7 @@ final class WorldgenFortressCandidateOverlayProbe {
         if (p instanceof NetherFortressPieces.BridgeEndFiller) return 8;
         if (p instanceof NetherFortressPieces.CastleSmallCorridorPiece) return 16;
         if (p instanceof NetherFortressPieces.CastleSmallCorridorCrossingPiece) return 32;
+        if (p instanceof NetherFortressPieces.StairsRoom) return 128;
         return 64;
     }
 }
