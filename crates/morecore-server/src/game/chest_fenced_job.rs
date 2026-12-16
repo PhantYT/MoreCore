@@ -738,6 +738,140 @@ mod tests {
     }
 
     #[test]
+    fn actual_partial_adoption_quarantines_queued_overlapping_player_checkpoint() {
+        use std::time::{Duration, Instant};
+
+        use morecore_types::ChunkPos;
+
+        use crate::game::{
+            persistent_chunks::PersistentChunks, player_io::PlayerIo, region::Region, regions::Regionizer,
+            storage_io::DiskReply, world::WorldInfo,
+        };
+
+        let (dir, mut world, request) = fixture();
+        let dim = world.dimension();
+        let biome = request.default_biome;
+        let checkpoint = world
+            .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+        let mut terrain_cache = checkpoint.clone();
+        let mut stale_logout = world.load_player(UUID).unwrap().unwrap();
+        let mut player_cache = world.load_player(UUID).unwrap().unwrap();
+        assert_eq!(stale_logout.inventory.get(44), stone(7));
+        stale_logout.rotation[0] = 90.0;
+        let before = observed(&mut world, biome);
+        let info = WorldInfo::flat_overworld(Default::default());
+        let mut regions = Regionizer::<Region>::new(false);
+        let mut terrain = PersistentChunks::start(&dir.0, dim, false).unwrap();
+        let mut player = PlayerIo::start(&dir.0).unwrap();
+        let unrelated = UUID + 1;
+        let position = [36.5, 65.0, 0.0];
+        player.queue_save(PlayerData::new(
+            unrelated,
+            position,
+            [0.0; 2],
+            GameMode::Survival,
+            dim.key(),
+        ));
+        assert!(player.advance().unwrap().is_empty()); // Ordinary but independent worker job is admitted.
+        assert!(player.has_pending_writes());
+
+        let ticket = terrain
+            .try_submit_live_chest_transfer(Box::new(LiveChestWork { request, checkpoint }))
+            .map_err(|error| error.why)
+            .unwrap();
+        // Queue, but deliberately do not advance, an overlapping checkpoint.
+        // The actors have no shared live fence yet: this owned test is the
+        // caller responsible for not admitting or flushing this work.
+        player.queue_save(stale_logout);
+        assert!(player.has_pending_writes());
+        assert!(!player.participant_is_drained(UUID));
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let done = loop {
+            terrain.poll_completions(&mut regions, &info, 1).unwrap();
+            if let Some(done) = terrain.take_chest_completion() {
+                break done;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        };
+        assert_eq!(done.ticket, ticket);
+        let Ok(DiskReply::ChestTransferLive(LiveChestOutcome::Applied(receipt))) = done.result else {
+            panic!("expected successful owned disk transfer");
+        };
+        assert!(terrain_cache.apply_retained_chest_adoption(&receipt.adoption));
+        assert_eq!(terrain_cache.retained_plain_chest(POS), Some(receipt.chest_after));
+        let next = ChunkPos::new(1, 0);
+        assert!(!terrain.preload_portal(next, &info).unwrap());
+
+        // The second cache has diverged; an exact snapshot check now fails.
+        // Reporting false after only the first adoption cannot release the gate.
+        player_cache.inventory.set(44, stone(6));
+        let cache_before = std::array::from_fn::<_, 36, _>(|i| player_cache.inventory.get(i + 9));
+        assert_ne!(cache_before, receipt.player_before);
+        assert!(!terrain.acknowledge_chest_adoption(ticket + 1, false));
+        assert!(terrain.acknowledge_chest_adoption(ticket, false));
+        assert!(!terrain.acknowledge_chest_adoption(ticket, true));
+        assert!(!terrain.preload_portal(next, &info).unwrap());
+        assert!(
+            terrain
+                .poll_completions(&mut regions, &info, 2)
+                .unwrap_err()
+                .to_string()
+                .contains("requires recovery")
+        );
+
+        let mut reopened = WorldDisk::open(&dir.0).unwrap();
+        let committed = observed(&mut reopened, biome);
+        assert_ne!(committed.0, before.0);
+        assert_ne!(committed.1, before.1);
+        let terrain_path = dir
+            .0
+            .join("region")
+            .join(RegionPos::from_chunk(POS.chunk()).file_name());
+        let profile_path = dir
+            .0
+            .join("playerdata")
+            .join(format!("{}.dat", crate::profile::uuid_string(UUID)));
+        let physical = (fs::read(&terrain_path).unwrap(), fs::read(&profile_path).unwrap());
+        assert!(!player.participant_is_drained(UUID));
+        assert!(
+            terrain
+                .finish(&mut regions, &info, 2)
+                .unwrap_err()
+                .to_string()
+                .contains("requires recovery")
+        );
+        // Emergency finish observes submitted replies without admitting the
+        // stale logout. It still preserves the independent accepted job.
+        player.finish_admitted().unwrap();
+        assert_eq!(
+            reopened.load_player(unrelated).unwrap().unwrap().position,
+            position
+        );
+        let protected = reopened.load_player(UUID).unwrap().unwrap();
+        assert_eq!(protected.rotation[0], 0.0);
+        assert_eq!(
+            std::array::from_fn::<_, 36, _>(|i| protected.inventory.get(i + 9)),
+            receipt.player_after
+        );
+        assert_eq!(
+            (fs::read(&terrain_path).unwrap(), fs::read(&profile_path).unwrap()),
+            physical
+        );
+        assert_eq!(observed(&mut reopened, biome), committed);
+        assert_eq!(
+            std::array::from_fn::<_, 36, _>(|i| player_cache.inventory.get(i + 9)),
+            cache_before
+        );
+        // Existing disk transaction succeeded and removed its marker. This
+        // test proves in-process quarantine, not a startup recovery marker.
+        assert!(read_pending(reopened.root()).unwrap().is_none());
+    }
+
+    #[test]
     fn invalid_live_checkpoint_is_rejected_before_publication() {
         let (_dir, mut world, request) = fixture();
         let dim = world.dimension();
