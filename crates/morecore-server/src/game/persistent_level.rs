@@ -535,6 +535,26 @@ mod paired_root_witness {
     }
 
     #[cfg(test)]
+    fn replay_fixture_terrain_side(
+        confirmed: &ConfirmedFixtureImage<'_>,
+        disk: &mut super::super::world_disk::WorldDisk,
+        identity: crate::game::pair_checkpoint_recovery::PairIdentity,
+        biome: u16,
+    ) -> Result<bool, super::super::world_disk::WorldDiskError> {
+        let (terrain_after, _) = confirmed.images.decoded_images();
+        disk.fixture_replay_terrain_afterimage(
+            confirmed.root._level.world_root(),
+            identity,
+            biome,
+            terrain_after,
+            |terrain, player| {
+                fixture_admission(Some(confirmed), identity, Some(terrain), Some(player))
+                    == FixtureAdmission::ReplayTerrain
+            },
+        )
+    }
+
+    #[cfg(test)]
     fn afterimage_frame_publication_boundaries(server: &Path) {
         use crate::game::{
             pair_checkpoint_recovery::{
@@ -700,6 +720,60 @@ mod paired_root_witness {
         fs::remove_file(&visible).unwrap();
         assert_eq!(publish(&proof, &frame, false), Published);
         assert_eq!(fs::read(&visible).unwrap(), frame);
+
+        // Form a real terrain-before/profile-after state in this exact owned
+        // root, then publish and confirm a fresh frame for these endpoints.
+        let mut disk = WorldDisk::open(&root).unwrap();
+        let profile_path = root
+            .join("playerdata")
+            .join(format!("{}.dat", crate::profile::uuid_string(key.player),));
+        let profile_file = fs::read(&profile_path).unwrap();
+        let mut before_chunk = disk
+            .load_chunk(key.chunk, key.dimension.min_y(), key.dimension.height(), biome)
+            .unwrap()
+            .unwrap();
+        let changed = BlockPos::new(key.chunk.x * 16, key.dimension.min_y(), key.chunk.z * 16);
+        let stone = BlockState::default_of("stone").unwrap();
+        assert_eq!(before_chunk.edit_block(changed, stone), Some(BlockState::AIR));
+        disk.save_chunk(&mut before_chunk).unwrap();
+        let before_terrain = disk.fixture_inline_terrain_bytes(key.chunk).unwrap().unwrap();
+        let images = PairImages::new(
+            (
+                TerrainImage::digest(&before_terrain),
+                TerrainImage::digest(&terrain),
+            ),
+            (
+                PlayerImage::digest(&before_profile_image),
+                PlayerImage::digest(&player),
+            ),
+        )
+        .unwrap();
+        let descriptor = CheckpointDescriptor::new(proof.id, key, images);
+        let terrain_frame = RetainedPairAfterimages::validate(&descriptor, &terrain, &player, biome)
+            .ok()
+            .unwrap()
+            .encode_frame();
+        fs::remove_file(&visible).unwrap();
+        assert_eq!(publish(&proof, &terrain_frame, false), Published);
+        let confirmed = confirm_fixture_image(&world, &trusted, biome).unwrap();
+        assert!(replay_fixture_terrain_side(&confirmed, &mut disk, key, biome).unwrap());
+        drop(disk);
+
+        let mut disk = WorldDisk::open(&root).unwrap();
+        assert_eq!(
+            disk.fixture_inline_terrain_bytes(key.chunk).unwrap().unwrap(),
+            terrain
+        );
+        let reloaded = disk
+            .load_chunk(key.chunk, key.dimension.min_y(), key.dimension.height(), biome)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reloaded.chunk().block(0, key.dimension.min_y(), 0),
+            BlockState::AIR
+        );
+        assert!(!replay_fixture_terrain_side(&confirmed, &mut disk, key, biome).unwrap());
+        assert_eq!(fs::read(profile_path).unwrap(), profile_file);
     }
 
     #[cfg(test)]

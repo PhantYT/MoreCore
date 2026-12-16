@@ -643,6 +643,68 @@ impl WorldDisk {
         Ok(true)
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn fixture_inline_terrain_bytes(
+        &self,
+        pos: ChunkPos,
+    ) -> Result<Option<Vec<u8>>, WorldDiskError> {
+        Ok(self.read_chunk_image(pos, false)?.map(|(raw, _)| raw))
+    }
+
+    /// The terrain write retains the exact observed inline slot revision.
+    /// External input returns an error before preparing a replacement.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn fixture_replay_terrain_afterimage(
+        &mut self,
+        root: &Path,
+        key: super::pair_checkpoint_recovery::PairIdentity,
+        biome: u16,
+        after: &[u8],
+        permits_observed_pair: impl FnOnce(
+            super::pair_checkpoint_recovery::TerrainImage,
+            super::pair_checkpoint_recovery::PlayerImage,
+        ) -> bool,
+    ) -> Result<bool, WorldDiskError> {
+        use super::pair_checkpoint_recovery::{PlayerImage, TerrainImage};
+        if self.root != root || self.dimension != key.dimension {
+            return Ok(false);
+        }
+        let gate = CheckpointPairGate::default();
+        let Some((terrain, revision)) = self.read_chunk_image(key.chunk, false)? else {
+            return Ok(false);
+        };
+        let Some(lease) = gate.try_pair(self, key.chunk, key.player, biome)? else {
+            return Ok(false);
+        };
+        let Some((_, player)) = PlayerData::load_with_image(&self.root.join("playerdata"), key.player)?
+        else {
+            return Ok(false);
+        };
+        if revision != lease.observation.terrain
+            || <[u8; 32]>::from(Sha256::digest(&player)) != lease.observation.player
+            || !permits_observed_pair(TerrainImage::digest(&terrain), PlayerImage::digest(&player))
+            || !lease.still_current(self, biome)?
+        {
+            return Ok(false);
+        }
+        let document = ChunkNbt::decode_in_dimension(
+            after,
+            key.chunk,
+            key.dimension.min_y(),
+            key.dimension.height(),
+            biome,
+            key.dimension,
+        )?;
+        if !document.permits_terrain_edit() || document.encode()? != after {
+            return Ok(false);
+        }
+        self.save_chunk(&mut StoredChunk {
+            document,
+            revision: Some(revision),
+        })?;
+        Ok(true)
+    }
+
     pub fn load_chunk(
         &mut self,
         pos: ChunkPos,
