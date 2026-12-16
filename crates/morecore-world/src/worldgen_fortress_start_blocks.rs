@@ -4,6 +4,73 @@ use crate::worldgen_structure_candidates::{
     FortressFacing, FortressFirstPiece,
 };
 
+/// Select piece indices in supplied container order, as in 1.21.11
+/// `StructureStart.placeInChunk`: bounding boxes overlap inclusively in
+/// all three axes. This does not evaluate pieces or authorize their effects.
+/// Malformed boxes are refused rather than implicitly corrected.
+pub fn fortress_chunk_piece_indices(
+    piece_bounds: &[([i32; 3], [i32; 3])],
+    clip_min: [i32; 3],
+    clip_max: [i32; 3],
+) -> Option<Vec<usize>> {
+    if (0..3).any(|axis| clip_min[axis] > clip_max[axis]) {
+        return None;
+    }
+    let mut selected = Vec::new();
+    for (index, &(min, max)) in piece_bounds.iter().enumerate() {
+        if (0..3).any(|axis| min[axis] > max[axis]) {
+            return None;
+        }
+        if (0..3).all(|axis| min[axis] <= clip_max[axis] && max[axis] >= clip_min[axis]) {
+            selected.push(index);
+        }
+    }
+    Some(selected)
+}
+
+#[cfg(test)]
+mod chunk_piece_selection_tests {
+    use super::*;
+
+    #[test]
+    fn native_structure_start_selects_inclusive_xyz_in_container_order() {
+        let cases = include_str!("../../../tools/datagen/nether-fortress-chunk-selection-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 8);
+        let source = [
+            [16, 40, 0],
+            [15, 50, 0],
+            [0, 30, 0],
+            [-18, 60, -18],
+            [0, 61, 0],
+            [0, 39, 16],
+            [0, 60, 0],
+        ];
+        for line in cases.lines() {
+            let f = line
+                .split_whitespace()
+                .map(|s| s.parse::<i32>().unwrap())
+                .collect::<Vec<_>>();
+            let mut ids = [0, 1, 2, 3, 4, 5, 6];
+            if f[0] == 1 {
+                ids.reverse();
+            }
+            let bounds = ids.map(|id| {
+                let [x, y, z] = source[id];
+                ([x, y, z], [x + 18, y + 9, z + 18])
+            });
+            let actual = fortress_chunk_piece_indices(&bounds, [0, f[1], 0], [15, f[2], 15])
+                .unwrap()
+                .into_iter()
+                .map(|index| ids[index] as i32)
+                .collect::<Vec<_>>();
+            assert_eq!(actual, f[3..], "{line}");
+        }
+        assert_eq!(fortress_chunk_piece_indices(&[], [0; 3], [0; 3]), Some(vec![]));
+        assert!(fortress_chunk_piece_indices(&[], [1; 3], [0; 3]).is_none());
+        assert!(fortress_chunk_piece_indices(&[([1; 3], [0; 3])], [0; 3], [0; 3]).is_none());
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartBlock {
     Air,
