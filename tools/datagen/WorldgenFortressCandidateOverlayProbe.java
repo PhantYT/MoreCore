@@ -1,14 +1,15 @@
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.List;
-import com.mojang.serialization.Lifecycle;
-import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.RegistryDataLoader;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.tags.TagLoader;
 import net.minecraft.world.level.LevelHeightAccessor;
-import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.FenceBlock;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.ProtoChunk;
@@ -61,12 +62,18 @@ final class WorldgenFortressCandidateOverlayProbe {
     public static void main(String[] args) {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        var registries = VanillaRegistries.createLookup();
-        var biomes = new MappedRegistry<Biome>(Registries.BIOME, Lifecycle.stable());
-        registries.lookupOrThrow(Registries.BIOME).listElements()
-            .forEach(b -> biomes.register(b.key(), b.value(), RegistrationInfo.BUILT_IN));
-        var access = new RegistryAccess.ImmutableRegistryAccess(List.of(biomes.freeze()));
-        var factory = PalettedContainerFactory.create(access);
+        try (var resources = new MultiPackResourceManager(PackType.SERVER_DATA,
+                List.of(ServerPacksSource.createVanillaPackSource()))) {
+            var builtIn = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+            var pending = TagLoader.loadTagsForExistingRegistries(resources, builtIn);
+            var registries = RegistryDataLoader.load(resources, TagLoader.buildUpdatedLookups(builtIn, pending),
+                RegistryDataLoader.WORLDGEN_REGISTRIES);
+            run(args, registries);
+        }
+    }
+
+    private static void run(String[] args, RegistryAccess.Frozen registries) {
+        var factory = PalettedContainerFactory.create(registries);
         var height = LevelHeightAccessor.create(0, 128);
         var setKey = ResourceKey.create(Registries.STRUCTURE_SET, Identifier.withDefaultNamespace("nether_complexes"));
         var fortress = registries.lookupOrThrow(Registries.STRUCTURE_SET).getOrThrow(setKey).value()
@@ -76,13 +83,22 @@ final class WorldgenFortressCandidateOverlayProbe {
             registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST).getOrThrow(preset));
         var generator = new NoiseBasedChunkGenerator(source,
             registries.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.NETHER));
-        long seed = 0;
-        var candidate = new ChunkPos(15, 2);
+        boolean fallback = args.length == 1 && args[0].equals("--basalt-fallback");
+        if (args.length != (fallback ? 1 : 0)) throw new IllegalArgumentException("expected --basalt-fallback");
+        // The native Nether biome-gate witness separately exercises the actual
+        // weighted Bastion failure and confirms the 107-piece winning start.
+        long seed = fallback ? 915884948L : 0;
+        var candidate = fallback ? new ChunkPos(-25, -26) : new ChunkPos(15, 2);
         var randomState = RandomState.create(registries, NoiseGeneratorSettings.NETHER, seed);
-        var start = fortress.value().generate(fortress, Level.NETHER, RegistryAccess.EMPTY,
+        var start = fortress.value().generate(fortress, Level.NETHER, registries,
             generator, source, randomState, null, seed, candidate, 0,
-            LevelHeightAccessor.create(0, 256), biome -> true);
-        if (!start.isValid()) throw new AssertionError("missing native start");
+            LevelHeightAccessor.create(0, 256), biome -> {
+                var name = biome.unwrapKey().orElseThrow().identifier().getPath();
+                if (fallback && !name.equals("basalt_deltas")) throw new AssertionError(name);
+                return fortress.value().biomes().contains(biome);
+            });
+        if (!start.isValid() || start.getPieces().size() != (fallback ? 107 : 129))
+            throw new AssertionError("missing native start");
         var bounds = start.getBoundingBox();
         int witnessed = 0;
         boolean refused = false;

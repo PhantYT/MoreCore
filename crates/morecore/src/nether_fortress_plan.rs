@@ -1,7 +1,10 @@
 use std::{ffi::OsString, fmt::Write};
 
 use morecore_types::ChunkPos;
-use morecore_world::worldgen_fortress_start_blocks::fortress_candidate_chunk_overlay_intents;
+use morecore_world::worldgen_fortress_start_blocks::{
+    FortressBiomeOverlayRefusal, fortress_biome_checked_candidate_chunk_overlay_intents,
+    fortress_candidate_chunk_overlay_intents,
+};
 use morecore_world::worldgen_structure_candidates::{
     FortressCastlePieceKind, FortressFacing, FortressFirstExpansionPiece, NetherComplexStructure,
     nether_complex_attempt_order, nether_fortress_height_plan,
@@ -14,12 +17,19 @@ const MAX_CHUNK: u32 = 1_874_998;
 const CANDIDATE_OVERLAY_USAGE: &str = "Usage: morecore nether-fortress-plan --candidate-overlay <seed> <start-chunk-x> <start-chunk-z> <clip-chunk-x> <clip-chunk-z> --synthetic-ground <solid-at-or-below-y|unknown>";
 const CANDIDATE_OVERLAY_SCOPE: &str = "Geometry and intent preview only; no biome/start admission or world reads/writes. The synthetic ground plane applies only to the clip at Y 0..127.";
 
-fn run_candidate_overlay(args: &[OsString]) -> Result<String, String> {
+const BIOME_OVERLAY_USAGE: &str = "Usage: morecore nether-fortress-plan --biome-checked-candidate-overlay <seed> <start-chunk-x> <start-chunk-z> <clip-chunk-x> <clip-chunk-z> --synthetic-ground <solid-at-or-below-y|unknown>";
+
+fn run_candidate_overlay(args: &[OsString], biome_checked: bool) -> Result<String, String> {
+    let usage = if biome_checked {
+        BIOME_OVERLAY_USAGE
+    } else {
+        CANDIDATE_OVERLAY_USAGE
+    };
     let [seed, start_x, start_z, clip_x, clip_z, ground, terrain] = args else {
-        return Err(CANDIDATE_OVERLAY_USAGE.to_owned());
+        return Err(usage.to_owned());
     };
     if ground != "--synthetic-ground" {
-        return Err(CANDIDATE_OVERLAY_USAGE.to_owned());
+        return Err(usage.to_owned());
     }
     let seed: i64 = seed
         .to_str()
@@ -27,15 +37,47 @@ fn run_candidate_overlay(args: &[OsString]) -> Result<String, String> {
         .ok_or("invalid signed 64-bit seed")?;
     let candidate = ChunkPos::new(diagnostic_coordinate(start_x)?, diagnostic_coordinate(start_z)?);
     let clip = ChunkPos::new(diagnostic_coordinate(clip_x)?, diagnostic_coordinate(clip_z)?);
-    let solid_y = synthetic_overlay::parse_terrain(terrain, CANDIDATE_OVERLAY_USAGE)?;
-    let result = fortress_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, |pos| {
-        solid_y.map(|level| pos[1] > level)
-    })
-    .ok_or("Fortress candidate overlay refused: no complete supported clip")?;
-    let mut out = format!(
-        "scope\tcandidate-geometry-and-synthetic-intents-only; admission-not-checked\nseed\t{seed}\ncandidate\t{}\t{}\nchunk\t{}\t{}\npiece-count\t{}\nselected-indices",
+    let solid_y = synthetic_overlay::parse_terrain(terrain, usage)?;
+    let ground = |pos: [i32; 3]| solid_y.map(|level| pos[1] > level);
+    let (mut out, result) = if biome_checked {
+        let (evidence, overlay) =
+            fortress_biome_checked_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, ground)
+                .map_err(|why| match why {
+                    FortressBiomeOverlayRefusal::UnresolvedBiomeRoute => {
+                        "Fortress candidate overlay refused: no resolved default Nether biome route"
+                    }
+                    FortressBiomeOverlayRefusal::BastionBiomeEligible => {
+                        "Fortress candidate overlay refused: first-choice Bastion passed its biome gate"
+                    }
+                    FortressBiomeOverlayRefusal::UnsupportedClip => {
+                        "Fortress candidate overlay refused: no complete supported clip"
+                    }
+                })?;
+        let mut header = String::from(
+            "scope\tcandidate-geometry-and-synthetic-intents-only; default-nether-biome-checked; world-admission-not-checked\n",
+        );
+        if let Some(bastion) = evidence.rejected_bastion {
+            writeln!(header, "biome-route\tfortress-after-bastion-biome-rejection").unwrap();
+            writeln!(header, "rejected-bastion-biome\t{}", bastion.biome).unwrap();
+        } else {
+            writeln!(header, "biome-route\tfortress-first").unwrap();
+        }
+        writeln!(header, "fortress-biome\t{}", evidence.fortress.biome).unwrap();
+        (header, overlay)
+    } else {
+        let overlay = fortress_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, ground)
+            .ok_or("Fortress candidate overlay refused: no complete supported clip")?;
+        (
+            String::from("scope\tcandidate-geometry-and-synthetic-intents-only; admission-not-checked\n"),
+            overlay,
+        )
+    };
+    write!(
+        out,
+        "seed\t{seed}\ncandidate\t{}\t{}\nchunk\t{}\t{}\npiece-count\t{}\nselected-indices",
         candidate.x, candidate.z, clip.x, clip.z, result.piece_count,
-    );
+    )
+    .unwrap();
     for index in result.selected_indices {
         write!(out, "\t{index}").unwrap();
     }
@@ -59,7 +101,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<String, String
     let args: Vec<_> = args.take(9).collect();
     if args.len() == 1 && args[0] == "--help" {
         return Ok(format!(
-            "{USAGE}\n{SCOPE}\n{}\n{}\n{}\n{CANDIDATE_OVERLAY_USAGE}\n{CANDIDATE_OVERLAY_SCOPE}\n",
+            "{USAGE}\n{SCOPE}\n{}\n{}\n{}\n{CANDIDATE_OVERLAY_USAGE}\n{CANDIDATE_OVERLAY_SCOPE}\n{BIOME_OVERLAY_USAGE}\nUses vanilla 1.21.11 biome gates, including proven Bastion biome rejection. No saved-world, border, or custom-data admission.\n",
             synthetic_overlay::OVERLAY_USAGE,
             synthetic_overlay::FENCED_USAGE,
             synthetic_overlay::OVERLAY_SCOPE
@@ -75,7 +117,13 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<String, String
         return synthetic_overlay::run(&args[1..], true);
     }
     if args.first().is_some_and(|arg| arg == "--candidate-overlay") {
-        return run_candidate_overlay(&args[1..]);
+        return run_candidate_overlay(&args[1..], false);
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--biome-checked-candidate-overlay")
+    {
+        return run_candidate_overlay(&args[1..], true);
     }
     let [seed, x, z] = args.as_slice() else {
         return Err(USAGE.to_owned());

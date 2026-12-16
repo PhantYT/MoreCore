@@ -115,3 +115,133 @@ fn candidate_fortress_cli_matches_native_fixture_and_leaves_cwd_empty() {
     }
     assert!(scratch.0.read_dir().unwrap().next().is_none());
 }
+
+#[test]
+fn biome_checked_fortress_cli_matches_native_first_and_fallback_clips() {
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = EmptyWorkdir(
+        std::env::temp_dir().join(format!("morecore-biome-preview-{}-{nonce}", std::process::id())),
+    );
+    fs::create_dir(&scratch.0).unwrap();
+    let invoke = |mode: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&scratch.0)
+            .args(["nether-fortress-plan", mode])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let mode = "--biome-checked-candidate-overlay";
+    let first = include_str!("../../../tools/datagen/nether-fortress-candidate-overlay-1.21.11.txt");
+    let fallback = include_str!("../../../tools/datagen/nether-fortress-fallback-overlay-1.21.11.txt");
+    let mut matched = [0; 2];
+    let mut refused_clips = [0; 2];
+    for (index, fixture) in [first, fallback].into_iter().enumerate() {
+        for line in fixture.lines() {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            let args = [f[0], f[1], f[2], f[3], f[4], "--synthetic-ground", "32"];
+            let actual = invoke(mode, &args);
+            if f[7] == "refused" {
+                assert!(!actual.status.success() && actual.stdout.is_empty(), "{line}");
+                assert!(String::from_utf8_lossy(&actual.stderr).contains("no complete supported clip"));
+                refused_clips[index] += 1;
+                continue;
+            }
+            assert!(
+                actual.status.success() && actual.stderr.is_empty(),
+                "{line}: {}",
+                String::from_utf8_lossy(&actual.stderr)
+            );
+            let text = std::str::from_utf8(&actual.stdout).unwrap();
+            assert!(text.contains("default-nether-biome-checked; world-admission-not-checked"));
+            if index == 0 {
+                assert!(text.contains("biome-route\tfortress-first\n"));
+                assert!(text.contains("fortress-biome\tminecraft:nether_wastes\n"));
+                let unchecked = invoke("--candidate-overlay", &args);
+                assert!(unchecked.status.success());
+                assert_eq!(
+                    text.lines()
+                        .skip_while(|line| !line.starts_with("seed\t"))
+                        .collect::<Vec<_>>(),
+                    std::str::from_utf8(&unchecked.stdout)
+                        .unwrap()
+                        .lines()
+                        .skip(1)
+                        .collect::<Vec<_>>(),
+                );
+            } else {
+                assert!(text.contains("biome-route\tfortress-after-bastion-biome-rejection\n"));
+                assert!(text.contains("rejected-bastion-biome\tminecraft:basalt_deltas\n"));
+                assert!(text.contains("fortress-biome\tminecraft:basalt_deltas\n"));
+                let unchecked = invoke("--candidate-overlay", &args);
+                assert!(!unchecked.status.success() && unchecked.stdout.is_empty());
+            }
+            assert!(text.contains(&format!("piece-count\t{}\n", f[5])));
+            assert!(text.contains(&format!("event-count\t{}\n", f[8])));
+            let rows = text
+                .lines()
+                .skip_while(|line| !line.starts_with("index\t"))
+                .skip(1);
+            let mut hash = 0xcbf29ce484222325_u64;
+            let mut len = 0;
+            let mut marks = 0;
+            for row in rows {
+                let col = row.split('\t').collect::<Vec<_>>();
+                assert_eq!(col[0].parse::<usize>().unwrap(), len);
+                len += 1;
+                let kind = match (col[4], col[5], col[6]) {
+                    ("set-block", "minecraft:air", "-") => 0,
+                    ("set-block", "minecraft:nether_bricks", "-") => 1,
+                    ("set-block", "minecraft:nether_brick_fence", bits) => 16 + bits.parse::<i32>().unwrap(),
+                    ("mark-fence-shape", "-", "-") => {
+                        marks += 1;
+                        32
+                    }
+                    _ => panic!("{row}"),
+                };
+                for word in [
+                    col[1].parse::<i32>().unwrap(),
+                    col[2].parse().unwrap(),
+                    col[3].parse().unwrap(),
+                    kind,
+                ] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(len, f[8].parse::<usize>().unwrap(), "{line}");
+            assert_eq!(hash, u64::from_str_radix(f[9], 16).unwrap(), "{line}");
+            assert_eq!(marks, f[10].parse::<usize>().unwrap(), "{line}");
+            matched[index] += 1;
+        }
+    }
+    assert!(matched.into_iter().all(|count| count >= 3));
+    assert_eq!(refused_clips, [1, 1]);
+    for (args, reason) in [
+        (
+            "0 -27 -10 15 3 --synthetic-ground 32",
+            "Bastion passed its biome gate",
+        ),
+        (
+            "0 0 0 15 3 --synthetic-ground 32",
+            "no resolved default Nether biome route",
+        ),
+        (
+            "0 15 2 15 3 --synthetic-ground unknown",
+            "no complete supported clip",
+        ),
+        ("0 15 2 15 3 --world 32", "--synthetic-ground"),
+        (
+            "0 15 2 1874999 3 --synthetic-ground 32",
+            "outside diagnostic range",
+        ),
+        ("0 15 2 15 3 --synthetic-ground 32 extra", "--synthetic-ground"),
+    ] {
+        let out = invoke(mode, &args.split_whitespace().collect::<Vec<_>>());
+        assert!(!out.status.success() && out.stdout.is_empty(), "{args}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(reason), "{args}");
+    }
+    assert!(scratch.0.read_dir().unwrap().next().is_none());
+}

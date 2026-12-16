@@ -1758,13 +1758,71 @@ pub fn fortress_candidate_chunk_overlay_intents(
     world_max_y: i32,
     replaceable: impl FnMut([i32; 3]) -> Option<bool>,
 ) -> Option<FortressCandidateChunkOverlay> {
-    use crate::worldgen_structure_candidates::{
-        FortressFirstExpansionPiece, NetherComplexStructure, nether_complex_attempt_order,
-        nether_fortress_height_plan,
+    use crate::worldgen_structure_candidates::{NetherComplexStructure, nether_complex_attempt_order};
+    if nether_complex_attempt_order(seed, candidate)?.first != NetherComplexStructure::Fortress {
+        return None;
+    }
+    fortress_overlay_for_admitted_candidate(seed, candidate, clip, world_min_y, world_max_y, replaceable)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FortressBiomeOverlayRefusal {
+    UnresolvedBiomeRoute,
+    BastionBiomeEligible,
+    UnsupportedClip,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FortressOverlayBiomeEvidence {
+    pub fortress: crate::worldgen_structure_candidates::NetherStructureBiomeSample,
+    pub rejected_bastion: Option<crate::worldgen_structure_candidates::NetherStructureBiomeSample>,
+}
+
+/// Check the default Nether biome gate before constructing this scratch
+/// preview. Only Fortress-first and a proven Bastion biome rejection admit
+/// the Fortress geometry. This is not a world admission or chunk write.
+pub fn fortress_biome_checked_candidate_chunk_overlay_intents(
+    seed: i64,
+    candidate: morecore_types::ChunkPos,
+    clip: morecore_types::ChunkPos,
+    world_min_y: i32,
+    world_max_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Result<(FortressOverlayBiomeEvidence, FortressCandidateChunkOverlay), FortressBiomeOverlayRefusal> {
+    use crate::worldgen_structure_candidates::{NetherComplexBiomeRoute, nether_complex_biome_route};
+    let route = nether_complex_biome_route(seed, candidate)
+        .ok_or(FortressBiomeOverlayRefusal::UnresolvedBiomeRoute)?;
+    let (fortress, rejected_bastion) = match route {
+        NetherComplexBiomeRoute::FortressFirst { fortress } => (fortress, None),
+        NetherComplexBiomeRoute::FortressAfterBastionBiomeRejection { fortress, bastion } => {
+            (fortress, Some(bastion))
+        }
+        NetherComplexBiomeRoute::BastionBiomeEligible { .. } => {
+            return Err(FortressBiomeOverlayRefusal::BastionBiomeEligible);
+        }
     };
-    if !(0..384).contains(&world_max_y.checked_sub(world_min_y)?)
-        || nether_complex_attempt_order(seed, candidate)?.first != NetherComplexStructure::Fortress
-    {
+    let overlay =
+        fortress_overlay_for_admitted_candidate(seed, candidate, clip, world_min_y, world_max_y, replaceable)
+            .ok_or(FortressBiomeOverlayRefusal::UnsupportedClip)?;
+    Ok((
+        FortressOverlayBiomeEvidence {
+            fortress,
+            rejected_bastion,
+        },
+        overlay,
+    ))
+}
+
+fn fortress_overlay_for_admitted_candidate(
+    seed: i64,
+    candidate: morecore_types::ChunkPos,
+    clip: morecore_types::ChunkPos,
+    world_min_y: i32,
+    world_max_y: i32,
+    replaceable: impl FnMut([i32; 3]) -> Option<bool>,
+) -> Option<FortressCandidateChunkOverlay> {
+    use crate::worldgen_structure_candidates::{FortressFirstExpansionPiece, nether_fortress_height_plan};
+    if !(0..384).contains(&world_max_y.checked_sub(world_min_y)?) {
         return None;
     }
     let origin = [clip.x.checked_mul(16)?, clip.z.checked_mul(16)?];
