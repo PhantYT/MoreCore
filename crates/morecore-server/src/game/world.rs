@@ -215,6 +215,9 @@ pub(super) struct SimulationPin {
 }
 
 struct ChunkHolder {
+    // Lives and moves with the holder, not its region or a section id.
+    #[cfg(test)]
+    lamp_cells: Option<Box<super::daylight_watches::lamp_cells::Lamps>>,
     furnace_heat: super::furnace::FurnaceHeatCache,
     stored: StoredChunk,
     placeholder: bool,
@@ -757,6 +760,43 @@ impl Chunks {
         Some((holder.incarnation, holder.viewers > 0))
     }
 
+    #[cfg(test)]
+    fn lamp_cell_observation(&self, pos: BlockPos) -> Option<(u64, BlockState)> {
+        let holder = self.map.get(&pos.chunk())?;
+        if holder.placeholder || holder.viewers == 0 || holder.stored.has_disk_revision() {
+            return None;
+        }
+        let state = self.loaded_terrain_block(pos)?;
+        (state.is_valid() && state.block().name == "redstone_lamp").then_some((holder.incarnation, state))
+    }
+
+    #[cfg(test)]
+    fn rehearse_lamp_cell_enrollment(
+        &mut self,
+        pos: BlockPos,
+        budget: &super::daylight_watches::lamp_cells::Budget,
+    ) -> Option<super::daylight_watches::lamp_cells::Stamp> {
+        let (holder, state) = self.lamp_cell_observation(pos)?;
+        let chunk = self.map.get_mut(&pos.chunk())?;
+        if let Some(lamps) = &mut chunk.lamp_cells {
+            return lamps.enroll(pos, holder, state, budget);
+        }
+        let mut lamps = super::daylight_watches::lamp_cells::Lamps::default();
+        let stamp = lamps.enroll(pos, holder, state, budget)?;
+        chunk.lamp_cells = Some(Box::new(lamps));
+        Some(stamp)
+    }
+
+    #[cfg(test)]
+    fn rehearsed_lamp_cell(&self, pos: BlockPos) -> Option<super::daylight_watches::lamp_cells::Stamp> {
+        let (holder, state) = self.lamp_cell_observation(pos)?;
+        self.map
+            .get(&pos.chunk())?
+            .lamp_cells
+            .as_ref()?
+            .stamped(pos, holder, state)
+    }
+
     /// The actual signed terrain heightmap, not potentially delayed wire light.
     /// Even transparent coverage rejects this strict open-sky check.
     pub(super) fn loaded_surface_open_sky(&self, pos: BlockPos) -> bool {
@@ -850,6 +890,8 @@ impl Chunks {
         let has_block_light = stored.chunk().block_light().iter().any(|layer| !layer.is_dark());
         let nether_portals = index_nether_portals(stored.chunk());
         slot.insert(ChunkHolder {
+            #[cfg(test)]
+            lamp_cells: None,
             furnace_heat: Default::default(),
             stored,
             placeholder,
@@ -1192,6 +1234,10 @@ impl Chunks {
         }
         let h = self.map.get_mut(&pos.chunk())?;
         let old = h.stored.edit_block(pos, state)?;
+        #[cfg(test)]
+        if h.lamp_cells.as_mut().is_some_and(|lamps| lamps.retire_cell(pos)) {
+            h.lamp_cells = None;
+        }
         if old != state {
             h.furnace_heat.clear();
             if NETHER_PORTAL_STATES.contains(&state.0) {
@@ -1315,6 +1361,54 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../tools/plugin-preflight/owned_worker_batch.rs"
         ));
+    }
+
+    #[test]
+    fn watched_lamp_identity_follows_actual_holder_but_not_accepted_cell_replacement() {
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let budget = super::super::daylight_watches::lamp_cells::Budget::default();
+        let pos = BlockPos::new(8, 5, 8);
+        let other = pos.offset(1, 0, 0);
+        let lamp = BlockState::parse("redstone_lamp[lit=true]").unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        let mut chunks = Chunks::default();
+        assert!(chunks.load(pos.chunk(), 0, &world));
+        assert_eq!(chunks.set_block(pos, lamp), Some(BlockState::AIR));
+        assert_eq!(chunks.rehearse_lamp_cell_enrollment(pos, &budget), None);
+        chunks.add_viewer(pos.chunk());
+        assert_eq!(chunks.rehearse_lamp_cell_enrollment(other, &budget), None);
+        let initial = chunks.rehearse_lamp_cell_enrollment(pos, &budget).unwrap();
+        assert_eq!(chunks.set_block(other, stone), Some(BlockState::AIR));
+        assert_eq!(chunks.rehearsed_lamp_cell(pos), Some(initial));
+
+        let mut moved = chunks.split_off(|chunk| chunk == pos.chunk());
+        assert_eq!(chunks.rehearsed_lamp_cell(pos), None);
+        assert_eq!(moved.rehearsed_lamp_cell(pos), Some(initial));
+        moved.remove_viewer(pos.chunk(), 1);
+        assert_eq!(moved.rehearsed_lamp_cell(pos), None);
+        moved.add_viewer(pos.chunk());
+        chunks.absorb(moved);
+        assert_eq!(chunks.rehearsed_lamp_cell(pos), Some(initial));
+
+        assert_eq!(chunks.set_block(pos, BlockState::AIR), Some(lamp));
+        assert_eq!(chunks.set_block(pos, lamp), Some(BlockState::AIR));
+        assert_eq!(chunks.rehearsed_lamp_cell(pos), None);
+        let next = chunks.rehearse_lamp_cell_enrollment(pos, &budget).unwrap();
+        assert_ne!(next, initial);
+        assert_eq!(chunks.set_block(pos, lamp), Some(lamp));
+        assert_eq!(chunks.rehearsed_lamp_cell(pos), None);
+        let last = chunks.rehearse_lamp_cell_enrollment(pos, &budget).unwrap();
+        assert_ne!(last, next);
+
+        // A different holder at the same coordinate, even with exact
+        // encoded bytes, cannot expose the old watch or reuse its identity.
+        drop(chunks.split_off(|chunk| chunk == pos.chunk()));
+        assert!(chunks.load(pos.chunk(), 2, &world));
+        chunks.add_viewer(pos.chunk());
+        assert_eq!(chunks.set_block(pos, lamp), Some(BlockState::AIR));
+        assert_eq!(chunks.rehearsed_lamp_cell(pos), None);
+        let fresh = chunks.rehearse_lamp_cell_enrollment(pos, &budget).unwrap();
+        assert_ne!(fresh, last);
     }
 
     #[test]

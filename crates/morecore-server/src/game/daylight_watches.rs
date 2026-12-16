@@ -174,6 +174,111 @@ impl DaylightWatches {
     }
 }
 
+// Owned rehearsal only. The actual chunk owner provides the holder, exact
+// loaded block and successful edit hook; no gameplay code enrolls lamps.
+#[cfg(test)]
+pub(super) mod lamp_cells {
+    use super::*;
+    use std::{collections::btree_map::Entry, sync::atomic::AtomicU64};
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    fn next_incarnation() -> Option<u64> {
+        let mut current = NEXT.load(Ordering::Relaxed);
+        loop {
+            let next = current.checked_add(1)?;
+            match NEXT.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return Some(current),
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    // Independent capacity; a lamp rehearsal cannot consume detector slots.
+    // The future world owner must provide one shared budget per world.
+    #[derive(Default)]
+    pub(in crate::game) struct Budget(DaylightBudget);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(in crate::game) struct Stamp {
+        holder: u64,
+        state: BlockState,
+        incarnation: u64,
+    }
+
+    #[derive(Default)]
+    pub(in crate::game) struct Lamps(BTreeMap<(i32, i32, i32), (Stamp, Slot)>);
+
+    impl Lamps {
+        pub(in crate::game) fn enroll(
+            &mut self,
+            at: BlockPos,
+            holder: u64,
+            state: BlockState,
+            budget: &Budget,
+        ) -> Option<Stamp> {
+            match self.0.entry(key(at)) {
+                Entry::Occupied(entry) => {
+                    let stamp = entry.get().0;
+                    (stamp.holder == holder && stamp.state == state).then_some(stamp)
+                }
+                Entry::Vacant(slot) => {
+                    let permit = budget.0.slot()?;
+                    let incarnation = next_incarnation()?;
+                    let stamp = Stamp {
+                        holder,
+                        state,
+                        incarnation,
+                    };
+                    slot.insert((stamp, permit));
+                    Some(stamp)
+                }
+            }
+        }
+
+        pub(in crate::game) fn stamped(&self, at: BlockPos, holder: u64, state: BlockState) -> Option<Stamp> {
+            self.0
+                .get(&key(at))
+                .map(|&(stamp, _)| stamp)
+                .filter(|stamp| stamp.holder == holder && stamp.state == state)
+        }
+
+        /// Called after an accepted write to the exact cell, including
+        /// same-state requests. Unrelated cells do not affect its incarnation.
+        /// Returns true if there are no remaining watches in this holder.
+        pub(in crate::game) fn retire_cell(&mut self, at: BlockPos) -> bool {
+            self.0.remove(&key(at));
+            self.0.is_empty()
+        }
+    }
+
+    #[test]
+    fn generations_are_non_reusable_and_budget_moves_with_entries() {
+        let budget = Budget::default();
+        let other_world = Budget::default();
+        let pos = BlockPos::new(8, 4, 8);
+        let state = BlockState(123);
+        let mut a = Lamps::default();
+        let mut b = Lamps::default();
+        let original = a.enroll(pos, 11, state, &budget).unwrap();
+        assert_eq!(a.enroll(pos, 11, state, &budget), Some(original));
+        assert_eq!(a.stamped(pos, 11, BlockState(124)), None);
+        assert_eq!(a.stamped(pos, 22, state), None);
+        let cross_world = b.enroll(pos, 11, state, &other_world).unwrap();
+        assert_ne!(original, cross_world);
+        b.retire_cell(pos);
+        for x in 20..(20 + LIMIT as i32 - 1) {
+            assert!(b.enroll(BlockPos::new(x, 4, 8), 22, state, &budget).is_some());
+        }
+        let other = BlockPos::new(7, 4, 8);
+        assert_eq!(b.enroll(other, 22, state, &budget), None);
+        assert!(a.retire_cell(pos));
+        assert!(b.enroll(other, 22, state, &budget).is_some());
+        drop(b);
+        assert_ne!(a.enroll(pos, 11, state, &budget), Some(original));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

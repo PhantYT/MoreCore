@@ -89,3 +89,15 @@ The rehearsal is not wired. Exact per-cell incarnation is a prerequisite
 that must come from the write owner: holder plus encoded state is not
 sufficient to identify a lamp replaced with the same state. The evidence
 phase selector in the owned test does not certify real scheduler ordering.
+
+## Owned lamp-cell incarnation witness
+
+A test-only cell watch now obtains holder, state and mutation invalidation
+from the actual chunk owner. It watches only explicitly enrolled lamps in
+loaded, sent holders without a disk revision. Watches move and die with
+their holder, have a separate bounded budget, and retire on any successful
+exact-cell write before re-enrollment can mint a new opaque incarnation.
+Unrelated cells don't affect the identity. Neither this fixture nor the
+release rehearsal has a live enrollment path; lighting, inventory and
+normal lamp behavior are unchanged. A future coordinator still needs to
+bind identities to its actual source receipts and ordered writes.
