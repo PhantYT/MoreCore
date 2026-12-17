@@ -920,7 +920,20 @@ impl WorldDisk {
         height: u32,
         default_biome: u16,
     ) -> Result<Vec<u8>, WorldDiskError> {
-        let (raw, _, _) = self.read_retained_chest_document(pos, min_y, height, default_biome)?;
+        self.read_retained_chest_image_with_fence(pos, min_y, height, default_biome, |path| {
+            fs::OpenOptions::new().write(true).open(path)?.sync_all()
+        })
+    }
+
+    fn read_retained_chest_image_with_fence(
+        &mut self,
+        pos: BlockPos,
+        min_y: i32,
+        height: u32,
+        default_biome: u16,
+        fence: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<Vec<u8>, WorldDiskError> {
+        let (raw, stored, _) = self.read_retained_chest_document(pos, min_y, height, default_biome)?;
         let chunk = pos.chunk();
         let region_dir = self.region_dir(false)?;
         let path = region_dir.join(RegionPos::from_chunk(chunk).file_name());
@@ -929,7 +942,15 @@ impl WorldDisk {
         }
         // The caller has exclusive writer ownership of this world. No entry
         // is created or renamed; a file sync confirms its existing publication.
-        fs::OpenOptions::new().write(true).open(path)?.sync_all()?;
+        fence(&path)?;
+        // Do not hand recovery a pre-fence image when its named record has
+        // since changed. This does not substitute for the caller's ownership.
+        let Some((current, revision)) = self.read_chunk_image(chunk, false)? else {
+            return Err(WorldDiskError::StaleChunk(chunk));
+        };
+        if stored.revision != Some(revision) || current != raw {
+            return Err(WorldDiskError::StaleChunk(chunk));
+        }
         Ok(raw)
     }
 
@@ -2550,6 +2571,49 @@ mod tests {
         assert_eq!(
             saved, terrain,
             "inventory-only save must not re-encode terrain fields"
+        );
+    }
+
+    #[test]
+    fn retained_chest_durable_read_refuses_record_changed_during_fence() {
+        use morecore_nbt::{List, ReadLimits, read_named, write_named};
+        use morecore_world::chest_nbt::{CHEST_SLOTS, write_plain_chest};
+
+        let f = Fixture::new();
+        let mut disk = f.open();
+        let (region, path) = f.region(POS);
+        let pos = BlockPos::new(POS.x * 16 + 4, 70, POS.z * 16 + 5);
+        let mut terrain = Chunk::new(POS, MIN_Y, HEIGHT, biome());
+        terrain.set_block(pos.x, pos.y, pos.z, BlockState::default_of("chest").unwrap());
+        let serialized = ChunkNbt::from_chunk(terrain).encode().unwrap();
+        let (_, mut template) = read_named(&mut serialized.as_slice(), ReadLimits::default()).unwrap();
+        template.insert(
+            "block_entities",
+            List::Compound(vec![write_plain_chest(pos, &[None; CHEST_SLOTS]).unwrap()]),
+        );
+        let mut original = Vec::new();
+        let mut foreign = Vec::new();
+        write_named(&mut original, "Original", &template).unwrap();
+        write_named(&mut foreign, "Foreign", &template).unwrap();
+        let mut writer = RegionFile::open_or_create(&path, region).unwrap();
+        writer
+            .write_chunk(POS, Compression::Uncompressed, 1, &original)
+            .unwrap();
+        let mut published = None;
+
+        let result = disk.read_retained_chest_image_with_fence(pos, MIN_Y, HEIGHT, biome(), |named| {
+            assert_eq!(named, path);
+            writer.write_chunk(POS, Compression::Uncompressed, 2, &foreign)?;
+            fs::OpenOptions::new().write(true).open(named)?.sync_all()?;
+            published = Some(fs::read(named)?);
+            Ok(())
+        });
+        assert!(matches!(result, Err(WorldDiskError::StaleChunk(chunk)) if chunk == POS));
+        assert_eq!(fs::read(&path).unwrap(), published.unwrap());
+        assert_eq!(
+            disk.read_retained_chest_image(pos, MIN_Y, HEIGHT, biome())
+                .unwrap(),
+            foreign
         );
     }
 
