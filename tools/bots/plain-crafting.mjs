@@ -42,7 +42,8 @@ const testWorkbenchBambooBlock = process.env.MC_PLAIN_WORKBENCH_BAMBOO_BLOCK ===
 const testWorkbenchMelon = process.env.MC_PLAIN_WORKBENCH_MELON === '1'
 const testWorkbenchBambooStick = process.env.MC_PLAIN_WORKBENCH_BAMBOO_STICK === '1'
 const testWorkbenchSoulTorch = process.env.MC_PLAIN_WORKBENCH_SOUL_TORCH === '1'
-const testWorkbenchBuildingCompression = testWorkbenchSoulTorch || testWorkbenchBambooStick || testWorkbenchBambooBlock || testWorkbenchMelon || process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
+const testWorkbenchShears = process.env.MC_PLAIN_WORKBENCH_SHEARS === '1'
+const testWorkbenchBuildingCompression = testWorkbenchShears || testWorkbenchSoulTorch || testWorkbenchBambooStick || testWorkbenchBambooBlock || testWorkbenchMelon || process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
 const testWorkbenchPrismarine = process.env.MC_PLAIN_WORKBENCH_PRISMARINE === '1'
 const testWorkbenchNetherite = process.env.MC_PLAIN_WORKBENCH_NETHERITE === '1'
 const testWorkbenchMealRecipes = process.env.MC_PLAIN_WORKBENCH_MEAL_RECIPES === '1'
@@ -2230,6 +2231,29 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchBuildingCompression) {
+      if (testWorkbenchShears) {
+        await receiveFurnaceMaterial('iron_ingot', 5, 37, true)
+        const stage = async (cells) => {
+          let live = await action(await open(), 38, 0, 0)
+          for (const cell of cells) live = await action(live, cell, 0, 1)
+          return action(live, 38, 0, 0)
+        }
+        let live = await stage([1, 9])
+        assert.equal(itemName(live.items[0]), null, 'nonadjacent diagonal must not produce shears')
+        await close(live)
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:5' })
+        for (const cells of [[2, 4], [5, 9]]) {
+          live = await stage(cells)
+          assert.equal(itemName(live.items[0]), 'shears:1')
+          live = await action(live, 0, 1, 0)
+          assert.equal(itemName(live.items[0]), null)
+          await close(live)
+        }
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:1', 43: 'shears:1', 44: 'shears:1' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: mirrored shears craft two unstacked tools, debiting four ingots.`)
+        return
+      }
       if (testWorkbenchSoulTorch) {
         for (const [ingredient, slot] of [['charcoal', 37], ['stick', 38], ['soul_sand', 39]]) {
           await receiveFurnaceMaterial(ingredient, 2, slot, true)

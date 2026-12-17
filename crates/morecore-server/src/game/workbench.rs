@@ -1215,6 +1215,13 @@ impl Workbench {
             m if m.count_ones() == 1 && uniform(Ingredient::PolishedBlackstone) => {
                 ("polished_blackstone_button", 1)
             }
+            // A 2×2 diagonal, at any offset and in either mirrored orientation.
+            0b000_010_001 | 0b000_100_010 | 0b010_001_000 | 0b100_010_000 | 0b000_001_010 | 0b000_010_100
+            | 0b001_010_000 | 0b010_100_000
+                if uniform(Iron) =>
+            {
+                ("shears", 1)
+            }
             MINECART_TOP | MINECART_BOTTOM if uniform(Iron) => ("minecart", 1),
             HOLLOW_RING
                 if materials[1] == Some(Ingredient::WoodenSlab)
@@ -2487,6 +2494,43 @@ mod tests {
         assert!(bench.pickup(37, 0));
         for slot in [1, 2, 3, 4, 6, 7, 8, 9] {
             assert!(bench.pickup(slot, 1));
+        }
+    }
+
+    #[test]
+    fn shears_mirror_vanilla_recipe_and_debit_one_ingot_per_cell() {
+        for first in 0_usize..9 {
+            for second in first + 1..9 {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item("iron_ingot", 5));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for cell in [first, second] {
+                    let slot = i16::try_from(cell + 1).unwrap();
+                    assert!(bench.pickup(slot, 1));
+                    assert!(bench.pickup(slot, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                let vanilla = (first / 3).abs_diff(second / 3) == 1 && (first % 3).abs_diff(second % 3) == 1;
+                if vanilla {
+                    assert_eq!(bench.contents().0[0], Some(item("shears", 1)));
+                    let edit = bench.craft_plan(false).unwrap();
+                    assert_eq!(edit.crafts_paid, 2);
+                    assert_eq!(edit.backpack[27], Some(item("iron_ingot", 1)));
+                    assert_eq!(
+                        edit.backpack
+                            .iter()
+                            .filter(|s| **s == Some(item("shears", 1)))
+                            .count(),
+                        2
+                    );
+                    bench.adopt(edit);
+                    assert!(bench.craft_plan(false).is_none());
+                } else {
+                    assert_ne!(bench.contents().0[0], Some(item("shears", 1)));
+                    assert_eq!(bench.backpack, backpack);
+                }
+            }
         }
     }
 
