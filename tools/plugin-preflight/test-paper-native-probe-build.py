@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -57,9 +58,22 @@ with tempfile.TemporaryDirectory() as tmp:
     snapshot = probe.read_bytes()
     already = invoke()
     assert already.returncode == 1 and probe.read_bytes() == snapshot
+    rebuilt = root / "rebuilt.jar"
+    original_umask = os.umask(0o077)
+    try:
+        second = subprocess.run([*argv[:-1], rebuilt], capture_output=True, text=True)
+    finally:
+        os.umask(original_umask)
+    assert second.returncode == 0, second.stderr
+    assert rebuilt.read_bytes() == snapshot
+    with zipfile.ZipFile(rebuilt) as archive:
+        for info in archive.infolist():
+            assert info.date_time == (1980, 1, 1, 0, 0, 0)
+            assert info.create_system == 3 and info.external_attr >> 16 == 0o100644
+            assert info.compress_type == zipfile.ZIP_STORED
     probe.unlink()
     archive_api("Manifest-Version: 1.0\r\nClAss-PaTh: phantom\r\n .jar\r\n\r\n")
     assert "digest mismatch" in invoke().stderr and not probe.exists()
     pinned()
     assert "external compiler class path" in invoke().stderr and not probe.exists()
-    print("Genuine JDK synthetic fixture: exact output, no overwrite, digest and external path refusal")
+    print("Genuine JDK synthetic fixture: reproducible output, no overwrite, digest and external path refusal")

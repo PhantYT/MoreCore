@@ -58,10 +58,15 @@ def build(root, pins, jdk, output):
         if found != expected:
             raise ValueError("compiler did not emit exactly the owned probe classes")
         staged = work / "probe.jar"
-        with zipfile.ZipFile(staged, "x", zipfile.ZIP_DEFLATED) as archive:
-            for name in sorted(expected):
-                archive.write(classes / name, name)
-            archive.write(FIXTURE / "plugin.yml", "plugin.yml")
+        # Class bytes are compiler output; keep host timestamps, permissions
+        # and zlib implementation out of the reproducible package.
+        with zipfile.ZipFile(staged, "x") as archive:
+            for name in sorted(expected | {"plugin.yml"}):
+                source = FIXTURE / name if name == "plugin.yml" else classes / name
+                entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                entry.create_system = 3  # Unix file mode, independent of host.
+                entry.external_attr = 0o100644 << 16
+                archive.writestr(entry, source.read_bytes())
         with staged.open("rb") as source, output.open("xb") as target:
             shutil.copyfileobj(source, target)
 
