@@ -270,6 +270,33 @@ pub fn preview_carved_nether_delta(
     })
 }
 
+/// Execute only the default Java 1.21.11 placed delta on owned 3×3 Nether
+/// scratch terrain. Lava blocks are placed as static source states: no fluids
+/// tick, no light is calculated, and no files are changed. A refused write
+/// leaves the entire snapshot unchanged.
+pub fn place_seeded_offline_nether_delta(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<PlacedNetherDeltaPreview> {
+    let report = preview_carved_nether_delta(chunks, seed)?;
+    if report.attempts.iter().all(|attempt| attempt.writes.is_empty()) {
+        return Some(report);
+    }
+    let center = chunks[4].pos();
+    let mut staged = chunks.clone();
+    for write in report.attempts.iter().flat_map(|attempt| &attempt.writes) {
+        let [x, y, z] = write.at;
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+            return None;
+        }
+        staged[(dz * 3 + dx) as usize].set_block_deferred_light(x, y, z, write.state)?;
+    }
+    *chunks = staged;
+    Some(report)
+}
+
 /// The selected stage-4 delta and stage-7 basalt/blackstone blob traces.
 #[derive(Clone, Debug)]
 pub struct NetherDeltaThenBlobsPreview {
@@ -406,7 +433,7 @@ mod placed_delta_tests {
     use std::fmt::Write;
 
     #[test]
-    fn natural_placed_delta_matches_java_eager_layers_biomes_and_writes() {
+    fn offline_delta_application_matches_java_eager_layers_biomes_and_writes() {
         let cases = [
             (
                 -1,
@@ -418,7 +445,7 @@ mod placed_delta_tests {
             ),
         ];
         for (center_x, expected) in cases {
-            let chunks = std::array::from_fn(|i| {
+            let mut chunks = std::array::from_fn(|i| {
                 stage_carved_nether_chunk(
                     0,
                     ChunkPos::new(center_x + (i % 3) as i32 - 1, (i / 3) as i32 - 17),
@@ -426,11 +453,12 @@ mod placed_delta_tests {
                 .unwrap()
                 .chunk
             });
+            let source = chunks.clone();
             let PlacedNetherDeltaPreview {
                 searches,
                 attempts,
                 mut random,
-            } = preview_carved_nether_delta(&chunks, 0).unwrap();
+            } = place_seeded_offline_nether_delta(&mut chunks, 0).unwrap();
             let mut actual = format!("seed 0 {center_x} -16\n");
             let search_count = searches.len();
             assert_eq!(search_count % 40, 0);
@@ -440,6 +468,7 @@ mod placed_delta_tests {
             let count = attempts.len();
             let (mut accepted, mut magma, mut lava, mut seam) = (0, 0, 0, 0);
             let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            let mut final_states = HashMap::new();
             for call in attempts {
                 let [x, y, z] = call.origin;
                 writeln!(actual, "candidate {x} {y} {z}").unwrap();
@@ -448,6 +477,7 @@ mod placed_delta_tests {
                     writeln!(actual, "accepted {x} {y} {z}").unwrap();
                 }
                 for w in call.writes {
+                    final_states.insert(w.at, w.state);
                     let [x, y, z] = w.at;
                     let is_lava = w.state == BlockState::parse("lava[level=0]").unwrap();
                     if is_lava {
@@ -459,6 +489,20 @@ mod placed_delta_tests {
                     seam += usize::from(x.div_euclid(16) != center_x || z.div_euclid(16) != -16);
                     for word in [x, y, z, i32::from(is_lava)] {
                         hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+            }
+            for (after, before) in chunks.iter().zip(&source) {
+                let pos = after.pos();
+                for y in 0..128 {
+                    for z in pos.z * 16..pos.z * 16 + 16 {
+                        for x in pos.x * 16..pos.x * 16 + 16 {
+                            let expected = final_states
+                                .get(&[x, y, z])
+                                .copied()
+                                .unwrap_or_else(|| before.block(x, y, z));
+                            assert_eq!(after.block(x, y, z), expected);
+                        }
                     }
                 }
             }
