@@ -30,6 +30,12 @@ const SCHEMA: i32 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PersistentLevelError {
+    #[error("multiworld marker is visible, but directory durability at {path:?} was not confirmed: {source}")]
+    MultiworldUnconfirmed {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("managed world I/O: {0}")]
     Io(#[from] io::Error),
     #[error("managed world level.dat: {0}")]
@@ -2725,13 +2731,18 @@ const MULTIWORLD_SIGNATURE: &[u8] = b"MoreCore managed multiworld v1\n";
 /// Isolates grouped worlds from standalone saves. An incomplete bootstrap is never adopted.
 /// Each child still requires its own identity and session lock, acquired in dimension order.
 pub(super) fn multiworld_root(server_dir: &Path) -> Result<PathBuf, PersistentLevelError> {
+    multiworld_root_with_fence(server_dir, sync_import_directory)
+}
+
+fn multiworld_root_with_fence(
+    server_dir: &Path,
+    mut fence: impl FnMut(&Path) -> io::Result<()>,
+) -> Result<PathBuf, PersistentLevelError> {
     let parent = server_dir.canonicalize()?;
     let root = parent.join(MULTIWORLD_DIRECTORY);
     let marker = root.join(MULTIWORLD_MARKER);
     if create_root(&root)? {
         create_owned_file(&marker, MULTIWORLD_SIGNATURE)?;
-        sync_dir(&root);
-        sync_dir(&parent);
     } else {
         require_dir(&root)?;
         require_file(&marker)?;
@@ -2742,6 +2753,14 @@ pub(super) fn multiworld_root(server_dir: &Path) -> Result<PathBuf, PersistentLe
         if signature != MULTIWORLD_SIGNATURE {
             return Err(PersistentLevelError::Unowned("invalid multiworld marker"));
         }
+    }
+    // A prior attempt may have left a valid marker after a failed fence.
+    // Retry both directory syncs without recreating the marker.
+    for directory in [&root, &parent] {
+        fence(directory).map_err(|source| PersistentLevelError::MultiworldUnconfirmed {
+            path: directory.clone(),
+            source,
+        })?;
     }
     Ok(root)
 }
@@ -6935,6 +6954,42 @@ mod tests {
             PersistentLevel::open(&root, &FlatSettings::default(), "Grouped", GameMode::Creative).unwrap();
         assert_ne!(grouped.world_root(), standalone.world_root());
         assert!(grouped.world_root().starts_with(&root));
+    }
+
+    #[test]
+    fn grouped_root_retries_unconfirmed_marker_durability_without_rewriting() {
+        let f = Fixture::new();
+        let parent = f.0.canonicalize().unwrap();
+        let root = parent.join(MULTIWORLD_DIRECTORY);
+        let marker = root.join(MULTIWORLD_MARKER);
+        let mut paths = Vec::new();
+        let error = multiworld_root_with_fence(&parent, |directory| {
+            assert_eq!(fs::read(&marker)?, MULTIWORLD_SIGNATURE);
+            paths.push(directory.to_owned());
+            if directory == parent {
+                Err(io::Error::other("fixture parent fence failure"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PersistentLevelError::MultiworldUnconfirmed { path, source }
+                if path == parent && source.to_string() == "fixture parent fence failure"
+        ));
+        assert_eq!(paths, [root.clone(), parent.clone()]);
+        let modified = fs::metadata(&marker).unwrap().modified().unwrap();
+        paths.clear();
+        let recovered = multiworld_root_with_fence(&parent, |directory| {
+            paths.push(directory.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(recovered, root);
+        assert_eq!(paths, [root, parent]);
+        assert_eq!(fs::read(&marker).unwrap(), MULTIWORLD_SIGNATURE);
+        assert_eq!(fs::metadata(marker).unwrap().modified().unwrap(), modified);
     }
 
     #[test]
