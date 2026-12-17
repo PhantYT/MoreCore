@@ -71,7 +71,7 @@ fn plan_delta<R: Clone>(
     [x, y, z]: [i32; 3],
     random: &mut R,
     writable: impl FnOnce([i32; 3]) -> Option<bool>,
-    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+    mut snapshot: impl FnMut([i32; 3]) -> Option<BlockState>,
     draws: DeltaDraws<R>,
 ) -> Option<Vec<NetherDeltaWrite>> {
     if !(0..256).contains(&y) {
@@ -84,6 +84,16 @@ fn plan_delta<R: Clone>(
     if !writable([x, y, z])? {
         return Some(Vec::new());
     }
+    // The build-height predicate bounds writes to this horizontal plane.
+    // Vanilla sees virtual air beyond that height; a bounded reader does not
+    // have real cells there and must not be asked for them.
+    let mut read = |pos: [i32; 3]| {
+        if (0..256).contains(&pos[1]) {
+            snapshot(pos)
+        } else {
+            Some(BlockState::AIR)
+        }
+    };
     let mut rng = random.clone();
     let chance = (draws.0)(&mut rng) < 0.9;
     let (shift_x, shift_z) = if chance {
@@ -479,6 +489,29 @@ mod tests {
     use crate::worldgen_carver::stage_carved_nether_chunk;
     use morecore_types::ChunkPos;
     use std::collections::VecDeque;
+
+    #[test]
+    fn bounded_delta_resolves_vertical_exterior_without_snapshot_reads() {
+        let netherrack = BlockState::default_of("netherrack").unwrap();
+        for y in [0, 255] {
+            let mut rng = LegacyRandom::from_seed(9);
+            let mut reads = 0;
+            let writes = plan_nether_delta(
+                [0, y, 0],
+                &mut rng,
+                |_| Some(true),
+                |[_, py, _]| {
+                    assert!((0..256).contains(&py));
+                    reads += 1;
+                    Some(netherrack)
+                },
+            )
+            .unwrap();
+            assert!(reads > 0);
+            assert_eq!(writes.is_empty(), y == 0);
+            assert!(writes.iter().all(|write| write.at[1] == y));
+        }
+    }
 
     #[test]
     fn natural_configured_delta_matches_native_rim_lava_and_rejection() {
