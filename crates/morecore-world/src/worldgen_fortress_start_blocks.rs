@@ -3165,7 +3165,9 @@ mod candidate_chunk_overlay_tests {
     }
 
     #[test]
-    fn native_weighted_fortress_crowded_dry_clips_match_ordered_intents() {
+    fn native_weighted_fortress_crowded_clips_match_with_sparse_terrain() {
+        use std::collections::BTreeMap;
+
         let cases = include_str!("../../../tools/datagen/nether-fortress-generated-crowded-dry-1.21.11.txt");
         assert_eq!(cases.lines().count(), 5);
         let mut routes = [0; 2];
@@ -3192,11 +3194,30 @@ mod candidate_chunk_overlay_tests {
                 .collect::<Vec<usize>>();
             assert!(expected.len() > 8);
             max_selected = max_selected.max(expected.len());
+            let mut observed_terrain = BTreeMap::new();
             let (evidence, got) =
                 fortress_biome_checked_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, |p| {
-                    Some(p[1] > 32)
+                    let [x, y, z] = p;
+                    assert_eq!((x.div_euclid(16), z.div_euclid(16)), (clip.x, clip.z), "{line}");
+                    assert!((0..=127).contains(&y), "{line}: {p:?}");
+                    let replaceable = y > 32;
+                    observed_terrain.insert(p, replaceable);
+                    Some(replaceable)
                 })
                 .unwrap_or_else(|err| panic!("{line}: {err:?}"));
+            // Replay using only the actual queried cells, not a fully known chunk.
+            assert!(!observed_terrain.is_empty());
+            assert!(observed_terrain.len() < 16 * 128 * 16);
+            let sparse = fortress_biome_checked_candidate_chunk_overlay_intents(
+                seed,
+                candidate,
+                clip,
+                0,
+                127,
+                |position| observed_terrain.get(&position).copied(),
+            )
+            .unwrap_or_else(|err| panic!("{line}: {err:?}"));
+            assert_eq!(sparse, (evidence, got.clone()), "{line}");
             assert_eq!(evidence.rejected_bastion.is_some(), route == 1, "{line}");
             assert_eq!(got.piece_count, int(8) as usize, "{line}");
             assert_eq!(got.selected_indices, expected, "{line}");
