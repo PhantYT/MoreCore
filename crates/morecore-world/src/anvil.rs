@@ -302,6 +302,17 @@ impl RegionFile {
             ));
         }
 
+        // The same slot can move back to the same packed extent after two
+        // writes. Do not mix the newer payload with the cached older timestamp.
+        self.file.seek(SeekFrom::Start((SECTOR + slot * 4) as u64))?;
+        let mut timestamp = [0; 4];
+        self.file.read_exact(&mut timestamp)?;
+        if u32::from_be_bytes(timestamp) != location.timestamp {
+            return Err(invalid(
+                "Anvil chunk timestamp changed after opening; reopen before reading",
+            ));
+        }
+
         let (compression, data_len, external) = self.read_record_header(location)?;
         let payload = if external {
             ChunkPayload::External {

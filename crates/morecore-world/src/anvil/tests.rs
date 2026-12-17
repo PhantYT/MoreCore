@@ -81,6 +81,41 @@ fn anvil_checked_read_handle_rewinds_before_loading_header() {
 }
 
 #[test]
+fn stale_anvil_reader_refuses_returned_extent_with_new_timestamp() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    let mut writer = RegionFile::open_or_create(&path, REGION).unwrap();
+    let slot = REGION.slot(A).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 1, b"old A")
+        .unwrap();
+    let mut stale = RegionFile::open(&path, REGION).unwrap();
+    let original_extent = stale.slots[slot].packed();
+
+    writer
+        .write_chunk(A, Compression::Uncompressed, 2, b"middle A")
+        .unwrap();
+    assert_ne!(writer.slots[slot].packed(), original_extent);
+    writer
+        .write_chunk(A, Compression::Uncompressed, 3, b"latest A")
+        .unwrap();
+    assert_eq!(writer.slots[slot].packed(), original_extent);
+    let before = std::fs::read(&path).unwrap();
+
+    let error = stale.read_chunk(A).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("timestamp changed after opening"));
+    let fresh = RegionFile::open(&path, REGION)
+        .unwrap()
+        .read_chunk(A)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.timestamp, 3);
+    assert_eq!(fresh.payload, ChunkPayload::Inline(b"latest A".to_vec()));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
 fn stale_anvil_reader_refuses_recycled_sectors_from_another_slot() {
     let dir = Temp::new();
     let path = dir.file(REGION);
