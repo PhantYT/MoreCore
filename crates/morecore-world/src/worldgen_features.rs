@@ -602,6 +602,24 @@ pub fn preview_carved_nether_magma_ore(
     )
 }
 
+/// Apply the vanilla magma ore feature to owned carved Nether scratch only.
+pub fn place_seeded_offline_nether_magma_ore(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<(
+    Vec<crate::worldgen_magma::NetherMagmaOreInvocation>,
+    DecorationRandom,
+)> {
+    let (trace, random) = preview_carved_nether_magma_ore(chunks, seed)?;
+    let magma = BlockState::default_of("magma_block")?;
+    let writes = trace
+        .iter()
+        .flat_map(|call| call.writes.iter().copied())
+        .map(|at| (at, magma));
+    apply_selected_nether_ore_writes(chunks, writes)?;
+    Some((trace, random))
+}
+
 /// The selected blob-to-ore pipeline's intended writes. This subsequence
 /// omits all other decoration steps and stage-7 features.
 #[derive(Clone, Debug)]
@@ -1188,12 +1206,14 @@ mod natural_magma_ore_tests {
     use std::{collections::BTreeSet, fmt::Write};
 
     #[test]
-    fn natural_carved_magma_ore_preview_matches_native_java() {
+    fn natural_carved_magma_ore_application_matches_native_java() {
         let chunks = std::array::from_fn(|i| {
             let pos = ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 17);
             stage_carved_nether_chunk(0, pos).unwrap().chunk
         });
-        let (trace, mut random) = preview_carved_nether_magma_ore(&chunks, 0).unwrap();
+        let mut applied = chunks.clone();
+        let (trace, mut random) = place_seeded_offline_nether_magma_ore(&mut applied, 0).unwrap();
+        let mut positions = HashSet::new();
         let mut actual = String::from("seed 0 0 -16\n");
         let mut writes = BTreeSet::new();
         let mut seam = false;
@@ -1206,6 +1226,7 @@ mod natural_magma_ore_tests {
                 let slot = (dz * 3 + dx) as usize;
                 assert_eq!(chunks[slot].block(x, y, z).block().name, "netherrack");
                 assert!(writes.insert(format!("write {x} {y} {z}")));
+                assert!(positions.insert([x, y, z]));
                 seam |= slot != 4;
             }
         }
@@ -1220,9 +1241,23 @@ mod natural_magma_ore_tests {
             actual,
             include_str!("../../../tools/datagen/worldgen-nether-natural-magma-ore-1.21.11.txt")
         );
+        for (source, placed) in chunks.iter().zip(&applied) {
+            let pos = source.pos();
+            for x in pos.x * 16..pos.x * 16 + 16 {
+                for z in pos.z * 16..pos.z * 16 + 16 {
+                    for y in 0..128 {
+                        if positions.contains(&[x, y, z]) {
+                            assert_eq!(placed.block(x, y, z).block().name, "magma_block");
+                        } else {
+                            assert_eq!(placed.block(x, y, z), source.block(x, y, z));
+                        }
+                    }
+                }
+            }
+        }
         let mut invalid = chunks;
         invalid.swap(0, 1);
-        assert!(preview_carved_nether_magma_ore(&invalid, 0).is_none());
+        assert!(place_seeded_offline_nether_magma_ore(&mut invalid, 0).is_none());
     }
 }
 
