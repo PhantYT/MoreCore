@@ -193,7 +193,12 @@ def verify(root_path, manifest_path, *, api_snapshot=None):
     build, pins = pins_from_manifest(raw)
     root = os.open(root_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        before = stat_signature(os.fstat(root))
         verify_directory(root, pins, api_snapshot)
+        if before != stat_signature(os.fstat(root)) or before != stat_signature(
+            os.stat(root_path, follow_symlinks=False)
+        ):
+            raise ValueError("artifact root changed during verification")
     finally:
         os.close(root)
     return build, len(pins)

@@ -4,11 +4,13 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 
@@ -57,6 +59,20 @@ class ArtifactPins(unittest.TestCase):
         before = [path.read_bytes() for path in paths]
         self.assertEqual(self.verify(), (9, 3))
         self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_replaced_artifact_root_refused_even_with_identical_files(self):
+        verify_directory = CHECK.verify_directory
+
+        def verify_then_replace(root, pins, api_snapshot):
+            verify_directory(root, pins, api_snapshot)
+            detached = self.root.with_name("detached")
+            self.root.rename(detached)
+            shutil.copytree(detached, self.root)
+
+        with patch.object(CHECK, "verify_directory", side_effect=verify_then_replace):
+            with self.assertRaisesRegex(ValueError, "artifact root changed"):
+                self.verify()
+        self.assertEqual(self.verify(), (9, 3))
 
     def test_rehearsal_never_launches_even_when_pins_match(self):
         command = [sys.executable, "-B", str(HERE / "check-paper-native-rehearsal.py"),
