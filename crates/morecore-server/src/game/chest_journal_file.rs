@@ -186,15 +186,42 @@ pub fn sync_pending(dir: &Path, expected_digest: [u8; 32]) -> io::Result<bool> {
 /// a digest from a previously validated transaction, never from unrecognized
 /// or corrupt data discovered at recovery. Missing/mismatch leaves it untouched.
 pub fn clear_pending(dir: &Path, expected_digest: [u8; 32]) -> io::Result<bool> {
+    clear_pending_with_fence(dir, expected_digest, open_directory_for_sync)
+}
+
+fn clear_pending_with_fence(
+    dir: &Path,
+    expected_digest: [u8; 32],
+    fence: impl FnOnce(&Path) -> io::Result<File>,
+) -> io::Result<bool> {
     let dir = path_in_owned_dir(dir)?;
     let path = dir.join(MARKER);
-    let Some(bytes) = read_marker(&path)? else {
+    let Some((original, bytes)) = open_marker(&path)? else {
         return Ok(false);
     };
     if bytes.is_empty() || pending_digest(&bytes) != expected_digest {
         return Ok(false);
     }
-    let directory = open_directory_for_sync(&dir)?;
+    let directory = fence(&dir)?;
+    // The preflight sync may take time. Revalidate the named marker before
+    // removing it; the caller must still hold the exclusive owner lease.
+    let Some((current, visible)) = open_marker(&path)? else {
+        return Ok(false);
+    };
+    if visible != bytes {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let original = original.metadata()?;
+        let current = current.metadata()?;
+        if (original.dev(), original.ino()) != (current.dev(), current.ino()) {
+            return Ok(false);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (original, current);
     fs::remove_file(path)?;
     directory.sync_all()?;
     Ok(true)
@@ -247,6 +274,30 @@ mod tests {
         prepare_pending(&dir.0, b"second").unwrap();
         assert_eq!(read_pending(&dir.0).unwrap().as_deref(), Some(&b"second"[..]));
         assert_eq!(fs::read(partial).unwrap(), b"partial");
+    }
+
+    #[test]
+    fn clear_pending_preserves_identical_replacement_at_directory_fence() {
+        let dir = OwnedDir::new();
+        let marker = dir.0.join(MARKER);
+        let detached = dir.0.join("detached");
+        let bytes = b"validated transaction";
+        let digest = pending_digest(bytes);
+        prepare_pending(&dir.0, bytes).unwrap();
+
+        let cleared = clear_pending_with_fence(&dir.0, digest, |parent| {
+            let directory = open_directory_for_sync(parent)?;
+            fs::rename(&marker, &detached)?;
+            fs::write(&marker, bytes)?;
+            Ok(directory)
+        })
+        .unwrap();
+        assert!(!cleared);
+        assert_eq!(fs::read(&marker).unwrap(), bytes);
+        assert_eq!(fs::read(&detached).unwrap(), bytes);
+        assert!(clear_pending(&dir.0, digest).unwrap());
+        assert!(!marker.exists());
+        assert_eq!(fs::read(detached).unwrap(), bytes);
     }
 
     #[test]
