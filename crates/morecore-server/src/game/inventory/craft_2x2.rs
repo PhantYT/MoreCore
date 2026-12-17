@@ -185,6 +185,10 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
                 "exposed_copper" => "waxed_exposed_copper",
                 "weathered_copper" => "waxed_weathered_copper",
                 "oxidized_copper" => "waxed_oxidized_copper",
+                "cut_copper" => "waxed_cut_copper",
+                "exposed_cut_copper" => "waxed_exposed_cut_copper",
+                "weathered_cut_copper" => "waxed_weathered_cut_copper",
+                "oxidized_cut_copper" => "waxed_oxidized_cut_copper",
                 _ => return None,
             },
             1,
@@ -367,6 +371,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exact_cut_copper_wax_preserves_cut_shape_and_oxidation() {
+        let comb = Some(item("honeycomb", 2));
+        for (copper, waxed) in [
+            ("cut_copper", "waxed_cut_copper"),
+            ("exposed_cut_copper", "waxed_exposed_cut_copper"),
+            ("weathered_cut_copper", "waxed_weathered_cut_copper"),
+            ("oxidized_cut_copper", "waxed_oxidized_cut_copper"),
+        ] {
+            for raw in 0..4 {
+                for wax in (0..4).filter(|&slot| slot != raw) {
+                    let mut cells = [None; 4];
+                    cells[raw] = Some(item(copper, 2));
+                    cells[wax] = comb;
+                    let mut remaining = [None; 4];
+                    remaining[raw] = Some(item(copper, 1));
+                    remaining[wax] = Some(item("honeycomb", 1));
+                    assert_eq!(
+                        plan(cells),
+                        Some(CraftPlan {
+                            output: item(waxed, 1),
+                            remaining
+                        })
+                    );
+                    cells[raw] = Some(item(waxed, 2));
+                    assert!(plan(cells).is_none());
+                    cells[raw] = Some(item(copper, 2));
+                    cells[(0..4).find(|&slot| slot != raw && slot != wax).unwrap()] = comb;
+                    assert!(plan(cells).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn exact_base_copper_waxing_preserves_oxidation_and_debits_one_of_each() {
         for (copper, waxed) in [
             ("copper_block", "waxed_copper_block"),
@@ -398,7 +436,7 @@ mod tests {
             }
         }
         let honeycomb = Some(item("honeycomb", 2));
-        for other in ["stone", "copper_ingot", "cut_copper"] {
+        for other in ["stone", "copper_ingot", "cut_copper_slab"] {
             assert!(plan([honeycomb, Some(item(other, 2)), None, None]).is_none());
         }
     }
