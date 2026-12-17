@@ -829,10 +829,41 @@ pub(super) fn allowed_plain_main_inventory_postimage(
 /// the trusted directory and serialize this with all writes. Symlink checks are
 /// not a sandbox against concurrent changes by another process.
 pub fn read_persisted_inventory_image(dir: &Path, uuid: u128) -> Result<Vec<u8>, Error> {
+    read_persisted_inventory_image_with_fence(dir, uuid, sync_inventory_observation)
+}
+
+fn read_persisted_inventory_image_with_fence(
+    dir: &Path,
+    uuid: u128,
+    fence: impl FnOnce(&File, &Path) -> Result<(), Error>,
+) -> Result<Vec<u8>, Error> {
     let dir = owned_playerdata_dir(dir)?;
-    let (file, raw) = read_inventory_image(&dir.join(format!("{}.dat", uuid_string(uuid))))?;
+    let path = dir.join(format!("{}.dat", uuid_string(uuid)));
+    let (file, raw) = read_inventory_image(&path)?;
     decode_inventory_image(&raw, uuid)?;
-    sync_inventory_observation(&file, &dir)?;
+    fence(&file, &dir)?;
+
+    // The durable observation names the profile synced above, not an
+    // equal-looking file swapped into place during the storage fence.
+    let (current_file, visible) = read_inventory_image(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let held = file.metadata()?;
+        let current = current_file.metadata()?;
+        if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+            return Err(Error::Invalid(
+                "playerdata participant replaced during durability fence",
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = current_file;
+    if visible != raw {
+        return Err(Error::Invalid(
+            "playerdata participant changed during durability fence",
+        ));
+    }
     Ok(raw)
 }
 
@@ -1727,6 +1758,45 @@ mod tests {
         let size_start = bytes.len() - 4;
         bytes[size_start..].copy_from_slice(&((MAX_NBT_BYTES + 1) as u32).to_le_bytes());
         assert!(matches!(PlayerData::decode_gzip(&bytes), Err(Error::TooLarge)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn durable_inventory_observation_refuses_detached_identical_profile() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "morecore-inventory-observe-{:016x}",
+            rand::random::<u64>()
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let data = sample();
+        let uuid = data.uuid();
+        let profile = dir.join(format!("{}.dat", uuid_string(uuid)));
+        let detached = dir.join("old-profile.dat");
+        let raw = data.encode().unwrap();
+        let compressed = compress_gzip_image(&raw).unwrap();
+        fs::write(&profile, &compressed).unwrap();
+
+        let result = read_persisted_inventory_image_with_fence(&dir, uuid, |file, parent| {
+            fs::rename(&profile, &detached)?;
+            fs::write(&profile, &compressed)?;
+            sync_inventory_observation(file, parent)
+        });
+        assert!(matches!(
+            result,
+            Err(Error::Invalid(
+                "playerdata participant replaced during durability fence"
+            ))
+        ));
+        assert_eq!(fs::read(&profile).unwrap(), compressed);
+        assert_eq!(fs::read(&detached).unwrap(), compressed);
+        assert_eq!(read_persisted_inventory_image(&dir, uuid).unwrap(), raw);
     }
 
     #[cfg(unix)]
