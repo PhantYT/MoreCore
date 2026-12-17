@@ -402,10 +402,7 @@ impl<T: RegionData> Regionizer<T> {
         // Regions absorbed during this call, to their surviving region.
         let mut absorbed: FxHashMap<RegionId, RegionId> = FxHashMap::default();
         for (id, s) in work {
-            let mut id = id;
-            while let Some(&to) = absorbed.get(&id) {
-                id = to;
-            }
+            let mut id = current_region(id, &mut absorbed);
             match self.slot_mut(id).sections().map.get(&s) {
                 Some(sec) if !sec.owned => {}
                 // Released again, or owned already (a duplicate entry).
@@ -643,6 +640,20 @@ fn dead_section_xor(sections: &FxHashMap<SectionPos, Section>) -> (i32, i32) {
         .fold((0, 0), |(x, z), (p, _)| (x ^ p.x, z ^ p.z))
 }
 
+/// Resolve an absorbed slot and shorten traversed paths without changing the
+/// absorbed key set (its iteration order is also used to recycle slots).
+fn current_region(mut id: RegionId, absorbed: &mut FxHashMap<RegionId, RegionId>) -> RegionId {
+    while let Some(&parent) = absorbed.get(&id) {
+        if let Some(&grandparent) = absorbed.get(&parent) {
+            *absorbed.get_mut(&id).expect("absorbed slot was just found") = grandparent;
+            id = grandparent;
+        } else {
+            return parent;
+        }
+    }
+    id
+}
+
 fn adjacent(a: SectionPos, b: SectionPos) -> bool {
     a.x.abs_diff(b.x) <= MERGE_RADIUS as u32 && a.z.abs_diff(b.z) <= MERGE_RADIUS as u32
 }
@@ -778,6 +789,33 @@ mod tests {
             .find(|(_, d)| d.items.iter().any(|(l, _)| *l == label))
             .map(|(id, _)| id)
             .unwrap()
+    }
+
+    #[test]
+    fn absorbed_region_shortcuts_preserve_survivors_and_recycle_order() {
+        let mut reference = FxHashMap::default();
+        let mut compressed = FxHashMap::default();
+        // Queue probes from earlier slots while their surviving slot also keeps merging.
+        for start in 1..=64 {
+            reference.insert(start, start + 1);
+            compressed.insert(start, start + 1);
+            for origin in [start / 2, 1, start, 0, start + 1] {
+                let mut expected = origin;
+                while let Some(&next) = reference.get(&expected) {
+                    expected = next;
+                }
+                assert_eq!(current_region(origin, &mut compressed), expected);
+            }
+            assert!(compressed.keys().eq(reference.keys()));
+        }
+        let mut id = 1;
+        let mut hops = 0;
+        while let Some(&next) = compressed.get(&id) {
+            id = next;
+            hops += 1;
+        }
+        assert_eq!(id, 65);
+        assert!(hops < reference.len());
     }
 
     #[test]
