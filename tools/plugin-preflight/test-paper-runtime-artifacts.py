@@ -74,6 +74,23 @@ class ArtifactPins(unittest.TestCase):
                 self.verify()
         self.assertEqual(self.verify(), (9, 3))
 
+    def test_pin_manifest_identical_replacement_refused(self):
+        verify_directory = CHECK.verify_directory
+        detached = self.manifest.with_name("detached-pins.json")
+        raw = json.dumps(self.pins).encode("utf-8")
+        self.manifest.write_bytes(raw)
+
+        def verify_then_replace(root, pins, api_snapshot):
+            verify_directory(root, pins, api_snapshot)
+            self.manifest.rename(detached)
+            self.manifest.write_bytes(raw)
+
+        with patch.object(CHECK, "verify_directory", side_effect=verify_then_replace):
+            with self.assertRaisesRegex(ValueError, "pin manifest changed during verification"):
+                CHECK.verify(self.root, self.manifest)
+        self.assertEqual(self.manifest.read_bytes(), detached.read_bytes())
+        self.assertEqual(CHECK.verify(self.root, self.manifest), (9, 3))
+
     def test_rehearsal_never_launches_even_when_pins_match(self):
         command = [sys.executable, "-B", str(HERE / "check-paper-native-rehearsal.py"),
                    str(self.root), str(self.manifest)]

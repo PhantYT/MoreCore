@@ -185,22 +185,32 @@ def verify(root_path, manifest_path, *, api_snapshot=None):
     # metadata inside an untrusted artifact or the cache being verified.
     fd = os.open(manifest_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as manifest:
-        if not stat.S_ISREG(os.fstat(manifest.fileno()).st_mode):
+        metadata = os.fstat(manifest.fileno())
+        if not stat.S_ISREG(metadata.st_mode):
             raise ValueError("manifest is not an ordinary file")
+        if metadata.st_size > MAX_MANIFEST:
+            raise ValueError("manifest too large")
         raw = manifest.read(MAX_MANIFEST + 1)
-    if len(raw) > MAX_MANIFEST:
-        raise ValueError("manifest too large")
-    build, pins = pins_from_manifest(raw)
-    root = os.open(root_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        before = stat_signature(os.fstat(root))
-        verify_directory(root, pins, api_snapshot)
-        if before != stat_signature(os.fstat(root)) or before != stat_signature(
-            os.stat(root_path, follow_symlinks=False)
-        ):
-            raise ValueError("artifact root changed during verification")
-    finally:
-        os.close(root)
+        if len(raw) != metadata.st_size:
+            raise ValueError("pin manifest changed while reading")
+        build, pins = pins_from_manifest(raw)
+        root = os.open(root_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            before = stat_signature(os.fstat(root))
+            verify_directory(root, pins, api_snapshot)
+            if before != stat_signature(os.fstat(root)) or before != stat_signature(
+                os.stat(root_path, follow_symlinks=False)
+            ):
+                raise ValueError("artifact root changed during verification")
+            # Evidence is for this exact manifest, not an identically named
+            # replacement. This is a final observation, not a writer lock.
+            pinned = stat_signature(metadata)
+            if pinned != stat_signature(os.fstat(manifest.fileno())) or pinned != stat_signature(
+                os.stat(manifest_path, follow_symlinks=False)
+            ):
+                raise ValueError("pin manifest changed during verification")
+        finally:
+            os.close(root)
     return build, len(pins)
 
 
