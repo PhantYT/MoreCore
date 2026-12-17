@@ -47,26 +47,35 @@ fn reserve_ground_view(
 
 /// A linear coalescing pass bounded by the existing regional item limit.
 fn merge_static_drops(items: &mut [GroundItem], now: u64) -> FxHashSet<i32> {
+    use std::collections::hash_map::Entry;
+
     let mut candidates = FxHashMap::default();
     let mut changed = FxHashSet::default();
     for index in 0..items.len() {
         let Some(key) = items[index].static_merge_key(now) else {
             continue;
         };
-        if let Some(&survivor) = candidates.get(&key) {
-            let (before, live) = items.split_at_mut(index);
-            let dst: &mut GroundItem = &mut before[survivor];
-            if dst.merge_static_from(&mut live[0], now) {
-                changed.insert(dst.entity_id);
-                if live[0].stack().is_none() {
-                    continue;
+        match candidates.entry(key) {
+            Entry::Vacant(entry) => {
+                entry.insert(index);
+            }
+            Entry::Occupied(mut entry) => {
+                let survivor = *entry.get();
+                let (before, live) = items.split_at_mut(index);
+                let dst: &mut GroundItem = &mut before[survivor];
+                if dst.merge_static_from(&mut live[0], now) {
+                    changed.insert(dst.entity_id);
+                    if live[0].stack().is_none() {
+                        continue;
+                    }
+                    // Donor still exists: publish its remainder and make it
+                    // the next candidate instead of the now-full survivor.
+                    changed.insert(live[0].entity_id);
                 }
-                // Donor still exists: publish its remainder and make it
-                // the next candidate instead of the now-full survivor.
-                changed.insert(live[0].entity_id);
+                // Update the same bucket instead of looking up the key again.
+                *entry.get_mut() = index;
             }
         }
-        candidates.insert(key, index);
     }
     changed
 }
@@ -1299,6 +1308,69 @@ mod tests {
                 expected.push(t);
                 assert_eq!(scratch, expected);
                 assert_eq!(scratch.as_ptr(), allocation);
+            }
+        }
+    }
+
+    #[test]
+    fn static_merge_entry_preserves_survivors_remainders_and_changed_ids() {
+        let before = |items: &mut [GroundItem], now| {
+            let mut candidates = FxHashMap::default();
+            let mut changed = FxHashSet::default();
+            for index in 0..items.len() {
+                let Some(key) = items[index].static_merge_key(now) else {
+                    continue;
+                };
+                if let Some(&survivor) = candidates.get(&key) {
+                    let (earlier, live) = items.split_at_mut(index);
+                    let dst: &mut GroundItem = &mut earlier[survivor];
+                    if dst.merge_static_from(&mut live[0], now) {
+                        changed.insert(dst.entity_id);
+                        if live[0].stack().is_none() {
+                            continue;
+                        }
+                        changed.insert(live[0].entity_id);
+                    }
+                }
+                candidates.insert(key, index);
+            }
+            changed
+        };
+        let stone = morecore_data::item_by_name("stone").unwrap();
+        let other = morecore_data::item_by_name("dirt").unwrap();
+        for mask in 0..1024 {
+            let make = || {
+                (0..5)
+                    .map(|i| {
+                        let count = [1, 32, 63, 64][(mask >> (i * 2)) & 3];
+                        let x = if i == 2 && mask % 7 == 0 { 1.5 } else { 0.5 };
+                        let id = if i == 1 && mask % 13 == 0 { other } else { stone };
+                        let born = if i == 3 && mask % 5 == 0 {
+                            98
+                        } else {
+                            10 * i as u64
+                        };
+                        GroundItem::new(
+                            i + 1,
+                            i as u128 + 1,
+                            [x, 65.0, 0.5],
+                            ItemStack::new(id, count),
+                            born,
+                            -64,
+                            319,
+                        )
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut expected = make();
+            let mut actual = make();
+            assert_eq!(merge_static_drops(&mut actual, 100), before(&mut expected, 100));
+            for (a, b) in actual.iter().zip(&expected) {
+                assert_eq!((a.entity_id, a.stack()), (b.entity_id, b.stack()));
+                for tick in [100, 5999, 6000, 6010, 6020, 6030, 6040, 6098] {
+                    assert_eq!(a.expired(tick), b.expired(tick));
+                }
             }
         }
     }
