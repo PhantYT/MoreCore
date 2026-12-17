@@ -157,11 +157,16 @@ impl ChunkView {
     }
 
     fn take(&mut self, n: usize, owned: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
-        let mut out = Vec::with_capacity(n);
+        let mut out = Vec::new();
         // Keep the unowned head pending and in its original order. Topology resolves before
         // the next tick; a batch never advertises chunks that we could not hand to the client.
         while out.len() < n && self.pending.last().copied().is_some_and(&owned) {
             let Some(pos) = self.pending.pop() else { break };
+            if out.is_empty() {
+                // A waiting view can hit the blocked head on every tick. Allocate only
+                // after the first chunk is known to be sendable.
+                out.reserve(n);
+            }
             self.sent.insert(pos);
             out.push(pos);
         }
@@ -233,6 +238,29 @@ mod tests {
         let mut legacy = ChunkView::new(center, 3);
         assert!(legacy.next_legacy(16, |_| false).is_empty());
         assert_eq!(legacy.next_legacy(1, |_| true), [center]);
+    }
+
+    #[test]
+    fn waiting_view_does_not_allocate_or_recheck_the_head() {
+        let center = ChunkPos::new(-8, 7);
+        let mut view = ChunkView::new(center, 3);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let next: Vec<_> = view.next_pending(3).collect();
+        let blocked = view.next_legacy(3, |pos| {
+            calls.borrow_mut().push(pos);
+            false
+        });
+        assert_eq!(blocked.capacity(), 0);
+        assert_eq!(*calls.borrow(), next[..1]);
+        calls.borrow_mut().clear();
+        let partially_owned = view.next_batch(|pos| {
+            calls.borrow_mut().push(pos);
+            pos == center
+        });
+        assert_eq!(partially_owned, [center]);
+        assert_eq!(*calls.borrow(), next[..2]);
+        assert_eq!(view.next_pending(1).next(), Some(next[1]));
+        assert_eq!(view.next_legacy(0, |_| panic!("no quota")).capacity(), 0);
     }
 
     #[test]
