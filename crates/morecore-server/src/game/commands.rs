@@ -1303,8 +1303,12 @@ fn options<'a>(
         }
         ("morecore", ["pregen"]) => &["status", "cancel"],
         ("banlist", []) => &["players", "ips"],
-        ("gamemode", [mode]) if ["survival", "creative", "adventure", "spectator"].contains(mode) => {
-            return player_names().into_iter().map(str::to_owned).collect();
+        ("gamemode", [mode]) if GameMode::from_name(mode).is_some() => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
         }
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
@@ -3124,6 +3128,14 @@ fn inventory_command_available(player: &super::player::Player) -> bool {
         && player.open_chest.is_none()
         && player.inventory.cursor().is_none()
         && player.rejected_inventory_action.is_none()
+}
+
+fn game_mode_target_name<'a>(args: &[&'a str]) -> Option<&'a str> {
+    match args {
+        [_] => Some("@s"),
+        [_, target] => Some(*target),
+        _ => None,
+    }
 }
 
 fn exact_player_target(g: &Game, src: Source, name: &str) -> Option<PlayerId> {
@@ -5752,11 +5764,11 @@ pub(super) fn run_measured(
                 error(g, src, Text::literal(format!("Unknown game mode: {}", args[0])));
                 return;
             };
-            let target = match (args.get(1), src) {
-                (Some(name), _) => g.find_player(name),
-                (None, Source::Player(i)) => Some(i),
-                (None, Source::Console) => None,
+            let Some(target_name) = game_mode_target_name(&args) else {
+                error(g, src, Text::literal("Usage: /gamemode <mode> [player]"));
+                return;
             };
+            let target = exact_player_target(g, src, target_name);
             let Some(t) = target else {
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
                 return;
@@ -6874,6 +6886,20 @@ mod tests {
         let opts = |level| options(level, &["morecore", "test-item"], Vec::new, |_| Vec::new());
         assert!(opts(2).is_empty());
         assert_eq!(opts(3), TEST_ITEM_NAMES);
+    }
+
+    #[test]
+    fn game_mode_self_target_is_suggested_only_to_operators_and_arity_is_exact() {
+        assert_eq!(game_mode_target_name(&["creative"]), Some("@s"));
+        assert_eq!(game_mode_target_name(&["creative", "@s"]), Some("@s"));
+        assert_eq!(game_mode_target_name(&["creative", "Player"]), Some("Player"));
+        assert_eq!(game_mode_target_name(&["creative", "@s", "extra"]), None);
+        let tokens = ["gamemode", "creative"];
+        assert!(options(0, &tokens, || vec!["Player"], |_| Vec::new()).is_empty());
+        assert_eq!(
+            options(2, &tokens, || vec!["Player"], |_| Vec::new()),
+            ["Player", "@s"]
+        );
     }
 
     #[test]
