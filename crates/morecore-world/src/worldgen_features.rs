@@ -2288,19 +2288,30 @@ fn place_seeded_offline_nether_fire_variant(
     seed: i64,
     soul: bool,
 ) -> Option<(Vec<NetherFireInvocation>, DecorationRandom)> {
+    validate_unlit_nether_neighborhood(chunks)?;
+    let mut staged = chunks.clone();
+    let result = stage_seeded_nether_fire_variant(&mut staged, seed, soul)?;
+    *chunks = staged;
+    Some(result)
+}
+
+// This mutates private scratch terrain. A failed stage must not be published.
+fn stage_seeded_nether_fire_variant(
+    staged: &mut [crate::Chunk; 9],
+    seed: i64,
+    soul: bool,
+) -> Option<(Vec<NetherFireInvocation>, DecorationRandom)> {
     use crate::{
         worldgen_climate::{LegacyNetherClimate, nether_biome},
         worldgen_density::{biome_zoom_seed, nearest_biome_quart},
     };
-    validate_unlit_nether_neighborhood(chunks)?;
-    let center = chunks[4].pos();
+    let center = staged[4].pos();
     if !(-1_874_998..=1_874_998).contains(&center.x) || !(-1_874_998..=1_874_998).contains(&center.z) {
         return None;
     }
     let climate = LegacyNetherClimate::from_seed(seed)?;
     let zoom = biome_zoom_seed(seed);
     let fire = BlockState::default_of(if soul { "soul_fire" } else { "fire" })?;
-    let mut staged = chunks.clone();
     let mut trace = Some(Vec::new());
     let slot = |x: i32, z: i32| {
         let x = x.div_euclid(16) - center.x + 1;
@@ -2332,9 +2343,7 @@ fn place_seeded_offline_nether_fire_variant(
             }
         }
     })?;
-    let trace = trace?;
-    *chunks = staged;
-    Some((trace, random))
+    Some((trace?, random))
 }
 
 /// Trace and remaining feature RNG for one default Nether fire variant.
@@ -2350,9 +2359,10 @@ pub fn place_seeded_offline_nether_fire_pair(
     chunks: &mut [crate::Chunk; 9],
     seed: i64,
 ) -> Option<[NetherFireVariantRun; 2]> {
+    validate_unlit_nether_neighborhood(chunks)?;
     let mut staged = chunks.clone();
-    let (normal, normal_rng) = place_seeded_offline_nether_fire(&mut staged, seed)?;
-    let (soul, soul_rng) = place_seeded_offline_nether_soul_fire(&mut staged, seed)?;
+    let (normal, normal_rng) = stage_seeded_nether_fire_variant(&mut staged, seed, false)?;
+    let (soul, soul_rng) = stage_seeded_nether_fire_variant(&mut staged, seed, true)?;
     *chunks = staged;
     Some([
         NetherFireVariantRun {
@@ -3131,6 +3141,11 @@ mod tests {
             }
         }
         let before = chunks.clone();
+        chunks.swap(0, 1);
+        assert!(place_seeded_offline_nether_fire_pair(&mut chunks, seed).is_none());
+        assert_eq!(chunks[0].pos(), before[1].pos());
+        assert_eq!(chunks[1].pos(), before[0].pos());
+        chunks.swap(0, 1);
         let result = place_seeded_offline_nether_fire_pair(&mut chunks, seed).unwrap();
         let mut report = format!("seed {seed} {x} {z}\n");
         for (mut run, name, block) in result
