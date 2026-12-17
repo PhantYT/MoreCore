@@ -4132,6 +4132,15 @@ pub(super) fn open_ordinary_source_read_handle(path: &Path) -> io::Result<File> 
 }
 
 fn copy_import_file(from: &Path, to: &Path, revision: &ImportRegionRevision) -> io::Result<()> {
+    copy_import_file_with_fence(from, to, revision, File::sync_all)
+}
+
+fn copy_import_file_with_fence(
+    from: &Path,
+    to: &Path,
+    revision: &ImportRegionRevision,
+    fence: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<()> {
     revision.verify_path(from)?;
     let mut input = open_ordinary_source_read_handle(from)?;
     revision.verify_handle(&input)?;
@@ -4140,9 +4149,11 @@ fn copy_import_file(from: &Path, to: &Path, revision: &ImportRegionRevision) -> 
     if copied != revision.len {
         return Err(io::Error::other("source terrain file changed during import"));
     }
+    // The destination is still staged. Revalidate the source after the
+    // potentially slow storage fence before accepting this copy.
+    fence(&output)?;
     revision.verify_handle(&input)?;
-    revision.verify_path(from)?;
-    output.sync_all()
+    revision.verify_path(from)
 }
 
 fn read_import_sidecar(from: &Path, revision: &ImportRegionRevision) -> io::Result<Vec<u8>> {
@@ -5215,6 +5226,29 @@ mod tests {
         assert_eq!(read_import_sidecar(&file, &revision).unwrap(), b"owned input");
         assert_eq!(fs::read(output).unwrap(), b"owned input");
         assert_eq!(fs::read(file).unwrap(), b"owned input");
+    }
+
+    #[test]
+    fn import_copy_rejects_source_changed_during_destination_fence() {
+        let f = Fixture::new();
+        let source = f.0.join("r.0.0.mca");
+        let staged = f.0.join("staged.mca");
+        fs::write(&source, b"old terrain").unwrap();
+        let revision = ImportRegionRevision::capture(&source).unwrap();
+
+        let result = copy_import_file_with_fence(&source, &staged, &revision, |output| {
+            assert_eq!(fs::read(&staged)?, b"old terrain");
+            output.sync_all()?;
+            fs::write(&source, b"new incompatible terrain")
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"new incompatible terrain");
+        assert_eq!(fs::read(&staged).unwrap(), b"old terrain");
+
+        let fresh = ImportRegionRevision::capture(&source).unwrap();
+        let retry = f.0.join("fresh.mca");
+        copy_import_file(&source, &retry, &fresh).unwrap();
+        assert_eq!(fs::read(retry).unwrap(), b"new incompatible terrain");
     }
 
     #[test]
