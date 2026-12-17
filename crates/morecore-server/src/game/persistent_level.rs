@@ -2802,7 +2802,7 @@ pub fn open_pregen_group(server_dir: &Path) -> Result<PathBuf, PersistentLevelEr
     require_file(&path)?;
     let expected = pregen_group_manifest(&group)?;
     let mut actual = Vec::new();
-    File::open(path)?
+    open_ordinary_source_read_handle(&path)?
         .take(expected.len() as u64 + 1)
         .read_to_end(&mut actual)?;
     if actual != expected.as_bytes() {
@@ -2865,7 +2865,9 @@ fn require_file(path: &Path) -> Result<(), PersistentLevelError> {
 
 fn read_owner(path: &Path) -> Result<String, PersistentLevelError> {
     let mut uid = String::new();
-    File::open(path)?.take(33).read_to_string(&mut uid)?;
+    open_ordinary_source_read_handle(path)?
+        .take(33)
+        .read_to_string(&mut uid)?;
     if uid.len() != 32 || !uid.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(PersistentLevelError::Unowned("invalid owner marker"));
     }
@@ -5544,6 +5546,25 @@ mod tests {
         fs::create_dir(&data).unwrap();
         symlink(target.join("missing"), data.join("world_border.dat")).unwrap();
         assert!(ImportBorder::capture(&fixture.0).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_marker_read_refuses_byte_valid_symbolic_target() {
+        use std::os::unix::fs::symlink;
+
+        let f = Fixture::new();
+        let marker = f.0.join(OWNER_FILE);
+        let detached = f.0.join("detached-owner");
+        let valid = "abcdef1234567890abcdef1234567890";
+        fs::write(&marker, valid).unwrap();
+        assert_eq!(read_owner(&marker).unwrap(), valid);
+
+        fs::rename(&marker, &detached).unwrap();
+        symlink(&detached, &marker).unwrap();
+        assert!(read_owner(&marker).is_err());
+        assert_eq!(fs::read_link(&marker).unwrap(), detached);
+        assert_eq!(fs::read_to_string(&detached).unwrap(), valid);
     }
 
     #[test]
