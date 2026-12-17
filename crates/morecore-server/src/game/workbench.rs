@@ -422,6 +422,7 @@ enum Ingredient {
     Glowstone,
     Torch,
     SoulTorch,
+    SoulFireBase,
     BrewingStone,
     BlazeRod,
     PoppedChorusFruit,
@@ -549,6 +550,7 @@ impl Ingredient {
             "smooth_quartz" => Some(Self::SmoothQuartz),
             "torch" => Some(Self::Torch),
             "soul_torch" => Some(Self::SoulTorch),
+            "soul_sand" | "soul_soil" => Some(Self::SoulFireBase),
             "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
             "blaze_rod" => Some(Self::BlazeRod),
             "popped_chorus_fruit" => Some(Self::PoppedChorusFruit),
@@ -1056,6 +1058,17 @@ impl Workbench {
             } =>
             {
                 ("end_rod", 4)
+            }
+            m if m.count_ones() == 3 && {
+                let top = m.trailing_zeros() as usize;
+                top < 3
+                    && m == (0b1001001 << top)
+                    && matches!(materials[top], Some(Ingredient::Coal | Ingredient::Charcoal))
+                    && materials[top + 3] == Some(Ingredient::Stick)
+                    && materials[top + 6] == Some(Ingredient::SoulFireBase)
+            } =>
+            {
+                ("soul_torch", 4)
             }
             m if m.count_ones() == 1 && uniform(Ingredient::BlazeRod) => ("blaze_powder", 2),
             m if m.count_ones() == 2
@@ -4669,6 +4682,45 @@ mod tests {
                     assert_eq!(plan.backpack[28], Some(item(final_part, 1)));
                 } else {
                     assert!(bench.craft_plan(false).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_soul_torch_vertical_recipe_accepts_both_fuels_and_bases() {
+        for fuel in ["coal", "charcoal"] {
+            for base in ["soul_sand", "soul_soil", "sand"] {
+                for col in 1..=3 {
+                    for (cells, oriented) in [
+                        ([col, col + 3, col + 6], true),
+                        ([col + 6, col + 3, col], false),
+                        ([1, 2, 3], false),
+                    ] {
+                        let names = [fuel, "stick", base];
+                        let mut backpack = [None; BACKPACK];
+                        for (i, name) in names.into_iter().enumerate() {
+                            backpack[27 + i] = Some(item(name, 2));
+                        }
+                        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                        for (i, cell) in cells.into_iter().enumerate() {
+                            let source = 37 + i as i16;
+                            assert!(bench.pickup(source, 0));
+                            assert!(bench.pickup(cell, 1));
+                            assert!(bench.pickup(source, 0));
+                        }
+                        let valid = oriented && base != "sand";
+                        assert_eq!(bench.result(), valid.then(|| item("soul_torch", 4)));
+                        if let Some(plan) = bench.craft_plan(false) {
+                            assert!(valid);
+                            assert_eq!(plan.backpack[35], Some(item("soul_torch", 4)));
+                            for (i, name) in names.into_iter().enumerate() {
+                                assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                            }
+                        } else {
+                            assert!(!valid);
+                        }
+                    }
                 }
             }
         }

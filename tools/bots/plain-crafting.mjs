@@ -41,7 +41,8 @@ const testWorkbenchAmethyst = process.env.MC_PLAIN_WORKBENCH_AMETHYST === '1'
 const testWorkbenchBambooBlock = process.env.MC_PLAIN_WORKBENCH_BAMBOO_BLOCK === '1'
 const testWorkbenchMelon = process.env.MC_PLAIN_WORKBENCH_MELON === '1'
 const testWorkbenchBambooStick = process.env.MC_PLAIN_WORKBENCH_BAMBOO_STICK === '1'
-const testWorkbenchBuildingCompression = testWorkbenchBambooStick || testWorkbenchBambooBlock || testWorkbenchMelon || process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
+const testWorkbenchSoulTorch = process.env.MC_PLAIN_WORKBENCH_SOUL_TORCH === '1'
+const testWorkbenchBuildingCompression = testWorkbenchSoulTorch || testWorkbenchBambooStick || testWorkbenchBambooBlock || testWorkbenchMelon || process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
 const testWorkbenchPrismarine = process.env.MC_PLAIN_WORKBENCH_PRISMARINE === '1'
 const testWorkbenchNetherite = process.env.MC_PLAIN_WORKBENCH_NETHERITE === '1'
 const testWorkbenchMealRecipes = process.env.MC_PLAIN_WORKBENCH_MEAL_RECIPES === '1'
@@ -642,6 +643,9 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
       if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneMasonry || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenFruit || testWorkbenchFermentedEye || testWorkbenchBrickShapes || testWorkbenchBrickMasonry || testWorkbenchMagmaBlock || testWorkbenchSlimeStorage || testWorkbenchFishingRod || testWorkbenchSnowLayers || testWorkbenchMultiDyeBlends || testWorkbenchDyeBlends || testWorkbenchPrimaryDyes || testWorkbenchColoredCarpet || testWorkbenchAmethyst || testWorkbenchBuildingCompression || testWorkbenchPrismarine || testWorkbenchNetherite || testWorkbenchMealRecipes || testWorkbenchHoneycombBlock || testWorkbenchFireCharge || testWorkbenchMetalConversion) assertFurnaceGround()
+      if (testWorkbenchSoulTorch) {
+        console.log(`PASS ${state.version}: soul-torch mode=default-off; workbench stays closed.`)
+      }
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -2218,6 +2222,35 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchBuildingCompression) {
+      if (testWorkbenchSoulTorch) {
+        for (const [ingredient, slot] of [['charcoal', 37], ['stick', 38], ['soul_sand', 39]]) {
+          await receiveFurnaceMaterial(ingredient, 2, slot, true)
+        }
+        const stage = async (cells) => {
+          let live = await open()
+          for (const [source, cell] of [[38, cells[0]], [39, cells[1]], [40, cells[2]]]) {
+            live = await action(live, source, 0, 0)
+            live = await action(live, cell, 0, 1)
+            live = await action(live, source, 0, 0)
+          }
+          return live
+        }
+        let live = await stage([1, 2, 3])
+        assert.equal(itemName(live.items[0]), null, 'horizontal inputs must not produce a soul torch')
+        await close(live)
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'charcoal:2', 38: 'stick:2', 39: 'soul_sand:2' })
+        live = await stage([2, 5, 8])
+        assert.deepEqual([2, 5, 8].map(slot => itemName(live.items[slot])), ['charcoal:1', 'stick:1', 'soul_sand:1'])
+        console.log(`CONTROL ${state.version}: soul-torch mode=enabled; actual vertical ingredients staged and horizontal refusal passed.`)
+        assert.equal(itemName(live.items[0]), 'soul_torch:4')
+        live = await action(live, 0, 1, 0)
+        assert.equal(itemName(live.items[0]), null)
+        await close(live)
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'charcoal:1', 38: 'stick:1', 39: 'soul_sand:1', 44: 'soul_torch:4' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: soul-torch mode=enabled; vertical ingredients debit exactly once and yield four torches.`)
+        return
+      }
       if (testWorkbenchBambooStick) {
         await receiveFurnaceMaterial('bamboo', 3, 37, true)
         let live = await action(await open(), 38, 0, 0)
