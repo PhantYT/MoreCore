@@ -202,16 +202,8 @@ impl RegionData for Region {
         let observers = self.observers.split_off(|pos| in_part(pos.chunk()));
         let observer_lamps = self.observer_lamps.split_off(|pos| in_part(pos.chunk()));
         let pistons = self.pistons.split_off(|pos| in_part(pos.chunk()));
-        let (block_hold_retirements, kept_lamp_retirements): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.block_hold_retirements)
-                .into_iter()
-                .partition(|(pos, _)| in_part(pos.chunk()));
-        self.block_hold_retirements = kept_lamp_retirements;
-        let (observer_retirements, kept_retirements): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.observer_retirements)
-                .into_iter()
-                .partition(|(pos, _)| in_part(pos.chunk()));
-        self.observer_retirements = kept_retirements;
+        let block_hold_retirements = split_positioned(&mut self.block_hold_retirements, in_part);
+        let observer_retirements = split_positioned(&mut self.observer_retirements, in_part);
         let (chests, kept_chests) = std::mem::take(&mut self.chests)
             .into_iter()
             .partition(|(pos, _)| in_part(pos.chunk()));
@@ -369,6 +361,13 @@ fn split_region_players(
     } else {
         split(players, |p| in_part(p.chunk()), plans)
     }
+}
+
+fn split_positioned<T>(
+    values: &mut Vec<(BlockPos, T)>,
+    in_part: impl Fn(ChunkPos) -> bool,
+) -> Vec<(BlockPos, T)> {
+    split_ordered(values, |(pos, _)| in_part(pos.chunk()))
 }
 
 /// Takes matching elements, preserving order on both sides. A teleport after an absorb
@@ -3999,6 +3998,34 @@ mod tests {
         assert_eq!(region.farmland_moisture_at(pos), Some(saturated));
         region.set_block(pos, BlockState::AIR, &tick(4)).unwrap();
         assert!(!region.chunks.has_farmland_candidates());
+    }
+
+    #[test]
+    fn positioned_retirements_keep_partition_order_and_reuse_whole_buffers() {
+        let sections = [0, -1, 1, -3, 0, 3, 1, -1];
+        for mask in 0u8..32 {
+            let in_part = |chunk: ChunkPos| {
+                let x = SectionPos::of(chunk).x;
+                let bit = [0, -1, 1, -3, 3].iter().position(|&s| s == x).unwrap();
+                mask & (1 << bit) != 0
+            };
+            let mut queue: Vec<_> = sections
+                .into_iter()
+                .enumerate()
+                .map(|(i, x)| (BlockPos::new(x * 128 + (i % 5) as i32, 64, 0), i))
+                .collect();
+            let allocation = queue.as_ptr();
+            let (moved, kept): (Vec<_>, Vec<_>) =
+                queue.iter().copied().partition(|(pos, _)| in_part(pos.chunk()));
+            let actual = split_positioned(&mut queue, in_part);
+            assert_eq!(actual, moved, "moved mask={mask:05b}");
+            assert_eq!(queue, kept, "kept mask={mask:05b}");
+            if moved.is_empty() {
+                assert_eq!(queue.as_ptr(), allocation);
+            } else if kept.is_empty() {
+                assert_eq!(actual.as_ptr(), allocation);
+            }
+        }
     }
 
     #[test]
