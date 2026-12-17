@@ -216,6 +216,9 @@ impl ButtonQueue {
         filter: Option<impl FnMut(&ButtonRelease) -> bool>,
     ) -> Vec<ButtonRelease> {
         if let Some(mut eligible) = filter {
+            if self.ordered.first_key_value().is_none_or(|(key, _)| key.0 > now) {
+                return Vec::new();
+            }
             let due: Vec<_> = self
                 .ordered
                 .range(..=(now, i32::MAX, i32::MAX, i32::MAX))
@@ -224,7 +227,10 @@ impl ButtonQueue {
                 .copied()
                 .collect();
             for entry in &due {
-                self.cancel(entry.pos);
+                // This copy came from the ordered tree; its full key is already
+                // known, so avoid recovering it through the position index.
+                self.ordered.remove(&entry.key());
+                self.by_position.remove(&entry.pos);
             }
             return due;
         }
@@ -342,6 +348,47 @@ mod tests {
         assert!(!queue.can_schedule(BlockPos::new(-1, 4, 0)));
         assert!(queue.take_due(15).iter().all(|entry| entry.pos != pos));
         assert_eq!(queue.take_due(16).len(), 1);
+    }
+
+    #[test]
+    fn filtered_drain_visits_only_due_entries_and_preserves_reservations() {
+        let early = release(4, 0, 0, 2);
+        let skipped = release(-1, 0, 0, 3);
+        let accepted = release(1, 0, 0, 3);
+        let later = release(0, 0, 0, 4);
+        let mut queue = ButtonQueue::default();
+        for entry in [later, accepted, skipped, early] {
+            assert!(queue.schedule(entry));
+        }
+        let mut seen = Vec::new();
+        assert!(
+            queue
+                .take_due_matching(
+                    1,
+                    Some(|e: &ButtonRelease| {
+                        seen.push(*e);
+                        true
+                    })
+                )
+                .is_empty()
+        );
+        assert!(seen.is_empty());
+        assert_eq!(
+            queue.take_due_matching(
+                3,
+                Some(|e: &ButtonRelease| {
+                    seen.push(*e);
+                    *e != skipped
+                })
+            ),
+            vec![early, accepted]
+        );
+        assert_eq!(seen, vec![early, skipped, accepted]);
+        assert!(queue.can_schedule(early.pos));
+        assert!(queue.can_schedule(accepted.pos));
+        assert_eq!(queue.peek(skipped.pos), Some(skipped));
+        assert_eq!(queue.peek(later.pos), Some(later));
+        assert_eq!(queue.take_due(4), vec![skipped, later]);
     }
 
     #[test]
