@@ -5909,18 +5909,22 @@ async function check (server, state, index, enabled, stems) {
     await perform(slot, options, accepted, expected, message)
   }
 
-  if (process.env.MC_PLAIN_PERSONAL_ANDESITE === '1') {
+  const granite = process.env.MC_PLAIN_PERSONAL_GRANITE === '1'
+  if (granite || process.env.MC_PLAIN_PERSONAL_ANDESITE === '1') {
+    const ingredient = granite ? 'quartz' : 'cobblestone'
+    const result = granite ? 'granite' : 'andesite'
+    const output = `${result}:${granite ? 1 : 2}`
     const diorite = await receiveMaterial('diorite', 3)
-    const cobble = await receiveMaterial('cobblestone', 2)
+    const source = await receiveMaterial(ingredient, 2)
     await act(diorite, { [diorite]: null, cursor: 'diorite:3' }, 'lift trusted diorite')
     await act(4, { 4: 'diorite:3', cursor: null }, 'stage lower-right diorite')
-    await act(0, {}, 'one cell cannot craft andesite', {}, false)
-    await act(cobble, { [cobble]: null, cursor: 'cobblestone:2' }, 'lift trusted cobblestone')
-    await act(1, { 1: 'cobblestone:2', cursor: null, 0: 'andesite:2' }, 'preview diagonal andesite')
-    await act(0, { 0: 'andesite:2', 1: 'cobblestone:1', 4: 'diorite:2', cursor: 'andesite:2' }, 'take two andesite and debit one of each')
-    await act(9, { 9: 'andesite:2', cursor: null }, 'store crafted andesite')
-    assert.deepEqual(liveState(), { 0: 'andesite:2', 1: 'cobblestone:1', 4: 'diorite:2', 9: 'andesite:2' })
-    console.log(`PASS ${state.version}: personal andesite debits one diorite and one cobblestone.`)
+    await act(0, {}, `one cell cannot craft ${result}`, {}, false)
+    await act(source, { [source]: null, cursor: `${ingredient}:2` }, `lift trusted ${ingredient}`)
+    await act(1, { 1: `${ingredient}:2`, cursor: null, 0: output }, `preview diagonal ${result}`)
+    await act(0, { 0: output, 1: `${ingredient}:1`, 4: 'diorite:2', cursor: output }, `take ${result} and debit one of each`)
+    await act(9, { 9: output, cursor: null }, `store crafted ${result}`)
+    assert.deepEqual(liveState(), { 0: output, 1: `${ingredient}:1`, 4: 'diorite:2', 9: output })
+    console.log(`PASS ${state.version}: personal ${result} debits one diorite and one ${ingredient}.`)
     return
   }
 

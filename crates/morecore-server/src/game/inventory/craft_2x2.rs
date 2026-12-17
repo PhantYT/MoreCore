@@ -227,6 +227,12 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("andesite", 2)
         }
+        m if m.count_ones() == 2
+            && materials.contains(&Some("diorite"))
+            && materials.contains(&Some("quartz")) =>
+        {
+            ("granite", 1)
+        }
         0b1111 if materials == [Some("andesite"); 4] => ("polished_andesite", 4),
         0b1111 if materials == [Some("diorite"); 4] => ("polished_diorite", 4),
         0b1111 if materials == [Some("granite"); 4] => ("polished_granite", 4),
@@ -345,6 +351,33 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_granite_is_shapeless_and_rejects_repeated_or_extra_quartz() {
+        for diorite in 0..4 {
+            for quartz in (0..4).filter(|&slot| slot != diorite) {
+                let mut cells = [None; 4];
+                cells[diorite] = Some(item("diorite", 3));
+                cells[quartz] = Some(item("quartz", 2));
+                let mut expected = [None; 4];
+                expected[diorite] = Some(item("diorite", 2));
+                expected[quartz] = Some(item("quartz", 1));
+                assert_eq!(
+                    plan(cells),
+                    Some(CraftPlan {
+                        output: item("granite", 1),
+                        remaining: expected,
+                    })
+                );
+                cells[diorite] = Some(item("quartz", 3));
+                assert!(plan(cells).is_none());
+                cells[diorite] = Some(item("diorite", 3));
+                cells[(0..4).find(|&i| i != diorite && i != quartz).unwrap()] = Some(item("quartz", 1));
+                assert!(plan(cells).is_none());
+            }
+        }
+        assert!(plan([Some(item("diorite", 3)), None, None, None]).is_none());
+    }
 
     #[test]
     fn exact_andesite_is_shapeless_and_debits_one_of_each() {
