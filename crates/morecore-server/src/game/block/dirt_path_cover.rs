@@ -23,7 +23,7 @@ pub fn farmland_replacement(farm: BlockState, cover: Option<BlockState>) -> Opti
 // Do not treat generic collision (e.g. fences or slabs) as a full soil cover.
 fn solid_cover(cover: BlockState) -> bool {
     let id = cover.block_id();
-    matches!(cover.block().name, "stone" | "dirt")
+    matches!(cover.block().name, "stone" | "dirt" | "cobblestone")
         || morecore_data::block_has_tag(id, "planks")
         || morecore_data::block_has_tag(id, "terracotta")
 }
@@ -33,6 +33,23 @@ mod tests {
     use super::*;
     use crate::game::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
     use morecore_types::BlockPos;
+
+    #[test]
+    fn cobblestone_covers_both_soils_but_partial_cobblestone_does_not() {
+        let path = BlockState::default_of("dirt_path");
+        let dirt = BlockState::default_of("dirt");
+        let full = BlockState::default_of("cobblestone");
+        for moisture in [0, 7] {
+            let farm = BlockState::parse(&format!("farmland[moisture={moisture}]")).unwrap();
+            assert_eq!(replacement(path, full), dirt);
+            assert_eq!(farmland_replacement(farm, full), dirt);
+            for name in ["cobblestone_wall", "cobblestone_slab", "cobblestone_stairs"] {
+                let partial = Some(BlockState::default_of(name).unwrap());
+                assert_eq!(replacement(path, partial), None, "{name}");
+                assert_eq!(farmland_replacement(farm, partial), None, "{name}");
+            }
+        }
+    }
 
     #[test]
     fn all_registered_full_planks_cover_both_soils_but_partial_wood_does_not() {
