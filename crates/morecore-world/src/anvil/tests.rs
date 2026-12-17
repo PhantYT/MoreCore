@@ -81,6 +81,38 @@ fn anvil_checked_read_handle_rewinds_before_loading_header() {
 }
 
 #[test]
+fn stale_empty_anvil_slot_is_not_reported_absent_after_publication() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    std::fs::write(&path, []).unwrap();
+    let mut stale = RegionFile::open(&path, REGION).unwrap();
+    assert!(stale.read_chunk(A).unwrap().is_none());
+
+    let mut writer = RegionFile::open_or_create(&path, REGION).unwrap();
+    writer
+        .write_chunk(B, Compression::Uncompressed, 1, b"other B")
+        .unwrap();
+    // Initializing or writing a different slot does not occupy A.
+    assert!(stale.read_chunk(A).unwrap().is_none());
+    writer
+        .write_chunk(A, Compression::Uncompressed, 2, b"new A")
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let error = stale.read_chunk(A).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("location changed after opening"));
+    let fresh = RegionFile::open(&path, REGION)
+        .unwrap()
+        .read_chunk(A)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fresh.timestamp, 2);
+    assert_eq!(fresh.payload, ChunkPayload::Inline(b"new A".to_vec()));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
 fn stale_anvil_reader_refuses_returned_extent_with_new_timestamp() {
     let dir = Temp::new();
     let path = dir.file(REGION);

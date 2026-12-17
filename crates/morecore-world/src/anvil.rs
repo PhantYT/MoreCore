@@ -287,7 +287,14 @@ impl RegionFile {
         let slot = self.pos.slot(pos)?;
         let location = self.slots[slot];
         if location.count == 0 {
-            return Ok(None);
+            let len = self.file.metadata()?.len();
+            if len == 0 && self.write_len_floor == 0 {
+                // A zero-byte region opened in read mode is an empty placeholder.
+                return Ok(None);
+            }
+            if len < HEADER as u64 {
+                return Err(invalid("truncated Anvil header"));
+            }
         }
 
         // A completed update can move this slot and recycle its old sectors
@@ -300,6 +307,10 @@ impl RegionFile {
             return Err(invalid(
                 "Anvil chunk location changed after opening; reopen before reading",
             ));
+        }
+
+        if location.count == 0 {
+            return Ok(None);
         }
 
         // The same slot can move back to the same packed extent after two
