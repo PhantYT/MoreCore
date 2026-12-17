@@ -114,6 +114,14 @@ fn prepare_temp(dir: &Path) -> io::Result<(Temp, File)> {
 
 /// Persist opaque nonempty bytes and publish a new pending marker, never replacing one.
 pub fn prepare_pending(dir: &Path, bytes: &[u8]) -> io::Result<()> {
+    prepare_pending_with_fence(dir, bytes, File::sync_all)
+}
+
+fn prepare_pending_with_fence(
+    dir: &Path,
+    bytes: &[u8],
+    fence: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<()> {
     if bytes.is_empty() || bytes.len() > MAX_PENDING_BYTES {
         return Err(invalid("invalid pending journal length"));
     }
@@ -129,10 +137,15 @@ pub fn prepare_pending(dir: &Path, bytes: &[u8]) -> io::Result<()> {
     let (temp, mut file) = prepare_temp(&dir)?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    drop(file);
-    fs::hard_link(&temp.0, path)?;
+    fs::hard_link(&temp.0, &path)?;
     drop(temp);
-    directory.sync_all()
+    fence(&directory)?;
+    // Preparation authorizes later participation only for the published file.
+    // Do not clean up an unfamiliar marker after an ambiguous publication.
+    if !marker_still_matches(&path, &file, bytes)? {
+        return Err(invalid("pending journal changed before prepare confirmation"));
+    }
+    Ok(())
 }
 
 fn open_marker(path: &Path) -> io::Result<Option<(File, Vec<u8>)>> {
@@ -303,6 +316,32 @@ mod tests {
         prepare_pending(&dir.0, b"second").unwrap();
         assert_eq!(read_pending(&dir.0).unwrap().as_deref(), Some(&b"second"[..]));
         assert_eq!(fs::read(partial).unwrap(), b"partial");
+    }
+
+    #[test]
+    fn prepare_pending_refuses_detached_publication_after_final_fence() {
+        let dir = OwnedDir::new();
+        let marker = dir.0.join(MARKER);
+        let detached = dir.0.join("detached");
+        let bytes = b"prepared transaction";
+
+        let error = prepare_pending_with_fence(&dir.0, bytes, |directory| {
+            assert_eq!(fs::read(&marker)?, bytes);
+            fs::rename(&marker, &detached)?;
+            fs::write(&marker, bytes)?;
+            directory.sync_all()
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("changed before prepare confirmation"));
+        assert_eq!(fs::read(&marker).unwrap(), bytes);
+        assert_eq!(fs::read(&detached).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+
+        let retry = prepare_pending(&dir.0, b"other transaction").unwrap_err();
+        assert_eq!(retry.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&marker).unwrap(), bytes);
+        assert!(sync_pending(&dir.0, pending_digest(bytes)).unwrap());
     }
 
     #[test]
