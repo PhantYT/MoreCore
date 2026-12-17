@@ -3009,10 +3009,14 @@ struct WorldSession {
     // Preserve the claimed inode while this lease is alive, even if its name disappears.
     #[cfg(unix)]
     claimed: File,
+    #[cfg(unix)]
+    claimed_root: File,
 }
 
 impl WorldSession {
     fn acquire(root: &Path) -> Result<Self, PersistentLevelError> {
+        #[cfg(unix)]
+        let claimed_root = File::open(root)?;
         let path = root.join(SESSION_FILE);
         let token = format!("{} {:032x}\n", std::process::id(), rand::random::<u128>());
         match create_owned_file_handle(&path, token.as_bytes()) {
@@ -3025,6 +3029,8 @@ impl WorldSession {
                     token,
                     #[cfg(unix)]
                     claimed,
+                    #[cfg(unix)]
+                    claimed_root,
                 })
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(PersistentLevelError::Locked),
@@ -3048,6 +3054,12 @@ impl WorldSession {
         {
             use std::os::unix::fs::MetadataExt as _;
             let key = |m: &fs::Metadata| (m.dev(), m.ino());
+            let root = self.path.parent().ok_or(PersistentLevelError::LostSession)?;
+            let root_on_disk = root.symlink_metadata().map_err(lost)?;
+            let held_root = self.claimed_root.metadata().map_err(lost)?;
+            if !root_on_disk.is_dir() || key(&root_on_disk) != key(&held_root) {
+                return Err(PersistentLevelError::LostSession);
+            }
             let claimed = key(&self.claimed.metadata().map_err(lost)?);
             let final_path = self.path.symlink_metadata().map_err(lost)?;
             if key(&path) != claimed
@@ -7237,6 +7249,34 @@ mod tests {
         assert!(matches!(lease.verify(), Err(PersistentLevelError::LostSession)));
         drop(lease);
         assert_eq!(fs::read(&lock).unwrap(), token);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkpoint_rejects_replacement_root_even_if_original_lock_is_moved() {
+        let f = Fixture::new();
+        let mut world = f.open().unwrap();
+        let root = world.world_root().to_owned();
+        let detached = f.0.join("detached");
+        fs::rename(&root, &detached).unwrap();
+        fs::create_dir(&root).unwrap();
+        for name in [OWNER_FILE, LEVEL_FILE] {
+            fs::copy(detached.join(name), root.join(name)).unwrap();
+        }
+        let lock = root.join(SESSION_FILE);
+        fs::rename(detached.join(SESSION_FILE), &lock).unwrap();
+        let token = fs::read(&lock).unwrap();
+        let before = fs::read(root.join(LEVEL_FILE)).unwrap();
+        let mut changed = world.metadata();
+        changed.day_time += 1;
+        assert!(matches!(
+            world.save(changed),
+            Err(PersistentLevelError::LostSession)
+        ));
+        drop(world);
+        assert_eq!(fs::read(lock).unwrap(), token);
+        assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), before);
+        assert_eq!(fs::read(detached.join(LEVEL_FILE)).unwrap(), before);
     }
 
     #[cfg(unix)]
