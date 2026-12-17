@@ -268,12 +268,12 @@ fn range_chunks(viewer: &Player) -> i32 {
     (viewer.view.radius - 1).clamp(1, PLAYER_RANGE_CHUNKS)
 }
 
+fn eligible_visible_target(viewer: &Player, target: &Player) -> bool {
+    !target.removed && viewer.id != target.id && viewer.view.sent.contains(&target.chunk())
+}
+
 fn should_see(viewer: &Player, target: &Player) -> bool {
-    if viewer.removed
-        || target.removed
-        || viewer.id == target.id
-        || !viewer.view.sent.contains(&target.chunk())
-    {
+    if viewer.removed || !eligible_visible_target(viewer, target) {
         return false;
     }
     let r = f64::from(range_chunks(viewer) * 16);
@@ -480,8 +480,14 @@ impl OccupiedChunks {
 fn dense_visibility_changes(g: &Region) -> Vec<VisibilityChange> {
     let mut changes = Vec::new();
     for (v, viewer) in g.players.iter().enumerate() {
+        let can_see = !viewer.removed && !viewer.view.sent.is_empty();
+        let r = f64::from(range_chunks(viewer) * 16);
+        let radius_squared = r * r;
         for (t, target) in g.players.iter().enumerate().filter(|(t, _)| *t != v) {
-            let show = should_see(viewer, target);
+            // Even a viewer that cannot add an edge may have old edges to remove.
+            let show = can_see
+                && eligible_visible_target(viewer, target)
+                && within_visibility_radius(viewer, target, radius_squared);
             if show != target.viewers.contains(&viewer.id) {
                 changes.push((v, t, show));
             }
@@ -1300,6 +1306,41 @@ mod tests {
         boundary.add_player(player(31, [0.0, 65.0, -16.0], 2));
         boundary.add_player(player(49, [0.0, 65.0, 0.0], 2));
         assert_eq!(assert_matches_dense(&boundary), vec![(0, 1, true)]);
+    }
+
+    #[test]
+    fn dense_visibility_cached_viewer_limits_match_ordered_pair_scan() {
+        for n in [7, 48] {
+            let mut region = Region::default();
+            for i in 0..n {
+                let mut p = player(
+                    (i + 1) as PlayerId,
+                    [f64::from((i % 5) * 8 - 16), 65.0, f64::from(i / 5)],
+                    if i % 2 == 0 { 2 } else { 6 },
+                );
+                if i % 3 != 0 {
+                    p.view.sent.extend([ChunkPos::new(-1, 0), ChunkPos::new(0, 0)]);
+                }
+                p.removed = i % 5 == 4;
+                p.viewers.extend([1, 2, 5]);
+                region.add_player(p);
+            }
+            let mut expected = Vec::new();
+            for (v, viewer) in region.players.iter().enumerate() {
+                for (t, target) in region.players.iter().enumerate() {
+                    if v != t {
+                        let show = should_see(viewer, target);
+                        if show != target.viewers.contains(&viewer.id) {
+                            expected.push((v, t, show));
+                        }
+                    }
+                }
+            }
+            assert!(expected.iter().any(|&(v, _, show)| v == 0 && !show));
+            assert!(expected.iter().any(|&(v, _, show)| v == 4 && !show));
+            assert!(expected.iter().any(|&(_, _, show)| show));
+            assert_eq!(dense_visibility_changes(&region), expected);
+        }
     }
 
     #[test]
