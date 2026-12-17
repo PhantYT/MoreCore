@@ -134,7 +134,7 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
             region.remove_ground_item(index);
             continue;
         }
-        let old_pos = item.pos;
+        let previous_fall = item.fall_snapshot();
         let fall = item.step_fall(|pos| {
             let Some(state) = region.chunks.block(pos) else {
                 return FallCell::Unknown;
@@ -154,7 +154,7 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
             region.remove_ground_item(index);
             continue;
         };
-        let movement = (old_pos != item.pos).then_some(TeleportEntity {
+        let movement = (previous_fall != item.fall_snapshot()).then_some(TeleportEntity {
             entity_id: item.entity_id,
             pos: item.pos,
             velocity: [0.0; 3],

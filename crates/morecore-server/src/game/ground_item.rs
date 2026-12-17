@@ -135,6 +135,10 @@ impl GroundItem {
         self.fall.get_or_insert_with(FallMotion::default);
     }
 
+    pub(super) fn fall_snapshot(&self) -> ([f64; 3], bool) {
+        (self.pos, self.fall.as_ref().is_some_and(|fall| fall.rested))
+    }
+
     /// Take one vertical step in already-known world cells. The probe must never load terrain.
     /// A blocked or unrecognized sweep is atomic: leave coordinates unchanged and discard speed.
     pub fn step_fall(&mut self, mut probe: impl FnMut(BlockPos) -> FallCell) -> FallStep {
@@ -658,6 +662,28 @@ mod tests {
             FallStep::Rested
         );
         assert_eq!(item.pos, [start[0], 6.125, start[2]]);
+    }
+
+    #[test]
+    fn unchanged_position_distinguishes_rest_frozen_and_rest_again() {
+        let start = [0.5, 5.125, 0.5];
+        let mut item = GroundItem::new(1, 1, start, gold(5), 0, -64, 319).unwrap();
+        item.enable_fall();
+        let support = |p: BlockPos| {
+            if p.y == 4 {
+                FallCell::FullSolid
+            } else {
+                FallCell::Air
+            }
+        };
+        assert_eq!(item.step_fall(support), FallStep::Rested);
+        let before = item.fall_snapshot();
+        assert_eq!(item.step_fall(support), FallStep::Rested);
+        assert_eq!(item.fall_snapshot(), before);
+        assert_eq!(item.step_fall(|_| FallCell::Unknown), FallStep::Frozen);
+        assert_eq!(item.fall_snapshot(), (start, false));
+        assert_eq!(item.step_fall(support), FallStep::Rested);
+        assert_eq!(item.fall_snapshot(), (start, true));
     }
 
     #[test]

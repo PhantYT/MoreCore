@@ -20,7 +20,8 @@ const binary = process.env.MC_PLAIN_DROP_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const dropPlate = process.env.MC_PLAIN_DROP_PRESSURE_PLATE
 if (dropPlate && !['oak', 'stone'].includes(dropPlate)) throw new Error('MC_PLAIN_DROP_PRESSURE_PLATE must be oak or stone')
-const slabFallMode = process.env.MC_PLAIN_DROP_SLAB_FALL
+const testGroundState = process.env.MC_PLAIN_DROP_GROUND_STATE === '1'
+const slabFallMode = testGroundState ? 'stone_top' : process.env.MC_PLAIN_DROP_SLAB_FALL
 const testSlabFall = ['1', 'oak_bottom', 'stone_top'].includes(slabFallMode)
 const testCarpetFall = process.env.MC_PLAIN_DROP_CARPET_FALL === '1'
 const testFarmlandFall = process.env.MC_PLAIN_DROP_FARMLAND_FALL === '1'
@@ -293,6 +294,24 @@ async function check (server, state, index, enabled) {
     const mark = state.moves.length
     await sleep(200)
     assert.ok(state.moves.slice(mark).every(p => p.entityId !== id), 'resting item continued moving into the slab')
+    if (testGroundState) {
+      state.bot.chat('/gamemode creative')
+      await wait(() => state.bot.game.gameMode === 'creative', 'same-position fixture needs Creative')
+      const cap = slab.offset(0, 1, 0)
+      await place(2, 'cobblestone', cap, slab, 1, 1)
+      const same = p => p.entityId === id && p.x === x && p.y === 5.125 && p.z === 7.25
+      await wait(() => state.moves.slice(mark).some(p => same(p) && !p.onGround),
+        'same-position frozen item did not clear onGround')
+      const frozenMark = state.moves.length
+      state.bot._client.write('block_dig', { status: 0, location: cap, face: 1, sequence: ++state.sequence })
+      await wait(() => state.bot.blockAt(cap)?.name === 'air', 'cap was not removed')
+      await wait(() => state.moves.slice(frozenMark).some(p => same(p) && p.onGround),
+        'same-position thawed item did not restore onGround')
+      assert.ok(state.moves.slice(mark).filter(p => p.entityId === id).every(same))
+      state.bot.chat('/gamemode survival')
+      await wait(() => state.bot.game.gameMode === 'survival', 'could not restore Survival after cap')
+      console.log(`PASS ${state.version}: frozen and restored onGround updates keep the same item coordinates.`)
+    }
     if (testPartialFall) {
       state.bot.chat('/gamemode creative')
       await wait(() => state.bot.game.gameMode === 'creative', 'partial surface removal needs Creative')
