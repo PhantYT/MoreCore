@@ -887,6 +887,51 @@ pub fn preview_carved_nether_selected_ores_with_gold(
     })
 }
 
+/// Execute the selected magma, gold, and quartz subsequence on owned carved
+/// Nether scratch. Both ore bands preserve native relative order. Only chunks
+/// with writes are staged, and all writes commit together without lighting or I/O.
+pub fn place_seeded_offline_nether_selected_ores_with_gold(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<NetherGoldQuartzOrePreview> {
+    use crate::worldgen_magma::NetherSelectedBandedOre;
+    let report = preview_carved_nether_selected_ores_with_gold(chunks, seed)?;
+    let center = chunks[4].pos();
+    let magma = BlockState::default_of("magma_block")?;
+    let gold = BlockState::default_of("nether_gold_ore")?;
+    let quartz = BlockState::default_of("nether_quartz_ore")?;
+    let mut staged: [Option<crate::Chunk>; 9] = std::array::from_fn(|_| None);
+    let mut set = |[x, y, z]: [i32; 3], state: BlockState| {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+            return None;
+        }
+        let slot = (dz * 3 + dx) as usize;
+        staged[slot]
+            .get_or_insert_with(|| chunks[slot].clone())
+            .set_block_deferred_light(x, y, z, state)
+    };
+    for at in report.magma.iter().flat_map(|call| call.writes.iter().copied()) {
+        set(at, magma)?;
+    }
+    for run in &report.banded {
+        let state = match run.variant {
+            NetherSelectedBandedOre::Gold(_) => gold,
+            NetherSelectedBandedOre::Quartz(_) => quartz,
+        };
+        for at in run.attempts.iter().flat_map(|call| call.writes.iter().copied()) {
+            set(at, state)?;
+        }
+    }
+    for (chunk, proposed) in chunks.iter_mut().zip(staged) {
+        if let Some(proposed) = proposed {
+            *chunk = proposed;
+        }
+    }
+    Some(report)
+}
+
 #[cfg(test)]
 mod gold_ore_pipeline_tests {
     use super::*;
@@ -895,7 +940,7 @@ mod gold_ore_pipeline_tests {
     use std::fmt::Write;
 
     #[test]
-    fn natural_gold_ore_pipeline_matches_native_shared_scratch() {
+    fn offline_gold_ore_application_matches_native_shared_scratch() {
         for (center_x, expected_counts, native) in [
             (
                 0,
@@ -908,26 +953,29 @@ mod gold_ore_pipeline_tests {
                 include_str!("../../../tools/datagen/worldgen-nether-gold-pipeline-overlap-1.21.11.txt"),
             ),
         ] {
-            let chunks = std::array::from_fn(|i| {
+            let mut chunks = std::array::from_fn(|i| {
                 let pos = ChunkPos::new(center_x + (i % 3) as i32 - 1, (i / 3) as i32 - 17);
                 stage_carved_nether_chunk(0, pos).unwrap().chunk
             });
+            let source = chunks.clone();
             let NetherGoldQuartzOrePreview {
                 magma,
                 mut magma_random,
                 banded,
-            } = preview_carved_nether_selected_ores_with_gold(&chunks, 0).unwrap();
+            } = place_seeded_offline_nether_selected_ores_with_gold(&mut chunks, 0).unwrap();
             let mut actual = format!("seed 0 {center_x} -16\nvariant ore_magma\n");
             let mut all_writes = HashSet::new();
-            let mut record_writes = |actual: &mut String, writes: Vec<[i32; 3]>, expected| {
+            let mut record_writes = |actual: &mut String, writes: Vec<[i32; 3]>, expected, block| {
+                let state = BlockState::default_of(block).unwrap();
                 assert_eq!(writes.len(), expected);
                 for at @ [x, y, z] in writes {
                     let dx = x.div_euclid(16) - center_x + 1;
                     let dz = z.div_euclid(16) + 17;
                     assert_eq!(
-                        chunks[(dz * 3 + dx) as usize].block(x, y, z).block().name,
+                        source[(dz * 3 + dx) as usize].block(x, y, z).block().name,
                         "netherrack"
                     );
+                    assert_eq!(chunks[(dz * 3 + dx) as usize].block(x, y, z), state);
                     assert!(all_writes.insert(at));
                     writeln!(actual, "write {x} {y} {z}").unwrap();
                 }
@@ -941,7 +989,7 @@ mod gold_ore_pipeline_tests {
             if center_x == 4 {
                 // Both of these cells become quartz when placed ahead of gold.
                 // With native relative order, gold reserves them before quartz.
-                let independent = preview_carved_nether_selected_ores(&chunks, 0).unwrap();
+                let independent = preview_carved_nether_selected_ores(&source, 0).unwrap();
                 for overlap in [[65, 48, -257], [66, 48, -257]] {
                     assert!(
                         independent.quartz[1]
@@ -963,7 +1011,7 @@ mod gold_ore_pipeline_tests {
                     );
                 }
             }
-            record_writes(&mut actual, writes, expected_counts[0]);
+            record_writes(&mut actual, writes, expected_counts[0], "magma_block");
             writeln!(
                 actual,
                 "end {} {:016x}",
@@ -989,10 +1037,26 @@ mod gold_ore_pipeline_tests {
                     }
                     writes.extend(call.writes);
                 }
-                record_writes(&mut actual, writes, expected);
+                let block = match run.variant {
+                    NetherSelectedBandedOre::Gold(_) => "nether_gold_ore",
+                    NetherSelectedBandedOre::Quartz(_) => "nether_quartz_ore",
+                };
+                record_writes(&mut actual, writes, expected, block);
                 writeln!(actual, "end {expected} {:016x}", run.random.next_u64()).unwrap();
             }
             assert_eq!(actual, native);
+            for (after, before) in chunks.iter().zip(&source) {
+                let pos = after.pos();
+                for y in 0..128 {
+                    for z in pos.z * 16..pos.z * 16 + 16 {
+                        for x in pos.x * 16..pos.x * 16 + 16 {
+                            if !all_writes.contains(&[x, y, z]) {
+                                assert_eq!(after.block(x, y, z), before.block(x, y, z));
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

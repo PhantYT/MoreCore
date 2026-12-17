@@ -2602,7 +2602,7 @@ mod tests {
         let mut published = None;
 
         let result = disk.read_retained_chest_image_with_fence(pos, MIN_Y, HEIGHT, biome(), |named| {
-            assert_eq!(named, path);
+            assert_eq!(fs::canonicalize(named)?, fs::canonicalize(&path)?);
             writer.write_chunk(POS, Compression::Uncompressed, 2, &foreign)?;
             fs::OpenOptions::new().write(true).open(named)?.sync_all()?;
             published = Some(fs::read(named)?);
