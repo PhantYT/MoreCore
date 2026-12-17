@@ -6,7 +6,7 @@
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -133,8 +133,9 @@ impl LevelData {
         Self::read_gzip_handle(&File::open(path)?)
     }
 
-    /// Read bounded gzip bytes from a source handle checked by the caller.
-    pub(super) fn read_gzip_handle(file: &File) -> Result<Vec<u8>, LevelDataError> {
+    /// Read bounded gzip bytes from offset zero of a source handle checked by the caller.
+    /// This advances the cursor; the caller must serialize use of the handle.
+    pub(super) fn read_gzip_handle(mut file: &File) -> Result<Vec<u8>, LevelDataError> {
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "level.dat is not a regular file").into());
@@ -142,6 +143,7 @@ impl LevelData {
         if metadata.len() > MAX_COMPRESSED as u64 {
             return Err(LevelDataError::CompressedLimit);
         }
+        file.seek(SeekFrom::Start(0))?;
         let mut bytes = Vec::new();
         file.take(MAX_COMPRESSED as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() > MAX_COMPRESSED {
@@ -1058,6 +1060,33 @@ mod tests {
             LevelData::decode_gzip(&vec![0; MAX_COMPRESSED + 1]),
             Err(LevelDataError::CompressedLimit)
         ));
+    }
+
+    #[test]
+    fn checked_level_handle_reads_complete_gzip_after_prior_cursor_use() {
+        let dir =
+            std::env::temp_dir().join(format!("morecore-leveldat-cursor-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("level.dat");
+        modern().write_atomic(&path).unwrap();
+        let original = fs::read(&path).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let mut header = [0; 2];
+        file.read_exact(&mut header).unwrap();
+        assert_eq!(header, [0x1f, 0x8b]);
+        for _ in 0..2 {
+            let bytes = LevelData::read_gzip_handle(&file).unwrap();
+            assert_eq!(bytes, original);
+            LevelData::decode_gzip(&bytes).unwrap();
+        }
+        assert_eq!(fs::read(path).unwrap(), original);
     }
 
     #[test]
