@@ -83,6 +83,50 @@ pub fn collect_nether_complex_references(
     Ok(result)
 }
 
+/// Collect references for an owned 3×3 tile of target chunks, in row-major
+/// order (X varies fastest). The union of their starts neighborhoods is read
+/// once, X outer and Z inner, so all nine results share the same 361 observed
+/// sources. Validation or any missing source rejects the entire result.
+pub fn collect_nether_complex_reference_tile(
+    center: ChunkPos,
+    mut observe: impl FnMut(ChunkPos) -> Option<Option<NetherComplexStartBounds>>,
+) -> Result<[NetherComplexReferences; 9], ReferenceAdmissionError> {
+    const REACH: i32 = RADIUS + 1;
+    const WIDTH: usize = (2 * REACH + 1) as usize;
+    let overflow = ReferenceAdmissionError::CoordinateOverflow;
+    let left = center.x.checked_sub(REACH).ok_or(overflow)?;
+    let right = center.x.checked_add(REACH).ok_or(overflow)?;
+    let top = center.z.checked_sub(REACH).ok_or(overflow)?;
+    let bottom = center.z.checked_add(REACH).ok_or(overflow)?;
+    for coordinate in [center.x, center.z] {
+        coordinate
+            .checked_sub(1)
+            .and_then(|v| v.checked_mul(16))
+            .ok_or(overflow)?;
+        coordinate
+            .checked_add(1)
+            .and_then(|v| v.checked_mul(16))
+            .and_then(|v| v.checked_add(15))
+            .ok_or(overflow)?;
+    }
+    let mut starts = Vec::with_capacity(WIDTH * WIDTH);
+    for x in left..=right {
+        for z in top..=bottom {
+            let from = ChunkPos::new(x, z);
+            starts.push(observe(from).ok_or(ReferenceAdmissionError::MissingStartsObservation(from))?);
+        }
+    }
+    let mut results = std::array::from_fn(|_| NetherComplexReferences::default());
+    for (i, result) in results.iter_mut().enumerate() {
+        let target = ChunkPos::new(center.x + (i % 3) as i32 - 1, center.z + (i / 3) as i32 - 1);
+        *result = collect_nether_complex_references(target, |from| {
+            let index = (from.x - left) as usize * WIDTH + (from.z - top) as usize;
+            starts.get(index).copied()
+        })?;
+    }
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +189,60 @@ mod tests {
             collect_nether_complex_references(ChunkPos::new(i32::MAX, 0), |_| panic!("precheck overflow")),
             Err(ReferenceAdmissionError::CoordinateOverflow)
         );
+    }
+
+    #[test]
+    fn native_reference_tile_reuses_union_and_preserves_every_target() {
+        let witness = include_str!("../../../tools/datagen/nether-structure-references-1.21.11.txt");
+        let fields = witness
+            .lines()
+            .next()
+            .unwrap()
+            .split_ascii_whitespace()
+            .skip(1)
+            .map(|word| word.parse::<i64>().unwrap())
+            .collect::<Vec<_>>();
+        let source = ChunkPos::new(fields[0] as i32, fields[1] as i32);
+        let bounds = NetherComplexStartBounds::new(
+            NetherComplexStructure::Fortress,
+            fields[2] as i32,
+            fields[3] as i32,
+            fields[4] as i32,
+            fields[5] as i32,
+        )
+        .unwrap();
+        for row in witness.lines().skip(1) {
+            let fields: Vec<_> = row.split_ascii_whitespace().collect();
+            let center = ChunkPos::new(fields[0].parse().unwrap(), fields[1].parse().unwrap());
+            let mut visits = Vec::new();
+            let tile = collect_nether_complex_reference_tile(center, |pos| {
+                visits.push(pos);
+                Some((pos == source).then_some(bounds))
+            })
+            .unwrap();
+            let expected_visits: Vec<_> = (center.x - 9..=center.x + 9)
+                .flat_map(|x| (center.z - 9..=center.z + 9).map(move |z| ChunkPos::new(x, z)))
+                .collect();
+            assert_eq!(visits.len(), 361);
+            assert_eq!(visits, expected_visits);
+            let native_keys: Vec<i64> = fields[4].parse().ok().into_iter().collect();
+            assert_eq!(tile[4].fortress, native_keys);
+            for (i, refs) in tile.into_iter().enumerate() {
+                let target = ChunkPos::new(center.x + (i % 3) as i32 - 1, center.z + (i / 3) as i32 - 1);
+                let independent =
+                    collect_nether_complex_references(target, |pos| Some((pos == source).then_some(bounds)))
+                        .unwrap();
+                assert_eq!(refs, independent);
+            }
+        }
+        let missing = ChunkPos::new(source.x + 9, source.z + 9);
+        let result = collect_nether_complex_reference_tile(source, |pos| (pos != missing).then_some(None));
+        assert_eq!(
+            result,
+            Err(ReferenceAdmissionError::MissingStartsObservation(missing))
+        );
+        let edge = ChunkPos::new(i32::MAX.div_euclid(16), 0);
+        let result = collect_nether_complex_reference_tile(edge, |_| panic!("precheck overflow"));
+        assert_eq!(result, Err(ReferenceAdmissionError::CoordinateOverflow));
     }
 }
