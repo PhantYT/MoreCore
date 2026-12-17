@@ -3015,27 +3015,39 @@ struct WorldSession {
 
 impl WorldSession {
     fn acquire(root: &Path) -> Result<Self, PersistentLevelError> {
+        Self::acquire_with_fence(root, sync_import_directory)
+    }
+
+    fn acquire_with_fence(
+        root: &Path,
+        fence: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<Self, PersistentLevelError> {
         #[cfg(unix)]
         let claimed_root = File::open(root)?;
         let path = root.join(SESSION_FILE);
         let token = format!("{} {:032x}\n", std::process::id(), rand::random::<u128>());
-        match create_owned_file_handle(&path, token.as_bytes()) {
-            Ok(claimed) => {
-                sync_dir(root);
-                #[cfg(not(unix))]
-                drop(claimed);
-                Ok(Self {
-                    path,
-                    token,
-                    #[cfg(unix)]
-                    claimed,
-                    #[cfg(unix)]
-                    claimed_root,
-                })
+        let claimed = match create_owned_file_handle(&path, token.as_bytes()) {
+            Ok(claimed) => claimed,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(PersistentLevelError::Locked);
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(PersistentLevelError::Locked),
-            Err(error) => Err(error.into()),
-        }
+            Err(error) => return Err(error.into()),
+        };
+        #[cfg(not(unix))]
+        drop(claimed);
+        let session = Self {
+            path,
+            token,
+            #[cfg(unix)]
+            claimed,
+            #[cfg(unix)]
+            claimed_root,
+        };
+        // Do not admit a writer until the lock directory entry has been fenced.
+        // On failure Drop will attempt to remove only our still-owned lock.
+        fence(root)?;
+        session.verify()?;
+        Ok(session)
     }
 
     fn verify(&self) -> Result<(), PersistentLevelError> {
@@ -7298,6 +7310,30 @@ mod tests {
         drop(lease);
         assert_eq!(fs::read(lock).unwrap(), token);
         assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), before);
+    }
+
+    #[test]
+    fn session_acquisition_refuses_unconfirmed_directory_fence_and_allows_retry() {
+        let f = Fixture::new();
+        let lock = f.0.join(SESSION_FILE);
+        let result = WorldSession::acquire_with_fence(&f.0, |directory| {
+            assert_eq!(directory, f.0.as_path());
+            assert!(!fs::read(&lock)?.is_empty());
+            assert!(matches!(
+                WorldSession::acquire_with_fence(directory, |_| panic!("second owner reached fence")),
+                Err(PersistentLevelError::Locked)
+            ));
+            Err(io::Error::other("fixture session fence failure"))
+        });
+        assert!(matches!(
+            result,
+            Err(PersistentLevelError::Io(error)) if error.to_string() == "fixture session fence failure"
+        ));
+        assert!(!lock.exists());
+        let next = WorldSession::acquire(&f.0).unwrap();
+        next.verify().unwrap();
+        drop(next);
+        assert!(!lock.exists());
     }
 
     #[test]
