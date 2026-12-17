@@ -279,12 +279,27 @@ pub fn place_seeded_offline_nether_delta(
     seed: i64,
 ) -> Option<PlacedNetherDeltaPreview> {
     let report = preview_carved_nether_delta(chunks, seed)?;
-    if report.attempts.iter().all(|attempt| attempt.writes.is_empty()) {
-        return Some(report);
+    apply_writes_to_owned_snapshot(
+        chunks,
+        report
+            .attempts
+            .iter()
+            .flat_map(|attempt| attempt.writes.iter().copied()),
+    )?;
+    Some(report)
+}
+
+fn apply_writes_to_owned_snapshot(
+    chunks: &mut [crate::Chunk; 9],
+    writes: impl IntoIterator<Item = NetherDeltaWrite>,
+) -> Option<()> {
+    let mut writes = writes.into_iter().peekable();
+    if writes.peek().is_none() {
+        return Some(());
     }
     let center = chunks[4].pos();
     let mut staged = chunks.clone();
-    for write in report.attempts.iter().flat_map(|attempt| &attempt.writes) {
+    for write in writes {
         let [x, y, z] = write.at;
         let dx = x.div_euclid(16) - center.x + 1;
         let dz = z.div_euclid(16) - center.z + 1;
@@ -294,7 +309,7 @@ pub fn place_seeded_offline_nether_delta(
         staged[(dz * 3 + dx) as usize].set_block_deferred_light(x, y, z, write.state)?;
     }
     *chunks = staged;
-    Some(report)
+    Some(())
 }
 
 /// The selected stage-4 delta and stage-7 basalt/blackstone blob traces.
@@ -330,6 +345,36 @@ pub fn preview_carved_nether_delta_then_blobs(
     Some(NetherDeltaThenBlobsPreview { delta, blobs })
 }
 
+/// Execute the selected delta → basalt blob → blackstone blob sequence on
+/// owned Nether scratch terrain. All three stages commit to the caller's
+/// snapshot together. Lava remains static; no ticks, lighting, or I/O run.
+pub fn place_seeded_offline_nether_delta_then_blobs(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<NetherDeltaThenBlobsPreview> {
+    use crate::worldgen_nether_blobs::NetherReplacementBlob;
+    let report = preview_carved_nether_delta_then_blobs(chunks, seed)?;
+    let basalt = BlockState::parse("basalt[axis=y]")?;
+    let blackstone = BlockState::default_of("blackstone")?;
+    let delta = report
+        .delta
+        .attempts
+        .iter()
+        .flat_map(|attempt| attempt.writes.iter().copied());
+    let blobs = report.blobs.iter().flat_map(|run| {
+        let state = match run.kind {
+            NetherReplacementBlob::Basalt => basalt,
+            NetherReplacementBlob::Blackstone => blackstone,
+        };
+        run.attempts
+            .iter()
+            .flat_map(|attempt| attempt.writes.iter().copied())
+            .map(move |at| NetherDeltaWrite { at, state })
+    });
+    apply_writes_to_owned_snapshot(chunks, delta.chain(blobs))?;
+    Some(report)
+}
+
 #[cfg(test)]
 mod delta_blob_tests {
     use super::*;
@@ -362,8 +407,8 @@ mod delta_blob_tests {
     }
 
     #[test]
-    fn natural_delta_then_blobs_matches_native_cross_stage_order() {
-        let chunks = std::array::from_fn(|i| {
+    fn offline_delta_then_blobs_application_matches_native_cross_stage_order() {
+        let mut chunks = std::array::from_fn(|i| {
             stage_carved_nether_chunk(0, ChunkPos::new((i % 3) as i32 - 2, (i / 3) as i32 - 17))
                 .unwrap()
                 .chunk
@@ -373,8 +418,9 @@ mod delta_blob_tests {
             independent.map(|run| run.attempts.iter().map(|call| call.writes.len()).sum::<usize>()),
             [11424, 1703]
         );
+        let source = chunks.clone();
         let NetherDeltaThenBlobsPreview { delta, blobs } =
-            preview_carved_nether_delta_then_blobs(&chunks, 0).unwrap();
+            place_seeded_offline_nether_delta_then_blobs(&mut chunks, 0).unwrap();
         let mut actual = String::from("seed 0 -1 -16\nvariant delta\n");
         let searches = delta.searches.len();
         for scan in delta.searches {
@@ -397,6 +443,8 @@ mod delta_blob_tests {
             );
         }
         emit_end(&mut actual, [searches, count, accepted], &writes, delta.random);
+        let mut final_states: HashMap<[i32; 3], i32> =
+            writes.into_iter().map(|(kind, at)| (at, kind)).collect();
         for (run, expected_writes) in blobs.into_iter().zip([11425, 1686]) {
             let (name, kind) = match run.kind {
                 NetherReplacementBlob::Basalt => ("basalt_blobs", 2),
@@ -417,6 +465,26 @@ mod delta_blob_tests {
             }
             assert_eq!(writes.len(), expected_writes);
             emit_end(&mut actual, [0, count, accepted], &writes, run.random);
+            final_states.extend(writes.into_iter().map(|(kind, at)| (at, kind)));
+        }
+        let states = [
+            BlockState::default_of("magma_block").unwrap(),
+            BlockState::parse("lava[level=0]").unwrap(),
+            BlockState::parse("basalt[axis=y]").unwrap(),
+            BlockState::default_of("blackstone").unwrap(),
+        ];
+        for (after, before) in chunks.iter().zip(&source) {
+            let pos = after.pos();
+            for y in 0..128 {
+                for z in pos.z * 16..pos.z * 16 + 16 {
+                    for x in pos.x * 16..pos.x * 16 + 16 {
+                        let expected = final_states
+                            .get(&[x, y, z])
+                            .map_or_else(|| before.block(x, y, z), |kind| states[*kind as usize]);
+                        assert_eq!(after.block(x, y, z), expected);
+                    }
+                }
+            }
         }
         assert_eq!(
             actual,
