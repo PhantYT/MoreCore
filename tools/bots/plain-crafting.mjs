@@ -5909,6 +5909,32 @@ async function check (server, state, index, enabled, stems) {
     await perform(slot, options, accepted, expected, message)
   }
 
+  if (process.env.MC_PLAIN_PERSONAL_DIORITE === '1') {
+    const cobble = await receiveMaterial('cobblestone', 3)
+    const quartz = await receiveMaterial('quartz', 3)
+    await act(cobble, { [cobble]: null, cursor: 'cobblestone:3' }, 'lift trusted cobblestone')
+    await act(1, { 1: 'cobblestone:1', cursor: 'cobblestone:2' }, 'stage first cobblestone', { mouseButton: 1 })
+    await act(2, { 2: 'cobblestone:1', cursor: 'cobblestone:1' }, 'stage second cobblestone', { mouseButton: 1 })
+    await act(cobble, { [cobble]: 'cobblestone:1', cursor: null }, 'set aside spare cobblestone')
+    await act(quartz, { [quartz]: null, cursor: 'quartz:3' }, 'lift trusted quartz')
+    await act(3, { 3: 'quartz:1', cursor: 'quartz:2' }, 'stage first quartz', { mouseButton: 1 })
+    await act(4, { 4: 'quartz:1', cursor: 'quartz:1' }, 'stage wrong striped square', { mouseButton: 1 })
+    await act(quartz, { [quartz]: 'quartz:1', cursor: null }, 'set aside spare quartz')
+    await act(0, {}, 'striped square cannot craft', {}, false)
+    await act(2, { 2: null, cursor: 'cobblestone:1' }, 'take adjacent cobblestone')
+    await act(cobble, { [cobble]: 'cobblestone:2', cursor: null }, 'return moved cobblestone')
+    await act(4, { 4: null, cursor: 'quartz:1' }, 'take adjacent quartz')
+    await act(2, { 2: 'quartz:1', cursor: null }, 'reposition quartz')
+    await act(cobble, { [cobble]: null, cursor: 'cobblestone:2' }, 'lift remaining cobblestone')
+    await act(4, { 4: 'cobblestone:1', cursor: 'cobblestone:1', 0: 'diorite:2' }, 'preview checkerboard', { mouseButton: 1 })
+    await act(cobble, { [cobble]: 'cobblestone:1', cursor: null }, 'return last spare')
+    await act(0, { 0: null, 1: null, 2: null, 3: null, 4: null, cursor: 'diorite:2' }, 'debit exact inputs')
+    await act(9, { 9: 'diorite:2', cursor: null }, 'store crafted diorite')
+    assert.deepEqual(liveState(), { [cobble]: 'cobblestone:1', [quartz]: 'quartz:1', 9: 'diorite:2' })
+    console.log(`PASS ${state.version}: personal diorite requires a checkerboard and preserves both spare inputs.`)
+    return
+  }
+
   if (stems !== undefined) {
     await seedRecipes()
     assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, stems ? 2 : 1, 'seed sources should be the only dropped entities')

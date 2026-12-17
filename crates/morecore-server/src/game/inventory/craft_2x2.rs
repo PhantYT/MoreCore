@@ -203,6 +203,24 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("red_nether_bricks", 1)
         }
+        0b1111
+            if matches!(
+                materials,
+                [
+                    Some("cobblestone"),
+                    Some("quartz"),
+                    Some("quartz"),
+                    Some("cobblestone")
+                ] | [
+                    Some("quartz"),
+                    Some("cobblestone"),
+                    Some("cobblestone"),
+                    Some("quartz")
+                ]
+            ) =>
+        {
+            ("diorite", 2)
+        }
         0b1111 if materials == [Some("andesite"); 4] => ("polished_andesite", 4),
         0b1111 if materials == [Some("diorite"); 4] => ("polished_diorite", 4),
         0b1111 if materials == [Some("granite"); 4] => ("polished_granite", 4),
@@ -321,6 +339,34 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_diorite_requires_a_complete_mirrored_checkerboard() {
+        let c = Some(item("cobblestone", 3));
+        let q = Some(item("quartz", 2));
+        for mask in 0u8..16 {
+            let valid = matches!(mask, 0b1001 | 0b0110);
+            let mut cells = std::array::from_fn(|i| if mask & (1 << i) != 0 { c } else { q });
+            let expected = cells.map(|cell| cell.map(|stack| ItemStack::new(stack.item, stack.count - 1)));
+            let output = if valid {
+                Some(item("diorite", 2))
+            } else if mask == 0 {
+                // All-quartz is the existing quartz block recipe, not diorite.
+                Some(item("quartz_block", 1))
+            } else {
+                None
+            };
+            assert_eq!(
+                plan(cells),
+                output.map(|output| CraftPlan {
+                    output,
+                    remaining: expected
+                })
+            );
+            cells[1] = None;
+            assert!(plan(cells).is_none());
+        }
+    }
 
     #[test]
     fn trapped_chest_is_shapeless_and_debits_one_of_each() {
