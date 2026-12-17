@@ -87,6 +87,7 @@ assert.ok(fixtureStorageGems === null || Object.hasOwn(fixtureGems, fixtureStora
 assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper'].includes(fixtureStorageMetal),
   'Choose iron, gold, copper or raw_copper for storage crafting')
 // The metal variants use the same material tracking and compact/unpack fixture.
+const testWorkbenchShield = process.env.MC_PLAIN_WORKBENCH_SHIELD === '1'
 const testWorkbenchGlowstoneLamp = process.env.MC_PLAIN_WORKBENCH_GLOWSTONE_LAMP === '1'
 const testWorkbenchRails = process.env.MC_PLAIN_WORKBENCH_RAILS === '1'
 const testWorkbenchFurnaceMinecart = process.env.MC_PLAIN_WORKBENCH_FURNACE_MINECART === '1'
@@ -127,7 +128,7 @@ const testWorkbenchQuartzMasonry = process.env.MC_PLAIN_WORKBENCH_QUARTZ_MASONRY
 const testWorkbenchStainedGlass = process.env.MC_PLAIN_WORKBENCH_STAINED_GLASS === '1'
 const testWorkbenchDirectDye = process.env.MC_PLAIN_WORKBENCH_DIRECT_DYE === '1'
 const testWorkbenchConcrete = process.env.MC_PLAIN_WORKBENCH_CONCRETE_POWDER === '1'
-const testWorkbenchCoalBlock = testWorkbenchEndRod || testWorkbenchRespawnAnchor || testWorkbenchGlowFrame || testWorkbenchChiseledBookshelf || fixtureStorageBulk !== null || fixtureStorageGems !== null || testWorkbenchConcrete || testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchRawBlackstone || testWorkbenchBlackstoneFinishes || testWorkbenchPolishedBlackstone || testWorkbenchRawTuffFinishes || testWorkbenchTuffFinishes || testWorkbenchTuff || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchCoalBlock = testWorkbenchEndRod || testWorkbenchRespawnAnchor || testWorkbenchGlowFrame || testWorkbenchChiseledBookshelf || fixtureStorageBulk !== null || fixtureStorageGems !== null || testWorkbenchConcrete || testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchRawBlackstone || testWorkbenchBlackstoneFinishes || testWorkbenchPolishedBlackstone || testWorkbenchRawTuffFinishes || testWorkbenchTuffFinishes || testWorkbenchTuff || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || testWorkbenchShield || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -645,6 +646,9 @@ async function check (server, state, index, enabled, stems) {
       if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneMasonry || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock || testWorkbenchHay || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenFruit || testWorkbenchFermentedEye || testWorkbenchBrickShapes || testWorkbenchBrickMasonry || testWorkbenchMagmaBlock || testWorkbenchSlimeStorage || testWorkbenchFishingRod || testWorkbenchSnowLayers || testWorkbenchMultiDyeBlends || testWorkbenchDyeBlends || testWorkbenchPrimaryDyes || testWorkbenchColoredCarpet || testWorkbenchAmethyst || testWorkbenchBuildingCompression || testWorkbenchPrismarine || testWorkbenchNetherite || testWorkbenchMealRecipes || testWorkbenchHoneycombBlock || testWorkbenchFireCharge || testWorkbenchMetalConversion) assertFurnaceGround()
       if (testWorkbenchSoulTorch) {
         console.log(`PASS ${state.version}: soul-torch mode=default-off; workbench stays closed.`)
+      }
+      if (testWorkbenchShield) {
+        console.log(`PASS ${state.version}: shield-craft mode=default-off; workbench stays closed.`)
       }
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
@@ -3975,6 +3979,37 @@ async function check (server, state, index, enabled, stems) {
         34: 'activator_rail:6', 35: 'detector_rail:6', 43: 'powered_rail:6', 44: 'rail:16' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: four exact rail recipes accept only their own ingredients.`)
+      return
+    }
+
+    if (testWorkbenchShield) {
+      for (const [ingredient, amount, slot] of [['oak_planks', 4, 37], ['birch_planks', 4, 38], ['iron_ingot', 2, 39]]) {
+        await receiveFurnaceMaterial(ingredient, amount, slot, true)
+      }
+      const stage = async ironCell => {
+        let live = await open()
+        for (const [source, cells] of [[38, [1, 3, 5]], [39, [4, 6, 8]], [40, [ironCell]]]) {
+          live = await action(live, source, 0, 0)
+          for (const cell of cells) live = await action(live, cell, 0, 1)
+          live = await action(live, source, 0, 0)
+        }
+        return live
+      }
+      let live = await stage(7)
+      assert.equal(itemName(live.items[0]), null, 'wrong iron slot must not produce shield')
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'oak_planks:4', 38: 'birch_planks:4', 39: 'iron_ingot:2' })
+      live = await stage(2)
+      assert.deepEqual(live.items.slice(1, 10).map(itemName),
+        ['oak_planks:1', 'iron_ingot:1', 'oak_planks:1', 'birch_planks:1', 'oak_planks:1', 'birch_planks:1', null, 'birch_planks:1', null])
+      console.log(`CONTROL ${state.version}: shield-craft mode=enabled; actual mixed planks and top iron staged after wrong-slot refusal.`)
+      assert.equal(itemName(live.items[0]), 'shield:1')
+      live = await action(live, 0, 1, 0)
+      assert.equal(itemName(live.items[0]), null)
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'oak_planks:1', 38: 'birch_planks:1', 39: 'iron_ingot:1', 44: 'shield:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: shield-craft mode=enabled; exact mixed-plank shape and one iron craft one shield.`)
       return
     }
 

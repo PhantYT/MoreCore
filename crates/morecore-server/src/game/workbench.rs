@@ -143,7 +143,7 @@ const BUCKET_UPPER: u16 = (1 << 0) | (1 << 2) | (1 << 4);
 const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
 const BOW_RIGHT: u16 = 0b110_101_110;
 const BOW_LEFT: u16 = 0b011_101_011;
-const CROSSBOW_FRAME: u16 = 0b010_111_111;
+const SHIELD_OR_CROSSBOW_FRAME: u16 = 0b010_111_111;
 const TRIPWIRE_COLUMN: u16 = (1 << 0) | (1 << 3) | (1 << 6);
 const TRIPWIRE_MIDDLE: u16 = TRIPWIRE_COLUMN << 1;
 const TRIPWIRE_RIGHT: u16 = TRIPWIRE_COLUMN << 2;
@@ -1669,7 +1669,15 @@ impl Workbench {
             {
                 ("bow", 1)
             }
-            CROSSBOW_FRAME
+            SHIELD_OR_CROSSBOW_FRAME
+                if materials[1] == Some(Iron)
+                    && [0, 2, 3, 4, 5, 7]
+                        .into_iter()
+                        .all(|cell| materials[cell] == Some(Plank)) =>
+            {
+                ("shield", 1)
+            }
+            SHIELD_OR_CROSSBOW_FRAME
                 if [0, 2, 7].into_iter().all(|cell| materials[cell] == Some(Stick))
                     && [3, 5]
                         .into_iter()
@@ -4683,6 +4691,44 @@ mod tests {
                 } else {
                     assert!(bench.craft_plan(false).is_none());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_shield_accepts_mixed_planks_only_around_its_top_iron() {
+        for (metal, iron_cell, extra, valid) in [
+            ("iron_ingot", 2, false, true),
+            ("iron_ingot", 7, false, false),
+            ("gold_ingot", 2, false, false),
+            ("iron_ingot", 2, true, false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("oak_planks", 4));
+            backpack[28] = Some(item("birch_planks", 5));
+            backpack[29] = Some(item(metal, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (source, slots) in [(37, &[1, 3, 5][..]), (38, &[4, 6, 8][..]), (39, &[iron_cell][..])] {
+                assert!(bench.pickup(source, 0));
+                for &slot in slots {
+                    assert!(bench.pickup(slot, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            if extra {
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(9, 1));
+                assert!(bench.pickup(38, 0));
+            }
+            assert_eq!(bench.result(), valid.then(|| item("shield", 1)));
+            if let Some(plan) = bench.craft_plan(false) {
+                assert!(valid);
+                assert_eq!(plan.backpack[35], Some(item("shield", 1)));
+                assert_eq!(plan.backpack[27], Some(item("oak_planks", 1)));
+                assert_eq!(plan.backpack[28], Some(item("birch_planks", 2)));
+                assert_eq!(plan.backpack[29], Some(item("iron_ingot", 1)));
+            } else {
+                assert!(!valid);
             }
         }
     }
