@@ -175,6 +175,20 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
         0b1111 if materials == [Some("resin_brick"); 4] => ("resin_bricks", 1),
         0b1111 if materials == [Some("magma_cream"); 4] => ("magma_block", 1),
+        m if m.count_ones() == 2 && materials.contains(&Some("honeycomb")) => (
+            match materials
+                .into_iter()
+                .flatten()
+                .find(|&item| item != "honeycomb")?
+            {
+                "copper_block" => "waxed_copper_block",
+                "exposed_copper" => "waxed_exposed_copper",
+                "weathered_copper" => "waxed_weathered_copper",
+                "oxidized_copper" => "waxed_oxidized_copper",
+                _ => return None,
+            },
+            1,
+        ),
         0b1111 if materials == [Some("honeycomb"); 4] => ("honeycomb_block", 1),
         0b1111 if materials == [Some("prismarine_shard"); 4] => ("prismarine", 1),
         0b1111 if materials == [Some("amethyst_shard"); 4] => ("amethyst_block", 1),
@@ -351,6 +365,43 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_base_copper_waxing_preserves_oxidation_and_debits_one_of_each() {
+        for (copper, waxed) in [
+            ("copper_block", "waxed_copper_block"),
+            ("exposed_copper", "waxed_exposed_copper"),
+            ("weathered_copper", "waxed_weathered_copper"),
+            ("oxidized_copper", "waxed_oxidized_copper"),
+        ] {
+            for raw in 0..4 {
+                for wax in (0..4).filter(|&slot| slot != raw) {
+                    let mut cells = [None; 4];
+                    cells[raw] = Some(item(copper, 3));
+                    cells[wax] = Some(item("honeycomb", 2));
+                    let mut remaining = [None; 4];
+                    remaining[raw] = Some(item(copper, 2));
+                    remaining[wax] = Some(item("honeycomb", 1));
+                    assert_eq!(
+                        plan(cells),
+                        Some(CraftPlan {
+                            output: item(waxed, 1),
+                            remaining
+                        })
+                    );
+                    cells[raw] = Some(item(waxed, 3));
+                    assert!(plan(cells).is_none());
+                    cells[raw] = Some(item(copper, 3));
+                    cells[(0..4).find(|&i| i != raw && i != wax).unwrap()] = Some(item("honeycomb", 1));
+                    assert!(plan(cells).is_none());
+                }
+            }
+        }
+        let honeycomb = Some(item("honeycomb", 2));
+        for other in ["stone", "copper_ingot", "cut_copper"] {
+            assert!(plan([honeycomb, Some(item(other, 2)), None, None]).is_none());
+        }
+    }
 
     #[test]
     fn exact_granite_is_shapeless_and_rejects_repeated_or_extra_quartz() {

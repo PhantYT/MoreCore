@@ -5887,6 +5887,9 @@ async function check (server, state, index, enabled, stems) {
     await receive('stone', 1)
     await perform(36, {}, true, { cursor: 'stone:1' }, 'plain cursor opt-in still works')
     await perform(1, { forged: true }, false, { cursor: 'stone:1' }, 'crafting slot disabled by default')
+    if (process.env.MC_PLAIN_PERSONAL_COPPER_WAX === '1') {
+      console.log(`PASS ${state.version}: copper-wax mode=default-off; personal grid refuses input.`)
+    }
     console.log(`PASS ${state.version}: no crafting grid without separate opt-in.`)
     return
   }
@@ -5907,6 +5910,29 @@ async function check (server, state, index, enabled, stems) {
     const expected = { ...liveState(), ...update }
     for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
     await perform(slot, options, accepted, expected, message)
+  }
+
+  if (process.env.MC_PLAIN_PERSONAL_COPPER_WAX === '1') {
+    const source = state.legacy ? 'stone' : 'copper_block'
+    const block = await receiveMaterial(source, 2)
+    const honey = await receiveMaterial('honeycomb', 2)
+    await act(honey, { [honey]: null, cursor: 'honeycomb:2' }, 'lift trusted honeycomb')
+    await act(4, { 4: 'honeycomb:2', cursor: null }, 'stage lower-right wax')
+    await act(0, {}, 'wax alone cannot craft', {}, false)
+    await act(block, { [block]: null, cursor: `${source}:2` }, `lift trusted ${source}`)
+    if (state.legacy) {
+      assert.equal(state.bot.registry.itemsByName.waxed_copper_block, undefined)
+      await act(1, { 1: 'stone:2', cursor: null }, 'legacy substitute does not produce copper')
+      await act(0, {}, 'legacy substitute has no output', {}, false)
+      console.log(`PASS ${state.version}: copper-wax mode=enabled-legacy; stone and honeycomb remain intact.`)
+      return
+    }
+    await act(1, { 1: 'copper_block:2', cursor: null, 0: 'waxed_copper_block:1' }, 'preview diagonal waxed copper')
+    await act(0, { 0: 'waxed_copper_block:1', 1: 'copper_block:1', 4: 'honeycomb:1', cursor: 'waxed_copper_block:1' }, 'debit one copper and one wax')
+    await act(9, { 9: 'waxed_copper_block:1', cursor: null }, 'store waxed copper')
+    assert.deepEqual(liveState(), { 0: 'waxed_copper_block:1', 1: 'copper_block:1', 4: 'honeycomb:1', 9: 'waxed_copper_block:1' })
+    console.log(`PASS ${state.version}: copper-wax mode=enabled-modern; one copper and one honeycomb are debited.`)
+    return
   }
 
   const granite = process.env.MC_PLAIN_PERSONAL_GRANITE === '1'
