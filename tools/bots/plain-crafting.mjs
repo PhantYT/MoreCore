@@ -5909,6 +5909,21 @@ async function check (server, state, index, enabled, stems) {
     await perform(slot, options, accepted, expected, message)
   }
 
+  if (process.env.MC_PLAIN_PERSONAL_ANDESITE === '1') {
+    const diorite = await receiveMaterial('diorite', 3)
+    const cobble = await receiveMaterial('cobblestone', 2)
+    await act(diorite, { [diorite]: null, cursor: 'diorite:3' }, 'lift trusted diorite')
+    await act(4, { 4: 'diorite:3', cursor: null }, 'stage lower-right diorite')
+    await act(0, {}, 'one cell cannot craft andesite', {}, false)
+    await act(cobble, { [cobble]: null, cursor: 'cobblestone:2' }, 'lift trusted cobblestone')
+    await act(1, { 1: 'cobblestone:2', cursor: null, 0: 'andesite:2' }, 'preview diagonal andesite')
+    await act(0, { 0: 'andesite:2', 1: 'cobblestone:1', 4: 'diorite:2', cursor: 'andesite:2' }, 'take two andesite and debit one of each')
+    await act(9, { 9: 'andesite:2', cursor: null }, 'store crafted andesite')
+    assert.deepEqual(liveState(), { 0: 'andesite:2', 1: 'cobblestone:1', 4: 'diorite:2', 9: 'andesite:2' })
+    console.log(`PASS ${state.version}: personal andesite debits one diorite and one cobblestone.`)
+    return
+  }
+
   if (process.env.MC_PLAIN_PERSONAL_DIORITE === '1') {
     const cobble = await receiveMaterial('cobblestone', 3)
     const quartz = await receiveMaterial('quartz', 3)
