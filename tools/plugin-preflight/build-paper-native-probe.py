@@ -30,7 +30,13 @@ def build(root, pins, jdk, output):
         # javac can follow a class-path reference to another archive. Refuse
         # any manifest that declares one; only the pinned API is supplied.
         with zipfile.ZipFile(api) as archive:
+            names = set()
             for info in archive.infolist():
+                # Even a repinned input must present one unambiguous entry to
+                # javac; the role verifier only checks its fixed marker names.
+                if info.filename in names:
+                    raise ValueError(f"API contains duplicate compiler entry: {info.filename}")
+                names.add(info.filename)
                 if info.filename.upper() == "META-INF/MANIFEST.MF":
                     if info.file_size > 64 * 1024:
                         raise ValueError("API manifest exceeds the compiler input budget")

@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -77,3 +78,14 @@ with tempfile.TemporaryDirectory() as tmp:
     pinned()
     assert "external compiler class path" in invoke().stderr and not probe.exists()
     print("Genuine JDK synthetic fixture: reproducible output, no overwrite, digest and external path refusal")
+    archive_api("Manifest-Version: 1.0\n\n")
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Duplicate name:", category=UserWarning)
+        with zipfile.ZipFile(api, "a") as archive:
+            archive.writestr("owned/Unused.class", b"first")
+            archive.writestr("owned/Unused.class", b"second")
+    pinned()
+    ambiguous = invoke()
+    assert ambiguous.returncode == 1 and not probe.exists()
+    assert "API contains duplicate compiler entry: owned/Unused.class" in ambiguous.stderr
+    print("Genuine JDK synthetic fixture: repinned duplicate compiler entry refused without output")
