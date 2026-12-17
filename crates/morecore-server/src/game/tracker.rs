@@ -515,7 +515,14 @@ impl OccupiedChunks {
 
     fn changes(&self, g: &Region) -> Vec<VisibilityChange> {
         let mut changes = Vec::new();
-        for (v, viewer) in g.players.iter().enumerate().filter(|(_, p)| !p.removed) {
+        // Viewers with no delivered chunks cannot add any edges; stale ones are
+        // still retired by append_stale_visibility after the addition pass.
+        for (v, viewer) in g
+            .players
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.removed && !p.view.sent.is_empty())
+        {
             let r = range_chunks(viewer);
             let block_radius = f64::from(r * 16);
             let radius_squared = block_radius * block_radius;
@@ -1699,6 +1706,24 @@ mod tests {
             assert!(expected.iter().any(|&(_, _, show)| show));
             assert_eq!(dense_visibility_changes(&region), expected);
         }
+    }
+
+    #[test]
+    fn indexed_visibility_skips_unsent_viewers_but_still_retires_their_edges() {
+        let mut region = Region::default();
+        region.add_player(player(11, [1.0, 65.0, 1.0], 2));
+        let mut ready = player(12, [2.0, 65.0, 2.0], 2);
+        ready.view.sent.insert(ChunkPos::new(0, 0));
+        ready.viewers.insert(11);
+        region.add_player(ready);
+        let mut waiting = player(13, [3.0, 65.0, 3.0], 2);
+        waiting.viewers.insert(11);
+        region.add_player(waiting);
+
+        assert_eq!(
+            assert_matches_dense(&region),
+            vec![(0, 1, false), (0, 2, false), (1, 0, true), (1, 2, true)]
+        );
     }
 
     #[test]
