@@ -165,7 +165,12 @@ fn open_marker_after_precheck(
     before_open()?;
     // The check above must not authorize following a link inserted at open.
     let file = super::persistent_level::open_ordinary_source_read_handle(path)?;
-    let len = file.metadata()?.len();
+    let opened = file.metadata()?;
+    #[cfg(unix)]
+    if !same_marker_revision(&meta, &opened) {
+        return Err(invalid("pending journal changed before reading"));
+    }
+    let len = opened.len();
     if len > MAX_PENDING_BYTES as u64 {
         return Err(invalid("pending journal exceeds size bound"));
     }
@@ -176,7 +181,35 @@ fn open_marker_after_precheck(
     if bytes.len() > MAX_PENDING_BYTES {
         return Err(invalid("pending journal exceeds size bound"));
     }
+    #[cfg(unix)]
+    if !same_marker_revision(&opened, &file.metadata()?)
+        || !marker_metadata(path)?.is_some_and(|visible| same_marker_revision(&opened, &visible))
+    {
+        return Err(invalid("pending journal changed during reading"));
+    }
     Ok(Some((file, bytes)))
+}
+
+#[cfg(unix)]
+fn same_marker_revision(a: &Metadata, b: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    (
+        a.dev(),
+        a.ino(),
+        a.len(),
+        a.mtime(),
+        a.mtime_nsec(),
+        a.ctime(),
+        a.ctime_nsec(),
+    ) == (
+        b.dev(),
+        b.ino(),
+        b.len(),
+        b.mtime(),
+        b.mtime_nsec(),
+        b.ctime(),
+        b.ctime_nsec(),
+    )
 }
 
 fn read_marker(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -403,6 +436,24 @@ mod tests {
         assert_eq!(read_pending(&dir.0).unwrap(), Some(vec![]));
         assert!(!clear_pending(&dir.0, pending_digest(b"")).unwrap());
         assert!(marker.is_file());
+    }
+
+    #[test]
+    fn pending_read_refuses_byte_identical_file_replaced_after_precheck() {
+        let dir = OwnedDir::new();
+        let marker = dir.0.join(MARKER);
+        let detached = dir.0.join("detached");
+        let bytes = b"validated transaction";
+        prepare_pending(&dir.0, bytes).unwrap();
+
+        let error = open_marker_after_precheck(&marker, || {
+            fs::rename(&marker, &detached)?;
+            fs::write(&marker, bytes)
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&detached).unwrap(), bytes);
+        assert_eq!(read_pending(&dir.0).unwrap().as_deref(), Some(bytes.as_slice()));
     }
 
     #[test]
