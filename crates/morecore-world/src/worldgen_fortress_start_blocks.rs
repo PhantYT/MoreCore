@@ -5004,7 +5004,7 @@ mod tests {
     }
 
     #[test]
-    fn native_fortress_start_blocks_match_order_orientations_and_clips() {
+    fn native_fortress_start_blocks_match_order_clips_and_signed_translations() {
         use FortressFacing::*;
         let cases = include_str!("../../../tools/datagen/nether-fortress-start-blocks-1.21.11.txt");
         assert_eq!(cases.lines().count(), 16);
@@ -5027,15 +5027,33 @@ mod tests {
                 _ => panic!("unknown native clip"),
             };
             let piece = FortressFirstPiece { facing, min, max };
-            let writes = fortress_start_block_intents(piece, lo, hi).unwrap();
-            let mut digest = 0xcbf2_9ce4_8422_2325_u64;
-            for ([x, y, z], kind) in &writes {
-                for word in [*x, *y, *z, i32::from(*kind == NetherBricks)] {
-                    digest = (digest ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+            for offset in [[0, 0, 0], [-131, 7, 85], [77, -19, -112]] {
+                let shift = |point: [i32; 3]| std::array::from_fn(|i| point[i] + offset[i]);
+                let moved = FortressFirstPiece {
+                    facing,
+                    min: shift(min),
+                    max: shift(max),
+                };
+                let writes = fortress_start_block_intents(moved, shift(lo), shift(hi)).unwrap();
+                let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+                for ([x, y, z], kind) in &writes {
+                    let words = [
+                        x - offset[0],
+                        y - offset[1],
+                        z - offset[2],
+                        i32::from(*kind == NetherBricks),
+                    ];
+                    for word in words {
+                        digest = (digest ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
+                    }
                 }
+                assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line} {offset:?}");
+                assert_eq!(
+                    digest,
+                    u64::from_str_radix(f[6], 16).unwrap(),
+                    "{line} {offset:?}"
+                );
             }
-            assert_eq!(writes.len(), f[5].parse::<usize>().unwrap(), "{line}");
-            assert_eq!(digest, u64::from_str_radix(f[6], 16).unwrap(), "{line}");
             assert!(fortress_start_block_intents(piece, [1; 3], [0; 3]).is_none());
         }
         let malformed = FortressFirstPiece {
