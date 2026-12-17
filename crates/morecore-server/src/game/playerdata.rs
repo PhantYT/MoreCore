@@ -555,6 +555,14 @@ impl PlayerData {
         // An identical snapshot may follow a rename whose directory sync failed.
         // Confirm durability without rewriting the existing file or its gzip header.
         fence(playerdata_dir)?;
+        // Do not acknowledge this checkpoint if the named profile changed
+        // during the directory fence. This observes the bytes, not a writer lease.
+        let current = Self::load_with_image(playerdata_dir, self.uuid)?.map(|(_, image)| image);
+        if current.as_deref() != Some(image.as_slice()) {
+            return Err(Error::Invalid(
+                "playerdata changed before checkpoint confirmation",
+            ));
+        }
         Ok(())
     }
 
@@ -1908,6 +1916,57 @@ mod tests {
             })
             .unwrap();
         assert_eq!(fs::read(path).unwrap(), image);
+    }
+
+    #[test]
+    fn checkpoint_rejects_foreign_player_image_after_directory_fence() {
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-player-checkpoint-race-{:016x}",
+            rand::random::<u64>()
+        ));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let profile = dir.join(format!("{}.dat", uuid_string(PLAYER)));
+
+        for publish in [false, true] {
+            let original = sample();
+            original.save(&dir).unwrap();
+            let original_bytes = fs::read(&profile).unwrap();
+            let mut pending = original.clone();
+            pending.position[0] += if publish { 1.0 } else { 0.0 };
+            let mut foreign = original;
+            foreign.position[0] += 2.0;
+            let mut foreign_bytes = None;
+
+            let result = pending.save_if_changed_with_fence(&dir, |path| {
+                assert_eq!(
+                    PlayerData::load(path, PLAYER).unwrap().unwrap().position,
+                    pending.position
+                );
+                if !publish {
+                    assert_eq!(fs::read(&profile)?, original_bytes);
+                }
+                foreign.save(path).unwrap();
+                foreign_bytes = Some(fs::read(&profile)?);
+                Ok(())
+            });
+            assert!(matches!(
+                result,
+                Err(Error::Invalid(
+                    "playerdata changed before checkpoint confirmation"
+                ))
+            ));
+            assert_eq!(fs::read(&profile).unwrap(), foreign_bytes.unwrap());
+            assert_eq!(
+                PlayerData::load(&dir, PLAYER).unwrap().unwrap().position,
+                foreign.position
+            );
+        }
     }
 
     #[test]
