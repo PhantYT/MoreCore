@@ -1107,6 +1107,110 @@ pub fn fortress_dry_typed_fence_shape_changes(
     fortress_dry_fence_shape_changes_impl(intents, chunk_origin, min_y, max_y, true, observe)
 }
 
+const FORTRESS_FENCE_SIDES: [&str; 4] = ["north", "east", "south", "west"];
+
+fn offline_dry_fortress_fence_state(bits: u8) -> Option<morecore_data::BlockState> {
+    if bits >= 16 {
+        return None;
+    }
+    let base = morecore_data::BlockState::default_of("nether_brick_fence")?.with("waterlogged", "false")?;
+    FORTRESS_FENCE_SIDES
+        .into_iter()
+        .enumerate()
+        .try_fold(base, |state, (i, side)| {
+            state.with(side, if bits & (1 << i) == 0 { "false" } else { "true" })
+        })
+}
+
+fn observe_offline_dry_fortress_block(state: morecore_data::BlockState) -> Option<StartBlock> {
+    if !state.is_valid() {
+        return None;
+    }
+    if state.is_air() {
+        return Some(StartBlock::Air);
+    }
+    match state.block().name {
+        "nether_bricks" => Some(StartBlock::NetherBricks),
+        "nether_brick_fence" if state.get("waterlogged") == Some("false") => {
+            let bits = FORTRESS_FENCE_SIDES
+                .into_iter()
+                .enumerate()
+                .try_fold(0_u8, |bits, (i, side)| match state.get(side)? {
+                    "false" => Some(bits),
+                    "true" => Some(bits | (1 << i)),
+                    _ => None,
+                })?;
+            Some(StartBlock::DryFence(bits))
+        }
+        _ => None,
+    }
+}
+
+/// Apply ordered dry air/brick/fence intents and the proven fence postpass to
+/// one owned unlit Nether scratch chunk. Read the other chunks solely through
+/// the seam callback. Unknown neighbors, unmodeled states, or malformed marks
+/// refuse the entire transaction. No ticks, propagation, or files are touched.
+pub fn apply_offline_dry_fortress_fence_intents(
+    chunk: &mut crate::Chunk,
+    intents: &[FortressChunkIntent],
+    mut observe_seam: impl FnMut([i32; 3]) -> Option<morecore_data::BlockState>,
+) -> Option<Vec<FortressDryFenceShapeChange>> {
+    use morecore_data::BlockState;
+    if chunk.dimension() != morecore_types::Dimension::Nether
+        || chunk.min_y() != 0
+        || chunk.height() != 128
+        || chunk.block_light().iter().any(|layer| !layer.is_dark())
+    {
+        return None;
+    }
+    let pos = chunk.pos();
+    let origin = [pos.x.checked_mul(16)?, pos.z.checked_mul(16)?];
+    let changes = fortress_dry_fence_shape_changes(intents, origin, 0, 127, |at @ [x, y, z]| {
+        let state = if x.div_euclid(16) == pos.x && z.div_euclid(16) == pos.z {
+            chunk.block(x, y, z)
+        } else {
+            observe_seam(at)?
+        };
+        observe_offline_dry_fortress_block(state)
+    })?;
+    if intents.is_empty() {
+        return Some(changes);
+    }
+    let mut staged = chunk.clone();
+    let bricks = BlockState::default_of("nether_bricks")?;
+    for &intent in intents {
+        let FortressChunkIntent::SetBlock {
+            pos: [x, y, z],
+            block,
+        } = intent
+        else {
+            continue;
+        };
+        let prior = staged.block(x, y, z);
+        if observe_offline_dry_fortress_block(prior).is_none() && prior.block().name != "netherrack" {
+            return None;
+        }
+        let state = match block {
+            StartBlock::Air => BlockState::AIR,
+            StartBlock::NetherBricks => bricks,
+            StartBlock::DryFence(bits) => offline_dry_fortress_fence_state(bits)?,
+            _ => return None,
+        };
+        staged.set_block_deferred_light(x, y, z, state)?;
+    }
+    for change in &changes {
+        let [x, y, z] = change.pos;
+        let expected = offline_dry_fortress_fence_state(change.before_nesw)?;
+        if staged.block(x, y, z) != expected {
+            return None;
+        }
+        let state = offline_dry_fortress_fence_state(change.after_nesw)?;
+        staged.set_block_deferred_light(x, y, z, state)?;
+    }
+    *chunk = staged;
+    Some(changes)
+}
+
 fn fortress_dry_fence_shape_changes_impl(
     intents: &[FortressChunkIntent],
     chunk_origin: [i32; 2],
@@ -1383,7 +1487,7 @@ mod dry_fence_shape_tests {
     use StartBlock::{Air, DryFence, NetherBricks};
 
     #[test]
-    fn native_dry_fence_shape_exhausts_owned_neighbor_palette() {
+    fn offline_dry_fortress_fence_application_matches_native_palette_and_seams() {
         let cases = include_str!("../../../tools/datagen/nether-fortress-dry-fence-shape-1.21.11.txt");
         assert_eq!(cases.lines().count(), 162);
         let pos = [15, 47, 0];
@@ -1439,6 +1543,44 @@ mod dry_fence_shape_tests {
                 }
             })
             .unwrap();
+            let mut chunk = crate::Chunk::new_in_dimension(
+                morecore_types::ChunkPos::new(0, 0),
+                0,
+                128,
+                0,
+                morecore_types::Dimension::Nether,
+            );
+            let encode = |state| match state {
+                Air => morecore_data::BlockState::AIR,
+                NetherBricks => morecore_data::BlockState::default_of("nether_bricks").unwrap(),
+                DryFence(bits) => offline_dry_fortress_fence_state(bits).unwrap(),
+                _ => panic!("unsupported fixture"),
+            };
+            for i in [2, 3] {
+                let [x, y, z] = nesw[i];
+                let prior = if matches!(states[i], DryFence(_)) {
+                    states[i]
+                } else {
+                    Air
+                };
+                chunk.set_block_deferred_light(x, y, z, encode(prior)).unwrap();
+            }
+            chunk
+                .set_block_deferred_light(15, 46, 0, encode(NetherBricks))
+                .unwrap();
+            assert!(apply_offline_dry_fortress_fence_intents(&mut chunk, &intents, |_| None).is_none());
+            assert_eq!(chunk.block(15, 47, 0), encode(Air));
+            let applied = apply_offline_dry_fortress_fence_intents(&mut chunk, &intents, |at| {
+                (0..2).find(|&i| nesw[i] == at).map(|i| encode(states[i]))
+            })
+            .unwrap();
+            assert_eq!(applied, actual, "{line}");
+            assert_eq!(chunk.block(15, 47, 0), encode(DryFence(after_nesw)), "{line}");
+            for i in [2, 3] {
+                let [x, y, z] = nesw[i];
+                assert_eq!(chunk.block(x, y, z), encode(states[i]), "{line}");
+            }
+            assert_eq!(chunk.block(15, 46, 0), encode(NetherBricks));
             assert!(sampled_after_writes.contains(&nesw[0]) && sampled_after_writes.contains(&nesw[1]));
             if before_nesw == after_nesw {
                 assert!(actual.is_empty(), "{line}");
