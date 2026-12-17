@@ -237,7 +237,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["experience", "xp"],
         level: 2,
-        usage: "/experience query <player|@s> <points|levels> | /experience add <player|@s> <1–64> [points/levels]",
+        usage: "/experience query <player|@s> <points|levels> | /experience add <player|@s> <amount> [points|levels]",
     },
     Command {
         names: &["difficulty"],
@@ -566,7 +566,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                         target,
                         "amount",
                         Parser::Integer {
-                            min: Some(1),
+                            min: Some(-64),
                             max: Some(64),
                         },
                         true,
@@ -5847,9 +5847,9 @@ pub(super) fn run_measured(
                     );
                     return;
                 }
-                let Ok(amount) = amount.parse::<u32>() else {
+                let Ok(amount) = amount.parse::<i32>() else {
                     let message = if levels {
-                        "Expected 1–64 experience levels."
+                        "Expected 1–64 experience levels (positive or negative)."
                     } else {
                         "Expected 1–64 experience points."
                     };
@@ -5864,7 +5864,9 @@ pub(super) fn run_measured(
                 let update = if levels {
                     selected.experience.add_levels(amount)
                 } else {
-                    selected.experience.add_points(amount)
+                    u32::try_from(amount)
+                        .map_err(|_| "Expected 1–64 experience points.")
+                        .and_then(|amount| selected.experience.add_points(amount))
                 };
                 match update {
                     Ok(update) => {

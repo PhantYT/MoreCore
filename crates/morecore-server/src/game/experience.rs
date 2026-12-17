@@ -54,17 +54,22 @@ impl Experience {
         })
     }
 
-    /// Positive level awards leave both the displayed fraction and earned XP unchanged.
-    pub(super) fn add_levels(&mut self, amount: u32) -> Result<SetExperience, &'static str> {
-        if !(1..=64).contains(&amount) {
-            return Err("Expected 1–64 experience levels.");
+    /// Signed level changes preserve the fraction and earned XP unless the result falls below zero.
+    pub(super) fn add_levels(&mut self, amount: i32) -> Result<SetExperience, &'static str> {
+        if amount == 0 || !(-64..=64).contains(&amount) {
+            return Err("Expected 1–64 experience levels (positive or negative).");
         }
         let old = self.packet();
-        let level = old.level as u32 + amount;
-        if level > 1024 {
+        let level = old.level + amount;
+        if amount > 0 && level > 1024 {
             return Err("Volatile experience level award cannot exceed level 1024.");
         }
-        self.displayed = Some((level, old.progress));
+        if level < 0 {
+            self.total_points = 0;
+            self.displayed = Some((0, 0.0));
+        } else {
+            self.displayed = Some((level as u32, old.progress));
+        }
         Ok(self.packet())
     }
 
@@ -148,10 +153,36 @@ mod tests {
         }
         let cap = xp.add_levels(61).unwrap();
         assert_eq!(cap.level, 1024);
-        for amount in [0, 1, 65, u32::MAX] {
+        for amount in [0, 1, 65, i32::MAX] {
             assert!(xp.add_levels(amount).is_err());
             assert_eq!(xp.packet(), cap);
         }
+    }
+
+    #[test]
+    fn level_removal_preserves_exact_zero_fraction_but_clears_on_underflow() {
+        let mut xp = Experience::default();
+        let earned = xp.add_points(9).unwrap();
+        xp.add_levels(2).unwrap();
+        let lowered = xp.add_levels(-1).unwrap();
+        assert_eq!(
+            (lowered.level, lowered.total, lowered.progress.to_bits()),
+            (2, 9, earned.progress.to_bits())
+        );
+        assert!(xp.add_levels(-65).is_err());
+        assert_eq!(xp.packet(), lowered);
+        let zero = xp.add_levels(-2).unwrap();
+        assert_eq!(
+            (zero.level, zero.total, zero.progress.to_bits()),
+            (0, 9, earned.progress.to_bits())
+        );
+        let cleared = xp.add_levels(-1).unwrap();
+        assert_eq!(
+            (cleared.level, cleared.total, cleared.progress.to_bits()),
+            (0, 0, 0)
+        );
+        let next = xp.add_points(7).unwrap();
+        assert_eq!((next.level, next.total, next.progress.to_bits()), (1, 7, 0));
     }
 
     #[test]
