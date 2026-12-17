@@ -389,6 +389,11 @@ impl PlayerConn {
         self.push(Outbound::Packet(packet));
     }
 
+    /// Queue immutable packet bytes; the writer still applies this connection's own framing.
+    pub(crate) fn send_shared_body(&mut self, body: &Arc<[u8]>) {
+        self.push(Outbound::SharedPacket(Arc::clone(body)));
+    }
+
     pub(crate) fn send_remove_entity(&mut self, entity_id: i32) {
         if let Some(packet) = InlineRemoveEntity::new(self.version, entity_id) {
             self.push(Outbound::InlineRemoveEntity(packet));

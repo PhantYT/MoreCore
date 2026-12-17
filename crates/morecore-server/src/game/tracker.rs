@@ -1,6 +1,10 @@
 //! Player visibility and movement: who sees whom, and the spawn, move, rotation, metadata and
 //! animation packets for them. Each packet is encoded once per version for all viewers.
 
+use std::sync::Arc;
+
+use crate::net::outbound::PlayerConn;
+
 use morecore_protocol::codec::angle_byte;
 use morecore_protocol::packets::play::{
     CollectItem, EntityAnimation, EquipmentSlot, ItemEntityAppearance, ItemStack, MoveEntity, RemoveEntities,
@@ -43,6 +47,41 @@ fn reserve_ground_view(
     }
     let packets = appearance.packets(version).ok()?;
     item.add_viewer(viewer).then_some(packets)
+}
+
+struct ItemStackUpdates {
+    appearance: ItemEntityAppearance,
+    bodies: [Option<Arc<[u8]>>; ProtocolVersion::COUNT],
+}
+
+impl ItemStackUpdates {
+    fn new(appearance: ItemEntityAppearance) -> Self {
+        Self {
+            appearance,
+            bodies: Default::default(),
+        }
+    }
+
+    fn send(&mut self, conn: &mut PlayerConn) {
+        let version = conn.version();
+        let body = &mut self.bodies[version.index()];
+        let body = if let Some(body) = body {
+            body
+        } else {
+            let Ok(packet) = self.appearance.stack_metadata(version) else {
+                return;
+            };
+            let encoded = match morecore_protocol::packets::encode(&packet, version) {
+                Ok(encoded) => encoded,
+                Err(error) => {
+                    tracing::debug!("not sending set_entity_data to {version}: {error}");
+                    return;
+                }
+            };
+            body.insert(Arc::from(encoded))
+        };
+        conn.send_shared_body(body);
+    }
 }
 
 /// A linear coalescing pass bounded by the existing regional item limit.
@@ -176,6 +215,9 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
         });
         let mut moves = movement.as_ref().map(|packet| Frames::new(packet, ctx.encoder));
         let chunk = item.chunk();
+        let mut merge_updates = merged
+            .contains(&item.entity_id)
+            .then(|| ItemStackUpdates::new(appearance));
         for p in &mut region.players {
             let visible = !p.removed
                 && !p.conn.is_closed()
@@ -185,10 +227,8 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
                 && (p.version != ProtocolVersion::V1_16_5 || (0.0..256.0).contains(&item.pos[1]));
             if visible {
                 if item.has_viewer(p.id) {
-                    if merged.contains(&item.entity_id) {
-                        if let Ok(metadata) = appearance.stack_metadata(p.version) {
-                            p.conn.send(&metadata);
-                        }
+                    if let Some(updates) = &mut merge_updates {
+                        updates.send(&mut p.conn);
                     }
                     if let Some(frame) = moves.as_mut().and_then(|packets| packets.get(p.version)) {
                         p.conn.send_frame(frame);
@@ -256,11 +296,10 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
                 region.remove_ground_item(index);
                 continue;
             };
+            let mut pickup_updates = ItemStackUpdates::new(remainder);
             for p in &mut region.players {
                 if item.has_viewer(p.id) {
-                    if let Ok(metadata) = remainder.stack_metadata(p.version) {
-                        p.conn.send(&metadata);
-                    }
+                    pickup_updates.send(&mut p.conn);
                 }
             }
         }
@@ -1372,6 +1411,48 @@ mod tests {
                     assert_eq!(a.expired(tick), b.expired(tick));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn stack_updates_share_exact_unframed_bytes_and_charge_each_viewer() {
+        use crate::net::outbound::Outbound;
+
+        let appearance = ItemEntityAppearance {
+            entity_id: 91,
+            uuid: 92,
+            pos: [0.0, 65.0, 0.0],
+            velocity: [0.0; 3],
+            stack: ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 17),
+        };
+        let mut updates = ItemStackUpdates::new(appearance);
+        assert!(updates.bodies.iter().all(Option::is_none));
+        for version in ProtocolVersion::ALL {
+            let packet = appearance.stack_metadata(version).unwrap();
+            let raw = morecore_protocol::packets::encode(&packet, version).unwrap();
+            let (left_tx, mut left_rx) = mpsc::unbounded_channel();
+            let (right_tx, mut right_rx) = mpsc::unbounded_channel();
+            let mut left = PlayerConn::new(left_tx, Arc::new(ConnState::new()), version, raw.len());
+            let mut right = PlayerConn::new(right_tx, Arc::new(ConnState::new()), version, raw.len());
+            left.send_raw(vec![11]);
+            updates.send(&mut left);
+            updates.send(&mut right);
+            left.send_raw(vec![12]);
+            assert_eq!(left.queued(), raw.len() + 2);
+            assert_eq!(right.queued(), raw.len());
+            assert!(left.overloaded());
+            assert!(!right.overloaded());
+            assert!(matches!(left_rx.try_recv().unwrap(), Outbound::Packet(bytes) if bytes == [11]));
+            let Outbound::SharedPacket(left_body) = left_rx.try_recv().unwrap() else {
+                panic!("expected shared unframed bytes between packets");
+            };
+            let Outbound::SharedPacket(right_body) = right_rx.try_recv().unwrap() else {
+                panic!("expected shared unframed bytes");
+            };
+            assert_eq!(left_body.as_ref(), raw);
+            assert!(Arc::ptr_eq(&left_body, &right_body));
+            assert!(matches!(left_rx.try_recv().unwrap(), Outbound::Packet(bytes) if bytes == [12]));
+            assert!(right_rx.try_recv().is_err());
         }
     }
 
