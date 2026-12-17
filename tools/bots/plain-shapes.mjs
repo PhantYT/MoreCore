@@ -28,6 +28,7 @@ const dripstoneLoss = process.env.MC_PLAIN_DRIPSTONE_FLOOR_LOSS === '1'
 const dryStalactiteLoss = process.env.MC_PLAIN_STALACTITE_SUPPORT_LOSS === '1'
 const dripstoneSupport = dryStalactiteLoss || dripstoneLoss || process.env.MC_PLAIN_DRIPSTONE_SUPPORT === '1'
 const woodenButtonSupport = process.env.MC_PLAIN_WOODEN_BUTTON_SUPPORT === '1'
+const torchCobblestoneFloor = process.env.MC_PLAIN_TORCH_COBBLESTONE_FLOOR === '1'
 const bannerCobblestoneFloor = process.env.MC_PLAIN_BANNER_COBBLESTONE_FLOOR === '1'
 const bannerDoubleSlabFloor = process.env.MC_PLAIN_BANNER_DOUBLE_SLAB_FLOOR === '1'
 const wetLichenSupport = process.env.MC_PLAIN_WET_LICHEN_SUPPORT === '1'
@@ -43,7 +44,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests + Number(paleCarpetFixture) + Number(fullLanterns) + Number(dripstoneSupport) + Number(wetDripstoneFloor) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) + Number(bannerDoubleSlabFloor) + Number(bannerCobblestoneFloor) > 1) throw new Error('select one special fixture at a time')
+if (selectedHarvests + Number(paleCarpetFixture) + Number(fullLanterns) + Number(dripstoneSupport) + Number(wetDripstoneFloor) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) + Number(bannerDoubleSlabFloor) + Number(bannerCobblestoneFloor) + Number(torchCobblestoneFloor) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -250,6 +251,32 @@ async function check (server, actor, viewer, enabled) {
     })
   }
   const chainItem = actor.bot.registry.itemsByName.iron_chain ? 'iron_chain' : 'chain'
+  if (torchCobblestoneFloor) {
+    const have = (pos, name) => states.every(client => block(client, pos)?.name === name)
+    const fixtures = [
+      { floor: at(0, 2), name: 'torch' },
+      { floor: at(1, 2), name: 'soul_torch' }
+    ]
+    const unrelated = at(2, 2)
+    for (const { floor, name } of fixtures) {
+      await place('cobblestone', 0, floor)
+      ladder(floor, 1, name)
+      await wait(() => have(floor.offset(0, 1, 0), name), `${name} did not attach to cobblestone`)
+    }
+    await place('cobblestone', 0, unrelated)
+    await dig(unrelated)
+    await sendFence()
+    assert.ok(fixtures.every(({ floor, name }) => have(floor.offset(0, 1, 0), name)),
+      'unrelated lateral break detached a standing torch')
+    for (const { floor, name } of fixtures) {
+      await dig(floor)
+      await sendFence()
+      await wait(() => have(floor.offset(0, 1, 0), enabled ? 'air' : name),
+        `${name} support loss did not honor the neighbor opt-in`)
+    }
+    console.log(`PASS ${actor.version}: direct cobblestone floor for standing torches (neighbor flag ${enabled}).`)
+    return
+  }
   if (bannerDoubleSlabFloor || bannerCobblestoneFloor) {
     const floor = at(0, 2)
     const banner = floor.offset(0, 1, 0)

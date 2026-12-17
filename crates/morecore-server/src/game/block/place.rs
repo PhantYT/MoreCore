@@ -880,7 +880,9 @@ pub(in crate::game) fn standing_torch_uses_support(
     }
     let base = support.block().name;
     matches!(torch.block().name, "torch" | "soul_torch")
-        && (matches!(base, "stone" | "oak_planks") || is_slab(support) || base.ends_with("_stairs"))
+        && (matches!(base, "stone" | "oak_planks" | "cobblestone")
+            || is_slab(support)
+            || base.ends_with("_stairs"))
         && button_or_lever_support(support, face)
 }
 
@@ -3388,6 +3390,21 @@ mod soil_tests {
         ] {
             world.insert(support, BlockState::parse(base).unwrap());
             assert_eq!(place(&mut world, item, &ctx).is_some(), accepted, "{base}");
+        }
+    }
+
+    #[test]
+    fn cobblestone_support_loss_only_detaches_the_standing_torch_above() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let support = block("cobblestone");
+        for torch in ["torch", "soul_torch"] {
+            assert!(standing_torch_uses_support(block(torch), support, Up));
+            for face in [Down, North, South, East, West] {
+                assert!(!standing_torch_uses_support(block(torch), support, face));
+            }
+        }
+        for other in ["wall_torch", "soul_wall_torch", "redstone_torch", "lantern"] {
+            assert!(!standing_torch_uses_support(block(other), support, Up));
         }
     }
 
