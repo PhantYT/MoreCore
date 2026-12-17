@@ -1112,6 +1112,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "polished_blackstone",
     "hopper",
     "furnace",
+    "tnt",
     "chest",
     "stone_pressure_plate",
     "redstone_torch",

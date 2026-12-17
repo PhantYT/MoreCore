@@ -95,6 +95,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
                 ("hopper_minecart", 1)
             } else if materials.contains(&Some("furnace")) {
                 ("furnace_minecart", 1)
+            } else if materials.contains(&Some("tnt")) {
+                ("tnt_minecart", 1)
             } else {
                 return None;
             }
@@ -1142,6 +1144,7 @@ mod tests {
             ("chest", "chest_minecart"),
             ("hopper", "hopper_minecart"),
             ("furnace", "furnace_minecart"),
+            ("tnt", "tnt_minecart"),
         ] {
             let add_on = Some(item(source, 2));
             let result = plan([None, cart, add_on, None]).unwrap();

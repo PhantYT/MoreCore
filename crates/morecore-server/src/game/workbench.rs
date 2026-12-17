@@ -491,6 +491,7 @@ enum Ingredient {
     Minecart,
     Hopper,
     Furnace,
+    Tnt,
     TripwireHook,
     Bowl,
     Bow,
@@ -643,6 +644,7 @@ impl Ingredient {
             "minecart" => Some(Self::Minecart),
             "hopper" => Some(Self::Hopper),
             "furnace" => Some(Self::Furnace),
+            "tnt" => Some(Self::Tnt),
             "tripwire_hook" => Some(Self::TripwireHook),
             "bowl" => Some(Self::Bowl),
             "bow" => Some(Self::Bow),
@@ -1706,6 +1708,8 @@ impl Workbench {
                     ("hopper_minecart", 1)
                 } else if materials.contains(&Some(Ingredient::Furnace)) {
                     ("furnace_minecart", 1)
+                } else if materials.contains(&Some(Ingredient::Tnt)) {
+                    ("tnt_minecart", 1)
                 } else {
                     return None;
                 }
@@ -5505,6 +5509,7 @@ mod tests {
             ("chest", Some("chest_minecart")),
             ("hopper", Some("hopper_minecart")),
             ("furnace", Some("furnace_minecart")),
+            ("tnt", Some("tnt_minecart")),
             ("trapped_chest", None),
         ] {
             let mut backpack = [None; BACKPACK];
