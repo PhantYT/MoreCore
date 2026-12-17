@@ -118,6 +118,16 @@ pub fn preview_carved_nether_replacement_blobs(
     chunks: &[crate::Chunk; 9],
     seed: i64,
 ) -> Option<[NetherPlacedBlobRun; 2]> {
+    preview_carved_nether_replacement_blobs_with_overlay(chunks, seed, std::collections::HashMap::new())
+}
+
+// Earlier stage writes have already been checked against the snapshot extent.
+// Blob placement does not query heightmaps, so only resulting block states matter.
+pub(crate) fn preview_carved_nether_replacement_blobs_with_overlay(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+    mut previous: std::collections::HashMap<[i32; 3], BlockState>,
+) -> Option<[NetherPlacedBlobRun; 2]> {
     use crate::{
         worldgen_climate::{LegacyNetherClimate, nether_biome},
         worldgen_density::{biome_zoom_seed, nearest_biome_quart},
@@ -137,7 +147,6 @@ pub fn preview_carved_nether_replacement_blobs(
         let dz = z.div_euclid(16) - center.z + 1;
         ((0..3).contains(&dx) && (0..3).contains(&dz)).then(|| &chunks[(dz * 3 + dx) as usize])
     };
-    let mut previous = std::collections::HashMap::new();
     let mut run = |kind, index, count| {
         let (_, mut random) = DecorationRandom::feature(seed, x, z, index, 7);
         let mut attempts = Vec::new();

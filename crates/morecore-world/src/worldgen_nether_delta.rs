@@ -269,27 +269,27 @@ pub struct NetherDeltaThenBlobsPreview {
 
 /// Preview a selected subsequence of Java 1.21.11 decoration: stage-4 delta
 /// first, then stage-7 basalt and blackstone blobs. Earlier lava and magma
-/// edits are visible only in private scratch; no fluid ticks or source writes.
+/// edits are visible only in a private block overlay; no fluid ticks or source writes.
 pub fn preview_carved_nether_delta_then_blobs(
     chunks: &[crate::Chunk; 9],
     seed: i64,
 ) -> Option<NetherDeltaThenBlobsPreview> {
-    use crate::worldgen_nether_blobs::preview_carved_nether_replacement_blobs;
+    use crate::worldgen_nether_blobs::preview_carved_nether_replacement_blobs_with_overlay;
     let delta = preview_carved_nether_delta(chunks, seed)?;
     let center = chunks[4].pos();
-    let mut scratch = chunks.clone();
+    let mut overlay = HashMap::new();
     for call in &delta.attempts {
         for write in &call.writes {
             let [x, y, z] = write.at;
             let dx = x.div_euclid(16) - center.x + 1;
             let dz = z.div_euclid(16) - center.z + 1;
-            if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+            if !(0..3).contains(&dx) || !(0..3).contains(&dz) || !(0..128).contains(&y) {
                 return None;
             }
-            scratch[(dz * 3 + dx) as usize].set_block_deferred_light(x, y, z, write.state)?;
+            overlay.insert(write.at, write.state);
         }
     }
-    let blobs = preview_carved_nether_replacement_blobs(&scratch, seed)?;
+    let blobs = preview_carved_nether_replacement_blobs_with_overlay(chunks, seed, overlay)?;
     Some(NetherDeltaThenBlobsPreview { delta, blobs })
 }
 
