@@ -114,6 +114,45 @@ def verify_bukkit_links(work, javap, env):
             raise ValueError(f"{name}: expected Bukkit declaration of {interface}")
 
 
+
+PAPER_API_PATH = (
+    "libraries/io/papermc/paper/paper-api/1.21.11-R0.1-SNAPSHOT/"
+    "paper-api-1.21.11-R0.1-SNAPSHOT.jar"
+)
+BLOCK_DATA_METHODS = {
+    "getMaterial": {"()Lorg/bukkit/Material;"},
+    "getAsString": {"()Ljava/lang/String;", "(Z)Ljava/lang/String;"},
+}
+
+
+def verify_block_data_descriptors(output, owner, abstract):
+    pattern = (
+        r"^  public " + ("abstract " if abstract else r"(?:final )?")
+        + r"[^\n()]+ (\w+)\([^\n()]*\);\n    descriptor: (\S+)$"
+    )
+    methods = {}
+    for method, descriptor in re.findall(pattern, output, re.MULTILINE):
+        methods.setdefault(method, []).append(descriptor)
+    for method, expected in BLOCK_DATA_METHODS.items():
+        found = methods.get(method, [])
+        if len(found) != len(expected) or set(found) != expected:
+            raise ValueError(f"{owner}.{method}: expected exact public JVM descriptors")
+
+
+def verify_block_data_link(work, javap, env):
+    targets = [
+        (PAPER_API_PATH, "org.bukkit.block.data.BlockData", True),
+        (PATCHED_PATH, "org.bukkit.craftbukkit.block.data.CraftBlockData", False),
+    ]
+    for path, name, abstract in targets:
+        result = subprocess.run(
+            [str(javap), "-s", "-classpath", str(work / path), name],
+            cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            encoding="utf-8", check=True, timeout=30,
+        )
+        verify_block_data_descriptors(result.stdout, name, abstract)
+
+
 def verify(paper, mojang, jdk):
     unshare = shutil.which("unshare", path=os.defpath)
     if unshare is None:
@@ -139,6 +178,7 @@ def verify(paper, mojang, jdk):
         )
         verify_outputs(work, pins)
         verify_bukkit_links(work, javap, env)
+        verify_block_data_link(work, javap, env)
     return len(pins)
 
 
@@ -153,6 +193,7 @@ def main():
         parser.exit(1, f"Official Paper patch-only verification refused: {error}\n")
     print(f"Official Paper 1.21.11 build 133: offline patch and {count} library hashes verified.")
     print("Verified 3 CraftBukkit/Bukkit interface declarations in patched bytecode.")
+    print("Verified 3 matching BlockData JVM descriptors in pinned API and implementation.")
     print(f"Patched server SHA-256: {PATCHED}")
     print("Minecraft was not started; EULA was not accepted.")
 
