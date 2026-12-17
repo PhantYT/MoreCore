@@ -19,6 +19,7 @@ let tx = 400
 const volatile = process.env.MC_TAB_VOLATILE === '1'
 const single = process.env.MC_TAB_SINGLE === '1'
 const mode = single ? 'single' : 'regions'
+const testLocalTp = process.env.MC_TAB_LOCAL_TP === '1'
 const stopSyntax = process.env.MC_TAB_STOP_SYNTAX === '1'
 const difficulty = volatile ? 'peaceful' : 'hard'
 const asLong = value => Array.isArray(value)
@@ -1115,6 +1116,30 @@ try {
     await expectCommand(admin, `/tp ${guest.username} 8 ~ ~ NaN 0`, /Invalid yaw or pitch/)
     assert.equal(namedAngles.length, beforeNamedInvalid, 'Invalid named rotation teleported the target')
     assert.equal(admin.x, senderX, 'Named teleport with rotation moved its sender')
+    if (testLocalTp) {
+      const poses = []
+      const trackPose = p => poses.push([p.x, p.y, p.z, p.yaw, p.pitch])
+      guest.client.on('position', trackPose)
+      const sourceBefore = [admin.x, admin.y, admin.z]
+      console.log(`CONTROL ${version}: local-tp scope=coordinate; prior absolute and tilde controls passed.`)
+      await expectCommand(admin, '/tp 11.5 64 5.5 90 0', /commands.teleport.success.location.single/)
+      await until(() => admin.x === 11.5 && admin.y === 64 && admin.z === 5.5, 'Source was not positioned for local teleport')
+      await expectCommand(admin, `/tp ${guest.username} ^2 ^3 ^4`, /commands.teleport.success.location.single/)
+      await until(() => poses.some(([x, y, z, yaw, pitch]) =>
+        x === 7.5 && y === 67 && z === 7.5 && yaw === 50 && pitch === -20),
+        'Local teleport did not follow source axes or changed target rotation')
+      assert.deepEqual([admin.x, admin.y, admin.z], [11.5, 64, 5.5])
+      const count = poses.length
+      await expectCommand(admin, `/tp ${guest.username} ^2 ~ ^4`, /without mixing coordinate types/)
+      await expectCommand(admin, `/tp ${guest.username} ^ ^ ^30000100`, /Coordinates outside the world/)
+      await sleep(100)
+      assert.equal(poses.length, count, 'Rejected local teleport sent a position update')
+      await expectCommand(guest, '/tp ^ ^ ^1', /command.unknown.command/)
+      await expectCommand(admin, `/tp ${sourceBefore.join(' ')} 40 -25`, /commands.teleport.success.location.single/)
+      await until(() => admin.x === senderX, 'Source restore did not reach its original position')
+      guest.client.off('position', trackPose)
+      console.log(`PASS ${version}: local-tp scope=coordinate; source axes, unchanged target rotation, and mixed-input refusal.`)
+    }
     const facePrompt = `/tp ${guest.username} ~2 ~ ~ `
     await complete(admin, facePrompt + 'f', facePrompt.length, 1, ['facing'])
     await complete(guest, facePrompt + 'f', facePrompt.length, 1, [])

@@ -6708,6 +6708,49 @@ fn teleport_coordinates(raw: [&str; 3], origin: [f64; 3]) -> Result<[f64; 3], &'
     Ok(pos)
 }
 
+/// A complete caret triple is anchored at the source's feet and rotation.
+fn teleport_coordinate_basis(
+    raw: [&str; 3],
+    origin: [f64; 3],
+    rotation: (f32, f32),
+) -> Result<[f64; 3], &'static str> {
+    if !raw.iter().any(|axis| axis.starts_with('^')) {
+        return teleport_coordinates(raw, origin);
+    }
+    let local = |axis: &str| {
+        let value = axis.strip_prefix('^')?;
+        if value.is_empty() {
+            return Some(0.0);
+        }
+        if !value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-'))
+        {
+            return None;
+        }
+        value.parse::<f64>().ok().filter(|value| value.is_finite())
+    };
+    let [Some(left), Some(up), Some(forward)] = raw.map(local) else {
+        return Err("Expected three local ^ coordinates without mixing coordinate types.");
+    };
+    let (sin_yaw, cos_yaw) = f64::from(rotation.0).to_radians().sin_cos();
+    let (sin_pitch, cos_pitch) = f64::from(rotation.1).to_radians().sin_cos();
+    let along_view = up * sin_pitch + forward * cos_pitch;
+    let pos = [
+        origin[0] + left * cos_yaw - along_view * sin_yaw,
+        origin[1] + up * cos_pitch - forward * sin_pitch,
+        origin[2] + left * sin_yaw + along_view * cos_yaw,
+    ];
+    if pos.iter().any(|axis| !axis.is_finite())
+        || pos[0].abs() >= 3.0e7
+        || pos[2].abs() >= 3.0e7
+        || pos[1].abs() >= 2.0e7
+    {
+        return Err("Coordinates outside the world");
+    }
+    Ok(pos)
+}
+
 // An explicit rotation is evaluated at the command source, as are `~` positions.
 // Without a rotation the target's orientation is left alone.
 fn teleport_destination_rotation(
@@ -6831,6 +6874,10 @@ fn teleport_command(
                 };
                 (i, g.player(i).pos)
             };
+            let source = match src {
+                Source::Player(source) => (g.player(source).yaw, g.player(source).pitch),
+                Source::Console => (0.0, 0.0),
+            };
             let (pos, rotation) = if let Some(look) = facing {
                 let pose = match look {
                     TeleportFacing::Point(point) => teleport_facing_pose([x, y, z], point, origin),
@@ -6848,7 +6895,7 @@ fn teleport_command(
                     }
                 }
             } else {
-                match teleport_coordinates([x, y, z], origin) {
+                match teleport_coordinate_basis([x, y, z], origin, source) {
                     Ok(pos) => (pos, None),
                     Err(reason) => {
                         error(g, src, Text::literal(reason));
@@ -6857,10 +6904,6 @@ fn teleport_command(
                 }
             };
             let previous = (g.player(i).yaw, g.player(i).pitch);
-            let source = match src {
-                Source::Player(source) => (g.player(source).yaw, g.player(source).pitch),
-                Source::Console => (0.0, 0.0),
-            };
             let raw_rotation = match *args {
                 [_, _, _, yaw, pitch] | [_, _, _, _, yaw, pitch] => Some([yaw, pitch]),
                 _ => None,
@@ -8440,6 +8483,45 @@ mod tests {
         ] {
             assert_eq!(world_spawn_yaw(raw), None, "{raw}");
         }
+    }
+
+    #[test]
+    fn local_teleport_uses_source_axes_and_rejects_mixed_or_overflowing_coordinates() {
+        let origin = [12.0, 64.0, -5.0];
+        let near = |observed: [f64; 3], expected: [f64; 3]| {
+            assert!(observed.iter().zip(expected).all(|(&a, b)| (a - b).abs() < 1e-10));
+        };
+        near(
+            teleport_coordinate_basis(["^2", "^3", "^4"], origin, (0.0, 0.0)).unwrap(),
+            [14.0, 67.0, -1.0],
+        );
+        near(
+            teleport_coordinate_basis(["^2", "^3", "^4"], origin, (90.0, 0.0)).unwrap(),
+            [8.0, 67.0, -3.0],
+        );
+        near(
+            teleport_coordinate_basis(["^", "^", "^4"], origin, (0.0, -90.0)).unwrap(),
+            [12.0, 68.0, -5.0],
+        );
+        near(
+            teleport_coordinate_basis(["^", "^-.5", "^"], origin, (0.0, 0.0)).unwrap(),
+            [12.0, 63.5, -5.0],
+        );
+        for raw in [
+            ["^2", "~", "^"],
+            ["^NaN", "^", "^"],
+            ["^1e3", "^", "^"],
+            ["^30000000", "^", "^"],
+        ] {
+            assert!(
+                teleport_coordinate_basis(raw, origin, (0.0, 0.0)).is_err(),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            teleport_coordinate_basis(["~2", "~", "4"], origin, (90.0, -45.0)),
+            Ok([14.0, 64.0, 4.0])
+        );
     }
 
     #[test]
