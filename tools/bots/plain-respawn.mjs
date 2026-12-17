@@ -31,6 +31,8 @@ const testObstructedSpawn = process.env.MC_PLAIN_RESPAWN_OBSTRUCTED_SPAWN === '1
 const commandPersonal = process.env.MC_PLAIN_RESPAWN_PERSONAL === '1'
 const commandImplicitSpawn = process.env.MC_PLAIN_RESPAWN_IMPLICIT_SPAWN === '1'
 const commandSpawnYaw = process.env.MC_PLAIN_RESPAWN_SPAWN_YAW === '1'
+const commandSpawnPitch = process.env.MC_PLAIN_RESPAWN_SPAWN_PITCH === '1'
+assert.ok(!(commandSpawnYaw && commandSpawnPitch), 'choose a single world rotation fixture')
 const wet = (thunder) => [['start_raining', 0], ['rain_level_change', 1], ['thunder_level_change', thunder]]
 const clearSky = [['stop_raining', 0], ['rain_level_change', 0], ['thunder_level_change', 0]]
 const weatherReasons = new Set([...wet(1), ...clearSky].map(([reason]) => reason))
@@ -123,7 +125,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, spawnPoints: [], spawnAngles: [], health: [], deaths: [], respawns: [], chunks: 0, messages: [], drops: [], removals: [], slots: Array(46).fill(null), atmospheric: [], fence: 0, sequence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, spawnPoints: [], spawnAngles: [], spawnPitches: [], health: [], deaths: [], respawns: [], chunks: 0, messages: [], drops: [], removals: [], slots: Array(46).fill(null), atmospheric: [], fence: 0, sequence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false, respawn: false
@@ -139,11 +141,13 @@ function enter (server, profile) {
     const { x, y, z } = p.globalPos?.location ?? p.location
     state.spawnPoints.push([x, y, z])
     state.spawnAngles.push(p.yaw ?? p.angle)
+    state.spawnPitches.push(p.pitch)
   })
   bot._client.on('position', p => {
     state.positions++
     state.position = [p.x, p.y, p.z]
     state.yaw = p.yaw
+    state.pitch = p.pitch
   })
   bot._client.on('spawn_entity', p => {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
@@ -451,6 +455,33 @@ async function checkWorldSpawn (server) {
   }
   await consoleReply('setworldspawn ' + selected.join(' '), 'World spawn unchanged')
   assert.ok(states.every(s => s.spawnPoints.length === 2), 'Unchanged spawn was resent')
+  if (commandSpawnPitch) {
+    const command = 'setworldspawn ' + selected.join(' ')
+    await consoleReply(command + ' 72.5', 'World spawn updated')
+    await wait(() => states.every(s => s.spawnPoints.length === 3), 'Yaw prerequisite not broadcast')
+    console.log('CONTROL spawn-pitch mode=volatile; position and prior yaw-only update passed.')
+    await consoleReply(command + ' 72.5 -33.5', 'World spawn updated')
+    await wait(() => states.every(s => s.spawnPoints.length === 4), 'Pitch-only change did not broadcast')
+    for (const [i, state] of states.entries()) {
+      assert.deepEqual(state.spawnPoints.at(-1), selected)
+      assert.equal(state.spawnAngles.at(-1), state.legacy ? undefined : 72.5)
+      assert.equal(state.spawnPitches.at(-1), state.version === '1.21.11' ? -33.5 : undefined)
+      assert.equal(state.positions, baseline[i], 'Pitch-only change moved an existing client')
+    }
+    await consoleReply(command + ' 72.5 -33.5', 'World spawn unchanged')
+    await consoleReply(command + ' 72.5', 'World spawn unchanged')
+    await consoleReply(command + ' 72.5 -91', 'Expected an absolute spawn pitch')
+    assert.ok(states.every(s => s.spawnPoints.length === 4))
+    const late = profiles.map(profile => enter(server, { ...profile, name: `PitchProbe${profile.index}` }))
+    await wait(() => late.every(s => s.positions && s.yaw === 72.5 && s.pitch === -33.5), 'New join missed world spawn pitch')
+    for (const state of states) state.bot.chat('/morecore test-vitals damage 20')
+    await wait(() => states.every(s => s.deaths.length === 1), 'Could not start pitch fixture death')
+    for (const state of states) state.bot._client.write('client_command', { actionId: 'perform_respawn' })
+    await wait(() => states.every(s => s.respawns.length === 1 && s.yaw === 72.5 && s.pitch === -33.5 &&
+      s.health.at(-1)?.[0] === 20), 'World respawn did not reuse configured pitch')
+    console.log('PASS 1.16.5/1.21.4/1.21.11: spawn-pitch mode=volatile; joins and respawns face the configured pitch without moving current players.')
+    return
+  }
   if (commandSpawnYaw) {
     const command = 'setworldspawn ' + selected.join(' ')
     await consoleReply(command + ' NaN', 'Expected an absolute spawn yaw')
@@ -623,7 +654,7 @@ async function checkPersistentWorldSpawn () {
 try {
   if (persistentSpawn) {
     await checkPersistentWorldSpawn()
-  } else if (commandSpawn || commandPersonal || commandImplicitSpawn || commandSpawnYaw || testObstructedSpawn || testMissingSpawnFloor || testMagmaSpawnFloor) {
+  } else if (commandSpawn || commandPersonal || commandImplicitSpawn || commandSpawnYaw || commandSpawnPitch || testObstructedSpawn || testMissingSpawnFloor || testMagmaSpawnFloor) {
     const server = await launch('setworldspawn', true)
     await checkWorldSpawn(server)
     await stop(server, true)

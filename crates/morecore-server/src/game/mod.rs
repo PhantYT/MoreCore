@@ -1959,11 +1959,12 @@ impl Game {
         &mut self,
         pos: BlockPos,
         yaw: Option<f32>,
+        pitch: Option<f32>,
     ) -> Result<bool, &'static str> {
         if self.config.pregen_only {
             return Err("Changing the world spawn is unavailable in pregen-only mode.");
         }
-        if yaw.is_some() && self.config.persistent_world {
+        if (yaw.is_some() || pitch.is_some()) && self.config.persistent_world {
             return Err("Changing the world spawn angle requires a volatile world.");
         }
         let world = self.worlds[Dimension::Overworld as usize]
@@ -1971,13 +1972,13 @@ impl Game {
             .ok_or("The Overworld is not available.")?;
         world.validate_spawn_landing(pos)?;
         let yaw = yaw.unwrap_or(world.info.spawn_rotation[0]);
-        if world.info.spawn == pos && world.info.spawn_rotation[0] == yaw {
+        let pitch = pitch.unwrap_or(world.info.spawn_rotation[1]);
+        if world.info.spawn == pos && world.info.spawn_rotation == [yaw, pitch] {
             return Ok(false);
         }
 
         world.info.spawn = pos;
-        world.info.spawn_rotation[0] = yaw;
-        let pitch = world.info.spawn_rotation[1];
+        world.info.spawn_rotation = [yaw, pitch];
         let packet = morecore_protocol::packets::play::SetDefaultSpawnPosition {
             dimension: world.info.name,
             pos,
