@@ -237,7 +237,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["experience", "xp"],
         level: 2,
-        usage: "/experience query <player|@s> <points|levels> | /experience add <player|@s> <amount> [points|levels]",
+        usage: "/experience query <player|@s> <points|levels> | /experience add <player|@s> <amount> [points|levels] | /experience set <player|@s> <amount> [points|levels]",
     },
     Command {
         names: &["difficulty"],
@@ -568,6 +568,19 @@ pub fn tree_for(level: u8) -> CommandTree {
                         Parser::Integer {
                             min: Some(-64),
                             max: Some(64),
+                        },
+                        true,
+                    );
+                    t.literal(amount, "points", true);
+                    t.literal(amount, "levels", true);
+                    let set = t.literal(root, "set", false);
+                    let target = t.server_argument(set, "target", word, false);
+                    let amount = t.argument(
+                        target,
+                        "amount",
+                        Parser::Integer {
+                            min: Some(0),
+                            max: None,
                         },
                         true,
                     );
@@ -1318,8 +1331,8 @@ fn options<'a>(
             return player_names().into_iter().map(str::to_owned).collect();
         }
         ("random", []) => &["roll", "value"],
-        ("experience", []) => &["add", "query"],
-        ("experience", ["query" | "add"]) => {
+        ("experience", []) => &["add", "query", "set"],
+        ("experience", ["query" | "add" | "set"]) => {
             return player_names()
                 .into_iter()
                 .chain(["@s"])
@@ -1327,7 +1340,7 @@ fn options<'a>(
                 .collect();
         }
         ("experience", ["query", _]) => &["points", "levels"],
-        ("experience", ["add", _, _]) => &["points", "levels"],
+        ("experience", ["add" | "set", _, _]) => &["points", "levels"],
         ("difficulty", []) => DIFFICULTIES,
         ("gamerule", []) => {
             return DAY_RULES
@@ -5833,22 +5846,31 @@ pub(super) fn run_measured(
             }
         }
         "experience" => {
-            let award = match args.as_slice() {
-                ["add", target, amount] | ["add", target, amount, "points"] => Some((target, amount, false)),
-                ["add", target, amount, "levels"] => Some((target, amount, true)),
+            let change = match args.as_slice() {
+                [action @ ("add" | "set"), target, amount]
+                | [action @ ("add" | "set"), target, amount, "points"] => {
+                    Some((*action, target, amount, false))
+                }
+                [action @ ("add" | "set"), target, amount, "levels"] => Some((*action, target, amount, true)),
                 _ => None,
             };
-            if let Some((target, amount, levels)) = award {
+            if let Some((action, target, amount, levels)) = change {
                 if g.config.persistent_world || g.config.pregen_only {
                     error(
                         g,
                         src,
-                        Text::literal("Experience awards require a volatile world."),
+                        Text::literal(if action == "set" {
+                            "Experience changes require a volatile world."
+                        } else {
+                            "Experience awards require a volatile world."
+                        }),
                     );
                     return;
                 }
                 let Ok(amount) = amount.parse::<i32>() else {
-                    let message = if levels {
+                    let message = if action == "set" {
+                        "Expected a nonnegative experience amount."
+                    } else if levels {
                         "Expected 1–64 experience levels (positive or negative)."
                     } else {
                         "Expected 1–64 experience points."
@@ -5861,7 +5883,13 @@ pub(super) fn run_measured(
                     return;
                 };
                 let selected = g.player_mut(id);
-                let update = if levels {
+                let update = if action == "set" {
+                    if levels {
+                        selected.experience.set_level(amount)
+                    } else {
+                        selected.experience.set_points(amount)
+                    }
+                } else if levels {
                     selected.experience.add_levels(amount)
                 } else {
                     u32::try_from(amount)
@@ -5876,10 +5904,11 @@ pub(super) fn run_measured(
                             g,
                             src,
                             tr(
-                                if levels {
-                                    "commands.experience.add.levels.success.single"
-                                } else {
-                                    "commands.experience.add.points.success.single"
+                                match (action, levels) {
+                                    ("set", true) => "commands.experience.set.levels.success.single",
+                                    ("set", false) => "commands.experience.set.points.success.single",
+                                    (_, true) => "commands.experience.add.levels.success.single",
+                                    (_, false) => "commands.experience.add.points.success.single",
                                 },
                                 vec![Text::literal(amount.to_string()), Text::literal(name)],
                             ),

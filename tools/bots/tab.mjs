@@ -861,7 +861,31 @@ try {
       await sleep(100)
       assert.deepEqual(xpEvents.map(list => list.length),
         clients.map((_, j) => j === i * 2 ? 1 : j === i * 2 + 1 ? 4 : 0))
+      console.log(`CONTROL ${version}: xp-set mode=volatile; existing award and underflow controls passed.`)
+      await expectCommand(guest, '/xp set @s 1 levels', /command.unknown.command/)
+      await expectCommand(admin, `/xp set ${guest.username} 4 points`, /commands.experience.set.points.success.single/)
+      await until(() => xpEvents[i * 2 + 1].length === 5, 'Target did not receive set-points update')
+      const pointsSet = xpEvents[i * 2 + 1][4]
+      assert.deepEqual([pointsSet.experienceBar, pointsSet.level, pointsSet.totalExperience],
+        [Math.fround(4 / 7), 0, 0], version)
+      await expectCommand(admin, `/xp set ${guest.username} 7 points`, /less than the cost/)
+      await expectCommand(admin, `/xp set ${guest.username} 1025 levels`, /from 0 to 1024/)
+      await expectCommand(admin, '/xp set @a 1 levels', /argument.entity.notfound.player/)
+      await expectCommand(admin, `/xp set ${guest.username} 8 levels`, /commands.experience.set.levels.success.single/)
+      await until(() => xpEvents[i * 2 + 1].length === 6, 'Target did not receive set-level update')
+      const levelSet = xpEvents[i * 2 + 1][5]
+      assert.deepEqual([levelSet.experienceBar, levelSet.level, levelSet.totalExperience],
+        [pointsSet.experienceBar, 8, 0], version)
+      const xpSetKind = '/experience set @s 0 '
+      await complete(admin, xpSetKind, xpSetKind.length, 0, ['levels', 'points'])
+      await sleep(100)
+      assert.deepEqual(xpEvents.map(list => list.length),
+        clients.map((_, j) => j === i * 2 ? 1 : j === i * 2 + 1 ? 6 : 0))
+      console.log(`PASS ${version}: xp-set mode=volatile; exact fields and recipient-only packets.`)
     } else {
+      await expectCommand(admin, '/xp set @s 1 levels', /require a volatile world/)
+      await expectCommand(admin, '/xp set @s 1 points', /require a volatile world/)
+      console.log(`PASS ${version}: xp-set mode=managed; both setters refused without a packet.`)
       await expectCommand(admin, '/xp add @s -1 levels', /require a volatile world/)
       await expectCommand(admin, '/xp add @s 2 levels', /require a volatile world/)
       await expectCommand(admin, '/xp add @s 7 points', /require a volatile world/)

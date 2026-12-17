@@ -73,6 +73,25 @@ impl Experience {
         Ok(self.packet())
     }
 
+    /// Setting points adjusts only progress at the displayed level, not earned XP.
+    pub(super) fn set_points(&mut self, amount: i32) -> Result<SetExperience, &'static str> {
+        let (old, span) = self.snapshot();
+        if amount < 0 || amount as u64 >= span {
+            return Err("Experience points must be less than the cost of the next level.");
+        }
+        self.displayed = Some((old.level as u32, amount as f32 / span as f32));
+        Ok(self.packet())
+    }
+
+    pub(super) fn set_level(&mut self, amount: i32) -> Result<SetExperience, &'static str> {
+        if !(0..=1024).contains(&amount) {
+            return Err("Expected an experience level from 0 to 1024.");
+        }
+        let old = self.packet();
+        self.displayed = Some((amount as u32, old.progress));
+        Ok(self.packet())
+    }
+
     fn snapshot(&self) -> (SetExperience, u64) {
         if let Some((level, progress)) = self.displayed {
             return (
@@ -183,6 +202,34 @@ mod tests {
         );
         let next = xp.add_points(7).unwrap();
         assert_eq!((next.level, next.total, next.progress.to_bits()), (1, 7, 0));
+    }
+
+    #[test]
+    fn exact_xp_set_changes_only_selected_field_without_changing_earned_total() {
+        let mut xp = Experience::default();
+        xp.add_points(9).unwrap();
+        let points = xp.set_points(8).unwrap();
+        assert_eq!(
+            (points.level, points.total, points.progress.to_bits()),
+            (1, 9, (8.0f32 / 9.0).to_bits())
+        );
+        assert_eq!(xp.query_points(), 8);
+        for amount in [-1, 9, i32::MAX] {
+            assert!(xp.set_points(amount).is_err());
+            assert_eq!(xp.packet(), points);
+        }
+        for amount in [-1, 1025] {
+            assert!(xp.set_level(amount).is_err());
+            assert_eq!(xp.packet(), points);
+        }
+        let level = xp.set_level(0).unwrap();
+        assert_eq!(
+            (level.level, level.total, level.progress.to_bits()),
+            (0, 9, points.progress.to_bits())
+        );
+        let clear = xp.set_points(0).unwrap();
+        assert_eq!((clear.level, clear.total, clear.progress.to_bits()), (0, 9, 0));
+        assert_eq!(xp.set_level(1024).unwrap().level, 1024);
     }
 
     #[test]
