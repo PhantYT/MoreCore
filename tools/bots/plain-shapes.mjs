@@ -29,6 +29,7 @@ const dryStalactiteLoss = process.env.MC_PLAIN_STALACTITE_SUPPORT_LOSS === '1'
 const dripstoneSupport = dryStalactiteLoss || dripstoneLoss || process.env.MC_PLAIN_DRIPSTONE_SUPPORT === '1'
 const woodenButtonSupport = process.env.MC_PLAIN_WOODEN_BUTTON_SUPPORT === '1'
 const torchCobblestoneFloor = process.env.MC_PLAIN_TORCH_COBBLESTONE_FLOOR === '1'
+const bannerMossyCobblestoneFloor = process.env.MC_PLAIN_BANNER_MOSSY_COBBLESTONE_FLOOR === '1'
 const bannerCobblestoneFloor = process.env.MC_PLAIN_BANNER_COBBLESTONE_FLOOR === '1'
 const bannerDoubleSlabFloor = process.env.MC_PLAIN_BANNER_DOUBLE_SLAB_FLOOR === '1'
 const wetLichenSupport = process.env.MC_PLAIN_WET_LICHEN_SUPPORT === '1'
@@ -44,7 +45,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests + Number(paleCarpetFixture) + Number(fullLanterns) + Number(dripstoneSupport) + Number(wetDripstoneFloor) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) + Number(bannerDoubleSlabFloor) + Number(bannerCobblestoneFloor) + Number(torchCobblestoneFloor) > 1) throw new Error('select one special fixture at a time')
+if (selectedHarvests + Number(paleCarpetFixture) + Number(fullLanterns) + Number(dripstoneSupport) + Number(wetDripstoneFloor) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) + Number(bannerDoubleSlabFloor) + Number(bannerCobblestoneFloor) + Number(bannerMossyCobblestoneFloor) + Number(torchCobblestoneFloor) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -277,14 +278,14 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: direct cobblestone floor for standing torches (neighbor flag ${enabled}).`)
     return
   }
-  if (bannerDoubleSlabFloor || bannerCobblestoneFloor) {
+  if (bannerDoubleSlabFloor || bannerCobblestoneFloor || bannerMossyCobblestoneFloor) {
     const floor = at(0, 2)
     const banner = floor.offset(0, 1, 0)
     const laterally = at(1, 2)
     const have = (pos, name) => states.every(client => block(client, pos)?.name === name)
-    const material = bannerCobblestoneFloor ? 'cobblestone' : 'double slab'
-    if (bannerCobblestoneFloor) {
-      await place('cobblestone', 0, floor)
+    const material = bannerMossyCobblestoneFloor ? 'mossy_cobblestone' : bannerCobblestoneFloor ? 'cobblestone' : 'double slab'
+    if (bannerCobblestoneFloor || bannerMossyCobblestoneFloor) {
+      await place(material, 0, floor)
     } else {
       await place('stone_slab', 0, floor)
       ladder(floor, 1, 'stone_slab')

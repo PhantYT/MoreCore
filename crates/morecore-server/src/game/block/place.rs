@@ -1420,7 +1420,7 @@ pub(in crate::game) fn banner_uses_stone_support(
             && name.ends_with("_banner")
             && banner.get("rotation").is_some()
             && (stone
-                || support.block().name == "cobblestone"
+                || matches!(support.block().name, "cobblestone" | "mossy_cobblestone")
                 || (support.block().name == "stone_slab"
                     && support.get("type") == Some("double")
                     && support.get("waterlogged") == Some("false")))
@@ -4062,7 +4062,23 @@ mod soil_tests {
             assert!(!banner_uses_stone_support(wall, support, face));
         }
         assert!(!banner_uses_stone_support(block("oak_sign"), support, Up));
-        for other in ["mossy_cobblestone", "cobblestone_slab[type=top]"] {
+        for other in ["mossy_cobblestone_wall", "cobblestone_slab[type=top]"] {
+            assert!(!banner_uses_stone_support(upright, block(other), Up));
+        }
+    }
+
+    #[test]
+    fn mossy_cobblestone_support_loss_only_detaches_the_standing_banner_above() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let upright = block("white_banner[rotation=7]");
+        let wall = block("red_wall_banner[facing=east]");
+        let support = block("mossy_cobblestone");
+        for face in Direction::ALL {
+            assert_eq!(banner_uses_stone_support(upright, support, face), face == Up);
+            assert!(!banner_uses_stone_support(wall, support, face));
+        }
+        assert!(!banner_uses_stone_support(block("oak_sign"), support, Up));
+        for other in ["mossy_cobblestone_wall", "mossy_cobblestone_slab[type=top]"] {
             assert!(!banner_uses_stone_support(upright, block(other), Up));
         }
     }
