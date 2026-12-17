@@ -654,6 +654,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                     for (name, _) in super::team::NAMETAG_VISIBILITY {
                         t.literal(visibility, name, true);
                     }
+                    let collision = t.literal(id, "collisionRule", false);
+                    for (name, _) in super::team::COLLISION_RULES {
+                        t.literal(collision, name, true);
+                    }
                     let invisible = t.literal(id, "seeFriendlyInvisibles", false);
                     t.argument(invisible, "allowed", Parser::Bool, true);
                     let list = t.literal(root, "list", true);
@@ -1450,6 +1454,7 @@ fn options<'a>(
             "suffix",
             "color",
             "nametagVisibility",
+            "collisionRule",
             "seeFriendlyInvisibles",
         ],
         ("team", ["modify", _, "seeFriendlyInvisibles"]) => &["false", "true"],
@@ -1461,6 +1466,12 @@ fn options<'a>(
         }
         ("team", ["modify", _, "nametagVisibility"]) => {
             return super::team::NAMETAG_VISIBILITY
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect();
+        }
+        ("team", ["modify", _, "collisionRule"]) => {
+            return super::team::COLLISION_RULES
                 .iter()
                 .map(|(name, _)| (*name).to_owned())
                 .collect();
@@ -1939,6 +1950,21 @@ fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             };
             g.teams
                 .modify(id, Cosmetic::Visibility(*visibility))
+                .map(|event| event.into_iter().collect())
+        }
+        ["modify", id, "collisionRule", name] => {
+            let Some((_, rule)) = super::team::COLLISION_RULES
+                .iter()
+                .find(|(candidate, _)| candidate == name)
+            else {
+                fail(
+                    g,
+                    "Expected collisionRule always, never, pushOtherTeams, or pushOwnTeam.",
+                );
+                return;
+            };
+            g.teams
+                .modify(id, Cosmetic::Collision(*rule))
                 .map(|event| event.into_iter().collect())
         }
         ["modify", id, "seeFriendlyInvisibles", allowed] => {

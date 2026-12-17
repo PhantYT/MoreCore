@@ -31,6 +31,13 @@ pub(super) const NAMETAG_VISIBILITY: [(&str, NameTagVisibility); 4] = [
     ("hideForOwnTeam", NameTagVisibility::HideForOwnTeam),
 ];
 
+pub(super) const COLLISION_RULES: [(&str, TeamCollision); 4] = [
+    ("always", TeamCollision::Always),
+    ("never", TeamCollision::Never),
+    ("pushOtherTeams", TeamCollision::PushOtherTeams),
+    ("pushOwnTeam", TeamCollision::PushOwnTeam),
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Appearance {
     title: Text,
@@ -38,6 +45,7 @@ pub(super) struct Appearance {
     suffix: Text,
     color: TeamColor,
     visibility: NameTagVisibility,
+    collision: TeamCollision,
     see_friendly_invisible: bool,
 }
 
@@ -47,6 +55,7 @@ pub(super) enum Cosmetic {
     Suffix(Box<Text>),
     Color(TeamColor),
     Visibility(NameTagVisibility),
+    Collision(TeamCollision),
     SeeFriendlyInvisible(bool),
 }
 
@@ -58,6 +67,7 @@ impl Appearance {
             suffix: Text::literal(""),
             color: TeamColor::White,
             visibility: NameTagVisibility::Always,
+            collision: TeamCollision::Always,
             see_friendly_invisible: false,
         }
     }
@@ -69,7 +79,7 @@ impl Appearance {
             friendly_fire: true,
             see_friendly_invisible: self.see_friendly_invisible,
             visibility: self.visibility,
-            collision: TeamCollision::Always,
+            collision: self.collision,
             color: self.color,
         }
     }
@@ -80,6 +90,7 @@ impl Appearance {
             Cosmetic::Suffix(next) if self.suffix != *next => self.suffix = *next,
             Cosmetic::Color(next) if self.color != next => self.color = next,
             Cosmetic::Visibility(next) if self.visibility != next => self.visibility = next,
+            Cosmetic::Collision(next) if self.collision != next => self.collision = next,
             Cosmetic::SeeFriendlyInvisible(next) if self.see_friendly_invisible != next => {
                 self.see_friendly_invisible = next;
             }
@@ -354,6 +365,50 @@ impl morecore_protocol::packets::Clientbound for Wire<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_team_collision_rule_deduplicates_and_is_copied_into_join_snapshot() {
+        let mut teams = Teams::default();
+        let create = teams.create("a", Text::literal("A")).unwrap();
+        let Event::Create { appearance, .. } = create else {
+            panic!("team create")
+        };
+        assert_eq!(appearance.parameters().collision, TeamCollision::Always);
+        assert!(
+            teams
+                .modify("a", Cosmetic::Collision(TeamCollision::Always))
+                .unwrap()
+                .is_none()
+        );
+        for (_, collision) in COLLISION_RULES.into_iter().skip(1) {
+            let change = teams
+                .modify("a", Cosmetic::Collision(collision))
+                .unwrap()
+                .unwrap();
+            let Event::Change { appearance, .. } = change else {
+                panic!("team change")
+            };
+            assert_eq!(appearance.parameters().collision, collision);
+            assert_eq!(appearance.parameters().visibility, NameTagVisibility::Always);
+            assert!(
+                teams
+                    .modify("a", Cosmetic::Collision(collision))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let prior = teams.snapshot();
+        let [
+            Event::Create {
+                appearance, members, ..
+            },
+        ] = prior.as_slice()
+        else {
+            panic!("team snapshot")
+        };
+        assert_eq!(appearance.parameters().collision, TeamCollision::PushOwnTeam);
+        assert!(members.is_empty());
+    }
+
     #[test]
     fn chat_membership_uses_exact_ids_and_follows_transfer_and_removal() {
         let mut teams = Teams::default();

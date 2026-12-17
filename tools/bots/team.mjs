@@ -239,6 +239,34 @@ try {
   await expectCounts([...flagCounts.map(([c, n]) => [c, n + 2]), [invisibleLate, 2]])
   for (const [c] of [...flagCounts, [invisibleLate, 2]]) checkInvisible(c, c.scoreEvents.at(-1), false)
   console.log('PASS 1.16.5/1.21.4/1.21.11: native friendly invisibility flag, ACL, dedup and late snapshot.')
+  if (process.env.MC_TEAM_COLLISION_RULE === '1') {
+    const prefix = '/minecraft:team modify a collisionRule '
+    const start = clients.map(c => [c, c.scoreEvents.length])
+    await expect(guest, prefix + 'never', 'command.unknown.command')
+    console.log('CONTROL team-collision scope=packet; prior team appearance, ACL and dedup checks passed.')
+    await expect(admin, prefix + 'never', 'Team updated.')
+    await expect(admin, prefix + 'never', 'Team updated.')
+    await expect(admin, prefix + 'push_other_teams', 'Expected collisionRule')
+    await expect(admin, '/team modify missing collisionRule always', 'No such team')
+    for (const name of ['pushOtherTeams', 'pushOwnTeam', 'always', 'pushOwnTeam']) {
+      await expect(admin, prefix + name, 'Team updated.')
+    }
+    const names = ['never', 'pushOtherTeams', 'pushOwnTeam', 'always', 'pushOwnTeam']
+    await expectCounts(start.map(([c, n]) => [c, n + names.length]))
+    for (const [c, n] of start) {
+      const updates = c.scoreEvents.slice(n)
+      assert.deepEqual(shape(updates), names.map(() => [2, 'a', []]))
+      assert.deepEqual(updates.map(p => normalize(p.collisionRule)), names.map(normalize))
+      assert.ok(updates.every(p => p.formatting === 12 && normalize(p.nameTagVisibility) === 'hideforownteam'))
+    }
+    for (const [i, version] of versions.entries()) {
+      const late = open(`TeamCollide${i}`, version)
+      await until(() => late.joined && late.chunks > 0 && late.scoreEvents.length === 1, 'collision snapshot')
+      assert.deepEqual(shape(late.scoreEvents), [[0, 'a', []]])
+      assert.equal(normalize(late.scoreEvents[0].collisionRule), 'pushownteam')
+      console.log(`PASS ${version}: team-collision scope=packet; exact updates, dedup and late-join rule.`)
+    }
+  }
   console.log('PASS 1.16.5/1.21.4/1.21.11: native command trees share permission-filtered minecraft alias children with matching dispatch.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: one sorted native mode 4 bulk leave; list/duplicate/missing silent on team wire; late snapshot preserves cosmetics.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native cosmetic mode 2, dedup and current Create with explicit members.')
