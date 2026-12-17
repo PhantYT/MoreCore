@@ -3123,16 +3123,25 @@ pub fn plan_nether_lava_spring(
     if !center.is_air() && !rock(center) {
         return Some(None);
     }
-    let side = [read(west)?, read(east)?, read(north)?, read(south)?, below];
     let (need_rock, need_air) = if variant == NetherLavaSpring::Closed {
         (5, 0)
     } else {
         (4, 1)
     };
-    if side.iter().filter(|&&state| rock(state)).count() != need_rock
-        || side.iter().filter(|state| state.is_air()).count() != need_air
-    {
-        return Some(None);
+    let (mut rocks, mut air, mut unknown) = (0, 0, 0);
+    for state in std::iter::once(Some(below)).chain([west, east, north, south].into_iter().map(read)) {
+        match state {
+            Some(state) if rock(state) => rocks += 1,
+            Some(state) if state.is_air() => air += 1,
+            Some(_) => return Some(None),
+            None => unknown += 1,
+        }
+        if rocks > need_rock || air > need_air {
+            return Some(None);
+        }
+    }
+    if unknown != 0 {
+        return None;
     }
     Some(Some(NetherLavaSpringPlan {
         origin,
@@ -3329,6 +3338,39 @@ mod spring_tests {
             [origin, roof, below].contains(&at).then_some(rock)
         });
         assert_eq!(unknown, None);
+    }
+
+    #[test]
+    fn known_lateral_spring_refusals_survive_missing_terrain() {
+        let origin = [-16, 40, 15];
+        let west = [-17, 40, 15];
+        let east = [-15, 40, 15];
+        let north = [-16, 40, 14];
+        let south = [-16, 40, 16];
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let lava = BlockState::default_of("lava").unwrap();
+        let air = BlockState::default_of("air").unwrap();
+
+        for (variant, east_state, north_state, expected) in [
+            (NetherLavaSpring::Open, lava, rock, Some(None)),
+            (NetherLavaSpring::Open, air, air, Some(None)),
+            (NetherLavaSpring::Closed, air, rock, Some(None)),
+            (NetherLavaSpring::Open, air, rock, None),
+        ] {
+            let actual = plan_nether_lava_spring(origin, variant, |at| {
+                if at == west {
+                    None
+                } else if at == east {
+                    Some(east_state)
+                } else if at == north {
+                    Some(north_state)
+                } else {
+                    assert!(at != south || expected.is_none());
+                    Some(rock)
+                }
+            });
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]
