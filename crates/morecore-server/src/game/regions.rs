@@ -40,8 +40,11 @@ impl SectionPos {
     }
 
     fn near(self, radius: i32) -> impl Iterator<Item = SectionPos> {
-        (-radius..=radius)
-            .flat_map(move |dx| (-radius..=radius).map(move |dz| SectionPos::new(self.x + dx, self.z + dz)))
+        let min_x = self.x.saturating_sub(radius);
+        let max_x = self.x.saturating_add(radius);
+        let min_z = self.z.saturating_sub(radius);
+        let max_z = self.z.saturating_add(radius);
+        (min_x..=max_x).flat_map(move |x| (min_z..=max_z).map(move |z| SectionPos::new(x, z)))
     }
 }
 
@@ -1056,6 +1059,31 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_ne!(region_of(&r, 1), region_of(&r, 3));
         assert_eq!(region_of(&r, 2), region_of(&r, 3));
+    }
+
+    #[test]
+    fn section_neighbors_preserve_order_without_overflow_at_signed_edges() {
+        for center in [s(0, 0), s(-10, 4), s(i32::MIN, i32::MAX), s(i32::MAX, i32::MIN)] {
+            for radius in 0..=2 {
+                let x = i64::from(center.x);
+                let z = i64::from(center.z);
+                let radius64 = i64::from(radius);
+                let coordinate_bounds = i64::from(i32::MIN)..=i64::from(i32::MAX);
+                let expected: Vec<_> = (x - radius64..=x + radius64)
+                    .flat_map(|x| (z - radius64..=z + radius64).map(move |z| (x, z)))
+                    .filter(|(x, z)| coordinate_bounds.contains(x) && coordinate_bounds.contains(z))
+                    .map(|(x, z)| s(x as i32, z as i32))
+                    .collect();
+                assert_eq!(center.near(radius).collect::<Vec<_>>(), expected);
+            }
+        }
+        let split = connected_parts([s(i32::MIN, 0), s(i32::MAX, 0)].into_iter());
+        assert_eq!(
+            split.len(),
+            2,
+            "opposite signed edges must not wrap into one region"
+        );
+        assert!(split.iter().all(|part| part.len() == 1));
     }
 
     #[test]
