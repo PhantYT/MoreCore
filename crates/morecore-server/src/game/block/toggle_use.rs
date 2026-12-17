@@ -432,6 +432,8 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
     match base.block().name {
         "dirt" | "grass_block" => Some("harp"),
         "stone" | "cobblestone" | "granite" | "diorite" | "andesite" | "netherrack" => Some("basedrum"),
+        "polished_granite" | "polished_diorite" | "polished_andesite" | "bricks" | "stone_bricks"
+        | "obsidian" | "crying_obsidian" | "blackstone" | "deepslate" => Some("basedrum"),
         "sand" | "red_sand" | "gravel" => Some("snare"),
         "gold_block" => Some("bell"),
         "clay" => Some("flute"),
@@ -2859,6 +2861,36 @@ mod tests {
     }
 
     #[test]
+    fn exact_hard_note_bases_bind_basedrum_without_resetting_note_or_power() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let initial = block("note_block[instrument=harp,note=24,powered=true]");
+        for base in [
+            "polished_granite",
+            "polished_diorite",
+            "polished_andesite",
+            "bricks",
+            "stone_bricks",
+            "obsidian",
+            "crying_obsidian",
+            "blackstone",
+            "deepslate",
+        ] {
+            assert_eq!(
+                learn_plain_note_base(initial, block(base)),
+                Some(block("note_block[instrument=basedrum,note=24,powered=true]"))
+            );
+            let (tuned, pitch, sound) = tune_plain_note(initial, block(base)).unwrap();
+            assert_eq!(
+                tuned,
+                block("note_block[instrument=basedrum,note=0,powered=true]")
+            );
+            assert_eq!(pitch, 0.5);
+            assert_eq!(sound, "minecraft:block.note_block.basedrum");
+        }
+        assert_eq!(plain_note_instrument(block("gravel")), Some("snare"));
+    }
+
+    #[test]
     fn exact_sediment_note_bases_bind_snare_without_resetting_note_or_power() {
         let block = |name| BlockState::parse(name).unwrap();
         let initial = block("note_block[instrument=harp,note=24,powered=true]");
@@ -3069,7 +3101,7 @@ mod tests {
             }
         }
         let harp = block("note_block[instrument=harp]");
-        assert!(tune_plain_note(harp, block("obsidian")).is_none());
+        assert!(tune_plain_note(harp, block("lectern")).is_none());
         // This head-driven instrument remains outside the ordinary-base subset.
         assert!(tune_plain_note(block("note_block[instrument=zombie]"), block("stone")).is_none());
         let bass = block("note_block[instrument=bass,note=17,powered=true]");
