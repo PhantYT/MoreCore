@@ -431,7 +431,7 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
     }
     match base.block().name {
         "dirt" | "grass_block" => Some("harp"),
-        "stone" => Some("basedrum"),
+        "stone" | "cobblestone" | "granite" | "diorite" | "andesite" | "netherrack" => Some("basedrum"),
         "sand" | "red_sand" | "gravel" => Some("snare"),
         "gold_block" => Some("bell"),
         "clay" => Some("flute"),
@@ -2828,6 +2828,34 @@ mod tests {
         }
         assert_eq!(plain_note_instrument(block("iron_bars")), None);
         assert_eq!(plain_note_instrument(block("packed_ice")), Some("chime"));
+    }
+
+    #[test]
+    fn exact_common_stone_note_bases_bind_basedrum_without_resetting_power() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let initial = block("note_block[instrument=harp,note=12,powered=true]");
+        for base in [
+            "stone",
+            "cobblestone",
+            "granite",
+            "diorite",
+            "andesite",
+            "netherrack",
+        ] {
+            assert_eq!(
+                learn_plain_note_base(initial, block(base)),
+                Some(block("note_block[instrument=basedrum,note=12,powered=true]"))
+            );
+            let (tuned, pitch, sound) = tune_plain_note(initial, block(base)).unwrap();
+            assert_eq!(
+                tuned,
+                block("note_block[instrument=basedrum,note=13,powered=true]")
+            );
+            assert_eq!(pitch, 2.0_f64.powf(1.0 / 12.0) as f32);
+            assert_eq!(sound, "minecraft:block.note_block.basedrum");
+        }
+        assert_eq!(plain_note_instrument(block("gravel")), Some("snare"));
+        assert_eq!(plain_note_instrument(block("iron_block")), Some("iron_xylophone"));
     }
 
     #[test]
