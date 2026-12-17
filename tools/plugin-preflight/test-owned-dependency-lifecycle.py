@@ -10,6 +10,10 @@ import zipfile
 PROVIDER = """
 package owned;
 public final class Provider {
+    static {
+        var key = "owned.dependency.initialization";
+        System.setProperty(key, System.getProperty(key, "") + "provider.init,");
+    }
     private static boolean active;
     public static void onEnable(boolean fail) {
         if (active) throw new IllegalStateException("dependency already active");
@@ -37,6 +41,10 @@ public final class Provider {
 CONSUMER = """
 package owned;
 public final class Consumer {
+    static {
+        var key = "owned.dependency.initialization";
+        System.setProperty(key, System.getProperty(key, "") + "consumer.init,");
+    }
     public static Class<?> onEnable(boolean fail) {
         Class<?> dependency = Provider.api();
         System.setProperty("owned.dependency.trace",
@@ -82,6 +90,7 @@ import java.nio.file.Path;
 
 public final class OwnedDependencyLifecycle {
     private static final String TRACE = "owned.dependency.trace";
+    private static final String INIT = "owned.dependency.initialization";
 
     private static void require(boolean valid) {
         if (!valid) throw new AssertionError(System.getProperty(TRACE));
@@ -143,15 +152,17 @@ public final class OwnedDependencyLifecycle {
             var stopProvider = dependency.getMethod("onDisable");
             var startConsumer = dependent.getMethod("onEnable", boolean.class);
             var stopConsumer = dependent.getMethod("onDisable");
-            require(System.getProperty(TRACE) == null);
+            require(System.getProperty(TRACE) == null && System.getProperty(INIT) == null);
             try {
                 if (startProvider(startProvider, failProvider)) {
+                    require("provider.init,".equals(System.getProperty(INIT)));
                     try {
                         require(startConsumer.invoke(null, fail) == dependency && !fail);
                     } catch (InvocationTargetException error) {
                         require(fail && error.getCause() instanceof IllegalStateException
                                 && "fixed consumer failure".equals(error.getCause().getMessage()));
                     } finally {
+                        require("provider.init,consumer.init,".equals(System.getProperty(INIT)));
                         stopConsumer.invoke(null);
                     }
                 }
@@ -160,6 +171,7 @@ public final class OwnedDependencyLifecycle {
             }
             return System.getProperty(TRACE);
         } finally {
+            System.clearProperty(INIT);
             System.clearProperty(TRACE);
         }
     }
@@ -202,6 +214,7 @@ public final class OwnedDependencyLifecycle {
             require("provider.enable,consumer.enable,consumer.disable,provider.disable"
                     .equals(System.getProperty(TRACE)));
         } finally {
+            System.clearProperty(INIT);
             System.clearProperty(TRACE);
         }
     }
@@ -237,7 +250,7 @@ public final class OwnedDependencyLifecycle {
             for (Path archive : archives) Files.deleteIfExists(archive);
             Files.delete(directory);
         }
-        require(Files.notExists(directory) && System.getProperty(TRACE) == null);
+        require(Files.notExists(directory) && System.getProperty(TRACE) == null && System.getProperty(INIT) == null);
         return 7;
     }
 
@@ -245,6 +258,7 @@ public final class OwnedDependencyLifecycle {
         require(args.length == 0);
         verify(Path.of("."));
         System.out.println("Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, ordered dual teardown failures and reload");
+        System.out.println("Owned archive dependency preflight: class lookup and callback inspection do not initialize either plugin");
     }
 }
 """
@@ -268,7 +282,7 @@ def build_owned_archives(root, jdk, run=subprocess.run, env=None):
                     "Provider.java"], cwd=root, env=env, check=True, timeout=20)
     run([tools / "javac", "-proc:none", "--release", "17", "-cp", "provider-classes",
                     "-d", "consumer-classes", "Consumer.java"], cwd=root, env=env, check=True, timeout=20)
-    run([tools / "javac", "-proc:none", "--release", "17", "-d", "host-classes",
+    run([tools / "javac", "-proc:none", "-g:none", "--release", "17", "-d", "host-classes",
                     "OwnedDependencyLifecycle.java"], cwd=root, env=env, check=True, timeout=20)
     for lower, name in [("provider", "Provider"), ("consumer", "Consumer")]:
         entry = f"owned/{name}.class"
@@ -291,7 +305,8 @@ def main(jdk):
                                 cwd=root, env=clean_environment(), capture_output=True, text=True, timeout=20, check=True)
         assert not result.stderr, result.stderr
         assert result.stdout.splitlines() == [
-            "Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, ordered dual teardown failures and reload"
+            "Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, ordered dual teardown failures and reload",
+            "Owned archive dependency preflight: class lookup and callback inspection do not initialize either plugin"
         ]
         print(result.stdout.strip())
 
