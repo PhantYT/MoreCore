@@ -896,40 +896,53 @@ pub fn place_seeded_offline_nether_selected_ores_with_gold(
 ) -> Option<NetherGoldQuartzOrePreview> {
     use crate::worldgen_magma::NetherSelectedBandedOre;
     let report = preview_carved_nether_selected_ores_with_gold(chunks, seed)?;
-    let center = chunks[4].pos();
     let magma = BlockState::default_of("magma_block")?;
     let gold = BlockState::default_of("nether_gold_ore")?;
     let quartz = BlockState::default_of("nether_quartz_ore")?;
+    let magma_writes = report
+        .magma
+        .iter()
+        .flat_map(|call| call.writes.iter().copied())
+        .map(|at| (at, magma));
+    let banded_writes = report.banded.iter().flat_map(|run| {
+        let state = match run.variant {
+            NetherSelectedBandedOre::Gold(_) => gold,
+            NetherSelectedBandedOre::Quartz(_) => quartz,
+        };
+        run.attempts
+            .iter()
+            .flat_map(|call| call.writes.iter().copied())
+            .map(move |at| (at, state))
+    });
+    apply_selected_nether_ore_writes(chunks, magma_writes.chain(banded_writes))?;
+    Some(report)
+}
+
+// Callers have validated their snapshot. Stage each touched chunk once and
+// publish only if every ordered write is within the owned build volume.
+fn apply_selected_nether_ore_writes(
+    chunks: &mut [crate::Chunk; 9],
+    writes: impl IntoIterator<Item = ([i32; 3], BlockState)>,
+) -> Option<()> {
+    let center = chunks[4].pos();
     let mut staged: [Option<crate::Chunk>; 9] = std::array::from_fn(|_| None);
-    let mut set = |[x, y, z]: [i32; 3], state: BlockState| {
+    for ([x, y, z], state) in writes {
         let dx = x.div_euclid(16) - center.x + 1;
         let dz = z.div_euclid(16) - center.z + 1;
-        if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+        if !(0..3).contains(&dx) || !(0..3).contains(&dz) || !(0..128).contains(&y) {
             return None;
         }
         let slot = (dz * 3 + dx) as usize;
         staged[slot]
             .get_or_insert_with(|| chunks[slot].clone())
-            .set_block_deferred_light(x, y, z, state)
-    };
-    for at in report.magma.iter().flat_map(|call| call.writes.iter().copied()) {
-        set(at, magma)?;
-    }
-    for run in &report.banded {
-        let state = match run.variant {
-            NetherSelectedBandedOre::Gold(_) => gold,
-            NetherSelectedBandedOre::Quartz(_) => quartz,
-        };
-        for at in run.attempts.iter().flat_map(|call| call.writes.iter().copied()) {
-            set(at, state)?;
-        }
+            .set_block_deferred_light(x, y, z, state)?;
     }
     for (chunk, proposed) in chunks.iter_mut().zip(staged) {
         if let Some(proposed) = proposed {
             *chunk = proposed;
         }
     }
-    Some(report)
+    Some(())
 }
 
 #[cfg(test)]
@@ -1574,6 +1587,32 @@ pub fn preview_carved_nether_gravel_blackstone(
     )
 }
 
+/// Execute the selected gravel and blackstone ores in Java order on owned
+/// Nether scratch. Gravel reserves its writes before blackstone; both runs
+/// commit together without lighting, gravity, or world I/O.
+pub fn place_seeded_offline_nether_gravel_blackstone(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<[crate::worldgen_magma::NetherPairedOreRun<crate::worldgen_magma::NetherGravelBlackstoneOre>; 2]>
+{
+    use crate::worldgen_magma::NetherGravelBlackstoneOre;
+    let runs = preview_carved_nether_gravel_blackstone(chunks, seed)?;
+    let gravel = BlockState::default_of("gravel")?;
+    let blackstone = BlockState::default_of("blackstone")?;
+    let writes = runs.iter().flat_map(|run| {
+        let state = match run.variant {
+            NetherGravelBlackstoneOre::Gravel => gravel,
+            NetherGravelBlackstoneOre::Blackstone => blackstone,
+        };
+        run.attempts
+            .iter()
+            .flat_map(|call| call.writes.iter().copied())
+            .map(move |at| (at, state))
+    });
+    apply_selected_nether_ore_writes(chunks, writes)?;
+    Some(runs)
+}
+
 #[cfg(test)]
 mod natural_gravel_blackstone_tests {
     use super::*;
@@ -1582,13 +1621,23 @@ mod natural_gravel_blackstone_tests {
     use std::fmt::Write;
 
     #[test]
-    fn natural_gravel_before_blackstone_matches_native_shared_landscape() {
-        let chunks = std::array::from_fn(|i| {
+    fn offline_gravel_then_blackstone_application_matches_native_shared_landscape() {
+        let mut chunks = std::array::from_fn(|i| {
             let pos = ChunkPos::new(-33 + (i % 3) as i32, -33 + (i / 3) as i32);
             stage_carved_nether_chunk(0, pos).unwrap().chunk
         });
-        let runs = preview_carved_nether_gravel_blackstone(&chunks, 0).unwrap();
-        let alone = preview_carved_nether_blackstone_ore(&chunks, 0).unwrap();
+        let source = chunks.clone();
+        let gravel = BlockState::default_of("gravel").unwrap();
+        assert!(
+            apply_selected_nether_ore_writes(
+                &mut chunks,
+                [([-506, 20, -506], gravel), ([-506, 128, -506], gravel)]
+            )
+            .is_none()
+        );
+        assert_eq!(chunks[4].block(-506, 20, -506), source[4].block(-506, 20, -506));
+        let runs = place_seeded_offline_nether_gravel_blackstone(&mut chunks, 0).unwrap();
+        let alone = preview_carved_nether_blackstone_ore(&source, 0).unwrap();
         for overlap in [[-506, 20, -506], [-505, 19, -505], [-506, 20, -505]] {
             assert!(
                 alone
@@ -1612,9 +1661,11 @@ mod natural_gravel_blackstone_tests {
         let mut actual = String::from("seed 0 -32 -32\n");
         let mut owned = HashSet::new();
         for (mut run, count) in runs.into_iter().zip([237, 204]) {
-            let name = match run.variant {
-                NetherGravelBlackstoneOre::Gravel => "ore_gravel_nether",
-                NetherGravelBlackstoneOre::Blackstone => "ore_blackstone",
+            let (name, state) = match run.variant {
+                NetherGravelBlackstoneOre::Gravel => ("ore_gravel_nether", gravel),
+                NetherGravelBlackstoneOre::Blackstone => {
+                    ("ore_blackstone", BlockState::default_of("blackstone").unwrap())
+                }
             };
             writeln!(actual, "variant {name}").unwrap();
             let mut writes = Vec::new();
@@ -1629,9 +1680,10 @@ mod natural_gravel_blackstone_tests {
                     let dx = x.div_euclid(16) + 33;
                     let dz = z.div_euclid(16) + 33;
                     assert_eq!(
-                        chunks[(dz * 3 + dx) as usize].block(x, y, z).block().name,
+                        source[(dz * 3 + dx) as usize].block(x, y, z).block().name,
                         "netherrack"
                     );
+                    assert_eq!(chunks[(dz * 3 + dx) as usize].block(x, y, z), state);
                     assert!(owned.insert(at));
                     writes.push(at);
                 }
@@ -1641,6 +1693,18 @@ mod natural_gravel_blackstone_tests {
                 writeln!(actual, "write {x} {y} {z}").unwrap();
             }
             writeln!(actual, "end {count} {:016x}", run.random.next_u64()).unwrap();
+        }
+        for (after, before) in chunks.iter().zip(&source) {
+            let pos = after.pos();
+            for y in 0..128 {
+                for z in pos.z * 16..pos.z * 16 + 16 {
+                    for x in pos.x * 16..pos.x * 16 + 16 {
+                        if !owned.contains(&[x, y, z]) {
+                            assert_eq!(after.block(x, y, z), before.block(x, y, z));
+                        }
+                    }
+                }
+            }
         }
         assert_eq!(
             actual,
