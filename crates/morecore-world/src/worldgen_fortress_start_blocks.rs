@@ -1169,6 +1169,14 @@ fn fortress_dry_fence_shape_changes_impl(
         return None;
     }
 
+    // Horizontal neighbors may come from an adjacent chunk, but the
+    // observer must never be called outside the declared world height.
+    if marks.iter().any(|pos| {
+        matches!(snapshot.get(pos), Some(StartBlock::DryFence(_))) && (pos[1] == min_y || pos[1] == max_y)
+    }) {
+        return None;
+    }
+
     // Generated per-section mark lists preserve insertion order within a section.
     marks.sort_by_key(|pos| pos[1].div_euclid(16));
     let mut changes = Vec::new();
@@ -1445,6 +1453,36 @@ mod dry_fence_shape_tests {
                     "{line}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn fence_postprocessing_refuses_vertical_edges_before_observing() {
+        let fence = |pos| {
+            [
+                SetBlock {
+                    pos,
+                    block: DryFence(0),
+                },
+                MarkFenceShape { pos },
+            ]
+        };
+        let interior = [15, 40, 0];
+        for edge in [[15, -16, 0], [15, 63, 0]] {
+            let mut events = [fence(interior), fence(edge)].concat();
+            assert!(fortress_dry_fence_shape_changes(&events, [0, 0], -16, 63, |_| panic!()).is_none());
+            events.push(SetBlock {
+                pos: edge,
+                block: Air,
+            });
+            let changes = fortress_dry_fence_shape_changes(&events, [0, 0], -16, 63, |[x, y, _]| {
+                assert!((-16..=63).contains(&y));
+                Some(if x == 16 { NetherBricks } else { Air })
+            })
+            .unwrap();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].pos, interior);
+            assert_eq!(changes[0].after_nesw, 2);
         }
     }
 
