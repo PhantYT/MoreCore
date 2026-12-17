@@ -2367,16 +2367,8 @@ impl PersistentLevel {
         fence: impl FnOnce(&Path) -> io::Result<()>,
     ) -> Result<(), PersistentLevelError> {
         validate_metadata(metadata, self.dimension)?;
-        require_dir(&self.root)?;
-        self._session.verify()?;
-        let owner = self.root.join(OWNER_FILE);
-        require_file(&owner)?;
-        owned_marker(&self.level, &read_owner(&owner)?)?;
         let path = self.root.join(LEVEL_FILE);
-        require_file(&path)?;
-        if !LevelData::read(&path)?.same_nbt(&self.level) {
-            return Err(PersistentLevelError::StaleLevel);
-        }
+        self.verify_checkpoint_path(&path)?;
         // A duplicate checkpoint needs no replacement. A previous rename whose
         // directory sync failed must still be confirmed before acknowledging it.
         if metadata != self.metadata {
@@ -2388,7 +2380,21 @@ impl PersistentLevel {
         }
         if self.directory_sync_pending {
             fence(&self.root)?;
+            self.verify_checkpoint_path(&path)?;
             self.directory_sync_pending = false;
+        }
+        Ok(())
+    }
+
+    fn verify_checkpoint_path(&self, path: &Path) -> Result<(), PersistentLevelError> {
+        require_dir(&self.root)?;
+        self._session.verify()?;
+        let owner = self.root.join(OWNER_FILE);
+        require_file(&owner)?;
+        owned_marker(&self.level, &read_owner(&owner)?)?;
+        require_file(path)?;
+        if !LevelData::read(path)?.same_nbt(&self.level) {
+            return Err(PersistentLevelError::StaleLevel);
         }
         Ok(())
     }
@@ -7536,6 +7542,31 @@ mod tests {
             .save_with_directory_fence(changed, |_| panic!("already confirmed"))
             .unwrap();
         assert_eq!(world.metadata(), changed);
+    }
+
+    #[test]
+    fn managed_level_checkpoint_refuses_conflicting_edit_during_fence() {
+        let fixture = Fixture::new();
+        let mut world = fixture.open().unwrap();
+        let path = world.world_root().join(LEVEL_FILE);
+        let mut changed = world.metadata();
+        changed.day_time += 1;
+        let mut published = Vec::new();
+        let mut conflicting = Vec::new();
+        let result = world.save_with_directory_fence(changed, |_| {
+            published = fs::read(&path)?;
+            let mut external = LevelData::read(&path).unwrap();
+            external.set_level_name("External edit".into());
+            external.write_atomic(&path).unwrap();
+            conflicting = fs::read(&path)?;
+            Ok(())
+        });
+        assert!(matches!(result, Err(PersistentLevelError::StaleLevel)));
+        assert!(world.directory_sync_pending);
+        assert_eq!(fs::read(&path).unwrap(), conflicting);
+        fs::write(&path, published).unwrap();
+        world.save(changed).unwrap();
+        assert!(!world.directory_sync_pending);
     }
 
     #[cfg(unix)]
