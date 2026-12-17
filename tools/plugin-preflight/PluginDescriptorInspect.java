@@ -243,7 +243,9 @@ public final class PluginDescriptorInspect {
             checkJavaTarget(result, 25);
             var shape = checkedClassShape(bytes, !"main".equals(checkedRole));
             require(shape.name().equals(name.replace('.', '/')), "checked-class-name-mismatch");
-            if (!"main".equals(checkedRole)) {
+            if ("main".equals(checkedRole)) {
+                require(shape.concrete(), "checked-main-class-not-concrete");
+            } else {
                 require(shape.concrete(), "checked-phase-class-not-concrete");
                 require(shape.noArgConstructor(), "checked-phase-class-missing-no-arg-constructor");
             }
@@ -265,12 +267,12 @@ public final class PluginDescriptorInspect {
             var model = parserType.getMethod("parse", byte[].class).invoke(parser, bytes);
             var entry = modelType.getMethod("thisClass").invoke(model);
             var name = (String) entryType.getMethod("asInternalName").invoke(entry);
-            if (!phase) return new CheckedShape(name, true, true);
             var flagsType = Class.forName("java.lang.classfile.AccessFlags");
             var flags = modelType.getMethod("flags").invoke(model);
             int access = (int) flagsType.getMethod("flagsMask").invoke(flags);
             // ACC_INTERFACE and ACC_ABSTRACT cannot be instantiated by the provider.
             boolean concrete = (access & (0x0200 | 0x0400)) == 0;
+            if (!phase) return new CheckedShape(name, concrete, false);
             var methodType = Class.forName("java.lang.classfile.MethodModel");
             var utf8Type = Class.forName("java.lang.classfile.constantpool.Utf8Entry");
             var methodName = methodType.getMethod("methodName");

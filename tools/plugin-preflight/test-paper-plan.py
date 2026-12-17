@@ -89,7 +89,7 @@ def run(binary, yaml, jdk):
             archive = root / "checked.jar"
             def checked_report(omit=None, multi_release=False, broken_effective=False, variants=False,
                                modern_minor=False, wrong_base=False, wrong_effective=False, truncated=False,
-                               phase_variant=None, shadow=None):
+                               phase_variant=None, shadow=None, main_variant=None):
                 with zipfile.ZipFile(archive, "w") as z:
                     z.writestr("paper-plugin.yml", "name: OwnedCheck\nmain: fixture.Entry\n"
                                "version: 1\napi-version: 1.21.11\nbootstrapper: fixture.Boot\nloader: fixture.Loader\n")
@@ -102,6 +102,8 @@ def run(binary, yaml, jdk):
                                 z.writestr(entry, (owned / entry).read_bytes()[:8])
                             elif role == "Boot" and phase_variant is not None:
                                 z.write(phase_variant / entry, entry)
+                            elif role == "Entry" and main_variant is not None:
+                                z.write(main_variant / entry, entry)
                             else:
                                 z.write(owned / entry, entry)
                     if shadow is not None:
@@ -323,6 +325,17 @@ def run(binary, yaml, jdk):
                                check=True, timeout=10)
                 bad = checked_report(phase_variant=variant_dir)
                 assert bad.returncode != 0 and not bad.stdout and reason in bad.stderr, (reason, bad.stderr)
+            main_variant = root / "main-shape"
+            main_variant.mkdir()
+            main_source = root / "Entry.java"
+            for variant in ("public interface Entry {}", "public abstract class Entry {}"):
+                main_source.write_text("package fixture; " + variant)
+                subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(main_variant), str(main_source)],
+                               check=True, timeout=10)
+                bad = checked_report(main_variant=main_variant)
+                assert bad.returncode != 0 and not bad.stdout and b"main: checked-main-class-not-concrete" in bad.stderr
+                assert checked_report().returncode == 0, "concrete main with a parameterized constructor regressed"
+            print("Offline Paper checked main: interface and abstract class refused; concrete main accepted")
             loader_anchor = "io/papermc/paper/plugin/loader/PluginLoader.class"
             bootstrap_anchor = "io/papermc/paper/plugin/bootstrap/PluginBootstrap.class"
             for api_entry, mr_flag in [
