@@ -1072,6 +1072,7 @@ impl WorldDisk {
             for dir in new_region_parent_dirs(&path, &self.root) {
                 sync_directory(dir)?;
             }
+            region.require_current_path(&path)?;
         }
         #[cfg(not(unix))]
         let _ = sync_directory;
@@ -2622,6 +2623,45 @@ mod tests {
                 parents.into_iter().map(Path::new).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_region_save_refuses_replaced_path_after_parent_fence() {
+        let f = Fixture::new();
+        let (_, path) = f.region(POS);
+        let detached = f.0.join("detached-region.mca");
+        let mut disk = f.open();
+        let mut pending = fresh();
+        pending.chunk_mut().set_block(0, -63, 1, stone());
+        let mut original = None;
+        let result = disk.save_chunk_with_parent_fence(&mut pending, |_| {
+            if original.is_none() {
+                fs::rename(&path, &detached)?;
+                let bytes = fs::read(&detached)?;
+                fs::write(&path, &bytes)?;
+                original = Some(bytes);
+            }
+            Ok(())
+        });
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Anvil path no longer names the open region")
+        );
+        let original = original.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&detached).unwrap(), original);
+        assert!(pending.revision.is_none());
+
+        // With a stable path a retry publishes normally on the currently named file.
+        disk.save_chunk(&mut pending).unwrap();
+        assert_eq!(
+            load(&mut disk).unwrap().unwrap().chunk().block(0, -63, 1),
+            stone()
+        );
+        assert_eq!(fs::read(&detached).unwrap(), original);
     }
 
     #[test]

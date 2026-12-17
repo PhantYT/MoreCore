@@ -255,6 +255,19 @@ impl RegionFile {
         })
     }
 
+    /// Check that a path still names this open region, not a detached or replaced file.
+    /// This is a point-in-time comparison, not a concurrent writer lock.
+    #[cfg(unix)]
+    pub fn require_current_path(&self, path: &Path) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let held = self.file.metadata()?;
+        let current = path.symlink_metadata()?;
+        if !current.is_file() || held.dev() != current.dev() || held.ino() != current.ino() {
+            return Err(invalid("Anvil path no longer names the open region"));
+        }
+        Ok(())
+    }
+
     /// Find a populated location-table slot at or after `first` (0..1024, X varies fastest).
     /// The table was validated on open; payload contents still require `read_chunk`.
     pub fn next_occupied_slot(&self, first: usize) -> io::Result<Option<usize>> {
