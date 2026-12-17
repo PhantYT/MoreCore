@@ -89,6 +89,23 @@ class ArtifactPins(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             self.verify()
 
+    def test_repinned_corrupt_marker_tail_and_oversize_refused(self):
+        marker = CHECK.SERVER_CLASSES[0]
+        payload = bytes.fromhex("cafebabe") + b"m" * 8192
+        with zipfile.ZipFile(self.server, "w", compression=zipfile.ZIP_STORED) as jar:
+            jar.writestr(marker, payload)
+        archive = self.server.read_bytes()
+        tail = archive.index(payload) + len(payload) - 1
+        self.server.write_bytes(archive[:tail] + b"x" + archive[tail + 1:])
+        self.pins["server"] = self.pin(self.server)
+        with self.assertRaisesRegex(zipfile.BadZipFile, "Bad CRC-32"):
+            self.verify()
+        with zipfile.ZipFile(self.server, "w", compression=zipfile.ZIP_DEFLATED) as jar:
+            jar.writestr(marker, payload[:4] + b"m" * CHECK.MAX_MARKER_BYTES)
+        self.pins["server"] = self.pin(self.server)
+        with self.assertRaisesRegex(ValueError, "unbounded or truncated marker class"):
+            self.verify()
+
     def test_api_missing_java_plugin_superclass_refused_even_when_pinned(self):
         superclass = "org/bukkit/plugin/java/JavaPlugin.class"
         self.write_jar(self.api, [name for name in CHECK.API_CLASSES if name != superclass])

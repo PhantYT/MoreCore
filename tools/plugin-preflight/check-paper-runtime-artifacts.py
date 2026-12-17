@@ -13,6 +13,7 @@ import zipfile
 MC_VERSION = "1.21.11"
 MAX_MANIFEST = 64 * 1024
 MAX_FILES = 256
+MAX_MARKER_BYTES = 1024 * 1024
 MAX_FILE = 256 * 1024 * 1024
 MAX_TOTAL = 2 * 1024 * 1024 * 1024
 SERVER_CLASSES = ("io/papermc/paperclip/Paperclip.class",)
@@ -83,8 +84,13 @@ def verify_jar(stream, required):
         for name in required:
             if names.count(name) != 1:
                 raise ValueError(f"missing or duplicate marker class {name}")
-            with jar.open(name) as entry:
-                if entry.read(4) != b"\xca\xfe\xba\xbe":
+            info = jar.getinfo(name)
+            if not 4 <= info.file_size <= MAX_MARKER_BYTES:
+                raise ValueError(f"unbounded or truncated marker class {name}")
+            with jar.open(info) as entry:
+                # Read only role markers to EOF so ZIP CRC covers the full entry.
+                marker = entry.read(MAX_MARKER_BYTES + 1)
+                if len(marker) != info.file_size or marker[:4] != b"\xca\xfe\xba\xbe":
                     raise ValueError(f"invalid class-file marker in {name}")
 
 
