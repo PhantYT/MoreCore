@@ -1787,6 +1787,7 @@ impl Workbench {
             CELLS if uniform(Ingredient::PrismarineShard) => ("prismarine_bricks", 1),
             CELLS if uniform(Ingredient::Ice) => ("packed_ice", 1),
             CELLS if uniform(Ingredient::PackedIce) => ("blue_ice", 1),
+            CELLS if uniform(Ingredient::MelonSlice) => ("melon", 1),
             CELLS if uniform(Ingredient::NetherWart) => ("nether_wart_block", 1),
             CELLS
                 if materials[4] == Some(Ingredient::ColorDye)
@@ -6737,11 +6738,12 @@ mod tests {
     }
 
     #[test]
-    fn exact_ice_and_wart_blocks_require_nine_homogeneous_inputs() {
+    fn exact_ice_wart_and_melon_blocks_require_nine_homogeneous_inputs() {
         for (input, output) in [
             ("ice", "packed_ice"),
             ("packed_ice", "blue_ice"),
             ("nether_wart", "nether_wart_block"),
+            ("melon_slice", "melon"),
         ] {
             for mixed in [false, true] {
                 let mut backpack = [None; BACKPACK];

@@ -38,7 +38,8 @@ const testWorkbenchNativeFlowerDyes = process.env.MC_PLAIN_WORKBENCH_NATIVE_FLOW
 const testWorkbenchPrimaryDyes = testWorkbenchNativeFlowerDyes || testWorkbenchFlowerDyes || process.env.MC_PLAIN_WORKBENCH_PRIMARY_DYES === '1'
 const testWorkbenchColoredCarpet = process.env.MC_PLAIN_WORKBENCH_COLORED_CARPET === '1'
 const testWorkbenchAmethyst = process.env.MC_PLAIN_WORKBENCH_AMETHYST === '1'
-const testWorkbenchBuildingCompression = process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
+const testWorkbenchMelon = process.env.MC_PLAIN_WORKBENCH_MELON === '1'
+const testWorkbenchBuildingCompression = testWorkbenchMelon || process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
 const testWorkbenchPrismarine = process.env.MC_PLAIN_WORKBENCH_PRISMARINE === '1'
 const testWorkbenchNetherite = process.env.MC_PLAIN_WORKBENCH_NETHERITE === '1'
 const testWorkbenchMealRecipes = process.env.MC_PLAIN_WORKBENCH_MEAL_RECIPES === '1'
@@ -2215,6 +2216,22 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchBuildingCompression) {
+      if (testWorkbenchMelon) {
+        await receiveFurnaceMaterial('melon_slice', 10, 37, true)
+        let live = await action(await open(), 38, 0, 0)
+        for (const cell of [2, 4, 6, 8, 1, 3, 5, 9]) live = await action(live, cell, 0, 1)
+        assert.equal(itemName(live.items[0]), null, 'eight melon slices cannot make a melon')
+        live = await action(live, 7, 0, 1)
+        live = await action(live, 38, 0, 0)
+        assert.equal(itemName(live.items[0]), 'melon:1')
+        live = await action(live, 0, 1, 0)
+        assert.equal(itemName(live.items[0]), null)
+        await close(live)
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'melon_slice:1', 44: 'melon:1' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: nine melon slices craft one melon; eight refuse and the spare remains.`)
+        return
+      }
       for (const [ingredient, amount, slot] of [
         ['ice', 10, 37], ['packed_ice', 10, 38], ['nether_wart', 10, 39]
       ]) await receiveFurnaceMaterial(ingredient, amount, slot, true)
