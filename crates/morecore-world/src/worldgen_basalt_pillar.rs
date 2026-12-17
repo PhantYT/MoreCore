@@ -23,7 +23,7 @@ fn plan_basalt_pillar<R: Clone>(
     origin @ [x, y, z]: [i32; 3],
     random: &mut R,
     writable: impl FnOnce([i32; 3]) -> Option<bool>,
-    mut read: impl FnMut([i32; 3]) -> Option<BlockState>,
+    mut snapshot: impl FnMut([i32; 3]) -> Option<BlockState>,
     draw: impl Fn(&mut R, i32) -> Option<i32>,
 ) -> Option<Vec<[i32; 3]>> {
     if !(0..256).contains(&y) {
@@ -33,6 +33,15 @@ fn plan_basalt_pillar<R: Clone>(
         coord.checked_sub(3)?;
         coord.checked_add(3)?;
     }
+    // Vanilla reads outside build height as air. A bounded snapshot has no
+    // such cells, so resolve them here instead of querying its reader.
+    let mut read = |pos @ [_, y, _]: [i32; 3]| {
+        if (0..256).contains(&y) {
+            snapshot(pos)
+        } else {
+            Some(BlockState::AIR)
+        }
+    };
     if !writable(origin)? || !read(origin)?.is_air() || read([x, y + 1, z])?.is_air() {
         return Some(Vec::new());
     }
@@ -228,6 +237,41 @@ mod tests {
     use crate::worldgen_carver::stage_carved_nether_chunk;
     use morecore_types::ChunkPos;
     use std::collections::{HashMap, VecDeque};
+
+    #[test]
+    fn bounded_basalt_pillar_does_not_read_or_write_outside_nether_height() {
+        let roof = BlockState::default_of("netherrack").unwrap();
+        let mut rng = LegacyRandom::from_seed(23);
+        let mut unchanged = rng.clone();
+        let mut top_reads = Vec::new();
+        let top = plan_nether_basalt_pillar(
+            [0, 255, 0],
+            &mut rng,
+            |_| Some(true),
+            |pos @ [_, y, _]| {
+                assert!((0..256).contains(&y));
+                top_reads.push(pos);
+                Some(BlockState::AIR)
+            },
+        )
+        .unwrap();
+        assert_eq!(top_reads, [[0, 255, 0]]);
+        assert!(top.is_empty());
+        assert_eq!(rng.next_bounded(17), unchanged.next_bounded(17));
+
+        let bottom = plan_nether_basalt_pillar(
+            [0, 0, 0],
+            &mut rng,
+            |_| Some(true),
+            |[_, y, _]| {
+                assert!((0..256).contains(&y));
+                Some(if y == 1 { roof } else { BlockState::AIR })
+            },
+        )
+        .unwrap();
+        assert_eq!(bottom.first(), Some(&[0, 0, 0]));
+        assert!(bottom.iter().all(|pos| pos[1] == 0));
+    }
 
     #[test]
     fn natural_configured_basalt_pillar_matches_java_hanging_sides_and_skirt() {
