@@ -353,6 +353,7 @@ struct OccupiedChunks {
     by_position: FxHashMap<ChunkPos, Vec<usize>>,
     largest: usize,
     live_players: usize,
+    spans_more_than_two_chunks: bool,
 }
 
 impl OccupiedChunks {
@@ -360,8 +361,16 @@ impl OccupiedChunks {
         let mut by_position = FxHashMap::<ChunkPos, Vec<usize>>::default();
         let mut largest = 0;
         let mut live_players = 0;
+        let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
         for (i, player) in players.iter().enumerate().filter(|(_, p)| !p.removed) {
-            let entries = by_position.entry(player.chunk()).or_default();
+            let pos = player.chunk();
+            let entries = by_position.entry(pos).or_default();
+            if entries.is_empty() {
+                min_x = min_x.min(pos.x);
+                max_x = max_x.max(pos.x);
+                min_z = min_z.min(pos.z);
+                max_z = max_z.max(pos.z);
+            }
             entries.push(i);
             live_players += 1;
             largest = largest.max(entries.len());
@@ -370,6 +379,8 @@ impl OccupiedChunks {
             by_position,
             largest,
             live_players,
+            spans_more_than_two_chunks: live_players != 0
+                && (min_x.abs_diff(max_x) > 2 || min_z.abs_diff(max_z) > 2),
         }
     }
 
@@ -384,13 +395,7 @@ impl OccupiedChunks {
         if self.largest > self.live_players / 2 {
             return false;
         }
-        let (min_x, max_x, min_z, max_z) = self.by_position.keys().fold(
-            (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
-            |(min_x, max_x, min_z, max_z), p| {
-                (min_x.min(p.x), max_x.max(p.x), min_z.min(p.z), max_z.max(p.z))
-            },
-        );
-        min_x.abs_diff(max_x) > 2 || min_z.abs_diff(max_z) > 2
+        self.spans_more_than_two_chunks
     }
 
     fn candidates(&self, viewer: &Player, mut visit: impl FnMut(usize)) {
@@ -1168,6 +1173,25 @@ mod tests {
         let chunks = OccupiedChunks::new(&region.players);
         assert_eq!(chunks.changes(region), dense);
         dense
+    }
+
+    #[test]
+    fn visibility_bounds_match_occupied_keys_and_preserve_ordered_changes() {
+        for positions in [[-2, 0, 0, 50], [-2, 0, 1, 50], [-3, -3, 0, -50]] {
+            let mut region = Region::default();
+            for (i, x) in positions.into_iter().enumerate() {
+                let mut p = player((i + 1) as PlayerId, [f64::from(x * 16), 65.0, 0.0], 4);
+                p.view.sent.extend((-3..=1).map(|x| ChunkPos::new(x, 0)));
+                p.removed = i == 3;
+                p.viewers.extend([1, 4]);
+                region.add_player(p);
+            }
+            let chunks = OccupiedChunks::new(&region.players);
+            let min = chunks.by_position.keys().map(|pos| pos.x).min().unwrap();
+            let max = chunks.by_position.keys().map(|pos| pos.x).max().unwrap();
+            assert_eq!(chunks.spans_more_than_two_chunks, min.abs_diff(max) > 2);
+            assert!(!assert_matches_dense(&region).is_empty());
+        }
     }
 
     #[test]
