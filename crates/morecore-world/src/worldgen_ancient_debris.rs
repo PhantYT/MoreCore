@@ -220,6 +220,37 @@ pub fn preview_carved_nether_debris_pair(
     )
 }
 
+/// Execute the default large-then-small debris sequence on owned carved
+/// Nether scratch terrain. Stages share the native-matched preview; only chunks
+/// with writes are cloned, and both variants commit together. No light, live
+/// terrain, or files are updated.
+pub fn place_seeded_offline_nether_debris_pair(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<[NetherPlacedDebrisRun; 2]> {
+    let report = preview_carved_nether_debris_pair(chunks, seed)?;
+    let center = chunks[4].pos();
+    let state = BlockState::default_of("ancient_debris")?;
+    let mut staged: [Option<crate::Chunk>; 9] = std::array::from_fn(|_| None);
+    for [x, y, z] in report.iter().flat_map(|run| run.plan.writes.iter().copied()) {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+            return None;
+        }
+        let slot = (dz * 3 + dx) as usize;
+        staged[slot]
+            .get_or_insert_with(|| chunks[slot].clone())
+            .set_block_deferred_light(x, y, z, state)?;
+    }
+    for (chunk, proposed) in chunks.iter_mut().zip(staged) {
+        if let Some(proposed) = proposed {
+            *chunk = proposed;
+        }
+    }
+    Some(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,10 +360,10 @@ mod natural_debris_tests {
     use super::*;
     use crate::worldgen_carver::stage_carved_nether_chunk;
     use morecore_types::ChunkPos;
-    use std::fmt::Write;
+    use std::{collections::HashSet, fmt::Write};
 
     #[test]
-    fn placed_nether_debris_matches_native_carved_terrain_and_exposure() {
+    fn offline_debris_application_matches_native_carved_terrain_and_exposure() {
         let vectors = [
             include_str!("../../../tools/datagen/worldgen-nether-natural-debris-seam-1.21.11.txt"),
             include_str!("../../../tools/datagen/worldgen-nether-natural-debris-exposure-1.21.11.txt"),
@@ -345,11 +376,14 @@ mod natural_debris_tests {
             let seed = input.next().unwrap().parse().unwrap();
             let x_center = input.next().unwrap().parse::<i32>().unwrap();
             let z_center = input.next().unwrap().parse::<i32>().unwrap();
-            let chunks = std::array::from_fn(|i| {
+            let mut chunks = std::array::from_fn(|i| {
                 let pos = ChunkPos::new(x_center + (i % 3) as i32 - 1, z_center + (i / 3) as i32 - 1);
                 stage_carved_nether_chunk(seed, pos).unwrap().chunk
             });
-            let runs = preview_carved_nether_debris_pair(&chunks, seed).unwrap();
+            let source = chunks.clone();
+            let runs = place_seeded_offline_nether_debris_pair(&mut chunks, seed).unwrap();
+            let debris = BlockState::default_of("ancient_debris").unwrap();
+            let mut written = HashSet::new();
             let mut actual = format!("seed {seed} {x_center} {z_center}\n");
             for (slot, mut run) in runs.into_iter().enumerate() {
                 let name = match run.variant {
@@ -365,7 +399,8 @@ mod natural_debris_tests {
                 for [x, y, z] in run.plan.writes.iter().copied() {
                     let dx = x.div_euclid(16) - x_center;
                     let dz = z.div_euclid(16) - z_center;
-                    let at = &chunks[((dz + 1) * 3 + dx + 1) as usize];
+                    let at = &source[((dz + 1) * 3 + dx + 1) as usize];
+                    assert!(written.insert([x, y, z]));
                     assert!(BASE_STONE_NETHER.contains(&at.block(x, y, z).block().name));
                     seam |= dx != 0 || dz != 0;
                     writeln!(actual, "write {x} {y} {z}").unwrap();
@@ -384,6 +419,25 @@ mod natural_debris_tests {
                 .unwrap();
             }
             assert_eq!(actual, expected);
+            for (after, before) in chunks.iter().zip(&source) {
+                let pos = after.pos();
+                for y in 0..128 {
+                    for z in pos.z * 16..pos.z * 16 + 16 {
+                        for x in pos.x * 16..pos.x * 16 + 16 {
+                            let state = if written.contains(&[x, y, z]) {
+                                debris
+                            } else {
+                                before.block(x, y, z)
+                            };
+                            assert_eq!(after.block(x, y, z), state);
+                        }
+                    }
+                }
+            }
+            chunks.swap(0, 1);
+            let held_pos = chunks[0].pos();
+            assert!(place_seeded_offline_nether_debris_pair(&mut chunks, seed).is_none());
+            assert_eq!(chunks[0].pos(), held_pos);
         }
         assert!(seam && air > 0 && writes_by_variant.into_iter().all(|n| n > 0));
     }
