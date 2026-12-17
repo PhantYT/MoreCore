@@ -1059,6 +1059,42 @@ mod tests {
     }
 
     #[test]
+    fn local_deletion_shortcut_implies_connected_survivors_exhaustively() {
+        let lattice: Vec<_> = (-1..=1).flat_map(|x| (-1..=1).map(move |z| s(x, z))).collect();
+        let mut proven = [0; 2];
+        for occupied in 1usize..(1 << lattice.len()) {
+            let initial: Vec<_> = lattice
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &pos)| ((occupied >> i) & 1 != 0).then_some(pos))
+                .collect();
+            if connected_parts(initial.iter().copied()).len() != 1 {
+                continue;
+            }
+            for first in 0..initial.len() {
+                for second in first..initial.len() {
+                    let removed = [initial[first], initial[second]];
+                    let removed = &removed[..if first == second { 1 } else { 2 }];
+                    let remaining: FxHashMap<_, _> = initial
+                        .iter()
+                        .filter(|pos| !removed.contains(pos))
+                        .map(|&pos| (pos, Section { refs: 1, owned: true }))
+                        .collect();
+                    if deletion_has_local_detour(removed, &remaining) {
+                        proven[removed.len() - 1] += 1;
+                        assert_eq!(
+                            connected_parts(remaining.keys().copied()).len(),
+                            1,
+                            "shortcut accepted disconnected field {initial:?} after {removed:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(proven.into_iter().all(|count| count > 0));
+    }
+
+    #[test]
     fn single_pruned_section_uses_local_hub_without_hiding_real_splits() {
         let center = s(0, 0);
         let positions: Vec<_> = center.near(MERGE_RADIUS).filter(|&p| p != center).collect();
