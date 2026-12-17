@@ -2,7 +2,7 @@
 
 import argparse
 from pathlib import Path
-import shutil
+import os
 import sys
 import subprocess
 import tempfile
@@ -63,9 +63,15 @@ def build(root, pins, jdk, output):
         found = {str(f.relative_to(classes)) for f in classes.rglob("*") if f.is_file()}
         if found != expected:
             raise ValueError("compiler did not emit exactly the owned probe classes")
-        staged = work / "probe.jar"
-        # Class bytes are compiler output; keep host timestamps, permissions
-        # and zlib implementation out of the reproducible package.
+        publish_probe(output, classes, expected)
+
+
+def publish_probe(output, classes, expected):
+    # Stage beside the final path, then publish the complete archive without
+    # ever replacing an existing entry or exposing a partial JAR.
+    with tempfile.TemporaryDirectory(prefix=".morecore-paper-probe-", dir=output.parent) as tmp:
+        staged = Path(tmp) / "probe.jar"
+        # Keep host timestamps, permissions and zlib out of the package.
         with zipfile.ZipFile(staged, "x") as archive:
             for name in sorted(expected | {"plugin.yml"}):
                 source = FIXTURE / name if name == "plugin.yml" else classes / name
@@ -73,8 +79,7 @@ def build(root, pins, jdk, output):
                 entry.create_system = 3  # Unix file mode, independent of host.
                 entry.external_attr = 0o100644 << 16
                 archive.writestr(entry, source.read_bytes())
-        with staged.open("rb") as source, output.open("xb") as target:
-            shutil.copyfileobj(source, target)
+        os.link(staged, output)
 
 
 def main():

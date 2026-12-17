@@ -89,3 +89,31 @@ with tempfile.TemporaryDirectory() as tmp:
     assert ambiguous.returncode == 1 and not probe.exists()
     assert "API contains duplicate compiler entry: owned/Unused.class" in ambiguous.stderr
     print("Genuine JDK synthetic fixture: repinned duplicate compiler entry refused without output")
+
+    # Inject a write failure after one real ZIP entry. No partial public JAR
+    # or private staging directory should remain even though the ZIP was open.
+    from runpy import run_path
+    from unittest.mock import patch
+
+    publish_probe = run_path(str(here / "build-paper-native-probe.py"))["publish_probe"]
+    expected = {"owned/First.class", "owned/Second.class"}
+    for name in expected:
+        (classes / name).parent.mkdir(exist_ok=True)
+        (classes / name).write_bytes(b"synthetic class bytes")
+    real_writestr = zipfile.ZipFile.writestr
+
+    def broken_writestr(archive, entry, data):
+        assert not probe.exists()
+        if entry.filename == "owned/Second.class":
+            raise OSError("injected ZIP write failure")
+        return real_writestr(archive, entry, data)
+
+    with patch.object(zipfile.ZipFile, "writestr", broken_writestr):
+        try:
+            publish_probe(probe, classes, expected)
+        except OSError as error:
+            assert str(error) == "injected ZIP write failure"
+        else:
+            raise AssertionError("fault injection was not observed")
+    assert not probe.exists() and not list(root.glob(".morecore-paper-probe-*"))
+    print("Genuine JDK synthetic fixture: interrupted ZIP staging leaves no published or temporary archive")
