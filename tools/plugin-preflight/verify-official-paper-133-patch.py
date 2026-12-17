@@ -158,21 +158,38 @@ LINK_PROBE = """class BukkitLinkProbe {
     public static void main(String[] args) throws Exception {
         var apiPath = java.nio.file.Path.of(args[0]).toRealPath();
         var implPath = java.nio.file.Path.of(args[1]).toRealPath();
-        var loader = BukkitLinkProbe.class.getClassLoader();
-        if (args.length == 2 || args.length % 2 != 0) throw new IllegalArgumentException();
-        for (int i = 2; i < args.length; i += 2) {
-            var implementation = Class.forName(args[i], false, loader);
-            var api = Class.forName(args[i + 1], false, loader);
-            var actualImpl = java.nio.file.Path.of(
-                implementation.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath();
-            var actualApi = java.nio.file.Path.of(
-                api.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath();
-            if (!actualImpl.equals(implPath) || !actualApi.equals(apiPath) ||
-                    !api.isInterface() || !api.isAssignableFrom(implementation)) {
-                throw new IllegalStateException("Pinned artifact linkage mismatch: " + args[i]);
+        var libraryPaths = args[2].split(java.util.regex.Pattern.quote(java.io.File.pathSeparator));
+        var libraries = new java.net.URL[libraryPaths.length];
+        for (int i = 0; i < libraries.length; i++) {
+            libraries[i] = java.nio.file.Path.of(libraryPaths[i]).toUri().toURL();
+        }
+        if (args.length <= 3 || args.length % 2 == 0) throw new IllegalArgumentException();
+        try (var apiLoader = new java.net.URLClassLoader(libraries, ClassLoader.getPlatformClassLoader());
+             var implLoader = new java.net.URLClassLoader(
+                 new java.net.URL[] {implPath.toUri().toURL()}, apiLoader)) {
+            for (int i = 3; i < args.length; i += 2) {
+                try {
+                    Class.forName(args[i], false, apiLoader);
+                    throw new IllegalStateException("API loader unexpectedly resolved " + args[i]);
+                } catch (ClassNotFoundException expected) {
+                    // Implementations belong exclusively to the child loader.
+                }
+                var implementation = Class.forName(args[i], false, implLoader);
+                var api = Class.forName(args[i + 1], false, apiLoader);
+                var inheritedApi = Class.forName(args[i + 1], false, implLoader);
+                var actualImpl = java.nio.file.Path.of(
+                    implementation.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath();
+                var actualApi = java.nio.file.Path.of(
+                    api.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath();
+                if (implementation.getClassLoader() != implLoader || api.getClassLoader() != apiLoader ||
+                        inheritedApi != api || !actualImpl.equals(implPath) || !actualApi.equals(apiPath) ||
+                        !api.isInterface() || !api.isAssignableFrom(implementation)) {
+                    throw new IllegalStateException("Pinned artifact linkage mismatch: " + args[i]);
+                }
             }
         }
-        System.out.println("JVM linked " + (args.length - 2) / 2 + " pinned Bukkit implementation types without initialization.");
+        System.out.println("JVM linked " + (args.length - 3) / 2 + " pinned Bukkit implementation types without initialization.");
+        System.out.println("Parent API and child implementation loaders preserve one Bukkit type identity.");
     }
 }
 """
@@ -181,18 +198,17 @@ LINK_PROBE = """class BukkitLinkProbe {
 def verify_jvm_type_linkage(work, unshare, java, env, pins):
     source = work / "BukkitLinkProbe.java"
     source.write_text(LINK_PROBE, encoding="utf-8")
-    classpath = os.pathsep.join(str(work / path) for path in [
-        PATCHED_PATH, *(Path("libraries") / path for path in sorted(pins)),
-    ])
+    classpath = os.pathsep.join(str(work / "libraries" / path) for path in sorted(pins))
     links = [name for pair in BUKKIT_LINKS.items() for name in pair]
     result = subprocess.run(
-        [unshare, "-Urn", str(java), "-Xmx384M", "-Xverify:all", "--class-path", classpath,
-         str(source), str(work / PAPER_API_PATH), str(work / PATCHED_PATH), *links],
+        [unshare, "-Urn", str(java), "-Xmx384M", "-Xverify:all", "--class-path", str(work),
+         str(source), str(work / PAPER_API_PATH), str(work / PATCHED_PATH), classpath, *links],
         cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True,
         encoding="utf-8", timeout=45,
     )
     if result.returncode or result.stdout.strip() != (
-            f"JVM linked {len(BUKKIT_LINKS)} pinned Bukkit implementation types without initialization."):
+            f"JVM linked {len(BUKKIT_LINKS)} pinned Bukkit implementation types without initialization.\n"
+            "Parent API and child implementation loaders preserve one Bukkit type identity."):
         raise ValueError(f"offline JVM type linkage refused: {result.stderr.strip()[:500]}")
 
 
@@ -239,6 +255,7 @@ def main():
     print("Verified 3 CraftBukkit/Bukkit interface declarations in patched bytecode.")
     print("Verified 3 matching BlockData JVM descriptors in pinned API and implementation.")
     print(f"JVM linked {len(BUKKIT_LINKS)} pinned Bukkit implementation types without initialization.")
+    print("Parent API and child implementation loaders preserve one Bukkit type identity.")
     print(f"Patched server SHA-256: {PATCHED}")
     print("Minecraft was not started; EULA was not accepted.")
 
