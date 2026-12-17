@@ -57,10 +57,14 @@ public final class J0OwnedArchiveLifecycle {
         URL[] archive = {path.toUri().toURL()};
         ClassLoader host = Thread.currentThread().getContextClassLoader();
         String resource = "owned/lifecycle-context.fixture";
+        String unopened = "owned.DeferredArchiveFixture";
+        String unopenedBytes = "owned/DeferredArchiveFixture.class";
+        Class<?> type;
         URLClassLoader loader = new URLClassLoader(archive, ClassLoader.getPlatformClassLoader());
         try (loader) {
             require(!checkResource || host == null || host.getResource(resource) == null);
-            Class<?> type = Class.forName("owned.ArchiveFixturePlugin", false, loader);
+            type = Class.forName("owned.ArchiveFixturePlugin", false, loader);
+            require(loader.findResource(unopenedBytes) != null);
             require(type.getClassLoader() == loader && System.getProperty(MARKER) == null);
             // Inspect the exact callback signatures without initializing the class.
             var load = type.getMethod("load");
@@ -95,6 +99,16 @@ public final class J0OwnedArchiveLifecycle {
         }
         require(Thread.currentThread().getContextClassLoader() == host);
         require(!checkResource || loader.getResource(resource) == null);
+        require(loader.findResource(unopenedBytes) == null);
+        // Closing blocks new archive definitions; it does not unload or
+        // invalidate classes that this loader had already defined.
+        require(Class.forName(type.getName(), false, loader) == type);
+        try {
+            Class.forName(unopened, false, loader);
+            throw new AssertionError("closed loader defined a previously unresolved owned class");
+        } catch (ClassNotFoundException expected) {
+            require(System.getProperty(MARKER) == null);
+        }
     }
 
     /** Called only with the known archive embedded at fixture build time. */
@@ -122,5 +136,6 @@ public final class J0OwnedArchiveLifecycle {
         require(args.length == 1);
         run(Path.of(args[0]), false, false);
         System.out.println("Owned archive: reflection is inert; load, enable, stop run in order.");
+        System.out.println("Owned archive close: existing class identity retained, new class definition refused.");
     }
 }

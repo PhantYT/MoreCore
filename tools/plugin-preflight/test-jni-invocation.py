@@ -106,14 +106,28 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         write_header(loader, "owned_archive_loader", "fixed_jni_archive_loader_bytes.h")
         entry = "owned/ArchiveFixturePlugin.class"
         callback_class = compile_fixture("ArchiveFixturePlugin", root / "archive-class", entry)
+        deferred = root / "DeferredArchiveFixture.java"
+        deferred.write_text("package owned; public final class DeferredArchiveFixture {}", encoding="utf-8")
+        deferred_classes = root / "deferred-classes"
+        compiled = run(java_home / "bin/javac", "-proc:none", "--release", "17", "-d", deferred_classes, deferred)
+        assert compiled.returncode == 0, compiled.stderr
+        deferred_entry = "owned/DeferredArchiveFixture.class"
+        deferred_data = (deferred_classes / deferred_entry).read_bytes()
+        assert deferred_data.startswith(bytes.fromhex("cafebabe")) and 1 <= len(deferred_data) <= 8192
         owned_jar = root / "own-input.jar"
         with zipfile.ZipFile(owned_jar, "w") as packed:
             packed.writestr(zipfile.ZipInfo(entry), callback_class)
+            packed.writestr(zipfile.ZipInfo(deferred_entry), deferred_data)
             packed.writestr(zipfile.ZipInfo("owned/lifecycle-context.fixture"), b"archive-only")
         # Keep the existing standalone archive entry point as a regression.
         standalone = run(java_home / "bin/java", "-cp", root / "archive-loader", "J0OwnedArchiveLifecycle", owned_jar)
         assert standalone.returncode == 0 and not standalone.stderr, standalone.stderr
-        assert standalone.stdout == "Owned archive: reflection is inert; load, enable, stop run in order.\n"
+        close_line = "Owned archive close: existing class identity retained, new class definition refused."
+        assert standalone.stdout.splitlines() == [
+            "Owned archive: reflection is inert; load, enable, stop run in order.",
+            close_line,
+        ], standalone.stdout
+        print(close_line)
         # A single-archive fixture must never resolve paths named by that archive.
         for hidden_entry, contents, reason in [
             ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\nClass-Path: side.jar\n\n",
