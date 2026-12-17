@@ -170,16 +170,25 @@ pub fn pending_digest(bytes: &[u8]) -> [u8; 32] {
 /// A prior prepare may have published a marker but failed to sync its directory.
 /// Missing or mismatched markers are left unchanged under the single-owner lease.
 pub fn sync_pending(dir: &Path, expected_digest: [u8; 32]) -> io::Result<bool> {
+    sync_pending_with_fence(dir, expected_digest, open_directory_for_sync)
+}
+
+fn sync_pending_with_fence(
+    dir: &Path,
+    expected_digest: [u8; 32],
+    fence: impl FnOnce(&Path) -> io::Result<File>,
+) -> io::Result<bool> {
     let dir = path_in_owned_dir(dir)?;
-    let Some((file, bytes)) = open_marker(&dir.join(MARKER))? else {
+    let path = dir.join(MARKER);
+    let Some((file, bytes)) = open_marker(&path)? else {
         return Ok(false);
     };
     if bytes.is_empty() || pending_digest(&bytes) != expected_digest {
         return Ok(false);
     }
     file.sync_all()?;
-    open_directory_for_sync(&dir)?;
-    Ok(true)
+    fence(&dir)?;
+    marker_still_matches(&path, &file, &bytes)
 }
 
 /// Remove a matching marker under the caller's single-owner lease. Pass only
@@ -205,7 +214,16 @@ fn clear_pending_with_fence(
     let directory = fence(&dir)?;
     // The preflight sync may take time. Revalidate the named marker before
     // removing it; the caller must still hold the exclusive owner lease.
-    let Some((current, visible)) = open_marker(&path)? else {
+    if !marker_still_matches(&path, &original, &bytes)? {
+        return Ok(false);
+    }
+    fs::remove_file(path)?;
+    directory.sync_all()?;
+    Ok(true)
+}
+
+fn marker_still_matches(path: &Path, original: &File, bytes: &[u8]) -> io::Result<bool> {
+    let Some((current, visible)) = open_marker(path)? else {
         return Ok(false);
     };
     if visible != bytes {
@@ -222,8 +240,6 @@ fn clear_pending_with_fence(
     }
     #[cfg(not(unix))]
     let _ = (original, current);
-    fs::remove_file(path)?;
-    directory.sync_all()?;
     Ok(true)
 }
 
@@ -274,6 +290,27 @@ mod tests {
         prepare_pending(&dir.0, b"second").unwrap();
         assert_eq!(read_pending(&dir.0).unwrap().as_deref(), Some(&b"second"[..]));
         assert_eq!(fs::read(partial).unwrap(), b"partial");
+    }
+
+    #[test]
+    fn sync_pending_refuses_identical_replacement_at_directory_fence() {
+        let dir = OwnedDir::new();
+        let marker = dir.0.join(MARKER);
+        let detached = dir.0.join("detached");
+        let bytes = b"validated transaction";
+        let digest = pending_digest(bytes);
+        prepare_pending(&dir.0, bytes).unwrap();
+
+        let synced = sync_pending_with_fence(&dir.0, digest, |parent| {
+            fs::rename(&marker, &detached)?;
+            fs::write(&marker, bytes)?;
+            open_directory_for_sync(parent)
+        })
+        .unwrap();
+        assert!(!synced);
+        assert_eq!(fs::read(&marker).unwrap(), bytes);
+        assert_eq!(fs::read(&detached).unwrap(), bytes);
+        assert!(sync_pending(&dir.0, digest).unwrap());
     }
 
     #[test]
