@@ -27,6 +27,10 @@ public final class Provider {
         System.setProperty("owned.dependency.trace",
             System.getProperty("owned.dependency.trace") + ",provider.disable");
     }
+    public static void onDisableFailing() {
+        onDisable();
+        throw new IllegalStateException("fixed provider teardown failure");
+    }
 }
 """
 
@@ -160,7 +164,7 @@ public final class OwnedDependencyLifecycle {
         }
     }
 
-    private static void verifyExceptionalShutdown(URL provider, URL consumer) throws Exception {
+    private static void verifyExceptionalShutdown(URL provider, URL consumer, boolean failProviderCleanup) throws Exception {
         require(System.getProperty(TRACE) == null);
         ClassLoader platform = ClassLoader.getPlatformClassLoader();
         try (URLClassLoader parent = new URLClassLoader(new URL[] {provider}, platform);
@@ -168,27 +172,32 @@ public final class OwnedDependencyLifecycle {
             var dependency = Class.forName("owned.Provider", false, parent);
             var dependent = Class.forName("owned.Consumer", false, child);
             require(startProvider(dependency.getMethod("onEnable", boolean.class), false));
-            var disableProvider = dependency.getMethod("onDisable");
+            var disableProvider = dependency.getMethod(failProviderCleanup ? "onDisableFailing" : "onDisable");
             try {
-                // A failed consumer enable remains the primary error when rollback also fails.
+                dependent.getMethod("onEnable", boolean.class).invoke(null, true);
+                throw new AssertionError("consumer did not fail");
+            } catch (InvocationTargetException startFailure) {
                 try {
-                    dependent.getMethod("onEnable", boolean.class).invoke(null, true);
-                    throw new AssertionError("consumer did not fail");
-                } catch (InvocationTargetException startFailure) {
+                    dependent.getMethod("onDisableFailing").invoke(null);
+                    throw new AssertionError("consumer shutdown did not fail");
+                } catch (InvocationTargetException stopFailure) {
+                    startFailure.addSuppressed(stopFailure.getCause());
+                } finally {
                     try {
-                        dependent.getMethod("onDisableFailing").invoke(null);
-                        throw new AssertionError("consumer shutdown did not fail");
+                        disableProvider.invoke(null);
+                        require(!failProviderCleanup);
                     } catch (InvocationTargetException stopFailure) {
+                        require(failProviderCleanup);
                         startFailure.addSuppressed(stopFailure.getCause());
                     }
-                    throw startFailure;
-                } finally {
-                    disableProvider.invoke(null);
                 }
-            } catch (InvocationTargetException error) {
-                require("fixed consumer failure".equals(error.getCause().getMessage()));
-                require(error.getSuppressed().length == 1
-                        && "fixed consumer teardown failure".equals(error.getSuppressed()[0].getMessage()));
+                require("fixed consumer failure".equals(startFailure.getCause().getMessage()));
+                var suppressed = startFailure.getSuppressed();
+                require(suppressed.length == (failProviderCleanup ? 2 : 1)
+                        && "fixed consumer teardown failure".equals(suppressed[0].getMessage()));
+                if (failProviderCleanup) {
+                    require("fixed provider teardown failure".equals(suppressed[1].getMessage()));
+                }
             }
             require("provider.enable,consumer.enable,consumer.disable,provider.disable"
                     .equals(System.getProperty(TRACE)));
@@ -208,7 +217,8 @@ public final class OwnedDependencyLifecycle {
         require(cycle(provider, consumer, true, false, false, true).equals("provider.enable,provider.disable"));
         require(cycle(provider, consumer, true, false, false, false).equals("provider.enable,provider.disable"));
         require(cycle(provider, consumer, false, false, false, false).equals(sequence));
-        verifyExceptionalShutdown(provider, consumer);
+        verifyExceptionalShutdown(provider, consumer, false);
+        verifyExceptionalShutdown(provider, consumer, true);
         require(cycle(provider, consumer, false, false, false, true).equals(sequence));
     }
 
@@ -234,7 +244,7 @@ public final class OwnedDependencyLifecycle {
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         verify(Path.of("."));
-        System.out.println("Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, suppressed teardown and reload");
+        System.out.println("Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, ordered dual teardown failures and reload");
     }
 }
 """
@@ -281,7 +291,7 @@ def main(jdk):
                                 cwd=root, env=clean_environment(), capture_output=True, text=True, timeout=20, check=True)
         assert not result.stderr, result.stderr
         assert result.stdout.splitlines() == [
-            "Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, suppressed teardown and reload"
+            "Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, ordered dual teardown failures and reload"
         ]
         print(result.stdout.strip())
 
