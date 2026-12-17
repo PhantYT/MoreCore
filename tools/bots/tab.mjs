@@ -19,6 +19,7 @@ let tx = 400
 const volatile = process.env.MC_TAB_VOLATILE === '1'
 const single = process.env.MC_TAB_SINGLE === '1'
 const mode = single ? 'single' : 'regions'
+const testSoundFeedback = process.env.MC_TAB_SOUND_FEEDBACK === '1'
 const testLocalTp = process.env.MC_TAB_LOCAL_TP === '1'
 const stopSyntax = process.env.MC_TAB_STOP_SYNTAX === '1'
 const difficulty = volatile ? 'peaceful' : 'hard'
@@ -733,6 +734,35 @@ try {
     await expectCommand(admin, `/tp ${guest.username}`, /commands.teleport.success.entity.single/)
     assert.equal(guest.playsound.length, prePlays.get(guest) + 3)
     assert.ok(clients.filter(c => c !== guest).every(c => c.playsound.length === prePlays.get(c)))
+    if (testSoundFeedback) {
+      console.log(`CONTROL ${version}: sound-feedback scope=playsound; prior radius, loss and audio-only checks passed.`)
+      const initial = clients.map(c => c.playsound.length)
+      const single = await expectCommand(admin, `/playsound block.note_block.harp music ${guest.username}`, /commands.playsound.success.single/)
+      assert.ok(single.includes('minecraft:block.note_block.harp') && single.includes(guest.username), single)
+      await until(() => guest.playsound.length === initial[i * 2 + 1] + 1, 'Targeted success did not deliver an audio packet')
+      assert.deepEqual(clients.map(c => c.playsound.length),
+        initial.map((n, j) => n + Number(j === i * 2 + 1)))
+      // Earlier version legs leave live tag-reconnect fixtures connected.
+      const audience = [...clients, ...reconnectClients].filter(c => !c.ended)
+      const delivered = new Map(audience.map(c => [c, 0]))
+      const listeners = new Map(audience.map(c => [c, (data, meta) => {
+        if (['sound_effect', 'named_sound_effect'].includes(meta.name) &&
+            JSON.stringify(data).includes('block.note_block.harp')) {
+          delivered.set(c, delivered.get(c) + 1)
+        }
+      }]))
+      for (const [c, listener] of listeners) c.client.on('packet', listener)
+      try {
+        const plural = await expectCommand(admin, '/playsound block.note_block.harp music @a ~ ~ ~ 1 1 .25', /commands.playsound.success.multiple/)
+        assert.ok(plural.includes('minecraft:block.note_block.harp') &&
+          plural.replaceAll('\\', '').includes(`"${audience.length}"`), plural)
+        assert.ok(audience.every(c => !plural.includes(c.username)), plural)
+        await until(() => audience.every(c => delivered.get(c) === 1), 'Feedback count did not match delivered audio')
+      } finally {
+        for (const [c, listener] of listeners) c.client.off('packet', listener)
+      }
+      console.log(`PASS ${version}: sound-feedback scope=playsound; actual single listener or exact delivered count.`)
+    }
     assert.match(JSON.stringify(admin.tree), /"stopsound"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"stopsound"/)
     await complete(guest, '/stopsound @', 11, 1, [])

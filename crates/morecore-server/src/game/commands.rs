@@ -5100,6 +5100,15 @@ fn command_sound_delivery(options: SoundOptions, listener: [f64; 3]) -> Option<(
     }
 }
 
+fn playsound_feedback(sound: &morecore_types::Identifier, recipients: usize, first_player: &str) -> Text {
+    let (key, target) = if recipients == 1 {
+        ("commands.playsound.success.single", first_player.to_owned())
+    } else {
+        ("commands.playsound.success.multiple", recipients.to_string())
+    };
+    tr(key, vec![Text::literal(sound.to_string()), Text::literal(target)])
+}
+
 fn play_sound_command(g: &mut Game, src: Source, sound: &str, category: &str, target: &str, args: &[&str]) {
     use morecore_protocol::packets::play::CommandSound;
     let (Some(sound), Some(category)) = (common_command_sound(sound), sound_category(category)) else {
@@ -5136,10 +5145,11 @@ fn play_sound_command(g: &mut Game, src: Source, sound: &str, category: &str, ta
             command_sound_delivery(options, player.pos).map(|(pos, volume)| (player.id, pos, volume))
         })
         .collect();
-    if recipients.is_empty() {
+    let Some(&(first, _, _)) = recipients.first() else {
         error(g, src, tr("commands.playsound.failed", Vec::new()));
         return;
-    }
+    };
+    let feedback = playsound_feedback(&sound, recipients.len(), g.player(first).name());
     let seed = g.tick.rotate_left(21) as i64;
     for (id, pos, volume) in recipients {
         g.player_mut(id).conn.send(&CommandSound {
@@ -5151,6 +5161,7 @@ fn play_sound_command(g: &mut Game, src: Source, sound: &str, category: &str, ta
             seed,
         });
     }
+    reply(g, src, feedback);
 }
 
 fn parse_stop_sound(args: &[&str]) -> Option<(Option<SoundCategory>, Option<morecore_types::Identifier>)> {
@@ -7792,6 +7803,19 @@ mod tests {
         assert!(particle_reaches([512.499, 64.5, -0.5], viewer, true));
         assert!(!particle_reaches([512.5, 64.5, -0.5], viewer, true));
         assert!(!particle_reaches([0.5, -447.5, -0.5], viewer, true));
+    }
+
+    #[test]
+    fn exact_playsound_feedback_names_one_listener_or_counts_multiple() {
+        let sound = common_command_sound("block.note_block.harp").unwrap();
+        assert_eq!(
+            playsound_feedback(&sound, 1, "Example").to_plain(),
+            "commands.playsound.success.single minecraft:block.note_block.harp Example"
+        );
+        assert_eq!(
+            playsound_feedback(&sound, 4, "NotDisclosed").to_plain(),
+            "commands.playsound.success.multiple minecraft:block.note_block.harp 4"
+        );
     }
 
     #[test]
