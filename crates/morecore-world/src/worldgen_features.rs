@@ -1819,12 +1819,90 @@ mod natural_gravel_blackstone_tests {
     }
 }
 
+/// Apply just the default blackstone ore feature to an owned carved Nether
+/// 3×3. All writes are published together without lighting or world I/O.
+pub fn place_seeded_offline_nether_blackstone_ore(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<crate::worldgen_magma::NetherBlackstoneOreRun> {
+    let report = preview_carved_nether_blackstone_ore(chunks, seed)?;
+    let blackstone = BlockState::default_of("blackstone")?;
+    let writes = report
+        .attempts
+        .iter()
+        .flat_map(|call| call.writes.iter().copied());
+    apply_selected_nether_ore_writes(chunks, writes.map(|at| (at, blackstone)))?;
+    Some(report)
+}
+
 #[cfg(test)]
 mod natural_blackstone_ore_tests {
     use super::*;
     use crate::worldgen_carver::stage_carved_nether_chunk;
     use morecore_types::ChunkPos;
     use std::fmt::Write;
+
+    #[test]
+    fn offline_blackstone_ore_application_matches_native_writes_and_biome_rejection() {
+        for (center_x, native) in [
+            (
+                4,
+                include_str!("../../../tools/datagen/worldgen-nether-natural-blackstone-ore-1.21.11.txt"),
+            ),
+            (
+                -2,
+                include_str!(
+                    "../../../tools/datagen/worldgen-nether-natural-blackstone-ore-rejected-1.21.11.txt"
+                ),
+            ),
+        ] {
+            let mut chunks = std::array::from_fn(|i| {
+                let pos = ChunkPos::new(center_x + (i % 3) as i32 - 1, -16 + (i / 3) as i32 - 1);
+                stage_carved_nether_chunk(0, pos).unwrap().chunk
+            });
+            let expected: Vec<[i32; 3]> = native
+                .lines()
+                .filter_map(|line| {
+                    let coordinates = line.strip_prefix("write ")?;
+                    Some(
+                        coordinates
+                            .split_whitespace()
+                            .map(|n| n.parse().unwrap())
+                            .collect::<Vec<_>>()
+                            .try_into()
+                            .unwrap(),
+                    )
+                })
+                .collect();
+            let source = chunks.clone();
+            let result = place_seeded_offline_nether_blackstone_ore(&mut chunks, 0).unwrap();
+            assert_eq!(
+                result
+                    .attempts
+                    .into_iter()
+                    .flat_map(|a| a.writes)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            let blackstone = BlockState::default_of("blackstone").unwrap();
+            let expected: std::collections::BTreeSet<_> = expected.into_iter().collect();
+            for (before, after) in source.iter().zip(&chunks) {
+                let pos = before.pos();
+                for x in pos.x * 16..pos.x * 16 + 16 {
+                    for z in pos.z * 16..pos.z * 16 + 16 {
+                        for y in 0..128 {
+                            let state = if expected.contains(&[x, y, z]) {
+                                blackstone
+                            } else {
+                                before.block(x, y, z)
+                            };
+                            assert_eq!(after.block(x, y, z), state, "{x},{y},{z}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn natural_blackstone_ore_preview_matches_native_writes_and_biome_rejection() {
