@@ -19,6 +19,7 @@ let tx = 400
 const volatile = process.env.MC_TAB_VOLATILE === '1'
 const single = process.env.MC_TAB_SINGLE === '1'
 const mode = single ? 'single' : 'regions'
+const testStopSoundFeedback = process.env.MC_TAB_STOPSOUND_FEEDBACK === '1'
 const testSoundFeedback = process.env.MC_TAB_SOUND_FEEDBACK === '1'
 const testLocalTp = process.env.MC_TAB_LOCAL_TP === '1'
 const stopSyntax = process.env.MC_TAB_STOP_SYNTAX === '1'
@@ -783,6 +784,34 @@ try {
     await expectCommand(admin, '/stopsound @a[limit=1]', /argument.entity.notfound.player/)
     assert.ok(clients.filter(c => c !== guest).every(c => c.stopsound.length === preStops.get(c)))
     assert.equal(guest.stopsound.length, preStops.get(guest) + 4)
+    if (testStopSoundFeedback) {
+      console.log(`CONTROL ${version}: stop-sound-feedback scope=packet; prior four wire flag controls passed.`)
+      const initial = clients.map(c => c.stopsound.length)
+      for (const [suffix, expected, args] of [
+        ['', 'sourceless.any', []],
+        [' music', 'source.any', ['music']],
+        [' * block.note_block.harp', 'sourceless.sound', ['minecraft:block.note_block.harp']],
+        [' player minecraft:block.note_block.harp', 'source.sound', ['minecraft:block.note_block.harp', 'player']]
+      ]) {
+        const response = await expectCommand(admin, `/stopsound ${guest.username}${suffix}`, new RegExp('commands[.]stopsound[.]success[.]' + expected.replace('.', '[.]')))
+        const body = response.replaceAll('\\', '')
+        let order = body.indexOf(`commands.stopsound.success.${expected}`)
+        for (const arg of args) {
+          const index = body.indexOf(`"${arg}"`, order + 1)
+          assert.ok(index > order, body)
+          order = index
+        }
+      }
+      await until(() => guest.stopsound.length === initial[i * 2 + 1] + 4, 'Feedback fixture missed targeted stop packets')
+      assert.deepEqual(guest.stopsound.slice(initial[i * 2 + 1]).map(p => p.flags), [0, 1, 2, 3])
+      assert.deepEqual(clients.map(c => c.stopsound.length),
+        initial.map((n, j) => n + (j === i * 2 + 1 ? 4 : 0)))
+      const before = clients.map(c => c.stopsound.length)
+      await expectCommand(admin, '/stopsound @a', /commands.stopsound.success.sourceless.any/)
+      await until(() => clients.every((c, j) => c.stopsound.length === before[j] + 1), 'Broadcast did not deliver exact stop packets')
+      assert.ok(clients.every(c => c.stopsound.at(-1).flags === 0))
+      console.log(`PASS ${version}: stop-sound-feedback scope=packet; four message variants and broadcast delivery.`)
+    }
     assert.match(JSON.stringify(admin.tree), /"title"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"title"/)
     await complete(guest, '/title ', 7, 0, [])

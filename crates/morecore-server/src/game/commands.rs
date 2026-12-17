@@ -5209,6 +5209,30 @@ fn parse_stop_sound(args: &[&str]) -> Option<(Option<SoundCategory>, Option<more
     })
 }
 
+fn stopsound_feedback(category: Option<SoundCategory>, sound: Option<&morecore_types::Identifier>) -> Text {
+    let source = category.and_then(|category| {
+        SOUND_CATEGORIES
+            .iter()
+            .find(|(_, value)| *value == category)
+            .map(|(name, _)| *name)
+    });
+    match (source, sound) {
+        (Some(source), Some(sound)) => tr(
+            "commands.stopsound.success.source.sound",
+            vec![Text::literal(sound.to_string()), Text::literal(source)],
+        ),
+        (Some(source), None) => tr(
+            "commands.stopsound.success.source.any",
+            vec![Text::literal(source)],
+        ),
+        (None, Some(sound)) => tr(
+            "commands.stopsound.success.sourceless.sound",
+            vec![Text::literal(sound.to_string())],
+        ),
+        (None, None) => tr("commands.stopsound.success.sourceless.any", Vec::new()),
+    }
+}
+
 /// Parse nonnegative ticks, seconds or days, capped to an hour per phase.
 fn title_time(value: &str) -> Option<i32> {
     if value.starts_with('+') {
@@ -5769,7 +5793,12 @@ pub(super) fn run_measured(
             };
             let recipient = match (args[0], src) {
                 ("@a", _) => {
+                    if g.players().next().is_none() {
+                        error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+                        return;
+                    }
                     g.broadcast(&packet);
+                    reply(g, src, stopsound_feedback(category, sound.as_ref()));
                     return;
                 }
                 ("@s", Source::Player(id)) => Some(id),
@@ -5779,6 +5808,7 @@ pub(super) fn run_measured(
             };
             if let Some(id) = recipient {
                 g.player_mut(id).conn.send(&packet);
+                reply(g, src, stopsound_feedback(category, sound.as_ref()));
             } else {
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
@@ -7885,6 +7915,31 @@ mod tests {
             &["0", "0", "0", "1", "1", "1.01"],
         ] {
             assert!(parse_sound_options([0.0; 3], bad).is_none());
+        }
+    }
+
+    #[test]
+    fn exact_stopsound_feedback_preserves_filter_order_in_all_four_forms() {
+        let sound = common_command_sound("block.note_block.harp").unwrap();
+        for (category, id, expected) in [
+            (None, None, "commands.stopsound.success.sourceless.any"),
+            (
+                Some(SoundCategory::Music),
+                None,
+                "commands.stopsound.success.source.any music",
+            ),
+            (
+                None,
+                Some(&sound),
+                "commands.stopsound.success.sourceless.sound minecraft:block.note_block.harp",
+            ),
+            (
+                Some(SoundCategory::Player),
+                Some(&sound),
+                "commands.stopsound.success.source.sound minecraft:block.note_block.harp player",
+            ),
+        ] {
+            assert_eq!(stopsound_feedback(category, id).to_plain(), expected);
         }
     }
 
