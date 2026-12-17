@@ -302,10 +302,14 @@ fn record(
     }
 }
 
+/// Cap the retained scratch allocation after a large one-off claim.
+const RETAINED_ASSIGNMENTS: usize = 1024;
+
 /// The regions of one world.
 pub struct Regionizer<T> {
     slots: Vec<Option<T>>,
     free: Vec<RegionId>,
+    assignment_work: Vec<(RegionId, SectionPos)>,
     owner: FxHashMap<SectionPos, RegionId>,
     /// One region for everything (`threading.mode = single`).
     single: bool,
@@ -316,6 +320,7 @@ impl<T: RegionData> Regionizer<T> {
         Self {
             slots: Vec::new(),
             free: Vec::new(),
+            assignment_work: Vec::new(),
             owner: FxHashMap::default(),
             single,
         }
@@ -400,7 +405,7 @@ impl<T: RegionData> Regionizer<T> {
     ) -> Vec<RegionId> {
         let assignment_start = timer(&timing);
         let mut changed = Vec::new();
-        let mut work = Vec::new();
+        let mut work = std::mem::take(&mut self.assignment_work);
         for (id, region) in self.iter_mut() {
             work.extend(region.sections_mut().wanted.drain(..).map(|s| (id, s)));
         }
@@ -409,7 +414,7 @@ impl<T: RegionData> Regionizer<T> {
         }
         // Regions absorbed during this call, to their surviving region.
         let mut absorbed: FxHashMap<RegionId, RegionId> = FxHashMap::default();
-        for (id, s) in work {
+        for (id, s) in work.drain(..) {
             let mut id = current_region(id, &mut absorbed);
             match self.slot_mut(id).sections().map.get(&s) {
                 Some(sec) if !sec.owned => {}
@@ -452,6 +457,9 @@ impl<T: RegionData> Regionizer<T> {
                 sec.owned = true;
                 self.owner.insert(s, id);
             }
+        }
+        if work.capacity() <= RETAINED_ASSIGNMENTS {
+            self.assignment_work = work;
         }
         self.free.extend(absorbed.keys().copied());
         record(&mut timing, assignment_start, |t| &mut t.assignment);
@@ -1029,6 +1037,47 @@ mod tests {
             assert_eq!(region_of(&r, 1), region);
             r.check();
         }
+    }
+
+    #[test]
+    fn assignment_scratch_matches_fresh_buffer_and_drops_large_allocations() {
+        let run = |reuse: bool| {
+            let mut r = Regionizer::<Things>::new(false);
+            let mut trace = Vec::new();
+            for tick in 1..=12 {
+                if tick >= 3 {
+                    remove(&mut r, (tick - 2) as u32);
+                }
+                add(&mut r, tick as u32, s((tick % 4) as i32, 0));
+                if !reuse {
+                    r.assignment_work = Vec::new();
+                }
+                let mut timing = ResolverTiming::default();
+                let changed = r.resolve_timed(tick, Some(&mut timing));
+                assert!(r.assignment_work.is_empty());
+                assert!(r.assignment_work.capacity() > 0);
+                assert!(r.assignment_work.capacity() <= RETAINED_ASSIGNMENTS);
+                r.check();
+                trace.push((
+                    changed,
+                    r.free.clone(),
+                    r.owner.clone(),
+                    r.iter().map(|(id, d)| (id, d.items.clone())).collect::<Vec<_>>(),
+                    timing.wanted_entries,
+                ));
+            }
+            trace
+        };
+        assert_eq!(run(true), run(false));
+
+        let mut large = Regionizer::<Things>::new(true);
+        for i in 0..=RETAINED_ASSIGNMENTS {
+            add(&mut large, i as u32, s(i as i32, 0));
+        }
+        large.resolve(1);
+        assert!(large.assignment_work.is_empty());
+        assert_eq!(large.assignment_work.capacity(), 0);
+        assert_eq!(large.owner.len(), RETAINED_ASSIGNMENTS + 1);
     }
 
     #[test]
