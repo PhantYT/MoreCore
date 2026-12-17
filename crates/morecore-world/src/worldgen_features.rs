@@ -1388,6 +1388,23 @@ pub fn preview_carved_nether_gold_pair(
     )
 }
 
+/// Apply only the two vanilla gold variants, in their placement order, to
+/// owned carved Nether scratch. No live world, lighting, or disk writes.
+pub fn place_seeded_offline_nether_gold_pair(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<[crate::worldgen_magma::NetherGoldOreRun; 2]> {
+    let report = preview_carved_nether_gold_pair(chunks, seed)?;
+    let gold = BlockState::default_of("nether_gold_ore")?;
+    let writes = report
+        .iter()
+        .flat_map(|run| &run.attempts)
+        .flat_map(|call| call.writes.iter().copied())
+        .map(|at| (at, gold));
+    apply_selected_nether_ore_writes(chunks, writes)?;
+    Some(report)
+}
+
 #[cfg(test)]
 mod natural_gold_ore_tests {
     use super::*;
@@ -1396,12 +1413,13 @@ mod natural_gold_ore_tests {
     use std::fmt::Write;
 
     #[test]
-    fn natural_carved_gold_pair_preview_matches_native_java() {
+    fn natural_carved_gold_pair_application_matches_native_java() {
         let chunks = std::array::from_fn(|i| {
             let pos = ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 17);
             stage_carved_nether_chunk(0, pos).unwrap().chunk
         });
-        let runs = preview_carved_nether_gold_pair(&chunks, 0).unwrap();
+        let mut applied = chunks.clone();
+        let runs = place_seeded_offline_nether_gold_pair(&mut applied, 0).unwrap();
         let mut actual = String::from("seed 0 0 -16\n");
         let (mut seam, mut accepted) = (0, 0);
         let mut all_writes = HashSet::new();
@@ -1441,9 +1459,24 @@ mod natural_gold_ore_tests {
             actual,
             include_str!("../../../tools/datagen/worldgen-nether-natural-gold-ore-1.21.11.txt")
         );
+        for (original, placed) in chunks.iter().zip(&applied) {
+            let pos = original.pos();
+            for x in pos.x * 16..pos.x * 16 + 16 {
+                for z in pos.z * 16..pos.z * 16 + 16 {
+                    for y in 0..128 {
+                        if all_writes.contains(&[x, y, z]) {
+                            assert_eq!(placed.block(x, y, z).block().name, "nether_gold_ore");
+                        } else {
+                            assert_eq!(placed.block(x, y, z), original.block(x, y, z));
+                        }
+                    }
+                }
+            }
+        }
         let mut invalid = chunks;
         invalid.swap(0, 1);
-        assert!(preview_carved_nether_gold_pair(&invalid, 0).is_none());
+        assert!(place_seeded_offline_nether_gold_pair(&mut invalid, 0).is_none());
+        assert_eq!(invalid[0].pos(), applied[1].pos());
     }
 }
 
