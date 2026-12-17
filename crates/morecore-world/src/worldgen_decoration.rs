@@ -47,6 +47,27 @@ fn biome_mask(name: &str) -> u8 {
 /// a 3×3 neighborhood, in native step and feature index order. Unknown biome
 /// names are outside the default Nether source and do not admit any feature.
 pub fn default_nether_decoration_schedule(neighbor_biomes: [&[&str]; 9]) -> Vec<NetherDecorationSlot> {
+    admitted_slots(neighbor_biomes).collect()
+}
+
+/// Plan independently seeded native feature streams in dispatch order without
+/// allocating a schedule or re-deriving the chunk seed for each slot.
+/// An out-of-range block origin rejects the entire plan before iteration.
+pub fn seeded_nether_decoration_schedule(
+    neighbor_biomes: [&[&str]; 9],
+    world_seed: i64,
+    pos: ChunkPos,
+) -> Option<impl Iterator<Item = (NetherDecorationSlot, DecorationRandom)> + use<>> {
+    let seed = DecorationRandom::decoration_seed(world_seed, pos.x.checked_mul(16)?, pos.z.checked_mul(16)?);
+    Some(admitted_slots(neighbor_biomes).map(move |slot| {
+        (
+            slot,
+            DecorationRandom::from_decoration_seed(seed, slot.index, slot.step),
+        )
+    }))
+}
+
+fn admitted_slots(neighbor_biomes: [&[&str]; 9]) -> impl Iterator<Item = NetherDecorationSlot> + use<> {
     let mask = neighbor_biomes
         .into_iter()
         .flatten()
@@ -54,8 +75,7 @@ pub fn default_nether_decoration_schedule(neighbor_biomes: [&[&str]; 9]) -> Vec<
     CATALOG
         .iter()
         .copied()
-        .filter(|slot| slot.biomes & mask != 0)
-        .collect()
+        .filter(move |slot| slot.biomes & mask != 0)
 }
 
 const fn slot(
@@ -163,18 +183,23 @@ mod tests {
         .enumerate()
         {
             writeln!(actual, "case {i}").unwrap();
-            for slot in default_nether_decoration_schedule(palettes) {
-                let mut random = slot.random(-815, center).unwrap();
+            let mut observed = Vec::new();
+            for (slot, mut random) in seeded_nether_decoration_schedule(palettes, -815, center).unwrap() {
+                observed.push(slot);
+                let mut single = slot.random(-815, center).unwrap();
+                let first = random.next_u64();
+                assert_eq!(single.next_u64(), first);
+                for _ in 0..=observed.len() {
+                    assert_eq!(random.next_u64(), single.next_u64());
+                }
                 writeln!(
                     actual,
                     "feature {} {} {} -48,0,64 {:016x}",
-                    slot.step,
-                    slot.index,
-                    slot.placed,
-                    random.next_u64()
+                    slot.step, slot.index, slot.placed, first
                 )
                 .unwrap();
             }
+            assert_eq!(observed, default_nether_decoration_schedule(palettes));
         }
         assert_eq!(
             actual,
@@ -182,5 +207,17 @@ mod tests {
         );
         assert!(default_nether_decoration_schedule([p; 9]).is_empty());
         assert_eq!(CATALOG.len(), 37);
+        assert!(seeded_nether_decoration_schedule([w; 9], 0, ChunkPos::new(i32::MAX, 0)).is_none());
+        assert!(seeded_nether_decoration_schedule([w; 9], 0, ChunkPos::new(0, i32::MIN)).is_none());
+        assert!(
+            seeded_nether_decoration_schedule([w; 9], 0, ChunkPos::new(i32::MIN / 16, i32::MAX / 16))
+                .is_some()
+        );
+        assert_eq!(
+            seeded_nether_decoration_schedule([p; 9], 0, center)
+                .unwrap()
+                .count(),
+            0
+        );
     }
 }

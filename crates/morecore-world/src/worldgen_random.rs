@@ -371,17 +371,25 @@ pub struct DecorationRandom(XoroshiroRandom);
 
 impl DecorationRandom {
     pub fn feature(world_seed: i64, x: i32, z: i32, index: i32, step: i32) -> (i64, Self) {
+        let decoration = Self::decoration_seed(world_seed, x, z);
+        (decoration, Self::from_decoration_seed(decoration, index, step))
+    }
+
+    pub(crate) fn decoration_seed(world_seed: i64, x: i32, z: i32) -> i64 {
         let mut root = Self(XoroshiroRandom::from_seed(world_seed));
         let x_factor = root.next_u64() as i64 | 1;
         let z_factor = root.next_u64() as i64 | 1;
-        let decoration = i64::from(x)
+        i64::from(x)
             .wrapping_mul(x_factor)
             .wrapping_add(i64::from(z).wrapping_mul(z_factor))
-            ^ world_seed;
+            ^ world_seed
+    }
+
+    pub(crate) fn from_decoration_seed(decoration: i64, index: i32, step: i32) -> Self {
         let feature = decoration
             .wrapping_add(i64::from(index))
             .wrapping_add(i64::from(step.wrapping_mul(10_000)));
-        (decoration, Self(XoroshiroRandom::from_seed(feature)))
+        Self(XoroshiroRandom::from_seed(feature))
     }
 
     fn next_bits(&mut self, width: u32) -> u32 {
