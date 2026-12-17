@@ -166,7 +166,7 @@ impl RegionFile {
         Self::from_read_handle(File::open(path)?, pos)
     }
 
-    /// Parse a region through a file handle already opened and checked by the caller.
+    /// Parse a region from offset zero through a file handle already opened and checked by the caller.
     pub fn from_read_handle(file: File, pos: RegionPos) -> io::Result<Self> {
         Self::load(file, pos, OpenMode::Read)
     }
@@ -214,6 +214,7 @@ impl RegionFile {
             if len < HEADER as u64 {
                 return Err(invalid("truncated Anvil header"));
             }
+            file.seek(SeekFrom::Start(0))?;
             file.read_exact(&mut header)?;
         }
         let sectors = len.div_ceil(SECTOR as u64);

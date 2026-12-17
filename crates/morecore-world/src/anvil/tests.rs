@@ -55,6 +55,32 @@ fn negative_coordinates_and_occupied_slots_follow_vanilla() {
 }
 
 #[test]
+fn anvil_checked_read_handle_rewinds_before_loading_header() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    let mut writer = RegionFile::open_or_create(&path, REGION).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 42, b"saved payload")
+        .unwrap();
+    drop(writer);
+    let before = std::fs::read(&path).unwrap();
+
+    let mut checked = File::open(&path).unwrap();
+    let mut first_word = [0; 4];
+    checked.read_exact(&mut first_word).unwrap();
+    assert_eq!(checked.stream_position().unwrap(), 4);
+    let mut reader = RegionFile::from_read_handle(checked, REGION).unwrap();
+    assert_eq!(
+        reader.next_occupied_slot(0).unwrap(),
+        Some(REGION.slot(A).unwrap())
+    );
+    let record = reader.read_chunk(A).unwrap().unwrap();
+    assert_eq!(record.payload, ChunkPayload::Inline(b"saved payload".to_vec()));
+    assert_eq!(record.timestamp, 42);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn stale_anvil_writer_refuses_to_overwrite_another_slots_sectors() {
     let temp = Temp::new();
     let path = temp.file(REGION);
