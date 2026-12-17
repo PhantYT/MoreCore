@@ -284,9 +284,22 @@ impl RegionFile {
     /// the size against both the allocation and the actual file length before allocating memory.
     pub fn read_chunk(&mut self, pos: ChunkPos) -> io::Result<Option<ChunkRecord>> {
         self.check_handle()?;
-        let location = self.slots[self.pos.slot(pos)?];
+        let slot = self.pos.slot(pos)?;
+        let location = self.slots[slot];
         if location.count == 0 {
             return Ok(None);
+        }
+
+        // A completed update can move this slot and recycle its old sectors
+        // for another chunk. Validate the pointer before interpreting its bytes.
+        // This is a point-in-time check, not a concurrent writer lock.
+        self.file.seek(SeekFrom::Start((slot * 4) as u64))?;
+        let mut packed = [0; 4];
+        self.file.read_exact(&mut packed)?;
+        if u32::from_be_bytes(packed) != location.packed() {
+            return Err(invalid(
+                "Anvil chunk location changed after opening; reopen before reading",
+            ));
         }
 
         let (compression, data_len, external) = self.read_record_header(location)?;

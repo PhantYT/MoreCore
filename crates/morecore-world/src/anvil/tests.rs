@@ -81,6 +81,41 @@ fn anvil_checked_read_handle_rewinds_before_loading_header() {
 }
 
 #[test]
+fn stale_anvil_reader_refuses_recycled_sectors_from_another_slot() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    let mut writer = RegionFile::open_or_create(&path, REGION).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 1, b"original A")
+        .unwrap();
+    let mut stale = RegionFile::open(&path, REGION).unwrap();
+    let original_sector = stale.slots[REGION.slot(A).unwrap()].sector;
+
+    writer
+        .write_chunk(A, Compression::Uncompressed, 2, b"updated A")
+        .unwrap();
+    writer
+        .write_chunk(B, Compression::Uncompressed, 3, b"other B")
+        .unwrap();
+    assert_eq!(writer.slots[REGION.slot(B).unwrap()].sector, original_sector);
+    let before = std::fs::read(&path).unwrap();
+
+    let error = stale.read_chunk(A).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("location changed after opening"));
+    let mut fresh = RegionFile::open(&path, REGION).unwrap();
+    assert_eq!(
+        fresh.read_chunk(A).unwrap().unwrap().payload,
+        ChunkPayload::Inline(b"updated A".to_vec())
+    );
+    assert_eq!(
+        fresh.read_chunk(B).unwrap().unwrap().payload,
+        ChunkPayload::Inline(b"other B".to_vec())
+    );
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
 fn stale_anvil_writer_refuses_to_overwrite_another_slots_sectors() {
     let temp = Temp::new();
     let path = temp.file(REGION);
