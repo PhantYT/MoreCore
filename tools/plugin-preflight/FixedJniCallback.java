@@ -32,6 +32,13 @@ public final class FixedJniCallback {
         }
     }
 
+    public static String replaceThreadContext(boolean fail) throws IOException, ClassNotFoundException {
+        String owned = readOwnedConfig();
+        Thread.currentThread().setContextClassLoader(ClassLoader.getPlatformClassLoader());
+        if (fail) throw new IllegalStateException("owned context replacement fixture failure");
+        return owned;
+    }
+
     // Closed, stateless cases for an owned native downcall, not a plugin callback.
     public static int placementDecision(int fixtureCase) {
         return switch (fixtureCase) {

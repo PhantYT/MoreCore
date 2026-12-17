@@ -188,6 +188,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         "J0 owned scheduler cancellation: running callback interrupted, worker context restored, no stale effect",
         "J0 owned scheduler replacement: queued old registration refused, replacement dispatched in its own loader",
         "J0 owned scheduler result: replacement refuses an already-computed old callback result",
+        "J0 owned callback context replacement: previous loader restored after success and failure, including null",
         "J0 owned class identity: repeated stable; static state isolated; platform shared",
     ]
     assert isolated.returncode == 0 and not isolated.stderr and isolated.stdout.splitlines() == expected, (

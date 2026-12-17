@@ -287,6 +287,35 @@ public final class J0ClassIsolationFixture {
         }
     }
 
+    private static void replacedCallbackContext(Class<?> left, Class<?> right) throws Exception {
+        Thread caller = Thread.currentThread();
+        ClassLoader saved = caller.getContextClassLoader();
+        ClassLoader platform = ClassLoader.getPlatformClassLoader();
+        require(saved != platform);
+        try {
+            for (ClassLoader previous : new ClassLoader[] {saved, null}) {
+                caller.setContextClassLoader(previous);
+                String config = scoped(left, () -> {
+                    String value = (String) left.getMethod("replaceThreadContext", boolean.class).invoke(null, false);
+                    require(caller.getContextClassLoader() == platform);
+                    return value;
+                });
+                require("mode=left".equals(config) && caller.getContextClassLoader() == previous);
+                try {
+                    scoped(left, () -> left.getMethod("replaceThreadContext", boolean.class).invoke(null, true));
+                    throw new AssertionError("context-changing callback did not fail");
+                } catch (InvocationTargetException expected) {
+                    require(expected.getCause() instanceof IllegalStateException
+                        && "owned context replacement fixture failure".equals(expected.getCause().getMessage()));
+                }
+                require(caller.getContextClassLoader() == previous);
+                require("mode=right".equals(scopedConfig(right)) && caller.getContextClassLoader() == previous);
+            }
+        } finally {
+            caller.setContextClassLoader(saved);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         byte[] image;
@@ -386,6 +415,10 @@ public final class J0ClassIsolationFixture {
         replacedRunningRegistration(left, right);
         require(caller.getContextClassLoader() == original);
         System.out.println("J0 owned scheduler result: replacement refuses an already-computed old callback result");
+
+        replacedCallbackContext(left, right);
+        require(caller.getContextClassLoader() == original);
+        System.out.println("J0 owned callback context replacement: previous loader restored after success and failure, including null");
 
         try {
             a.loadClass("morecore.bridgefixture.NotOwned");
