@@ -1568,6 +1568,83 @@ pub fn fortress_simple_start_chunk_overlay(
     .collect()
 }
 
+/// Apply the dry crossing/end-filler subset to a single owned, unlit Nether
+/// scratch chunk. Actual blocks supply the support observations; unsupported
+/// effects and invalid clips leave the chunk untouched. No lighting, ticks,
+/// structure metadata, block entities, or world files are updated.
+pub fn place_offline_fortress_crossings_and_fillers(
+    pieces: &[(FortressBridgePiece, Option<i32>)],
+    chunk: &mut crate::Chunk,
+) -> Option<Vec<([i32; 3], StartBlock)>> {
+    use morecore_data::BlockState;
+    if chunk.dimension() != morecore_types::Dimension::Nether
+        || chunk.min_y() != 0
+        || chunk.height() != 128
+        || chunk.block_light().iter().any(|layer| !layer.is_dark())
+    {
+        return None;
+    }
+    let pos = chunk.pos();
+    let x0 = pos.x.checked_mul(16)?;
+    let z0 = pos.z.checked_mul(16)?;
+    let intents = fortress_simple_start_chunk_overlay(pieces, [x0, z0], 0, 127, |[x, y, z]| {
+        if x.div_euclid(16) != pos.x || z.div_euclid(16) != pos.z || !(0..128).contains(&y) {
+            return None;
+        }
+        let block = chunk.block(x, y, z);
+        Some(
+            block.is_air()
+                || matches!(
+                    block.block().name,
+                    "water" | "lava" | "glow_lichen" | "seagrass" | "tall_seagrass"
+                ),
+        )
+    })?;
+    if intents.is_empty() {
+        return Some(intents);
+    }
+    let mut staged = chunk.clone();
+    let bricks = BlockState::default_of("nether_bricks")?;
+    for &([x, y, z], block) in &intents {
+        if x.div_euclid(16) != pos.x || z.div_euclid(16) != pos.z || !(0..128).contains(&y) {
+            return None;
+        }
+        // A carved scratch input has no block entities. Refuse unmodeled
+        // target states rather than silently dropping effects such as a chest.
+        let prior = staged.block(x, y, z);
+        if !prior.is_air()
+            && !matches!(
+                prior.block().name,
+                "netherrack"
+                    | "basalt"
+                    | "blackstone"
+                    | "bedrock"
+                    | "soul_sand"
+                    | "soul_soil"
+                    | "gravel"
+                    | "magma_block"
+                    | "glowstone"
+                    | "water"
+                    | "lava"
+                    | "glow_lichen"
+                    | "seagrass"
+                    | "tall_seagrass"
+                    | "nether_bricks"
+            )
+        {
+            return None;
+        }
+        let state = match block {
+            StartBlock::Air => BlockState::AIR,
+            StartBlock::NetherBricks => bricks,
+            _ => return None,
+        };
+        staged.set_block_deferred_light(x, y, z, state)?;
+    }
+    *chunk = staged;
+    Some(intents)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FortressChunkIntent {
     SetBlock {
@@ -2808,7 +2885,7 @@ mod simple_start_chunk_overlay_tests {
     use FortressFacing::{East, North, South, West};
 
     #[test]
-    fn native_structure_start_overlays_crossing_and_filler_in_selected_order() {
+    fn offline_fortress_crossings_and_fillers_match_native_order_and_final_blocks() {
         let cases = include_str!("../../../tools/datagen/nether-fortress-start-overlay-1.21.11.txt");
         assert_eq!(cases.lines().count(), 16);
         for line in cases.lines() {
@@ -2847,10 +2924,30 @@ mod simple_start_chunk_overlay_tests {
                 continue;
             }
 
-            let actual = actual.unwrap();
+            let predicted = actual.unwrap();
+            let mut chunk = crate::Chunk::new_in_dimension(
+                morecore_types::ChunkPos::new(0, 0),
+                0,
+                128,
+                0,
+                morecore_types::Dimension::Nether,
+            );
+            let ground = morecore_data::BlockState::default_of("netherrack").unwrap();
+            let air = morecore_data::BlockState::AIR;
+            let bricks = morecore_data::BlockState::default_of("nether_bricks").unwrap();
+            for z in 0..16 {
+                for x in 0..16 {
+                    chunk.set_block_deferred_light(x, 32, z, ground).unwrap();
+                }
+            }
+            let actual = place_offline_fortress_crossings_and_fillers(&pieces, &mut chunk).unwrap();
+            assert_eq!(actual, predicted, "{line}");
+            let [test_x, test_y, test_z] = actual[0].0;
             assert_eq!(actual.len(), f[3].parse::<usize>().unwrap(), "{line}");
             let mut hash = 0xcbf29ce484222325_u64;
+            let mut final_states = std::collections::HashMap::new();
             for ([x, y, z], block) in actual {
+                final_states.insert([x, y, z], if block == StartBlock::Air { air } else { bricks });
                 let kind = match block {
                     StartBlock::Air => 0,
                     StartBlock::NetherBricks => 1,
@@ -2867,6 +2964,25 @@ mod simple_start_chunk_overlay_tests {
             assert!(
                 fortress_simple_start_chunk_overlay(&unsupported, [0, 0], 0, 127, |_| panic!()).is_none()
             );
+            assert!(place_offline_fortress_crossings_and_fillers(&unsupported, &mut chunk).is_none());
+            let chest = morecore_data::BlockState::default_of("chest").unwrap();
+            chunk
+                .set_block_deferred_light(test_x, test_y, test_z, chest)
+                .unwrap();
+            final_states.insert([test_x, test_y, test_z], chest);
+            assert!(place_offline_fortress_crossings_and_fillers(&pieces, &mut chunk).is_none());
+            for y in 0..128 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let expected = final_states.get(&[x, y, z]).copied().unwrap_or(if y == 32 {
+                            ground
+                        } else {
+                            air
+                        });
+                        assert_eq!(chunk.block(x, y, z), expected, "{line}");
+                    }
+                }
+            }
         }
     }
 }
