@@ -90,11 +90,36 @@ def verify_outputs(work, pins):
     verified_bytes(work / PATCHED_PATH, PATCHED, 64 * 1024 * 1024)
 
 
+# Direct API surfaces needed by the first native compatibility probes.
+BUKKIT_LINKS = {
+    "org.bukkit.craftbukkit.CraftServer": "org.bukkit.Server",
+    "org.bukkit.craftbukkit.CraftWorld": "org.bukkit.World",
+    "org.bukkit.craftbukkit.block.data.CraftBlockData": "org.bukkit.block.data.BlockData",
+}
+
+
+def verify_bukkit_links(work, javap, env):
+    # javap reads the pinned bytecode only. Neither Minecraft nor any class
+    # initializer runs, and this does not prove runtime/plugin compatibility.
+    result = subprocess.run(
+        [str(javap), "-classpath", str(work / PATCHED_PATH), *BUKKIT_LINKS],
+        cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+        encoding="utf-8", check=True, timeout=30,
+    )
+    for name, interface in BUKKIT_LINKS.items():
+        pattern = rf"^public (?:[a-z]+ )*class {re.escape(name)}(?: extends [^\n]+?)? implements ([^{{\n]+){{"
+        declarations = re.findall(pattern, result.stdout, re.MULTILINE)
+        if len(declarations) != 1 or interface not in {
+                item.strip() for item in declarations[0].split(",")}:
+            raise ValueError(f"{name}: expected Bukkit declaration of {interface}")
+
+
 def verify(paper, mojang, jdk):
     unshare = shutil.which("unshare", path=os.defpath)
     if unshare is None:
         raise ValueError("Linux user and network namespace support is required")
     java = (jdk / "bin/java").resolve(strict=True)
+    javap = (jdk / "bin/javap").resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="morecore-paper133-patch-") as directory:
         work = Path(directory)
         cache = work / "cache"
@@ -113,6 +138,7 @@ def verify(paper, mojang, jdk):
             cwd=work, env=env, stdin=subprocess.DEVNULL, check=True, timeout=90,
         )
         verify_outputs(work, pins)
+        verify_bukkit_links(work, javap, env)
     return len(pins)
 
 
@@ -126,6 +152,7 @@ def main():
     except (OSError, ValueError, UnicodeError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, f"Official Paper patch-only verification refused: {error}\n")
     print(f"Official Paper 1.21.11 build 133: offline patch and {count} library hashes verified.")
+    print("Verified 3 CraftBukkit/Bukkit interface declarations in patched bytecode.")
     print(f"Patched server SHA-256: {PATCHED}")
     print("Minecraft was not started; EULA was not accepted.")
 
