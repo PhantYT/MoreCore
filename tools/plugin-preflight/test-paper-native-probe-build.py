@@ -90,6 +90,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "API contains duplicate compiler entry: owned/Unused.class" in ambiguous.stderr
     print("Genuine JDK synthetic fixture: repinned duplicate compiler entry refused without output")
 
+    archive_api("Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n")
+    superclass = "org/bukkit/plugin/java/JavaPlugin.class"
+    overlay = "META-INF/versions/25/" + superclass
+    with zipfile.ZipFile(api, "a") as archive:
+        archive.write(classes / superclass, overlay)
+    pinned()
+    versioned = invoke()
+    assert versioned.returncode == 1 and not probe.exists()
+    assert f"API contains a versioned compiler class: {overlay}" in versioned.stderr
+    print("Genuine JDK synthetic fixture: repinned versioned API class refused without output")
+
     # Inject a write failure after one real ZIP entry. No partial public JAR
     # or private staging directory should remain even though the ZIP was open.
     from runpy import run_path

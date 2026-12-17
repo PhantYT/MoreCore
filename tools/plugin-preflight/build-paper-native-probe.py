@@ -37,6 +37,11 @@ def build(root, pins, jdk, output):
                 if info.filename in names:
                     raise ValueError(f"API contains duplicate compiler entry: {info.filename}")
                 names.add(info.filename)
+                # A multi-release archive can substitute a class for the
+                # base entry checked by the role verifier. This offline probe
+                # deliberately accepts only a single base class view.
+                if info.filename.startswith("META-INF/versions/") and info.filename.endswith(".class"):
+                    raise ValueError(f"API contains a versioned compiler class: {info.filename}")
                 if info.filename.upper() == "META-INF/MANIFEST.MF":
                     if info.file_size > 64 * 1024:
                         raise ValueError("API manifest exceeds the compiler input budget")
