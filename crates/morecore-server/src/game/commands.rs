@@ -4702,6 +4702,13 @@ fn clone_command(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+fn setblock_removes_known_wall_torch_backing(
+    old: morecore_data::BlockState,
+    new: morecore_data::BlockState,
+) -> bool {
+    old.is_valid() && matches!(old.block().name, "stone" | "dirt") && new.is_air()
+}
+
 fn change_plain_command_block(
     g: &mut Game,
     dimension: Dimension,
@@ -4747,7 +4754,8 @@ fn change_plain_command_block(
     let mut changes = vec![(pos, new)];
     // The operator's one-cell /setblock edit includes at most four exact
     // attached wall torches. Do not follow anything across a chunk boundary.
-    if ctx.config.experimental_setblock_wall_torch_loss && old.block().name == "stone" && new.is_air() {
+    if ctx.config.experimental_setblock_wall_torch_loss && setblock_removes_known_wall_torch_backing(old, new)
+    {
         use morecore_types::Direction;
 
         for face in [
@@ -6797,6 +6805,20 @@ fn teleport_command(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn setblock_wall_torch_loss_only_when_known_backing_is_erased() {
+        use morecore_data::BlockState;
+        let stone = BlockState::default_of("stone").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        let air = BlockState::AIR;
+        let slab = BlockState::default_of("stone_slab").unwrap();
+        assert!(super::setblock_removes_known_wall_torch_backing(stone, air));
+        assert!(super::setblock_removes_known_wall_torch_backing(dirt, air));
+        assert!(!super::setblock_removes_known_wall_torch_backing(stone, dirt));
+        assert!(!super::setblock_removes_known_wall_torch_backing(dirt, stone));
+        assert!(!super::setblock_removes_known_wall_torch_backing(slab, air));
+    }
+
     use super::*;
 
     #[test]

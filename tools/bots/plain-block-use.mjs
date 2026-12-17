@@ -957,12 +957,11 @@ async function check (server, actor, viewer, enabled) {
     await attach('torch', 'wall_torch', separateSupport, 5, separateTorch)
     await replace('dirt')
     assert.ok(have(west, 'wall_torch') && have(east, 'soul_wall_torch'), 'solid backing replacement removed torches')
-    await replace('stone')
     await replace('air')
     await wait(() => have(west, enabled ? 'air' : 'wall_torch') &&
       have(east, enabled ? 'air' : 'soul_wall_torch'), 'plain backing removal did not detach both exact torches')
     assert.ok(have(separateTorch, 'wall_torch'), 'ordinary torch on another backing was incorrectly removed')
-    console.log(`PASS ${actor.version}: ${enabled ? 'plain command detaches exact side torches from erased stone only' : 'command torch support update remains disabled'}.`)
+    console.log(`PASS ${actor.version}: ${enabled ? 'plain command detaches exact side torches from erased dirt only' : 'dirt-backed torches remain with command update disabled'}.`)
     return
   }
   if (soulFireSideFixture) {
