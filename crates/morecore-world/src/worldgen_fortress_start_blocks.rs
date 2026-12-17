@@ -3330,6 +3330,66 @@ fn fortress_generated_piece_effect(
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FortressScratchApplicationError {
+    InvalidOwnedSnapshot,
+    Preview(FortressBiomeOverlayRefusal),
+    DryApplicationRefused,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FortressScratchApplication {
+    pub biome: FortressOverlayBiomeEvidence,
+    pub overlay: FortressCandidateChunkOverlay,
+    pub fence_changes: Vec<FortressDryFenceShapeChange>,
+}
+
+/// Plan and apply one biome-checked generated fortress clip directly on
+/// isolated owned Nether scratch. The real chunk supplies support observations;
+/// the immutable seam callback is only used for dry postprocessing. Unsupported
+/// selected effects or unknown neighbors leave the owned snapshot unchanged.
+pub fn place_seeded_offline_fortress_candidate_chunk(
+    seed: i64,
+    candidate: morecore_types::ChunkPos,
+    chunk: &mut crate::Chunk,
+    observe_seam: impl FnMut([i32; 3]) -> Option<morecore_data::BlockState>,
+) -> Result<FortressScratchApplication, FortressScratchApplicationError> {
+    use FortressScratchApplicationError::{DryApplicationRefused, InvalidOwnedSnapshot, Preview};
+    if chunk.dimension() != morecore_types::Dimension::Nether
+        || chunk.min_y() != 0
+        || chunk.height() != 128
+        || chunk.block_light().iter().any(|layer| !layer.is_dark())
+    {
+        return Err(InvalidOwnedSnapshot);
+    }
+    let clip = chunk.pos();
+    let (biome, overlay) =
+        fortress_biome_checked_candidate_chunk_overlay_intents(seed, candidate, clip, 0, 127, |[x, y, z]| {
+            if x.div_euclid(16) != clip.x || z.div_euclid(16) != clip.z || !(0..128).contains(&y) {
+                return None;
+            }
+            let state = chunk.block(x, y, z);
+            if !state.is_valid() {
+                return None;
+            }
+            Some(
+                state.is_air()
+                    || matches!(
+                        state.block().name,
+                        "water" | "lava" | "glow_lichen" | "seagrass" | "tall_seagrass"
+                    ),
+            )
+        })
+        .map_err(Preview)?;
+    let fence_changes = apply_offline_dry_fortress_fence_intents(chunk, &overlay.intents, observe_seam)
+        .ok_or(DryApplicationRefused)?;
+    Ok(FortressScratchApplication {
+        biome,
+        overlay,
+        fence_changes,
+    })
+}
+
 fn fortress_overlay_for_admitted_candidate(
     seed: i64,
     candidate: morecore_types::ChunkPos,
@@ -3504,6 +3564,124 @@ mod candidate_chunk_overlay_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn offline_generated_fortress_application_preserves_native_dry_clip() {
+        use morecore_data::BlockState;
+        use std::collections::BTreeMap;
+        let mut routes = [0; 2];
+        for line in
+            include_str!("../../../tools/datagen/nether-fortress-generated-crowded-dry-1.21.11.txt").lines()
+        {
+            let f = line.split_whitespace().collect::<Vec<_>>();
+            // Column 12 counts dry fence marks; skip only typed stairs or crops.
+            if f[13..16] != ["0", "0", "0"] {
+                continue;
+            }
+            let int = |i: usize| f[i].parse::<i32>().unwrap();
+            let seed = f[0].parse().unwrap();
+            let candidate = ChunkPos::new(int(1), int(2));
+            let clip = ChunkPos::new(int(3), int(4));
+            let route = f[5].parse::<usize>().unwrap();
+            routes[route] += 1;
+            let mut chunk =
+                crate::Chunk::new_in_dimension(clip, 0, 128, 0, morecore_types::Dimension::Nether);
+            let ground = BlockState::default_of("nether_bricks").unwrap();
+            for y in 0..=32 {
+                for z in clip.z * 16..clip.z * 16 + 16 {
+                    for x in clip.x * 16..clip.x * 16 + 16 {
+                        chunk.set_block_deferred_light(x, y, z, ground).unwrap();
+                    }
+                }
+            }
+            let source = chunk.clone();
+            let applied = place_seeded_offline_fortress_candidate_chunk(seed, candidate, &mut chunk, |_| {
+                Some(BlockState::AIR)
+            })
+            .unwrap_or_else(|err| panic!("{line}: {err:?}"));
+            assert_eq!(applied.biome.rejected_bastion.is_some(), route == 1, "{line}");
+            assert_eq!(applied.overlay.intents.len(), int(10) as usize, "{line}");
+            let mut hash = 0xcbf29ce484222325_u64;
+            let mut expected = BTreeMap::new();
+            for intent in applied.overlay.intents {
+                let (at, kind) = match intent {
+                    FortressChunkIntent::SetBlock { pos, block } => {
+                        expected.insert(pos, block);
+                        let kind = match block {
+                            StartBlock::Air => 0,
+                            StartBlock::NetherBricks => 1,
+                            StartBlock::DryFence(bits) => 16 + i32::from(bits),
+                            _ => panic!("{line}"),
+                        };
+                        (pos, kind)
+                    }
+                    FortressChunkIntent::MarkFenceShape { pos } => (pos, 32),
+                };
+                for word in [at[0], at[1], at[2], kind] {
+                    hash = (hash ^ u64::from(word as u32)).wrapping_mul(0x100000001b3);
+                }
+            }
+            assert_eq!(hash, u64::from_str_radix(f[11], 16).unwrap(), "{line}");
+            for change in applied.fence_changes {
+                expected.insert(change.pos, StartBlock::DryFence(change.after_nesw));
+            }
+            for y in 0..128 {
+                for z in clip.z * 16..clip.z * 16 + 16 {
+                    for x in clip.x * 16..clip.x * 16 + 16 {
+                        let after = chunk.block(x, y, z);
+                        if let Some(state) = expected.get(&[x, y, z]) {
+                            assert_eq!(observe_offline_dry_fortress_block(after), Some(*state), "{line}");
+                        } else {
+                            assert_eq!(after, source.block(x, y, z), "{line}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(routes, [1, 1]);
+        let fixture = include_str!("../../../tools/datagen/nether-fortress-generated-dry-turn-1.21.11.txt");
+        let f = fixture
+            .lines()
+            .find(|line| line.contains(" pending-in "))
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        let int = |i: usize| f[i].parse::<i32>().unwrap();
+        let mut protected = crate::Chunk::new_in_dimension(
+            ChunkPos::new(int(3), int(4)),
+            0,
+            128,
+            0,
+            morecore_types::Dimension::Nether,
+        );
+        let marker = [int(3) * 16, 0, int(4) * 16];
+        protected
+            .set_block_deferred_light(
+                marker[0],
+                marker[1],
+                marker[2],
+                BlockState::default_of("bedrock").unwrap(),
+            )
+            .unwrap();
+        assert!(matches!(
+            place_seeded_offline_fortress_candidate_chunk(
+                f[0].parse().unwrap(),
+                ChunkPos::new(int(1), int(2)),
+                &mut protected,
+                |_| panic!("pending chest reached fence postpass"),
+            ),
+            Err(FortressScratchApplicationError::Preview(
+                FortressBiomeOverlayRefusal::InClipEffect {
+                    kind: FortressClipEffectKind::PendingChest,
+                    ..
+                }
+            ))
+        ));
+        assert_eq!(
+            protected.block(marker[0], marker[1], marker[2]).block().name,
+            "bedrock"
+        );
     }
 
     #[test]
