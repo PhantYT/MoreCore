@@ -165,6 +165,23 @@ pub fn preview_carved_nether_closed_spring(
     preview_carved_nether_lava_spring_variant(chunks, seed, NetherLavaSpringPlacement::Closed)
 }
 
+/// Preview one of the four default placed lava spring variants independently
+/// on a borrowed, carved 3×3 Nether snapshot. Unlike the selected stage
+/// pipeline, this does not replay earlier features or apply even scratch
+/// writes. Source placement and tick delay are proposals only.
+pub fn preview_carved_nether_lava_spring(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+    variant: NetherLavaSpringPlacement,
+) -> Option<NetherSpringRun> {
+    let (attempts, random) = preview_carved_nether_lava_spring_variant(chunks, seed, variant)?;
+    Some(NetherSpringRun {
+        variant,
+        attempts,
+        random,
+    })
+}
+
 fn preview_carved_nether_lava_spring_variant(
     chunks: &[crate::Chunk; 9],
     seed: i64,
@@ -255,17 +272,13 @@ pub fn preview_carved_nether_fluid_sources(
         }
     }
     let spring = |scratch: &mut [crate::Chunk; 9], variant| {
-        let (attempts, random) = preview_carved_nether_lava_spring_variant(scratch, seed, variant)?;
-        for call in &attempts {
+        let run = preview_carved_nether_lava_spring(scratch, seed, variant)?;
+        for call in &run.attempts {
             if let Some(intent) = call.intent {
                 apply(scratch, intent.origin, intent.lava)?;
             }
         }
-        Some(NetherSpringRun {
-            variant,
-            attempts,
-            random,
-        })
+        Some(run)
     };
     let open = [
         spring(&mut scratch, NetherLavaSpringPlacement::Delta)?,
@@ -367,25 +380,22 @@ mod natural_fluid_source_stage_tests {
     }
 
     #[test]
-    fn natural_fluid_sources_follow_native_selected_stage_order() {
+    fn independent_spring_previews_and_selected_stages_preserve_native_order() {
         let chunks = std::array::from_fn(|i| {
             stage_carved_nether_chunk(0, ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 17))
                 .unwrap()
                 .chunk
         });
-        let independent = [
+        let variants = [
             NetherLavaSpringPlacement::Delta,
             NetherLavaSpringPlacement::Open,
             NetherLavaSpringPlacement::ClosedDouble,
             NetherLavaSpringPlacement::Closed,
-        ]
-        .map(|variant| {
-            preview_carved_nether_lava_spring_variant(&chunks, 0, variant)
-                .unwrap()
-                .0
-                .iter()
-                .filter(|call| call.intent.is_some())
-                .count()
+        ];
+        let independent = variants.map(|variant| {
+            let run = preview_carved_nether_lava_spring(&chunks, 0, variant).unwrap();
+            assert_eq!(run.variant, variant);
+            run.attempts.iter().filter(|call| call.intent.is_some()).count()
         });
         assert_eq!(independent, [0, 1, 4, 6]);
         let NetherFluidSourcePreview {
@@ -446,6 +456,11 @@ mod natural_fluid_source_stage_tests {
             r.out,
             include_str!("../../../tools/datagen/worldgen-nether-fluid-source-stages-1.21.11.txt")
         );
+        let mut malformed = chunks;
+        malformed.swap(0, 1);
+        for variant in variants {
+            assert!(preview_carved_nether_lava_spring(&malformed, 0, variant).is_none());
+        }
     }
 }
 
