@@ -641,6 +641,18 @@ fn save_json(dir: &Path, file: &str, value: &impl Serialize) -> Result<(), Strin
     atomic_write(dir, file, &bytes)
 }
 
+fn ordinary_access_target(path: &Path) -> std::io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "access list target must be an ordinary file",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn atomic_write(dir: &Path, file: &str, bytes: &[u8]) -> Result<(), String> {
     let target = dir.join(file);
     let temp = dir.join(format!(".{file}.{:016x}.tmp", rand::random::<u64>()));
@@ -653,15 +665,18 @@ fn atomic_write(dir: &Path, file: &str, bytes: &[u8]) -> Result<(), String> {
             options.mode(0o600);
         }
         let mut writer = options.open(&temp)?;
+        let metadata = ordinary_access_target(&target)?;
         #[cfg(unix)]
-        if let Ok(metadata) = fs::symlink_metadata(&target) {
-            if metadata.is_file() {
-                writer.set_permissions(metadata.permissions())?;
-            }
+        if let Some(metadata) = metadata {
+            writer.set_permissions(metadata.permissions())?;
         }
+        #[cfg(not(unix))]
+        let _ = metadata;
         writer.write_all(bytes)?;
         writer.sync_all()?;
         drop(writer);
+        // Recheck the named entry after the staging write before replacement.
+        let _ = ordinary_access_target(&target)?;
         fs::rename(&temp, &target)?;
         #[cfg(unix)]
         if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all()) {
@@ -926,6 +941,44 @@ mod tests {
         assert_eq!(rows[0]["bypassesPlayerLimit"], true);
         assert_eq!(rows[1]["bypassesPlayerLimit"], false);
         assert_eq!(rows[1]["level"], 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn operator_save_refuses_link_without_changing_live_permissions() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir.0, false, tx).unwrap();
+        set_operator(&access, 9, Some(3));
+        assert!(done(&rx).result.is_ok());
+
+        let file = dir.0.join("ops.json");
+        let saved = dir.0.join("original-ops.json");
+        let before = fs::read(&file).unwrap();
+        fs::rename(&file, &saved).unwrap();
+        symlink(&saved, &file).unwrap();
+        set_operator(&access, 9, None);
+        let failure = done(&rx);
+        assert!(
+            failure
+                .result
+                .unwrap_err()
+                .contains("target must be an ordinary file")
+        );
+        assert_eq!(failure.operator, None);
+        assert_eq!(access.operator_level(9), 3);
+        assert_eq!(fs::read_link(&file).unwrap(), saved);
+        assert_eq!(fs::read(&saved).unwrap(), before);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+
+        fs::remove_file(&file).unwrap();
+        fs::rename(&saved, &file).unwrap();
+        set_operator(&access, 9, None);
+        assert!(done(&rx).result.is_ok());
+        assert_eq!(access.operator_level(9), 0);
+        assert_eq!(Ops::load(&dir.0).level(9), 0);
     }
 
     #[test]
