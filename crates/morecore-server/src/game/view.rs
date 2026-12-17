@@ -8,13 +8,17 @@
 use morecore_types::ChunkPos;
 use rustc_hash::FxHashSet;
 
+fn view_axis_square(delta: i32) -> i64 {
+    let edge = i64::from((delta.abs() - 2).max(0));
+    edge * edge
+}
+
 /// Whether `pos` is inside a view of `radius` chunks around `center`, like vanilla 1.20.2+: the
 /// client renders the circle `(|dx|-1)² + (|dz|-1)² < r²`; the server also sends the ring of chunks
 /// around it (offset 2 instead of 1), because the outermost rendered chunks need their neighbours.
 pub fn in_view(center: ChunkPos, radius: i32, pos: ChunkPos) -> bool {
-    let dx = i64::from(((pos.x - center.x).abs() - 2).max(0));
-    let dz = i64::from(((pos.z - center.z).abs() - 2).max(0));
-    dx * dx + dz * dz < i64::from(radius) * i64::from(radius)
+    view_axis_square(pos.x - center.x) + view_axis_square(pos.z - center.z)
+        < i64::from(radius) * i64::from(radius)
 }
 
 /// Unacknowledged batches allowed before the client answered the first one.
@@ -60,10 +64,12 @@ impl ChunkView {
     fn refill(&mut self) {
         let (c, r) = (self.center, self.radius);
         self.pending.clear();
+        let radius_square = i64::from(r) * i64::from(r);
         for x in c.x - r - 1..=c.x + r + 1 {
+            let z_budget = radius_square - view_axis_square(x - c.x);
             for z in c.z - r - 1..=c.z + r + 1 {
                 let p = ChunkPos::new(x, z);
-                if in_view(c, r, p) && !self.sent.contains(&p) {
+                if view_axis_square(z - c.z) < z_budget && !self.sent.contains(&p) {
                     self.pending.push(p);
                 }
             }
@@ -199,6 +205,35 @@ mod tests {
                     in_view(c, 3, ChunkPos::new(x, z)),
                     in_view(c, 3, ChunkPos::new(-x, -z))
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn refill_row_budget_preserves_exact_pending_order() {
+        for center in [ChunkPos::new(0, 0), ChunkPos::new(-101, 57)] {
+            for radius in 0..=32 {
+                let mut view = ChunkView::new(center, radius);
+                view.next_legacy(27, |_| true);
+                view.refill();
+                let mut expected = Vec::new();
+                for x in center.x - radius - 1..=center.x + radius + 1 {
+                    for z in center.z - radius - 1..=center.z + radius + 1 {
+                        let p = ChunkPos::new(x, z);
+                        let x_edge = i64::from(((x - center.x).abs() - 2).max(0));
+                        let z_edge = i64::from(((z - center.z).abs() - 2).max(0));
+                        if x_edge * x_edge + z_edge * z_edge < i64::from(radius).pow(2)
+                            && !view.sent.contains(&p)
+                        {
+                            expected.push(p);
+                        }
+                    }
+                }
+                expected.sort_unstable_by_key(|p| {
+                    let distance = i64::from(p.x - center.x).pow(2) + i64::from(p.z - center.z).pow(2);
+                    (distance, p.x, p.z)
+                });
+                assert_eq!(view.next_pending(usize::MAX).collect::<Vec<_>>(), expected);
             }
         }
     }
