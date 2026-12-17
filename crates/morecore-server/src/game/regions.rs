@@ -665,8 +665,22 @@ fn component_neighbors_share_hub(removed: &[SectionPos], sections: &FxHashMap<Se
         }
     }
     let live = &neighbors[..len];
-    live.iter()
-        .any(|&hub| live.iter().all(|&other| adjacent(hub, other)))
+    neighbors_share_hub(live)
+}
+
+fn neighbors_share_hub(live: &[SectionPos]) -> bool {
+    let Some((&first, rest)) = live.split_first() else {
+        return false;
+    };
+    let (min, max) = rest.iter().fold((first, first), |(min, max), p| {
+        (
+            SectionPos::new(min.x.min(p.x), min.z.min(p.z)),
+            SectionPos::new(max.x.max(p.x), max.z.max(p.z)),
+        )
+    });
+    // Distance is bounded per axis, so the two corners suffice even if
+    // neither corner is occupied. The hub itself must still be occupied.
+    live.iter().any(|&hub| adjacent(hub, min) && adjacent(hub, max))
 }
 
 /// Groups sections into parts where each section is within the merge radius of another one of its
@@ -846,6 +860,27 @@ mod tests {
         assert_eq!(r.get(stale_owner).unwrap().sections.dead, 0);
         assert_eq!(region_of(&r, 21), stale_owner);
         assert_ne!(region_of(&r, 20), stale_owner);
+    }
+
+    #[test]
+    fn local_hub_bounds_match_pairwise_check_on_all_small_neighborhoods() {
+        let grid: Vec<_> = (-1..=1).flat_map(|x| (-1..=1).map(move |z| s(x, z))).collect();
+        for mask in 0..(1 << grid.len()) {
+            let mut candidates: Vec<_> = grid
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &pos)| (mask & (1 << i) != 0).then_some(pos))
+                .collect();
+            if let Some(&first) = candidates.first() {
+                candidates.push(first);
+            }
+            let expected = candidates
+                .iter()
+                .any(|&hub| candidates.iter().all(|&other| adjacent(hub, other)));
+            assert_eq!(neighbors_share_hub(&candidates), expected, "mask {mask:09b}");
+        }
+        let extremes = [s(i32::MIN, 0), s(i32::MAX, 0)];
+        assert!(!neighbors_share_hub(&extremes));
     }
 
     #[test]
