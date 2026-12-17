@@ -1046,7 +1046,9 @@ try {
       assert.deepEqual(clients.map(c => c.borderUpdates.length), handles)
       const blocks = 20 + i
       const seconds = 30 + i
-      await expectCommand(admin, `/worldborder warning distance ${blocks}`, /Border warning updated/)
+      const warningReply = await expectCommand(admin, `/worldborder warning distance ${blocks}`, /commands.worldborder.warning.distance.success/)
+      assert.ok(warningReply.includes(String(blocks)))
+      await expectCommand(admin, `/worldborder warning distance ${blocks}`, /commands.worldborder.warning.distance.failed/)
       await expectCommand(admin, `/worldborder warning time ${seconds}`, /Border warning updated/)
       await until(() => clients.every((c, j) => c.borderUpdates.length >= handles[j] + 2),
         'Warning updates did not reach all Overworld clients')

@@ -3068,11 +3068,36 @@ fn border_warning_command(g: &mut Game, src: Source, kind: &str, value: &str) {
     } else {
         WorldBorderWarning::Time(value)
     };
-    if !g.update_border_warning(packet) {
-        reply(g, src, Text::literal("Border warning unchanged."));
-        return;
+    let changed = g.update_border_warning(packet);
+    if kind == "distance" && matches!(src, Source::Player(_)) {
+        let feedback = border_warning_distance_feedback(value, changed);
+        if changed {
+            reply(g, src, feedback);
+        } else {
+            error(g, src, feedback);
+        }
+    } else {
+        reply(
+            g,
+            src,
+            Text::literal(if changed {
+                "Border warning updated."
+            } else {
+                "Border warning unchanged."
+            }),
+        );
     }
-    reply(g, src, Text::literal("Border warning updated."));
+}
+
+fn border_warning_distance_feedback(value: i32, changed: bool) -> Text {
+    if changed {
+        tr(
+            "commands.worldborder.warning.distance.success",
+            vec![Text::literal(value.to_string())],
+        )
+    } else {
+        tr("commands.worldborder.warning.distance.failed", Vec::new())
+    }
 }
 
 fn check_overworld_weather(g: &mut Game, src: Source) -> bool {
@@ -7512,6 +7537,28 @@ mod tests {
             &["unless", "loaded", "~", "~", "~", "run", "list"][..],
         ] {
             assert_eq!(loaded_condition_position(args, origin), None);
+        }
+    }
+
+    #[test]
+    fn border_warning_distance_feedback_matches_vanilla_translation() {
+        for version in morecore_types::ProtocolVersion::ALL {
+            for blocks in [0, 17, 29_999_984] {
+                for changed in [false, true] {
+                    let feedback = border_warning_distance_feedback(blocks, changed);
+                    let json: serde_json::Value = serde_json::from_str(&feedback.to_json(version)).unwrap();
+                    if changed {
+                        assert_eq!(json["translate"], "commands.worldborder.warning.distance.success");
+                        assert_eq!(
+                            json["with"][0]["text"].as_str(),
+                            Some(blocks.to_string().as_str())
+                        );
+                    } else {
+                        assert_eq!(json["translate"], "commands.worldborder.warning.distance.failed");
+                        assert!(json.get("with").is_none());
+                    }
+                }
+            }
         }
     }
 
