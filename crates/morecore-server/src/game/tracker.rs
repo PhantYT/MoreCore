@@ -358,8 +358,19 @@ fn spawn_packets(target: &Player, v: ProtocolVersion) -> Option<(SpawnEntity, Se
 
 type VisibilityChange = (usize, usize, bool);
 
+struct ChunkPlayers {
+    first: usize,
+    rest: Vec<usize>,
+}
+
+impl ChunkPlayers {
+    fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.first).chain(self.rest.iter().copied())
+    }
+}
+
 struct OccupiedChunks {
-    by_position: FxHashMap<ChunkPos, Vec<usize>>,
+    by_position: FxHashMap<ChunkPos, ChunkPlayers>,
     largest: usize,
     live_players: usize,
     spans_more_than_two_chunks: bool,
@@ -367,22 +378,34 @@ struct OccupiedChunks {
 
 impl OccupiedChunks {
     fn new(players: &[Player]) -> Self {
-        let mut by_position = FxHashMap::<ChunkPos, Vec<usize>>::default();
+        use std::collections::hash_map::Entry;
+
+        let mut by_position = FxHashMap::<ChunkPos, ChunkPlayers>::default();
         let mut largest = 0;
         let mut live_players = 0;
         let (mut min_x, mut max_x, mut min_z, mut max_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
         for (i, player) in players.iter().enumerate().filter(|(_, p)| !p.removed) {
             let pos = player.chunk();
-            let entries = by_position.entry(pos).or_default();
-            if entries.is_empty() {
-                min_x = min_x.min(pos.x);
-                max_x = max_x.max(pos.x);
-                min_z = min_z.min(pos.z);
-                max_z = max_z.max(pos.z);
-            }
-            entries.push(i);
+            let bucket_size = match by_position.entry(pos) {
+                Entry::Vacant(entry) => {
+                    min_x = min_x.min(pos.x);
+                    max_x = max_x.max(pos.x);
+                    min_z = min_z.min(pos.z);
+                    max_z = max_z.max(pos.z);
+                    entry.insert(ChunkPlayers {
+                        first: i,
+                        rest: Vec::new(),
+                    });
+                    1
+                }
+                Entry::Occupied(mut entry) => {
+                    let bucket = entry.get_mut();
+                    bucket.rest.push(i);
+                    1 + bucket.rest.len()
+                }
+            };
             live_players += 1;
-            largest = largest.max(entries.len());
+            largest = largest.max(bucket_size);
         }
         Self {
             by_position,
@@ -413,7 +436,7 @@ impl OccupiedChunks {
             |pos: ChunkPos| center.x.abs_diff(pos.x) <= r as u32 && center.z.abs_diff(pos.z) <= r as u32;
         let mut visit_chunk = |pos: ChunkPos| {
             if let Some(targets) = self.by_position.get(&pos) {
-                targets.iter().copied().for_each(&mut visit);
+                targets.indices().for_each(&mut visit);
             }
         };
         let square = ((2 * r + 1) * (2 * r + 1)) as usize;
@@ -427,7 +450,7 @@ impl OccupiedChunks {
         } else if self.by_position.len() <= square {
             for (&pos, targets) in &self.by_position {
                 if in_range(pos) && sent.contains(&pos) {
-                    targets.iter().copied().for_each(&mut visit);
+                    targets.indices().for_each(&mut visit);
                 }
             }
         } else {
@@ -1220,6 +1243,35 @@ mod tests {
         let chunks = OccupiedChunks::new(&region.players);
         assert_eq!(chunks.changes(region), dense);
         dense
+    }
+
+    #[test]
+    fn inline_chunk_player_buckets_match_ordered_vectors_and_visibility() {
+        let mut region = Region::default();
+        for (i, x) in [0, -2, 0, 3, 0, -2, 7, 3, 10].into_iter().enumerate() {
+            let mut p = player((i + 1) as PlayerId, [f64::from(x * 16), 65.0, 0.0], 8);
+            p.view.sent.extend((-2..=10).map(|x| ChunkPos::new(x, 0)));
+            p.removed = i == 2 || i == 6;
+            p.viewers.extend([1, 3, 7]);
+            region.add_player(p);
+        }
+        let mut expected = FxHashMap::<_, Vec<_>>::default();
+        for (i, p) in region.players.iter().enumerate().filter(|(_, p)| !p.removed) {
+            expected.entry(p.chunk()).or_default().push(i);
+        }
+        let chunks = OccupiedChunks::new(&region.players);
+        assert_eq!(chunks.by_position.len(), expected.len());
+        assert_eq!(chunks.largest, expected.values().map(Vec::len).max().unwrap());
+        for (pos, order) in expected {
+            let bucket = &chunks.by_position[&pos];
+            assert!(bucket.indices().eq(order.iter().copied()));
+            if order.len() == 1 {
+                assert_eq!(bucket.rest.capacity(), 0, "singleton bucket must not allocate");
+            }
+        }
+        let changes = assert_matches_dense(&region);
+        assert!(changes.iter().any(|&(_, _, show)| show));
+        assert!(changes.iter().any(|&(_, _, show)| !show));
     }
 
     #[test]
