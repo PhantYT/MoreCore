@@ -23,8 +23,20 @@ pub fn farmland_replacement(farm: BlockState, cover: Option<BlockState>) -> Opti
 // Do not treat generic collision (e.g. fences or slabs) as a full soil cover.
 fn solid_cover(cover: BlockState) -> bool {
     let id = cover.block_id();
-    matches!(cover.block().name, "stone" | "dirt" | "cobblestone")
-        || morecore_data::block_has_tag(id, "planks")
+    matches!(
+        cover.block().name,
+        "stone"
+            | "dirt"
+            | "cobblestone"
+            | "sandstone"
+            | "chiseled_sandstone"
+            | "cut_sandstone"
+            | "smooth_sandstone"
+            | "red_sandstone"
+            | "chiseled_red_sandstone"
+            | "cut_red_sandstone"
+            | "smooth_red_sandstone"
+    ) || morecore_data::block_has_tag(id, "planks")
         || morecore_data::block_has_tag(id, "terracotta")
 }
 
@@ -33,6 +45,35 @@ mod tests {
     use super::*;
     use crate::game::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
     use morecore_types::BlockPos;
+
+    #[test]
+    fn exact_sandstone_cubes_cover_path_and_farmland_but_partial_shapes_do_not() {
+        let path = BlockState::default_of("dirt_path");
+        let dirt = BlockState::default_of("dirt");
+        assert!(dirt.is_some());
+        for (name, expected) in [
+            ("sandstone", dirt),
+            ("chiseled_sandstone", dirt),
+            ("cut_sandstone", dirt),
+            ("smooth_sandstone", dirt),
+            ("red_sandstone", dirt),
+            ("chiseled_red_sandstone", dirt),
+            ("cut_red_sandstone", dirt),
+            ("smooth_red_sandstone", dirt),
+            ("sandstone_slab[type=top]", None),
+            ("sandstone_slab[type=bottom]", None),
+            ("red_sandstone_stairs", None),
+            ("sandstone_wall", None),
+            ("oak_fence_gate", None),
+        ] {
+            let cover = Some(BlockState::parse(name).unwrap());
+            assert_eq!(replacement(path, cover), expected, "{name}");
+            for moisture in [0, 7] {
+                let farm = BlockState::parse(&format!("farmland[moisture={moisture}]")).unwrap();
+                assert_eq!(farmland_replacement(farm, cover), expected, "{name}");
+            }
+        }
+    }
 
     #[test]
     fn cobblestone_covers_both_soils_but_partial_cobblestone_does_not() {
