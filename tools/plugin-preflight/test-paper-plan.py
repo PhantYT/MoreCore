@@ -150,6 +150,46 @@ def run(binary, yaml, jdk):
             assert b"loader=symbolic-match\n" in ancestry(("Loader", "Parent", "Mid", "Extra"))
             assert b"loader=symbolic-match-with-external-edges" in ancestry(("Loader", "Parent", "Mid"))
             assert b"loader=unresolved-external" in ancestry(("Loader", "Mid", "Extra"))
+            bukkit_classes = root / "bukkit-role-classes"
+            bukkit_classes.mkdir()
+            api_source = root / "JavaPlugin.java"
+            api_source.write_text("package org.bukkit.plugin.java; public class JavaPlugin {}")
+            bukkit_source = root / "BukkitEntry.java"
+            bukkit_source.write_text("package fixture; class BukkitParent extends org.bukkit.plugin.java.JavaPlugin {} "
+                                      "public final class BukkitEntry extends BukkitParent { "
+                                      "static { if (System.nanoTime() != 0L) throw new AssertionError(); } }")
+            subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(bukkit_classes),
+                            str(api_source), str(bukkit_source)], check=True, timeout=10)
+            def bukkit_ancestry(main_name, paths, shadow=None, paper=False):
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("plugin.yml", f"name: OwnedBukkit\nmain: fixture.{main_name}\nversion: 1\n")
+                    if paper:
+                        z.writestr("paper-plugin.yml", "name: StubPaper\n")
+                    if shadow is not None:
+                        if shadow.startswith("META-INF/"):
+                            z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nMulti-Release: true\n\n")
+                        z.writestr(shadow, b"simulated API shadow; must not be opened")
+                    for source_dir, name in paths:
+                        entry_name = f"fixture/{name}.class"
+                        z.write(source_dir / entry_name, entry_name)
+                return subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", "--bukkit-role-ancestry",
+                                       str(archive)], capture_output=True, timeout=10)
+            matching_paths = [(bukkit_classes, "BukkitEntry"), (bukkit_classes, "BukkitParent")]
+            for mode, paths, status in [
+                ("BukkitEntry", matching_paths, "symbolic-match"),
+                ("BukkitEntry", matching_paths[:1], "unresolved-external"),
+                ("Entry", [(owned, "Entry")], "incompatible-local"),
+            ]:
+                result = bukkit_ancestry(mode, paths)
+                assert result.returncode == 0 and not result.stderr, result.stderr
+                assert result.stdout.decode().splitlines() == ["format=bukkit-symbolic-ancestry", "main=" + status]
+            anchor = "org/bukkit/plugin/java/JavaPlugin.class"
+            for shadow in (anchor, "META-INF/versions/25/" + anchor):
+                result = bukkit_ancestry("BukkitEntry", matching_paths, shadow=shadow)
+                assert result.returncode != 0 and not result.stdout and b"archive-defines-bukkit-api-role" in result.stderr
+            result = bukkit_ancestry("BukkitEntry", matching_paths, paper=True)
+            assert result.returncode != 0 and not result.stdout and b"paper-descriptor-requires-report-mode" in result.stderr
+            print("Offline Bukkit ancestry: local match, unresolved dependency and mismatch distinguished; API shadows refused")
             def lifecycle_report(name, load="", dependency=""):
                 with zipfile.ZipFile(archive, "w") as z:
                     z.writestr("paper-plugin.yml", f"name: {name}\nmain: fixture.Entry\n"

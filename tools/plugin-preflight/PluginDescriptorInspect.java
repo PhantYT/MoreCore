@@ -163,17 +163,23 @@ public final class PluginDescriptorInspect {
         return version >= 9 && version <= ceiling ? version : 0;
     }
 
+    private static final String JAVA_PLUGIN_ROLE = "org/bukkit/plugin/java/JavaPlugin";
+
     private static void requireUnshadowedPaperRoles(ZipFile jar, int ceiling) throws Refused {
-        var anchors = List.of(
-            "org/bukkit/plugin/java/JavaPlugin.class",
+        requireUnshadowedRoles(jar, ceiling, List.of(
+            JAVA_PLUGIN_ROLE + ".class",
             "io/papermc/paper/plugin/bootstrap/PluginBootstrap.class",
-            "io/papermc/paper/plugin/loader/PluginLoader.class");
+            "io/papermc/paper/plugin/loader/PluginLoader.class"), "archive-defines-paper-api-role");
+    }
+
+    private static void requireUnshadowedRoles(ZipFile jar, int ceiling, List<String> anchors, String reason)
+            throws Refused {
         var entries = jar.entries();
         while (entries.hasMoreElements()) {
             var name = entries.nextElement().getName();
             for (var anchor : anchors) {
                 require(!name.equals(anchor) && candidateVariant(name, anchor, ceiling) == 0,
-                    "archive-defines-paper-api-role");
+                    reason);
             }
         }
     }
@@ -751,7 +757,7 @@ public final class PluginDescriptorInspect {
         requireUnshadowedPaperRoles(jar, ceiling);
         var graph = new RoleAncestry(jar, ceiling);
         var reports = new ArrayList<String>(3);
-        reports.add("main=" + graph.role(metadata.main(), new RoleAnchor("org/bukkit/plugin/java/JavaPlugin", false)).report());
+        reports.add("main=" + graph.role(metadata.main(), new RoleAnchor(JAVA_PLUGIN_ROLE, false)).report());
         if (!metadata.bootstrapper().isEmpty())
             reports.add("bootstrapper=" + graph.role(metadata.bootstrapper(),
                 new RoleAnchor("io/papermc/paper/plugin/bootstrap/PluginBootstrap", true)).report());
@@ -762,8 +768,18 @@ public final class PluginDescriptorInspect {
         reports.forEach(System.out::println);
     }
 
+    private static void reportBukkitRoleAncestry(ZipFile jar, Metadata metadata, int ceiling) throws Exception {
+        require(Runtime.version().feature() == 25, "bukkit-ancestry-requires-jdk-25");
+        requireUnshadowedRoles(jar, ceiling, List.of(JAVA_PLUGIN_ROLE + ".class"),
+            "archive-defines-bukkit-api-role");
+        classHeader(jar, metadata.main(), ceiling, "main");
+        var result = new RoleAncestry(jar, ceiling).role(metadata.main(), new RoleAnchor(JAVA_PLUGIN_ROLE, false));
+        System.out.printf("format=bukkit-symbolic-ancestry%nmain=%s%n", result.report());
+    }
+
     public static void main(String[] args) {
         boolean checkedBukkit = args.length == 2 && args[0].equals("--bukkit-checked");
+        boolean ancestryBukkit = args.length == 2 && args[0].equals("--bukkit-role-ancestry");
         boolean lifecyclePaper = args.length == 2 && args[0].equals("--paper-lifecycle");
         boolean checkedPaper = lifecyclePaper || (args.length == 2 && args[0].equals("--paper-checked"));
         boolean ancestryPaper = args.length == 2 && args[0].equals("--paper-role-ancestry");
@@ -775,8 +791,8 @@ public final class PluginDescriptorInspect {
         boolean target = effective || (readHeaders && args.length == 4 && args[1].equals("--target-java"));
         boolean singleArchive = args.length == 1 && !args[0].startsWith("--");
         boolean plainHeader = readHeaders && args.length == 2 && !Set.of("--target-java", "--effective-java").contains(args[1]);
-        if (!(singleArchive || reportPaper || checkedBukkit || plainHeader || target)) {
-            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --paper-checked | --paper-lifecycle | --paper-role-ancestry | --bukkit-checked | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
+        if (!(singleArchive || reportPaper || checkedBukkit || ancestryBukkit || plainHeader || target)) {
+            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --paper-checked | --paper-lifecycle | --paper-role-ancestry | --bukkit-checked | --bukkit-role-ancestry | (--entrypoint | --paper-entrypoints) [(--target-java | --effective-java) <8..99>]] <jar>");
             System.exit(2);
         }
         Integer release = null;
@@ -811,6 +827,10 @@ public final class PluginDescriptorInspect {
             var m = parse(descriptor.text());
             if (entrypoint) {
                 reportEntrypoint(jar, m, release, effective, ceiling);
+                return;
+            }
+            if (ancestryBukkit) {
+                reportBukkitRoleAncestry(jar, m, hasMultiReleaseManifest(jar) ? 25 : 0);
                 return;
             }
             if (checkedBukkit) {
