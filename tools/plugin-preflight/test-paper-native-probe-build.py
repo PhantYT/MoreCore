@@ -10,12 +10,15 @@ from pathlib import Path
 
 
 LIFECYCLE_HOST = """
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
-import org.morecore.fixture.paper.NativePaperLifecycleProbe;
+import org.bukkit.plugin.java.JavaPlugin;
 
 public final class OwnedNativeProbeFixture {
     private static void refuses(Runnable call, String detail) {
@@ -28,8 +31,7 @@ public final class OwnedNativeProbeFixture {
         throw new AssertionError("out-of-order callback was accepted");
     }
 
-    private static void cycle() {
-        var probe = new NativePaperLifecycleProbe();
+    private static void cycle(JavaPlugin probe) {
         refuses(probe::onDisable, "NEW at onDisable");
         refuses(probe::onEnable, "NEW at onEnable");
         probe.onLoad();
@@ -42,7 +44,7 @@ public final class OwnedNativeProbeFixture {
         refuses(probe::onLoad, "DISABLED at onLoad");
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         Logger logger = Logger.getLogger("owned.synthetic.native-probe");
         var observed = new ArrayList<String>();
         logger.setUseParentHandlers(false);
@@ -51,8 +53,32 @@ public final class OwnedNativeProbeFixture {
             @Override public void flush() {}
             @Override public void close() {}
         });
-        cycle();
-        cycle();
+        String entry = "org.morecore.fixture.paper.NativePaperLifecycleProbe";
+        ClassLoader host = OwnedNativeProbeFixture.class.getClassLoader();
+        try {
+            Class.forName(entry, false, host);
+            throw new AssertionError("probe unexpectedly shares the host class path");
+        } catch (ClassNotFoundException expected) {
+            // The owned API stays with the host; the probe belongs to each child.
+        }
+        URL[] archive = {Path.of(args[0]).toUri().toURL()};
+        Class<?> original;
+        try (var first = new URLClassLoader(archive, host)) {
+            original = Class.forName(entry, true, first);
+            if (original.getClassLoader() != first || original.getSuperclass() != JavaPlugin.class) {
+                throw new AssertionError("unexpected first probe class identity");
+            }
+            cycle((JavaPlugin) original.getDeclaredConstructor().newInstance());
+        }
+        try (var second = new URLClassLoader(archive, host)) {
+            Class<?> fresh = Class.forName(entry, true, second);
+            if (fresh.getClassLoader() != second || fresh.getSuperclass() != JavaPlugin.class
+                    || fresh == original || original.isAssignableFrom(fresh)) {
+                throw new AssertionError("old probe class identity leaked into replacement loader");
+            }
+            cycle((JavaPlugin) fresh.getDeclaredConstructor().newInstance());
+        }
+
         var expected = new ArrayList<String>();
         for (int i = 0; i < 2; ++i) {
             for (String phase : List.of("onLoad", "onEnable", "onDisable")) {
@@ -61,6 +87,7 @@ public final class OwnedNativeProbeFixture {
         }
         if (!expected.equals(observed)) throw new AssertionError(observed);
         System.out.println("Genuine JDK synthetic fixture: packaged probe lifecycle rejects out-of-order callbacks and reloads");
+        System.out.println("Genuine JDK synthetic fixture: packaged probe reload has a fresh class identity and shares only the owned API");
     }
 }
 """
@@ -120,16 +147,16 @@ with tempfile.TemporaryDirectory() as tmp:
     host_source = root / "OwnedNativeProbeFixture.java"
     host_source.write_text(LIFECYCLE_HOST, encoding="utf-8")
     host_classes = root / "host-classes"
-    deps = os.pathsep.join(map(str, (api, probe)))
     env = {"PATH": os.defpath, "LANG": "C", "HOME": str(root)}
-    subprocess.run([jdk / "bin/javac", "-proc:none", "-cp", deps, "-d", host_classes, host_source],
+    subprocess.run([jdk / "bin/javac", "-proc:none", "-cp", api, "-d", host_classes, host_source],
                    cwd=root, env=env, check=True, timeout=20)
-    launched = subprocess.run([jdk / "bin/java", "-cp", str(host_classes) + os.pathsep + deps,
-                               "OwnedNativeProbeFixture"],
+    launched = subprocess.run([jdk / "bin/java", "-cp", os.pathsep.join(map(str, (host_classes, api))),
+                               "OwnedNativeProbeFixture", probe],
                               cwd=root, env=env, capture_output=True, text=True, timeout=20)
     exact = "Genuine JDK synthetic fixture: packaged probe lifecycle rejects out-of-order callbacks and reloads"
-    assert launched.returncode == 0 and not launched.stderr and launched.stdout.strip() == exact, launched
-    print(exact)
+    identity = "Genuine JDK synthetic fixture: packaged probe reload has a fresh class identity and shares only the owned API"
+    assert launched.returncode == 0 and not launched.stderr and launched.stdout.splitlines() == [exact, identity], launched
+    print(exact, identity, sep="\n")
     snapshot = probe.read_bytes()
     already = invoke()
     assert already.returncode == 1 and probe.read_bytes() == snapshot
