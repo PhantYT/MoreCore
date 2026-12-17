@@ -71,13 +71,24 @@ fn plan_glowstone<R: Clone>(
             [px + 1, py, pz],
         ];
         let mut glowing = 0;
+        let mut unknown = false;
         for neighbor in neighbors {
-            if overlay.contains(&neighbor) || read(neighbor)?.block().name == "glowstone" {
+            if overlay.contains(&neighbor) {
                 glowing += 1;
-                if glowing == 2 {
-                    break;
+            } else {
+                match read(neighbor) {
+                    Some(state) if state.block().name == "glowstone" => glowing += 1,
+                    Some(_) => {}
+                    None => unknown = true,
                 }
             }
+            if glowing == 2 {
+                break;
+            }
+        }
+        // Two known neighbors already rule out placement regardless of missing data.
+        if glowing < 2 && unknown {
+            return None;
         }
         if glowing == 1 {
             overlay.insert(p);
@@ -2397,6 +2408,39 @@ mod tests {
             );
             assert_eq!(reads, [origin]);
             assert_eq!(rng.next_u64(), LegacyRandom::from_seed(13).next_u64());
+        }
+    }
+
+    #[test]
+    fn two_known_glowstone_neighbors_refuse_growth_with_missing_terrain() {
+        let origin = [0, 64, 0];
+        let air = BlockState::default_of("air").unwrap();
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let glowstone = BlockState::default_of("glowstone").unwrap();
+        for other in [air, glowstone] {
+            let mut rng = 0usize;
+            let plan = plan_glowstone(
+                origin,
+                &mut rng,
+                |p| match p {
+                    [0, 65, 0] => Some(rock),
+                    [1, 63, 0] => None,
+                    [1, 65, 0] => Some(other),
+                    _ => Some(air),
+                },
+                |draw, _| {
+                    let result = i32::from(draw.is_multiple_of(5));
+                    *draw += 1;
+                    Some(result)
+                },
+            );
+            if other == glowstone {
+                assert_eq!(plan, Some(vec![origin]));
+                assert_eq!(rng, 1500 * 5);
+            } else {
+                assert_eq!(plan, None);
+                assert_eq!(rng, 0);
+            }
         }
     }
 
