@@ -352,24 +352,36 @@ type VisibilityChange = (usize, usize, bool);
 struct OccupiedChunks {
     by_position: FxHashMap<ChunkPos, Vec<usize>>,
     largest: usize,
+    live_players: usize,
 }
 
 impl OccupiedChunks {
     fn new(players: &[Player]) -> Self {
         let mut by_position = FxHashMap::<ChunkPos, Vec<usize>>::default();
         let mut largest = 0;
+        let mut live_players = 0;
         for (i, player) in players.iter().enumerate().filter(|(_, p)| !p.removed) {
             let entries = by_position.entry(player.chunk()).or_default();
             entries.push(i);
+            live_players += 1;
             largest = largest.max(entries.len());
         }
-        Self { by_position, largest }
+        Self {
+            by_position,
+            largest,
+            live_players,
+        }
     }
 
     fn is_sparse(&self, players: usize) -> bool {
+        // When removal dominates, skip scanning all removed pairs even in a tight crowd.
+        // The indexed pass still revisits previously visible edges for cleanup.
+        if self.live_players <= players / 2 {
+            return true;
+        }
         // A shared spawn chunk, or a tight crowd straddling a chunk boundary, is
         // unlikely to benefit from visiting both occupied chunks and prior viewers.
-        if self.largest > players / 2 {
+        if self.largest > self.live_players / 2 {
             return false;
         }
         let (min_x, max_x, min_z, max_z) = self.by_position.keys().fold(
@@ -1159,6 +1171,33 @@ mod tests {
     }
 
     #[test]
+    fn visibility_strategy_avoids_removed_pairs_in_a_tight_crowd() {
+        let mut region = Region::default();
+        for i in 0..64 {
+            let x = f64::from(i % 8);
+            let mut p = player((i + 1) as PlayerId, [x, 65.0, 0.0], 2);
+            p.view.sent.insert(p.chunk());
+            p.removed = i >= 8;
+            p.viewers.extend([1, 25, 1000]);
+            region.add_player(p);
+        }
+        let chunks = OccupiedChunks::new(&region.players);
+        assert_eq!(chunks.live_players, 8);
+        assert_eq!(chunks.largest, 8);
+        assert!(chunks.is_sparse(region.players.len()));
+        assert!(!assert_matches_dense(&region).is_empty());
+
+        for p in &mut region.players {
+            p.removed = true;
+        }
+        let chunks = OccupiedChunks::new(&region.players);
+        assert!(chunks.is_sparse(region.players.len()));
+        let changes = assert_matches_dense(&region);
+        assert!(!changes.is_empty());
+        assert!(changes.iter().all(|&(_, _, show)| !show));
+    }
+
+    #[test]
     fn indexed_visibility_matches_full_scan_for_sparse_players_and_stale_viewers() {
         let mut region = Region::default();
         for i in 0..96 {
@@ -1265,7 +1304,7 @@ mod tests {
             region.add_player(p);
         }
         let chunks = OccupiedChunks::new(&region.players);
-        assert!(chunks.is_sparse(PLAYERS));
+        assert!(chunks.is_sparse(region.players.len()));
         let changes = assert_matches_dense(&region);
         assert_eq!(changes.len(), PLAYERS * 3);
         let mut candidates = 0;
