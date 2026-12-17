@@ -6,7 +6,7 @@ use morecore_world::worldgen_density::{
     stage_bedrock_nether_chunk,
 };
 
-pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv | --fire-tsv | --soul-fire-tsv | --closed-spring-tsv | --magma-ore-tsv | --quartz-ore-tsv] <seed> <chunk-x> <chunk-z>";
+pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv | --fire-tsv | --soul-fire-tsv | --closed-spring-tsv | --magma-ore-tsv | --quartz-ore-tsv | --basalt-pillar-tsv] <seed> <chunk-x> <chunk-z>";
 
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
@@ -24,6 +24,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let fire = first == "--fire-tsv" || soul_fire;
     let closed_spring = first == "--closed-spring-tsv";
     let magma_ore = first == "--magma-ore-tsv";
+    let basalt_pillar = first == "--basalt-pillar-tsv";
     let quartz_ore = first == "--quartz-ore-tsv";
     let glowstone_lit = first == "--glowstone-lit-tsv";
     let glowstone = first == "--glowstone-tsv" || glowstone_lit;
@@ -37,7 +38,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
         || fire
         || closed_spring
         || magma_ore
-        || quartz_ore;
+        || quartz_ore
+        || basalt_pillar;
     let seed: i64 = (if has_mode {
         args.next().ok_or(USAGE)?
     } else {
@@ -59,6 +61,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     let pos = ChunkPos::new(coord()?, coord()?);
     if args.next().is_some() {
         return Err(USAGE.into());
+    }
+    if basalt_pillar {
+        return basalt_pillar_report(seed, pos);
     }
     if quartz_ore {
         return quartz_ore_report(seed, pos);
@@ -221,6 +226,39 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, St
     for (name, count) in blocks {
         writeln!(report, "{name}: {count}").expect("String formatting never fails");
     }
+    Ok(report)
+}
+
+fn basalt_pillar_report(seed: i64, pos: ChunkPos) -> Result<String, String> {
+    let (attempts, mut rng) = morecore_server::offline_nether_batch::stage_nether_basalt_pillar_preview(
+        seed, pos, 2,
+    )
+    .map_err(|error| format!("Basalt pillar preview unavailable for this 3x3 neighborhood: {error:?}"))?;
+    let mut report = format!(
+        "schema\tmorecore.nether-basalt-pillar-preview.v1\nseed\t{seed}\t{}\t{}\n",
+        pos.x, pos.z
+    );
+    let (mut accepted, mut writes) = (0, 0);
+    for call in &attempts {
+        let [x, y, z] = call.origin;
+        writeln!(report, "candidate\t{x}\t{y}\t{z}").unwrap();
+        if call.biome_accepted {
+            accepted += 1;
+            writeln!(report, "accepted\t{x}\t{y}\t{z}").unwrap();
+        }
+        for [x, y, z] in &call.writes {
+            writes += 1;
+            writeln!(report, "write\t{x}\t{y}\t{z}").unwrap();
+        }
+    }
+    writeln!(
+        report,
+        "end\t{}\t{}\t{accepted}\t{writes}\t{:016x}",
+        writes != 0,
+        attempts.len(),
+        rng.next_u64()
+    )
+    .unwrap();
     Ok(report)
 }
 
@@ -476,6 +514,24 @@ pub(crate) fn run_nbt(args: impl Iterator<Item = OsString>) -> Result<Vec<u8>, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_basalt_pillar_cli_preserves_order_and_biome_refusal() {
+        for fixture in [
+            include_str!("../../../tools/datagen/worldgen-nether-placed-basalt-pillar-1.21.11.txt"),
+            include_str!("../../../tools/datagen/worldgen-nether-placed-basalt-pillar-rejected-1.21.11.txt"),
+            include_str!("../../../tools/datagen/worldgen-nether-placed-basalt-pillar-blocked-1.21.11.txt"),
+        ] {
+            let args = fixture.lines().next().unwrap().split_ascii_whitespace().skip(1);
+            let report = run(std::iter::once("--basalt-pillar-tsv")
+                .chain(args)
+                .map(OsString::from))
+            .unwrap();
+            let (schema, payload) = report.split_once('\n').unwrap();
+            assert_eq!(schema, "schema\tmorecore.nether-basalt-pillar-preview.v1");
+            assert_eq!(payload.replace('\t', " "), fixture);
+        }
+    }
 
     #[test]
     fn native_nether_preview_reports_only_the_selected_stage() {

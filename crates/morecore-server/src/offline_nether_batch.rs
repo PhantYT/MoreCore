@@ -24,6 +24,7 @@ pub enum BatchError {
     FireUnavailable(ChunkPos),
     ClosedSpringUnavailable(ChunkPos),
     MagmaOreUnavailable(ChunkPos),
+    BasaltPillarUnavailable(ChunkPos),
     DeltaUnavailable(ChunkPos),
     SelectedStagesUnavailable(ChunkPos),
     QuartzOreUnavailable(ChunkPos),
@@ -233,6 +234,28 @@ pub fn stage_nether_closed_spring_preview(
         .map_err(|_| BatchError::ClosedSpringUnavailable(center))?;
     morecore_world::worldgen_features::preview_carved_nether_closed_spring(&chunks, seed)
         .ok_or(BatchError::ClosedSpringUnavailable(center))
+}
+
+/// Preview the default basalt pillar feature on a freshly staged 3×3 carved neighborhood.
+/// Only the intent trace and final random stream escape; no terrain is changed.
+pub fn stage_nether_basalt_pillar_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<
+    (
+        Vec<morecore_world::worldgen_basalt_pillar::NetherPlacedPillarAttempt>,
+        morecore_world::worldgen_random::DecorationRandom,
+    ),
+    BatchError,
+> {
+    let positions = neighborhood(center)?;
+    let snapshots = stage_nether_batch(seed, &positions, workers, true)?;
+    let chunks: [Chunk; 9] = snapshots
+        .try_into()
+        .map_err(|_| BatchError::BasaltPillarUnavailable(center))?;
+    morecore_world::worldgen_basalt_pillar::preview_carved_nether_basalt_pillar(&chunks, seed)
+        .ok_or(BatchError::BasaltPillarUnavailable(center))
 }
 
 /// Preview the default magma ore feature on a freshly staged 3×3 carved neighborhood.
