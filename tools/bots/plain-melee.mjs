@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-melee-'))
 const binary = process.env.MC_PLAIN_MELEE_BINARY
   ? resolve(process.env.MC_PLAIN_MELEE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testFriendlyFire = process.env.MC_PLAIN_MELEE_FRIENDLY_FIRE === '1'
 const testReceivedCost = process.env.MC_PLAIN_MELEE_RECEIVED_EXHAUSTION === '1'
 const testPickaxeMelee = process.env.MC_PLAIN_MELEE_WOODEN_PICKAXE === '1'
 const testWoodenCritical = process.env.MC_PLAIN_MELEE_WOODEN_CRITICAL === '1'
@@ -145,7 +146,7 @@ function positionPacket (state, at, onGround) {
 
 const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
 
-async function check (server, attacker, target, enabled) {
+async function check (server, attacker, target, enabled, label) {
   const x = 5.5 + Number(attacker.name.at(-1)) * 160
   const rear = [x, 4, 5.5]
   const front = [x, 4, 7.5]
@@ -209,6 +210,7 @@ async function check (server, attacker, target, enabled) {
 
   if (!enabled) {
     await deny('disabled/forbidden PvP should not change target health or broadcast hurt')
+    if (testFriendlyFire) console.log(`PASS ${attacker.version}: friendly-fire mode=${label}; melee remains blocked.`)
     console.log(`PASS ${attacker.version}: control does not allow experimental melee.`)
     return
   }
@@ -222,6 +224,43 @@ async function check (server, attacker, target, enabled) {
     await sendFence()
     assert.deepEqual(baseline(), before.map(n => n + 1), 'legal attack expected exactly one damage and animation')
     assert.deepEqual(target.health.at(-1), [hp, 20, sat], 'victim HP and saturation must publish together as one update')
+  }
+  if (testFriendlyFire) {
+    const team = 'ff' + attacker.name.at(-1)
+    const update = async command => {
+      const first = attacker.messages.length
+      attacker.bot.chat(command)
+      await wait(() => attacker.messages.slice(first).some(m => m.includes('Team updated.')), `missing reply to ${command}`)
+    }
+    await update(`/team add ${team}`)
+    await update(`/team join ${team} ${attacker.name}`)
+    await update(`/team join ${team} ${target.name}`)
+    await hit(19)
+    await sleep(650)
+    console.log(`CONTROL ${attacker.version}: friendly-fire mode=opt-in; matching teammates take default melee damage.`)
+    const flags = [[], []]
+    for (const [j, state] of [attacker, target].entries()) {
+      state.bot._client.on('teams', packet => {
+        if (packet.team === team && (packet.mode === 2 || packet.mode === 'change')) {
+          flags[j].push(state.version === '1.21.11' ? packet.flags.friendly_fire : Boolean(packet.friendlyFire & 1))
+        }
+      })
+    }
+    await update(`/team modify ${team} friendlyFire false`)
+    await update(`/team modify ${team} friendlyFire false`)
+    await wait(() => flags.every(list => list.length), 'missing native team friendly-fire packet')
+    await deny('protected teammates cannot receive melee damage or hurt animation')
+    assert.deepEqual(flags, [[false], [false]], 'no-op repeated team change emitted a packet')
+    await update(`/team leave ${target.name}`)
+    await hit(18)
+    await sleep(650)
+    await update(`/team join ${team} ${target.name}`)
+    await deny('returning to protected team must block the next hit')
+    await update(`/team modify ${team} friendlyFire true`)
+    await hit(17)
+    assert.deepEqual(flags, [[false, true], [false, true]])
+    console.log(`PASS ${attacker.version}: friendly-fire mode=opt-in; live team rule and membership govern melee without stray hurt packets.`)
+    return
   }
   if (testPickaxeMelee) {
     const { bot } = attacker
@@ -398,7 +437,7 @@ try {
   for (const [label, experiment, pvp] of [['default-off', false, true], ['pvp-off', true, false], ['opt-in', true, true]]) {
     const server = await launch(label, experiment, pvp)
     await Promise.all(versions.map((_, i) => check(server,
-      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experiment && pvp)))
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experiment && pvp, label)))
     await stop(server, true)
   }
 } catch (error) {

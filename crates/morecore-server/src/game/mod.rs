@@ -2200,6 +2200,7 @@ impl Game {
         let passive_target = self.passive_chicken.as_ref().map(|entity| entity.id);
         #[cfg(test)]
         let inject_region_tick_fault = self.inject_region_tick_fault;
+        let teams = &self.teams;
         let tick_world = |world: &mut WorldRuntime, parallel| {
             let passive_target = if world.info.dimension == Dimension::Overworld {
                 passive_target
@@ -2225,7 +2226,7 @@ impl Game {
                     if let Some(inject) = inject_region_tick_fault {
                         inject(r, &ctx);
                     }
-                    r.tick(&ctx, difficulty, passive_target);
+                    r.tick(&ctx, difficulty, passive_target, Some(teams));
                 },
             )
         };
@@ -3001,7 +3002,7 @@ impl Game {
                         let region = world.regions.get_mut(region).expect("indexed region exists");
                         let i = region.player_index(id).expect("indexed player exists");
                         let before = region.ground_items.len();
-                        region.handle_packet(&ctx, i, p);
+                        region.handle_packet(&ctx, i, p, Some(&self.teams));
                         let spawned = region
                             .ground_items
                             .get(before..)

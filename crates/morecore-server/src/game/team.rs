@@ -47,6 +47,7 @@ pub(super) struct Appearance {
     visibility: NameTagVisibility,
     collision: TeamCollision,
     see_friendly_invisible: bool,
+    friendly_fire: bool,
 }
 
 pub(super) enum Cosmetic {
@@ -57,6 +58,7 @@ pub(super) enum Cosmetic {
     Visibility(NameTagVisibility),
     Collision(TeamCollision),
     SeeFriendlyInvisible(bool),
+    FriendlyFire(bool),
 }
 
 impl Appearance {
@@ -69,6 +71,7 @@ impl Appearance {
             visibility: NameTagVisibility::Always,
             collision: TeamCollision::Always,
             see_friendly_invisible: false,
+            friendly_fire: true,
         }
     }
     fn parameters(&self) -> TeamParameters<'_> {
@@ -76,7 +79,7 @@ impl Appearance {
             display: &self.title,
             prefix: &self.prefix,
             suffix: &self.suffix,
-            friendly_fire: true,
+            friendly_fire: self.friendly_fire,
             see_friendly_invisible: self.see_friendly_invisible,
             visibility: self.visibility,
             collision: self.collision,
@@ -91,6 +94,7 @@ impl Appearance {
             Cosmetic::Color(next) if self.color != next => self.color = next,
             Cosmetic::Visibility(next) if self.visibility != next => self.visibility = next,
             Cosmetic::Collision(next) if self.collision != next => self.collision = next,
+            Cosmetic::FriendlyFire(next) if self.friendly_fire != next => self.friendly_fire = next,
             Cosmetic::SeeFriendlyInvisible(next) if self.see_friendly_invisible != next => {
                 self.see_friendly_invisible = next;
             }
@@ -264,6 +268,18 @@ impl Teams {
         Some((id, &state.appearance.title))
     }
 
+    /// The current scoreboard membership is authoritative, never a client team name.
+    pub(super) fn blocks_friendly_hit(&self, attacker: &str, target: &str) -> bool {
+        let Some(team) = self.ownership.get(attacker) else {
+            return false;
+        };
+        self.ownership.get(target) == Some(team)
+            && self
+                .teams
+                .get(team)
+                .is_some_and(|team| !team.appearance.friendly_fire)
+    }
+
     pub(super) fn members(&self, team: &str) -> Result<Vec<&str>, Error> {
         let state = self.teams.get(team).ok_or(Error::UnknownTeam)?;
         Ok(state.members.iter().map(String::as_str).collect())
@@ -365,6 +381,36 @@ impl morecore_protocol::packets::Clientbound for Wire<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_friendly_fire_follows_live_membership_and_deduplicates_metadata() {
+        let mut teams = Teams::default();
+        for team in ["a", "b"] {
+            teams.create(team, Text::literal(team)).unwrap();
+        }
+        teams.join("a", "First").unwrap();
+        teams.join("a", "Second").unwrap();
+        assert!(!teams.blocks_friendly_hit("First", "Second"));
+        let event = teams.modify("a", Cosmetic::FriendlyFire(false)).unwrap().unwrap();
+        let Event::Change { appearance, .. } = event else {
+            panic!("team change")
+        };
+        assert!(!appearance.parameters().friendly_fire);
+        assert!(
+            teams
+                .modify("a", Cosmetic::FriendlyFire(false))
+                .unwrap()
+                .is_none()
+        );
+        assert!(teams.blocks_friendly_hit("First", "Second"));
+        assert!(!teams.blocks_friendly_hit("First", "second"));
+        teams.join("b", "Second").unwrap();
+        assert!(!teams.blocks_friendly_hit("First", "Second"));
+        teams.join("a", "Second").unwrap();
+        assert!(teams.blocks_friendly_hit("Second", "First"));
+        teams.modify("a", Cosmetic::FriendlyFire(true)).unwrap();
+        assert!(!teams.blocks_friendly_hit("Second", "First"));
+    }
+
     #[test]
     fn exact_team_collision_rule_deduplicates_and_is_copied_into_join_snapshot() {
         let mut teams = Teams::default();

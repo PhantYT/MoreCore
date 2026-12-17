@@ -1199,7 +1199,13 @@ impl Region {
         }
     }
 
-    pub fn tick(&mut self, ctx: &Shared<'_>, difficulty: u8, passive_target: Option<i32>) {
+    pub fn tick(
+        &mut self,
+        ctx: &Shared<'_>,
+        difficulty: u8,
+        passive_target: Option<i32>,
+        teams: Option<&super::team::Teams>,
+    ) {
         let started = Instant::now();
         if ctx.config.experimental_block_use {
             self.release_due_buttons(ctx, false);
@@ -1210,7 +1216,7 @@ impl Region {
         if !self.observers.is_empty() || !self.observer_retirements.is_empty() {
             self.tick_observer_pulses(ctx);
         }
-        self.process_inboxes(ctx, passive_target);
+        self.process_inboxes(ctx, passive_target, teams);
         if !self.pistons.is_empty() {
             self.tick_empty_pistons(ctx, passive_target.is_some());
         }
@@ -1861,7 +1867,12 @@ impl Region {
 
     /// Players' packets in the order they came. A command stops a player's packets here: the
     /// global phase runs it and the packets after it (commands may reach other regions).
-    fn process_inboxes(&mut self, ctx: &Shared<'_>, passive_target: Option<i32>) {
+    fn process_inboxes(
+        &mut self,
+        ctx: &Shared<'_>,
+        passive_target: Option<i32>,
+        teams: Option<&super::team::Teams>,
+    ) {
         for i in 0..self.players.len() {
             loop {
                 let p = &mut self.players[i];
@@ -1897,7 +1908,7 @@ impl Region {
                 let watch_chest = ctx.config.experimental_retained_chest_transfer
                     && matches!(packet, PlayPacket::ContainerClick(_));
                 let task_count = self.tasks.len();
-                self.handle_packet(ctx, i, packet);
+                self.handle_packet(ctx, i, packet, teams);
                 if watch_chest
                     && self.tasks.len() != task_count
                     && matches!(self.tasks.last(), Some(GlobalTask::RetainedChestShift { .. }))
@@ -1916,7 +1927,13 @@ impl Region {
     }
 
     /// Acts on one packet of player `i` (commands are run by the global phase, not here).
-    pub fn handle_packet(&mut self, ctx: &Shared<'_>, i: usize, packet: PlayPacket) {
+    pub fn handle_packet(
+        &mut self,
+        ctx: &Shared<'_>,
+        i: usize,
+        packet: PlayPacket,
+        teams: Option<&super::team::Teams>,
+    ) {
         if ctx.config.experimental_death
             && !self.players[i].vitals.is_alive()
             && !matches!(
@@ -2028,7 +2045,7 @@ impl Region {
             }
             PlayPacket::AttackEntity { target } => {
                 if ctx.config.experimental_melee {
-                    self.handle_melee_attack(ctx, i, target);
+                    self.handle_melee_attack(ctx, i, target, teams);
                 }
             }
             PlayPacket::Swing { offhand } => {
@@ -3494,7 +3511,7 @@ mod tests {
                 world.age = age;
                 let daytime = if (20..40).contains(&age) { 18000 } else { 6000 };
                 world.day_time = i64::from(daytime);
-                region.tick(&ctx(&config, &world), 0, None);
+                region.tick(&ctx(&config, &world), 0, None, None);
                 let power = daylight_detector_open_sky_1_21_11(daytime).unwrap();
                 assert_ne!(power.normal > 0, power.inverted > 0);
                 assert_eq!(
@@ -3579,7 +3596,7 @@ mod tests {
             }
             region.chunks.add_viewer(source.chunk());
             region.watch_daylight_detector(&initial, source);
-            region.tick(&initial, 0, None);
+            region.tick(&initial, 0, None, None);
             assert_eq!(region.chunks.block(lamp), Some(on));
             assert!(!region.observer_lamps.contains(lamp));
             for age in 17..=28 {
@@ -3597,7 +3614,7 @@ mod tests {
                     assert!(!region.observer_lamps.contains(lamp));
                     assert_eq!(region.buttons.peek(lamp).map(|event| event.due), Some(128));
                 }
-                region.tick(&shared, 0, None);
+                region.tick(&shared, 0, None, None);
                 if age == 20 {
                     assert_eq!(region.chunks.block(source), Some(dark));
                     assert_eq!(region.chunks.block(observer), Some(pulsing));

@@ -659,6 +659,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     for (name, _) in super::team::COLLISION_RULES {
                         t.literal(collision, name, true);
                     }
+                    let friendly = t.literal(id, "friendlyFire", false);
+                    t.argument(friendly, "allowed", Parser::Bool, true);
                     let invisible = t.literal(id, "seeFriendlyInvisibles", false);
                     t.argument(invisible, "allowed", Parser::Bool, true);
                     let list = t.literal(root, "list", true);
@@ -1456,9 +1458,10 @@ fn options<'a>(
             "color",
             "nametagVisibility",
             "collisionRule",
+            "friendlyFire",
             "seeFriendlyInvisibles",
         ],
-        ("team", ["modify", _, "seeFriendlyInvisibles"]) => &["false", "true"],
+        ("team", ["modify", _, "seeFriendlyInvisibles" | "friendlyFire"]) => &["false", "true"],
         ("team", ["modify", _, "color"]) => {
             return super::team::COLORS
                 .iter()
@@ -1966,6 +1969,15 @@ fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             };
             g.teams
                 .modify(id, Cosmetic::Collision(*rule))
+                .map(|event| event.into_iter().collect())
+        }
+        ["modify", id, "friendlyFire", allowed] => {
+            let Ok(allowed) = allowed.parse::<bool>() else {
+                fail(g, "Expected friendlyFire true or false.");
+                return;
+            };
+            g.teams
+                .modify(id, Cosmetic::FriendlyFire(allowed))
                 .map(|event| event.into_iter().collect())
         }
         ["modify", id, "seeFriendlyInvisibles", allowed] => {

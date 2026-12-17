@@ -8895,7 +8895,13 @@ impl Region {
         p.conn.send(&SetHeldItem { slot: selected });
     }
 
-    pub(super) fn handle_melee_attack(&mut self, ctx: &Shared<'_>, i: usize, entity_id: i32) {
+    pub(super) fn handle_melee_attack(
+        &mut self,
+        ctx: &Shared<'_>,
+        i: usize,
+        entity_id: i32,
+        teams: Option<&super::team::Teams>,
+    ) {
         use super::combat_gear;
         use super::melee::{clear_hit, cooldown_ready};
         use morecore_protocol::packets::play::EquipmentSlot;
@@ -8963,6 +8969,7 @@ impl Region {
             || !target.viewers.contains(&id)
             || !cooldown_ready(target.last_melee_hurt, ctx.tick)
             || !target.inventory.melee_target_offhand_is_passive()
+            || teams.is_some_and(|teams| teams.blocks_friendly_hit(attacker.name(), target.name()))
         {
             return;
         }
@@ -10215,14 +10222,14 @@ mod tests {
         assert_eq!(region.buttons.peek(pos).unwrap().due, 6);
         assert!(region.change_blocks(&tick(1), &[(back, BlockState::AIR)], None));
         assert_eq!(region.buttons.peek(pos).unwrap().due, 6);
-        region.tick(&tick(5), 2, None);
+        region.tick(&tick(5), 2, None, None);
         assert_eq!(region.chunks.block(pos), Some(off));
-        region.tick(&tick(6), 2, None);
+        region.tick(&tick(6), 2, None, None);
         assert_eq!(region.chunks.block(pos), Some(on));
         assert_eq!(region.buttons.peek(pos).unwrap().due, 12);
-        region.tick(&tick(11), 2, None);
+        region.tick(&tick(11), 2, None, None);
         assert_eq!(region.chunks.block(pos), Some(on));
-        region.tick(&tick(12), 2, None);
+        region.tick(&tick(12), 2, None, None);
         assert_eq!(region.chunks.block(pos), Some(off));
         assert!(region.buttons.peek(pos).is_none());
     }
