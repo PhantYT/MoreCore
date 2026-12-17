@@ -743,7 +743,7 @@ try {
     assert.ok(clients.filter(c => c !== guest).every(c => !c.actionbars.some(p => p.includes(barProbe))))
     assert.ok(clients.every(c => !c.actionbars.some(p => p.includes('actionbar-denied'))))
     const tProbe = `title-probe-${i}`
-    admin.client.chat(`/title ${guest.username} times 3t 2s .1s`)
+    admin.client.chat(`/title ${guest.username} times 3t 2s .0005625d`)
     admin.client.chat(`/title ${guest.username} subtitle "sub-${tProbe}"`)
     admin.client.chat(`/title ${guest.username} title "${tProbe}"`)
     admin.client.chat(`/title ${guest.username} clear`)
@@ -755,7 +755,8 @@ try {
     assert.ok(JSON.stringify(nativeTitle('set_title_text', 0)).includes(tProbe))
     assert.ok(JSON.stringify(nativeTitle('set_title_subtitle', 1)).includes(`sub-${tProbe}`))
     const times = nativeTitle('set_title_time', 3)
-    assert.deepEqual([times.fadeIn, times.stay, times.fadeOut], [3, 40, 2])
+    assert.deepEqual([times.fadeIn, times.stay, times.fadeOut], [3, 40, 14])
+    console.log(`PASS ${version}: title phase rounds a decimal half tick exactly.`)
     assert.ok(guest.title.some(([name, data]) =>
       (name === 'title' && data.action === 4) || (name === 'clear_titles' && data.reset === false)))
     assert.ok(clients.filter(c => c !== guest).every(c => !JSON.stringify(c.title).includes(tProbe)))

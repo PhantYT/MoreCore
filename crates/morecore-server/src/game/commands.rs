@@ -5154,17 +5154,11 @@ fn parse_stop_sound(args: &[&str]) -> Option<(Option<SoundCategory>, Option<more
 
 /// Parse nonnegative ticks, seconds or days, capped to an hour per phase.
 fn title_time(value: &str) -> Option<i32> {
-    let (number, factor) = match value.as_bytes().last() {
-        Some(b't') => (&value[..value.len() - 1], 1.0),
-        Some(b's') => (&value[..value.len() - 1], 20.0),
-        Some(b'd') => (&value[..value.len() - 1], 24_000.0),
-        _ => (value, 1.0),
-    };
-    if number.is_empty() || !number.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+    if value.starts_with('+') {
         return None;
     }
-    let ticks = (number.parse::<f64>().ok()? * factor).round();
-    (0.0..=72_000.0).contains(&ticks).then_some(ticks as i32)
+    let ticks = decimal_tick_duration(value)?;
+    (ticks <= 72_000).then_some(ticks as i32)
 }
 
 /// Parse exact nonnegative durations, with named times allowed only for set.
@@ -7879,6 +7873,22 @@ mod tests {
         }
         for invalid in ["", "-1", "3m", "1e2", "NaN", "4d", "72001", "1.2.3", "т"] {
             assert_eq!(title_time(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn title_phase_times_round_decimal_halves_without_float_drift() {
+        for (raw, ticks) in [
+            ("0.000562499999999999d", 13),
+            ("0.0005625d", 14),
+            ("0.000562500000000001d", 14),
+            ("0.125s", 3),
+            ("71999.5t", 72_000),
+        ] {
+            assert_eq!(title_time(raw), Some(ticks), "{raw}");
+        }
+        for raw in ["+1t", "72000.5t", "0.0005625000000000001d"] {
+            assert_eq!(title_time(raw), None, "{raw}");
         }
     }
 
