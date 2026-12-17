@@ -276,9 +276,13 @@ fn should_see(viewer: &Player, target: &Player) -> bool {
     {
         return false;
     }
-    let (dx, dz) = (viewer.pos[0] - target.pos[0], viewer.pos[2] - target.pos[2]);
     let r = f64::from(range_chunks(viewer) * 16);
-    dx * dx + dz * dz <= r * r
+    within_visibility_radius(viewer, target, r * r)
+}
+
+fn within_visibility_radius(viewer: &Player, target: &Player, radius_squared: f64) -> bool {
+    let (dx, dz) = (viewer.pos[0] - target.pos[0], viewer.pos[2] - target.pos[2]);
+    dx * dx + dz * dz <= radius_squared
 }
 
 fn canonical_player_type() -> Option<u16> {
@@ -403,9 +407,8 @@ impl OccupiedChunks {
         self.spans_more_than_two_chunks
     }
 
-    fn candidates(&self, viewer: &Player, mut visit: impl FnMut(usize)) {
+    fn candidates(&self, viewer: &Player, r: i32, mut visit: impl FnMut(usize)) {
         let center = viewer.chunk();
-        let r = range_chunks(viewer);
         let in_range =
             |pos: ChunkPos| center.x.abs_diff(pos.x) <= r as u32 && center.z.abs_diff(pos.z) <= r as u32;
         let mut visit_chunk = |pos: ChunkPos| {
@@ -442,9 +445,17 @@ impl OccupiedChunks {
     fn changes(&self, g: &Region) -> Vec<VisibilityChange> {
         let mut changes = Vec::new();
         for (v, viewer) in g.players.iter().enumerate().filter(|(_, p)| !p.removed) {
-            self.candidates(viewer, |t| {
+            let r = range_chunks(viewer);
+            let block_radius = f64::from(r * 16);
+            let radius_squared = block_radius * block_radius;
+            self.candidates(viewer, r, |t| {
+                // Candidates are live targets in already sent chunks. Removals still
+                // use should_see below, since old edges need not be candidates.
                 let target = &g.players[t];
-                if !target.viewers.contains(&viewer.id) && should_see(viewer, target) {
+                if viewer.id != target.id
+                    && !target.viewers.contains(&viewer.id)
+                    && within_visibility_radius(viewer, target, radius_squared)
+                {
                     changes.push((v, t, true));
                 }
             });
@@ -1271,7 +1282,7 @@ mod tests {
         assert!(chunks.is_sparse(region.players.len()));
         let mut candidates = 0;
         for viewer in &region.players {
-            chunks.candidates(viewer, |_| candidates += 1);
+            chunks.candidates(viewer, range_chunks(viewer), |_| candidates += 1);
         }
         assert!(candidates <= region.players.len() * 3);
         let changes = assert_matches_dense(&region);
@@ -1289,6 +1300,39 @@ mod tests {
         boundary.add_player(player(31, [0.0, 65.0, -16.0], 2));
         boundary.add_player(player(49, [0.0, 65.0, 0.0], 2));
         assert_eq!(assert_matches_dense(&boundary), vec![(0, 1, true)]);
+    }
+
+    #[test]
+    fn indexed_visibility_additions_match_dense_at_exact_radius_with_old_edges() {
+        let mut region = Region::default();
+        let mut viewer = player(17, [-16.0, 65.0, -16.0], 2);
+        viewer
+            .view
+            .sent
+            .extend([ChunkPos::new(-1, -1), ChunkPos::new(0, -1), ChunkPos::new(0, 0)]);
+        region.add_player(viewer);
+        for (i, (x, z)) in [
+            (0.0, -16.0),   // exact boundary, sent
+            (0.125, -16.0), // same sent chunk, outside the circle
+            (-16.0, -16.0), // visible range, removed
+            (-16.0, -32.0), // exact boundary, unsent
+            (0.0, 0.0),     // sent diagonal corner outside the circle
+            (-15.0, -15.0), // already visible
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut p = player((i + 30) as PlayerId, [x, 65.0, z], 2);
+            p.removed = i == 2;
+            if [1, 2, 3, 5].contains(&i) {
+                p.viewers.insert(17);
+            }
+            region.add_player(p);
+        }
+        assert_eq!(
+            assert_matches_dense(&region),
+            vec![(0, 1, true), (0, 2, false), (0, 3, false), (0, 4, false)]
+        );
     }
 
     #[test]
@@ -1354,7 +1398,7 @@ mod tests {
         assert_eq!(changes.len(), PLAYERS * 3);
         let mut candidates = 0;
         for player in &region.players {
-            chunks.candidates(player, |_| candidates += 1);
+            chunks.candidates(player, range_chunks(player), |_| candidates += 1);
         }
         let prior_edges: usize = region.players.iter().map(|p| p.viewers.len()).sum();
         assert_eq!(candidates, PLAYERS * GROUP_WIDTH);
