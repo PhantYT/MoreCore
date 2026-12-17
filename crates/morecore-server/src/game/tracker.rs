@@ -483,21 +483,25 @@ impl OccupiedChunks {
                 }
             });
         }
-        // Previously visible targets can leave any candidate set (teleport, removed player,
-        // forgotten chunk). Resolve their old viewers even if they are now far apart.
-        for (t, target) in g.players.iter().enumerate() {
-            for &viewer in &target.viewers {
-                if let Some(v) = g.player_index(viewer) {
-                    if v != t && !should_see(&g.players[v], target) {
-                        changes.push((v, t, false));
-                    }
+        append_stale_visibility(g, &mut changes);
+        changes
+    }
+}
+
+fn append_stale_visibility(g: &Region, changes: &mut Vec<VisibilityChange>) {
+    // Previously visible targets can leave any candidate set (teleport, removed player,
+    // forgotten chunk). Resolve their old viewers even if they are now far apart.
+    for (t, target) in g.players.iter().enumerate() {
+        for &viewer in &target.viewers {
+            if let Some(v) = g.player_index(viewer) {
+                if v != t && !should_see(&g.players[v], target) {
+                    changes.push((v, t, false));
                 }
             }
         }
-        // Keep the exact old full pass's viewer/target ordering on the wire.
-        changes.sort_unstable_by_key(|&(v, t, _)| (v, t));
-        changes
     }
+    // Keep the exact old full pass's viewer/target ordering on the wire.
+    changes.sort_unstable_by_key(|&(v, t, _)| (v, t));
 }
 
 fn dense_visibility_changes(g: &Region) -> Vec<VisibilityChange> {
@@ -544,17 +548,31 @@ fn incremental_visibility_changes(g: &Region) -> Vec<VisibilityChange> {
     changes
 }
 
+fn full_visibility_changes(g: &Region) -> Vec<VisibilityChange> {
+    // Joins, chunk delivery, teleports and topology changes may affect any pair.
+    // For small or crowded fixtures, the simple scan avoids hashing every nearby pair twice.
+    let n = g.players.len();
+    if n < 32 {
+        return dense_visibility_changes(g);
+    }
+    if g.players.iter().all(|p| p.removed || p.view.sent.is_empty()) {
+        // With no delivered chunks for live viewers, there can only be stale
+        // edges. Don't allocate an occupied-chunk index or scan every pair.
+        let mut changes = Vec::new();
+        append_stale_visibility(g, &mut changes);
+        return changes;
+    }
+    let chunks = OccupiedChunks::new(&g.players);
+    if chunks.is_sparse(n) {
+        chunks.changes(g)
+    } else {
+        dense_visibility_changes(g)
+    }
+}
+
 fn update_visibility(g: &mut Region, full: bool) {
     let changes = if full {
-        // Joins, chunk delivery, teleports and topology changes may affect any pair.
-        // For small or crowded fixtures, the simple scan avoids hashing every nearby pair twice.
-        let n = g.players.len();
-        let occupied = (n >= 32).then(|| OccupiedChunks::new(&g.players));
-        if let Some(chunks) = occupied.filter(|chunks| chunks.is_sparse(n)) {
-            chunks.changes(g)
-        } else {
-            dense_visibility_changes(g)
-        }
+        full_visibility_changes(g)
     } else {
         incremental_visibility_changes(g)
     };
@@ -1243,6 +1261,36 @@ mod tests {
         let chunks = OccupiedChunks::new(&region.players);
         assert_eq!(chunks.changes(region), dense);
         dense
+    }
+
+    #[test]
+    fn full_visibility_without_delivered_chunks_matches_dense_cleanup_order() {
+        for layout in [0, 1, 2] {
+            let mut region = Region::default();
+            for i in 0..48 {
+                let x = if layout == 1 { i * 32 } else { i % 8 };
+                let mut p = player((i + 1) as PlayerId, [f64::from(x), 65.0, 0.0], 5);
+                p.removed = layout == 2 || i % 7 == 0;
+                if p.removed {
+                    p.view.sent.insert(p.chunk());
+                }
+                // Also include a self-edge and an ID no longer in the region.
+                p.viewers.extend([1, 10, 48, 999, p.id]);
+                region.add_player(p);
+            }
+            let expected = dense_visibility_changes(&region);
+            assert!(!expected.is_empty());
+            assert!(expected.iter().all(|&(_, _, show)| !show));
+            assert_eq!(full_visibility_changes(&region), expected);
+
+            if layout != 2 {
+                let target_chunk = region.players[2].chunk();
+                region.players[3].view.sent.insert(target_chunk);
+                let expected = dense_visibility_changes(&region);
+                assert!(expected.iter().any(|&(_, _, show)| show));
+                assert_eq!(full_visibility_changes(&region), expected);
+            }
+        }
     }
 
     #[test]
