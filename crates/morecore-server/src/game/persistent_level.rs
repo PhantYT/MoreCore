@@ -2864,10 +2864,24 @@ fn require_file(path: &Path) -> Result<(), PersistentLevelError> {
 }
 
 fn read_owner(path: &Path) -> Result<String, PersistentLevelError> {
+    read_owner_with(path, |file, uid| file.take(33).read_to_string(uid).map(drop))
+}
+
+fn read_owner_with(
+    path: &Path,
+    read: impl FnOnce(&mut File, &mut String) -> io::Result<()>,
+) -> Result<String, PersistentLevelError> {
+    let mut handle = open_ordinary_source_read_handle(path)?;
+    let revision = ImportRegionRevision::from_handle(&handle)?;
     let mut uid = String::new();
-    open_ordinary_source_read_handle(path)?
-        .take(33)
-        .read_to_string(&mut uid)?;
+    read(&mut handle, &mut uid)?;
+    if revision != ImportRegionRevision::from_handle(&handle)?
+        || revision != ImportRegionRevision::capture(path)?
+    {
+        return Err(PersistentLevelError::Unowned(
+            "owner marker changed while reading",
+        ));
+    }
     if uid.len() != 32 || !uid.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(PersistentLevelError::Unowned("invalid owner marker"));
     }
@@ -5589,6 +5603,35 @@ mod tests {
         assert!(read_owner(&marker).is_err());
         assert_eq!(fs::read_link(&marker).unwrap(), detached);
         assert_eq!(fs::read_to_string(&detached).unwrap(), valid);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_marker_read_refuses_byte_identical_replacement() {
+        let f = Fixture::new();
+        let marker = f.0.join(OWNER_FILE);
+        let replacement = f.0.join("replacement-owner");
+        let valid = "abcdef1234567890abcdef1234567890";
+        fs::write(&marker, valid).unwrap();
+        fs::write(&replacement, valid).unwrap();
+        File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(fs::metadata(&marker).unwrap().modified().unwrap())
+            .unwrap();
+        assert_eq!(read_owner(&marker).unwrap(), valid);
+
+        let error = read_owner_with(&marker, |file, uid| {
+            fs::rename(&replacement, &marker)?;
+            file.take(33).read_to_string(uid).map(drop)
+        })
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PersistentLevelError::Unowned("owner marker changed while reading")
+        ));
+        assert_eq!(fs::read_to_string(&marker).unwrap(), valid);
     }
 
     #[test]
