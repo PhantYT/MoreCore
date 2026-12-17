@@ -70,7 +70,7 @@ impl PendingSwings {
 pub struct Player {
     pub(super) claim: SectionRect,
     pub(super) tags: super::player_tags::PlayerTags,
-    pub(super) personal_spawn: Option<morecore_types::BlockPos>,
+    pub(super) personal_spawn: Option<(morecore_types::BlockPos, f32)>,
     pub(super) inbox: VecDeque<super::command_timing::QueuedPacket>,
     pub id: PlayerId,
     pub entity_id: i32,
