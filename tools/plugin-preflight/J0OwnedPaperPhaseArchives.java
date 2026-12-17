@@ -63,13 +63,14 @@ public final class J0OwnedPaperPhaseArchives {
     public static void main(String[] args) throws Exception {
         if (args.length != EXPECTED_PLAN.size() + 1
                 || !List.of("success", "consumer-fails", "provider-fails",
-                            "provider-abort-fails").contains(args[0])
+                            "provider-abort-fails", "both-cleanups-fail").contains(args[0])
                 || !List.of(args).subList(1, args.length).equals(EXPECTED_PLAN)) {
             System.err.println("Owned archive phase plan refused before opening either archive.");
             System.exit(2);
         }
         boolean failStartup = args[0].equals("consumer-fails");
-        boolean failAbort = args[0].equals("provider-abort-fails");
+        boolean failDisable = args[0].equals("both-cleanups-fail");
+        boolean failAbort = args[0].equals("provider-abort-fails") || failDisable;
         boolean failPostworld = args[0].equals("provider-fails") || failAbort;
         var thread = Thread.currentThread();
         var host = thread.getContextClassLoader();
@@ -116,12 +117,25 @@ public final class J0OwnedPaperPhaseArchives {
                         }
                         require(thread.getContextClassLoader() == host);
                         if (archive == provider) {
-                            consumer.callback("disable", false);
-                            require(enabled.remove("Consumer"));
-                            trace.add("disable:Consumer");
+                            try {
+                                consumer.callback("disable", failDisable);
+                                require(!failDisable);
+                                trace.add("disable:Consumer");
+                            } catch (InvocationTargetException cleanup) {
+                                require(failDisable && cleanup.getCause() instanceof IllegalStateException
+                                    && cleanup.getCause().getMessage().equals("owned disable failure"));
+                                primary.addSuppressed(cleanup.getCause());
+                                trace.add("disable:Consumer:failed");
+                            } finally {
+                                require(enabled.remove("Consumer"));
+                            }
                         }
+                        require(thread.getContextClassLoader() == host);
+                        var failures = primary.getSuppressed();
                         require(primary.getMessage().equals("owned " + phase + " failure")
-                            && primary.getSuppressed().length == (failAbort ? 1 : 0));
+                            && failures.length == (failDisable ? 2 : failAbort ? 1 : 0));
+                        if (failAbort) require(failures[0].getMessage().equals("owned abort failure"));
+                        if (failDisable) require(failures[1].getMessage().equals("owned disable failure"));
                         break;
                     }
                 }

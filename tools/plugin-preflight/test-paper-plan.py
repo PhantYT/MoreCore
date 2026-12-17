@@ -243,7 +243,9 @@ def run(binary, yaml, jdk):
                     }
                     public String disable(boolean f) throws Exception {
                       scoped(); if (!enabled || finished) throw new AssertionError("bad disable");
-                      finished = true; return OWNER + ":disable";
+                      finished = true;
+                      if (f) throw new IllegalStateException("owned disable failure");
+                      return OWNER + ":disable";
                     }
                     }""")
                 subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(phase_classes), str(phase_class)],
@@ -266,6 +268,12 @@ def run(binary, yaml, jdk):
                 assert postworld_failure.returncode == 0 and not postworld_failure.stderr, postworld_failure.stderr
                 assert postworld_failure.stdout.decode().splitlines() == plan[:-1] + [
                     "postworld:Provider:failed", abort, "disable:Consumer", "archives-closed"]
+            double_cleanup = subprocess.run(callbacks + ["both-cleanups-fail"] + plan, cwd=root,
+                                            capture_output=True, timeout=10)
+            assert double_cleanup.returncode == 0 and not double_cleanup.stderr, double_cleanup.stderr
+            assert double_cleanup.stdout.decode().splitlines() == plan[:-1] + [
+                "postworld:Provider:failed", "abort:Provider:failed", "disable:Consumer:failed", "archives-closed"]
+            print("Owned phase rollback: both cleanup failures suppressed in order; both archives closed")
             malformed = subprocess.run(callbacks + ["success"] + plan[:-1], cwd=root, capture_output=True, timeout=10)
             assert malformed.returncode != 0 and not malformed.stdout
             assert b"before opening either archive" in malformed.stderr
