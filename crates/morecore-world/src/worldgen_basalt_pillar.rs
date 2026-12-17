@@ -175,6 +175,33 @@ pub fn preview_carved_nether_basalt_pillar(
     Some((attempts, random))
 }
 
+/// Execute only the default Java 1.21.11 basalt pillar placed feature on
+/// caller-owned Nether scratch chunks. The ordered attempts and RNG come from
+/// the same preview used by read-only callers. Neither light nor any world file
+/// is written; a failed stage leaves all input chunks unchanged.
+pub fn place_seeded_offline_nether_basalt_pillar(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<(Vec<NetherPlacedPillarAttempt>, DecorationRandom)> {
+    let (attempts, rng) = preview_carved_nether_basalt_pillar(chunks, seed)?;
+    if attempts.iter().all(|attempt| attempt.writes.is_empty()) {
+        return Some((attempts, rng));
+    }
+    let basalt = BlockState::parse("basalt[axis=y]")?;
+    let center = chunks[4].pos();
+    let mut staged = chunks.clone();
+    for [x, y, z] in attempts.iter().flat_map(|attempt| attempt.writes.iter().copied()) {
+        let dx = x.div_euclid(16) - center.x + 1;
+        let dz = z.div_euclid(16) - center.z + 1;
+        if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
+            return None;
+        }
+        staged[(dz * 3 + dx) as usize].set_block_deferred_light(x, y, z, basalt)?;
+    }
+    *chunks = staged;
+    Some((attempts, rng))
+}
+
 #[cfg(test)]
 mod placed_pillar_tests {
     use super::*;
@@ -183,7 +210,7 @@ mod placed_pillar_tests {
     use std::fmt::Write;
 
     #[test]
-    fn natural_placed_basalt_pillars_match_native_lazy_dispatch_and_biome_filter() {
+    fn offline_basalt_pillar_application_matches_native_write_order_and_biome_filter() {
         let evidence = [
             include_str!("../../../tools/datagen/worldgen-nether-placed-basalt-pillar-1.21.11.txt"),
             include_str!("../../../tools/datagen/worldgen-nether-placed-basalt-pillar-rejected-1.21.11.txt"),
@@ -193,11 +220,14 @@ mod placed_pillar_tests {
             let seed = input.next().unwrap().parse().unwrap();
             let x_center = input.next().unwrap().parse::<i32>().unwrap();
             let z_center = input.next().unwrap().parse::<i32>().unwrap();
-            let chunks = std::array::from_fn(|i| {
+            let mut chunks = std::array::from_fn(|i| {
                 let pos = ChunkPos::new(x_center + (i % 3) as i32 - 1, z_center + (i / 3) as i32 - 1);
                 stage_carved_nether_chunk(seed, pos).unwrap().chunk
             });
-            let (attempts, mut rng) = preview_carved_nether_basalt_pillar(&chunks, seed).unwrap();
+            let source = chunks.clone();
+            let basalt = BlockState::parse("basalt[axis=y]").unwrap();
+            let (attempts, mut rng) = place_seeded_offline_nether_basalt_pillar(&mut chunks, seed).unwrap();
+            let mut touched = HashSet::new();
             let mut actual = format!("seed {seed} {x_center} {z_center}\n");
             let (mut accepted, mut writes) = (0, 0);
             let count = attempts.len();
@@ -211,7 +241,23 @@ mod placed_pillar_tests {
                 }
                 for [x, y, z] in call.writes {
                     writes += 1;
+                    touched.insert([x, y, z]);
+                    let dx = x.div_euclid(16) - x_center + 1;
+                    let dz = z.div_euclid(16) - z_center + 1;
+                    assert_eq!(chunks[(dz * 3 + dx) as usize].block(x, y, z), basalt);
                     writeln!(actual, "write {x} {y} {z}").unwrap();
+                }
+            }
+            for (after, before) in chunks.iter().zip(&source) {
+                let pos = after.pos();
+                for y in 0..128 {
+                    for z in pos.z * 16..pos.z * 16 + 16 {
+                        for x in pos.x * 16..pos.x * 16 + 16 {
+                            if !touched.contains(&[x, y, z]) {
+                                assert_eq!(after.block(x, y, z), before.block(x, y, z));
+                            }
+                        }
+                    }
                 }
             }
             if case == 0 {
@@ -227,6 +273,10 @@ mod placed_pillar_tests {
             )
             .unwrap();
             assert_eq!(actual, expected);
+            chunks.swap(0, 1);
+            let held_pos = chunks[0].pos();
+            assert!(place_seeded_offline_nether_basalt_pillar(&mut chunks, seed).is_none());
+            assert_eq!(chunks[0].pos(), held_pos);
         }
     }
 }
