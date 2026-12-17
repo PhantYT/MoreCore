@@ -496,36 +496,45 @@ fn dense_visibility_changes(g: &Region) -> Vec<VisibilityChange> {
     changes
 }
 
-fn update_visibility(g: &mut Region, full: bool) {
-    let n = g.players.len();
-    let mut changes: Vec<VisibilityChange> = Vec::new();
-    let mut check = |v: usize, t: usize| {
-        let (viewer, target) = (&g.players[v], &g.players[t]);
-        let should = should_see(viewer, target);
-        if should != target.viewers.contains(&viewer.id) {
-            changes.push((v, t, should));
+fn incremental_visibility_changes(g: &Region) -> Vec<VisibilityChange> {
+    let mut changes = Vec::new();
+    let mut record = |v, t, viewer: &Player, target: &Player, show| {
+        if show != target.viewers.contains(&viewer.id) {
+            changes.push((v, t, show));
         }
     };
-    if full {
-        // Joins, chunk delivery, teleports and topology changes may affect any pair.
-        // For small or crowded fixtures, the simple scan avoids hashing every nearby pair twice.
-        let occupied = (n >= 32).then(|| OccupiedChunks::new(&g.players));
-        if let Some(chunks) = occupied.filter(|chunks| chunks.is_sparse(n)) {
-            changes = chunks.changes(g);
-        } else {
-            changes = dense_visibility_changes(g);
-        }
-    } else {
-        // A stationary pair's distance and sent chunks did not change.
-        for v in (0..n).filter(|&v| g.players[v].visibility_moved) {
-            for t in (0..n).filter(|&t| t != v) {
-                check(v, t);
-                if !g.players[t].visibility_moved {
-                    check(t, v);
-                }
+    // A stationary pair's distance and sent chunks did not change.
+    for (v, viewer) in g.players.iter().enumerate().filter(|(_, p)| p.visibility_moved) {
+        let can_see = !viewer.removed && !viewer.view.sent.is_empty();
+        let r = f64::from(range_chunks(viewer) * 16);
+        let radius_squared = r * r;
+        for (t, target) in g.players.iter().enumerate().filter(|(t, _)| *t != v) {
+            let show = can_see
+                && eligible_visible_target(viewer, target)
+                && within_visibility_radius(viewer, target, radius_squared);
+            record(v, t, viewer, target, show);
+            if !target.visibility_moved {
+                record(t, v, target, viewer, should_see(target, viewer));
             }
         }
     }
+    changes
+}
+
+fn update_visibility(g: &mut Region, full: bool) {
+    let changes = if full {
+        // Joins, chunk delivery, teleports and topology changes may affect any pair.
+        // For small or crowded fixtures, the simple scan avoids hashing every nearby pair twice.
+        let n = g.players.len();
+        let occupied = (n >= 32).then(|| OccupiedChunks::new(&g.players));
+        if let Some(chunks) = occupied.filter(|chunks| chunks.is_sparse(n)) {
+            chunks.changes(g)
+        } else {
+            dense_visibility_changes(g)
+        }
+    } else {
+        incremental_visibility_changes(g)
+    };
     for p in &mut g.players {
         p.visibility_moved = false;
     }
@@ -1306,6 +1315,55 @@ mod tests {
         boundary.add_player(player(31, [0.0, 65.0, -16.0], 2));
         boundary.add_player(player(49, [0.0, 65.0, 0.0], 2));
         assert_eq!(assert_matches_dense(&boundary), vec![(0, 1, true)]);
+    }
+
+    #[test]
+    fn incremental_visibility_hoists_outgoing_limits_without_reordering_edges() {
+        let mut region = Region::default();
+        for i in 0..8 {
+            let mut p = player(
+                (i + 1) as PlayerId,
+                [f64::from(i * 8 - 24), 65.0, 0.0],
+                if i % 2 == 0 { 2 } else { 6 },
+            );
+            if i % 3 != 0 {
+                p.view.sent.extend([ChunkPos::new(-1, 0), ChunkPos::new(0, 0)]);
+            }
+            p.removed = i == 2 || i == 7;
+            p.viewers.extend([1, 3, 5]);
+            region.add_player(p);
+        }
+        let mut additions = 0;
+        let mut removals = 0;
+        for mask in 0u16..256 {
+            for (i, p) in region.players.iter_mut().enumerate() {
+                p.visibility_moved = mask & (1 << i) != 0;
+            }
+            let mut expected = Vec::new();
+            let mut check = |v: usize, t: usize| {
+                let (viewer, target) = (&region.players[v], &region.players[t]);
+                let show = should_see(viewer, target);
+                if show != target.viewers.contains(&viewer.id) {
+                    expected.push((v, t, show));
+                    additions += usize::from(show);
+                    removals += usize::from(!show);
+                }
+            };
+            for v in (0..8).filter(|&v| region.players[v].visibility_moved) {
+                for t in (0..8).filter(|&t| t != v) {
+                    check(v, t);
+                    if !region.players[t].visibility_moved {
+                        check(t, v);
+                    }
+                }
+            }
+            assert_eq!(
+                incremental_visibility_changes(&region),
+                expected,
+                "mask={mask:08b}"
+            );
+        }
+        assert!(additions > 0 && removals > 0);
     }
 
     #[test]
