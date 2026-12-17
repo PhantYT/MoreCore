@@ -136,14 +136,27 @@ pub fn prepare_pending(dir: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn open_marker(path: &Path) -> io::Result<Option<(File, Vec<u8>)>> {
+    open_marker_after_precheck(path, || Ok(()))
+}
+
+fn open_marker_after_precheck(
+    path: &Path,
+    before_open: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Option<(File, Vec<u8>)>> {
     let Some(meta) = marker_metadata(path)? else {
         return Ok(None);
     };
     if meta.len() > MAX_PENDING_BYTES as u64 {
         return Err(invalid("pending journal exceeds size bound"));
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    let file = File::open(path)?;
+    before_open()?;
+    // The check above must not authorize following a link inserted at open.
+    let file = super::persistent_level::open_ordinary_source_read_handle(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_PENDING_BYTES as u64 {
+        return Err(invalid("pending journal exceeds size bound"));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
     (&file)
         .take((MAX_PENDING_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
@@ -351,6 +364,27 @@ mod tests {
         assert_eq!(read_pending(&dir.0).unwrap(), Some(vec![]));
         assert!(!clear_pending(&dir.0, pending_digest(b"")).unwrap());
         assert!(marker.is_file());
+    }
+
+    #[test]
+    fn pending_marker_refuses_link_inserted_after_precheck() {
+        let dir = OwnedDir::new();
+        let marker = dir.0.join(MARKER);
+        let detached = dir.0.join("detached");
+        let bytes = b"validated transaction";
+        prepare_pending(&dir.0, bytes).unwrap();
+
+        let result = open_marker_after_precheck(&marker, || {
+            fs::rename(&marker, &detached)?;
+            symlink(&detached, &marker)
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read_link(&marker).unwrap(), detached);
+        assert_eq!(fs::read(&detached).unwrap(), bytes);
+
+        fs::remove_file(&marker).unwrap();
+        fs::rename(&detached, &marker).unwrap();
+        assert_eq!(read_pending(&dir.0).unwrap().as_deref(), Some(bytes.as_slice()));
     }
 
     #[test]
