@@ -477,6 +477,18 @@ impl PlayerData {
         playerdata_dir: &Path,
         uuid: u128,
     ) -> Result<Option<(Self, Vec<u8>)>, Error> {
+        Self::load_with_image_from(playerdata_dir, uuid, |file, len| {
+            let mut bytes = Vec::new();
+            file.take(len + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
+    }
+
+    fn load_with_image_from(
+        playerdata_dir: &Path,
+        uuid: u128,
+        read: impl FnOnce(&File, u64) -> io::Result<Vec<u8>>,
+    ) -> Result<Option<(Self, Vec<u8>)>, Error> {
         if !regular_playerdata_path(playerdata_dir, true)? {
             return Ok(None);
         }
@@ -484,9 +496,34 @@ impl PlayerData {
         if !regular_playerdata_path(&path, false)? {
             return Ok(None);
         }
-        let file = File::open(path)?;
-        let mut bytes = Vec::new();
-        file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        let file = File::open(&path)?;
+        let held = file.metadata()?;
+        if !held.is_file() {
+            return Err(Error::Invalid("playerdata file is not a regular file"));
+        }
+        let len = held.len();
+        if len > MAX_FILE_BYTES as u64 {
+            return Err(Error::TooLarge);
+        }
+        let bytes = read(&file, len)?;
+        let after = file.metadata()?;
+        let named = path.symlink_metadata()?;
+        if bytes.len() as u64 != len || after.len() != len || !named.is_file() || named.len() != len {
+            return Err(Error::Invalid("playerdata file changed while loading"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if held.dev() != named.dev()
+                || held.ino() != named.ino()
+                || held.mtime() != after.mtime()
+                || held.mtime_nsec() != after.mtime_nsec()
+                || held.ctime() != after.ctime()
+                || held.ctime_nsec() != after.ctime_nsec()
+            {
+                return Err(Error::Invalid("playerdata file changed while loading"));
+            }
+        }
         let image = decompress_gzip_image(&bytes)?;
         let data = Self::decode(&image)?;
         if data.retained_duplicate_keys {
@@ -1795,6 +1832,43 @@ mod tests {
         try_profiles();
         assert!(path.is_dir());
         assert_eq!(fs::read_dir(&ordinary).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_profile_load_refuses_identical_replacement_during_read() {
+        let dir = std::env::temp_dir().join(format!("morecore-player-read-{:016x}", rand::random::<u64>()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let player = sample();
+        player.save_if_changed(&dir).unwrap();
+        let path = dir.join(format!("{}.dat", uuid_string(PLAYER)));
+        let detached = dir.join("detached.dat");
+        let before = fs::read(&path).unwrap();
+        let error = PlayerData::load_with_image_from(&dir, PLAYER, |file, _| {
+            let mut bytes = Vec::new();
+            let mut reader = file;
+            reader.read_to_end(&mut bytes)?;
+            fs::rename(&path, &detached)?;
+            fs::write(&path, &bytes)?;
+            Ok(bytes)
+        })
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Invalid("playerdata file changed while loading")
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read(&detached).unwrap(), before);
+        assert_eq!(
+            PlayerData::load(&dir, PLAYER).unwrap().unwrap().position,
+            player.position
+        );
     }
 
     #[cfg(unix)]
