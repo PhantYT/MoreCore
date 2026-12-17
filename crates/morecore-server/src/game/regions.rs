@@ -180,10 +180,11 @@ impl Sections {
 
     /// Something in the region no longer needs `s`.
     pub fn remove_ref(&mut self, s: SectionPos) {
-        let Some(sec) = self.map.get_mut(&s) else {
+        let Entry::Occupied(mut entry) = self.map.entry(s) else {
             debug_assert!(false, "section {s:?} released more often than needed");
             return;
         };
+        let sec = entry.get_mut();
         if sec.refs == 0 {
             debug_assert!(false, "section {s:?} released more often than needed");
             return;
@@ -193,8 +194,8 @@ impl Sections {
             if sec.owned {
                 self.set_dead(s, false, true);
             } else {
-                // Never assigned: forget it (its `wanted` entry is skipped).
-                self.map.remove(&s);
+                // Never assigned: remove through the occupied entry, keeping wanted order.
+                entry.remove();
             }
         }
     }
@@ -816,6 +817,57 @@ mod tests {
         }
         assert_eq!(id, 65);
         assert!(hops < reference.len());
+    }
+
+    #[test]
+    fn section_release_matches_original_lookup_and_preserves_wanted_order() {
+        let coords = [
+            SectionPos::new(-8, 3),
+            SectionPos::new(0, 0),
+            SectionPos::new(4, -5),
+        ];
+        for owned_mask in 0u8..8 {
+            let mut original = Sections::default();
+            let mut actual = Sections::default();
+            for (i, &pos) in coords.iter().enumerate() {
+                for sections in [&mut original, &mut actual] {
+                    sections.add_ref(pos);
+                    if owned_mask & (1 << i) != 0 {
+                        sections.map.get_mut(&pos).unwrap().owned = true;
+                    }
+                    sections.add_ref(pos);
+                }
+            }
+            for (pos, retain) in coords.map(|p| (p, false)).into_iter().chain([
+                (coords[2], false),
+                (coords[0], false),
+                (coords[1], false),
+                (coords[0], true),
+                (coords[2], true),
+                (coords[2], false),
+            ]) {
+                if retain {
+                    original.add_ref(pos);
+                    actual.add_ref(pos);
+                } else {
+                    let sec = original.map.get_mut(&pos).unwrap();
+                    sec.refs -= 1;
+                    if sec.refs == 0 {
+                        if sec.owned {
+                            original.set_dead(pos, false, true);
+                        } else {
+                            original.map.remove(&pos);
+                        }
+                    }
+                    actual.remove_ref(pos);
+                }
+                assert_eq!(actual.map, original.map);
+                assert!(actual.map.keys().eq(original.map.keys()));
+                assert_eq!(actual.dead, original.dead);
+                assert_eq!(actual.dead_xor, original.dead_xor);
+                assert_eq!(actual.wanted, original.wanted);
+            }
+        }
     }
 
     #[test]
