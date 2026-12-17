@@ -319,6 +319,10 @@ impl GroundItem {
         self.viewers.iter().copied()
     }
 
+    pub(super) fn split_viewers(&mut self) -> &mut FxHashSet<PlayerId> {
+        &mut self.viewers
+    }
+
     pub fn drain_viewers(&mut self) -> impl Iterator<Item = PlayerId> + '_ {
         self.viewers.drain()
     }

@@ -262,20 +262,8 @@ impl RegionData for Region {
                 entity.forget_viewer(player);
             }
         }
-        for item in &mut new.ground_items {
-            for p in &mut self.players {
-                if item.remove_viewer(p.id) {
-                    tracker::forget_ground_item(p, item.entity_id);
-                }
-            }
-        }
-        for item in &mut self.ground_items {
-            for p in &mut new.players {
-                if item.remove_viewer(p.id) {
-                    tracker::forget_ground_item(p, item.entity_id);
-                }
-            }
-        }
+        forget_split_ground_item_viewers(&mut new.ground_items, &mut self.players, &self.index);
+        forget_split_ground_item_viewers(&mut self.ground_items, &mut new.players, &new.index);
         if let Some(watch) = &mut watch {
             watch.record(|t| &mut t.item_viewers);
         }
@@ -496,6 +484,20 @@ fn forget_viewers<const MEASURE: bool>(
 /// In the opposite-side-driven branch, many dense audiences iterate this same side.
 /// Compact once instead of repeatedly walking the hash table's buckets. A one-player
 /// split needs no allocation, and sparse audiences still use direct index lookups.
+fn forget_split_ground_item_viewers(
+    items: &mut [GroundItem],
+    players: &mut [Player],
+    other_index: &FxHashMap<PlayerId, usize>,
+) {
+    let mut audience = SplitAudience::new(other_index);
+    for item in items {
+        let entity_id = item.entity_id;
+        audience.remove_cross_region_viewers(item.split_viewers(), |viewer| {
+            tracker::forget_ground_item(&mut players[viewer], entity_id);
+        });
+    }
+}
+
 struct SplitAudience<'a> {
     other_index: &'a FxHashMap<PlayerId, usize>,
     saw_dense: bool,
@@ -3871,6 +3873,42 @@ mod tests {
         );
         assert_eq!(counts.drain_tail_values, 13);
         assert_eq!(counts.fallback_inputs, 10);
+    }
+
+    #[test]
+    fn ground_item_split_audience_intersection_preserves_each_connection_order() {
+        let stack = ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 1);
+        let mut ids: Vec<PlayerId> = (1..=64).map(|id| id * 3).collect();
+        ids.reverse();
+        for other_ids in [&ids[..], &ids[4..7], &ids[4..5], &ids[..0]] {
+            let other_index = other_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+            let mut audience = SplitAudience::new(&other_index);
+            let mut actual = vec![Vec::new(); other_ids.len()];
+            let mut expected = actual.clone();
+            for entity_id in 1..=48 {
+                let mut item =
+                    GroundItem::new(entity_id, entity_id as u128, [0.5, 65.0, 0.5], stack, 0, -64, 319)
+                        .unwrap();
+                for id in match entity_id % 3 {
+                    0 => vec![],
+                    1 => vec![ids[0], ids[4], 999],
+                    _ => ids.iter().copied().chain([999]).collect(),
+                } {
+                    assert!(item.add_viewer(id));
+                }
+                let mut remaining: FxHashSet<_> = item.viewers().collect();
+                for (offset, id) in other_ids.iter().enumerate() {
+                    if remaining.remove(id) {
+                        expected[offset].push(entity_id);
+                    }
+                }
+                audience.remove_cross_region_viewers(item.split_viewers(), |viewer| {
+                    actual[viewer].push(entity_id);
+                });
+                assert_eq!(item.viewers().collect::<FxHashSet<_>>(), remaining);
+            }
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]
