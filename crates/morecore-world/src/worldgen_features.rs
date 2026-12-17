@@ -1448,6 +1448,24 @@ pub fn preview_carved_nether_soul_sand_ore(
     )
 }
 
+/// Execute just the default 1.21.11 soul-sand ore on an owned carved Nether
+/// 3×3. Only the exact biome-admitted writes are published, all together;
+/// no lighting, live block updates, or world files are touched.
+pub fn place_seeded_offline_nether_soul_sand_ore(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<crate::worldgen_magma::NetherSoulSandOreRun> {
+    let report = preview_carved_nether_soul_sand_ore(chunks, seed)?;
+    let soul_sand = BlockState::default_of("soul_sand")?;
+    let writes = report
+        .attempts
+        .iter()
+        .flat_map(|call| call.writes.iter().copied())
+        .map(|at| (at, soul_sand));
+    apply_selected_nether_ore_writes(chunks, writes)?;
+    Some(report)
+}
+
 #[cfg(test)]
 mod natural_soul_sand_ore_tests {
     use super::*;
@@ -1456,7 +1474,7 @@ mod natural_soul_sand_ore_tests {
     use std::fmt::Write;
 
     #[test]
-    fn natural_soul_sand_ore_preview_matches_native_writes_and_biome_rejection() {
+    fn offline_soul_sand_ore_application_matches_native_writes_and_biome_rejection() {
         for (seed, x_center, z_center, count, native) in [
             (
                 -1,
@@ -1475,11 +1493,13 @@ mod natural_soul_sand_ore_tests {
                 ),
             ),
         ] {
-            let chunks = std::array::from_fn(|i| {
+            let mut chunks = std::array::from_fn(|i| {
                 let pos = ChunkPos::new(x_center + (i % 3) as i32 - 1, z_center + (i / 3) as i32 - 1);
                 stage_carved_nether_chunk(seed, pos).unwrap().chunk
             });
-            let mut trace = preview_carved_nether_soul_sand_ore(&chunks, seed).unwrap();
+            let source = chunks.clone();
+            let mut trace = place_seeded_offline_nether_soul_sand_ore(&mut chunks, seed).unwrap();
+            let soul_sand = BlockState::default_of("soul_sand").unwrap();
             let mut actual = format!("seed {seed} {x_center} {z_center}\nvariant ore_soul_sand\n");
             let mut changed = Vec::new();
             let mut seams = 0;
@@ -1495,7 +1515,7 @@ mod natural_soul_sand_ore_tests {
                     let dx = x.div_euclid(16) - x_center;
                     let dz = z.div_euclid(16) - z_center;
                     assert_eq!(
-                        chunks[((dz + 1) * 3 + dx + 1) as usize]
+                        source[((dz + 1) * 3 + dx + 1) as usize]
                             .block(x, y, z)
                             .block()
                             .name,
@@ -1509,11 +1529,31 @@ mod natural_soul_sand_ore_tests {
             if count > 0 {
                 assert!(seams > 0);
             }
+            let written: std::collections::HashSet<_> = changed.iter().copied().collect();
+            for (after, before) in chunks.iter().zip(&source) {
+                let pos = after.pos();
+                for y in 0..128 {
+                    for z in pos.z * 16..pos.z * 16 + 16 {
+                        for x in pos.x * 16..pos.x * 16 + 16 {
+                            let expected = if written.contains(&[x, y, z]) {
+                                soul_sand
+                            } else {
+                                before.block(x, y, z)
+                            };
+                            assert_eq!(after.block(x, y, z), expected);
+                        }
+                    }
+                }
+            }
             for [x, y, z] in changed {
                 writeln!(actual, "write {x} {y} {z}").unwrap();
             }
             writeln!(actual, "end {count} {:016x}", trace.random.next_u64()).unwrap();
             assert_eq!(actual, native);
+            chunks.swap(0, 1);
+            let held_pos = chunks[0].pos();
+            assert!(place_seeded_offline_nether_soul_sand_ore(&mut chunks, seed).is_none());
+            assert_eq!(chunks[0].pos(), held_pos);
         }
     }
 }
