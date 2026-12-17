@@ -677,13 +677,17 @@ fn deletion_has_local_detour(removed: &[SectionPos], sections: &FxHashMap<Sectio
 fn component_neighbors_share_hub(removed: &[SectionPos], sections: &FxHashMap<SectionPos, Section>) -> bool {
     let mut neighbors = [SectionPos::new(0, 0); 2 * MERGE_NEIGHBOURS];
     let mut len = 0;
+    let mut previous = None;
     for &section in removed {
         for pos in section.near(MERGE_RADIUS) {
-            if sections.contains_key(&pos) {
+            // The component has at most two removed sections. Their overlapping
+            // squares have the same occupancy, so only probe that area once.
+            if !previous.is_some_and(|first| adjacent(first, pos)) && sections.contains_key(&pos) {
                 neighbors[len] = pos;
                 len += 1;
             }
         }
+        previous = Some(section);
     }
     let live = &neighbors[..len];
     neighbors_share_hub(live)
@@ -1208,6 +1212,42 @@ mod tests {
             "opposite signed edges must not wrap into one region"
         );
         assert!(split.iter().all(|part| part.len() == 1));
+    }
+
+    #[test]
+    fn overlapping_removed_neighborhoods_match_duplicated_hub_oracle() {
+        for (x, z) in [(0, 0), (i32::MIN + 1, i32::MAX - 1)] {
+            for (dx, dz) in [(1, 0), (-1, 0), (1, -1), (-1, 1)] {
+                let first = SectionPos::new(x, z);
+                let second = SectionPos::new(x + dx, z + dz);
+                let mut possible: Vec<_> = first
+                    .near(MERGE_RADIUS)
+                    .chain(second.near(MERGE_RADIUS))
+                    .filter(|&p| p != first && p != second)
+                    .collect();
+                possible.sort_unstable_by_key(|p| (p.x, p.z));
+                possible.dedup();
+
+                for mask in 0..(1usize << possible.len()) {
+                    let map: FxHashMap<_, _> = possible
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| mask & (1 << i) != 0)
+                        .map(|(_, &p)| (p, Section { refs: 1, owned: true }))
+                        .collect();
+                    let duplicated: Vec<_> = first
+                        .near(MERGE_RADIUS)
+                        .chain(second.near(MERGE_RADIUS))
+                        .filter(|p| map.contains_key(p))
+                        .collect();
+                    let expected = duplicated
+                        .iter()
+                        .any(|&hub| duplicated.iter().all(|&p| adjacent(hub, p)));
+                    assert_eq!(component_neighbors_share_hub(&[first, second], &map), expected);
+                    assert_eq!(component_neighbors_share_hub(&[second, first], &map), expected);
+                }
+            }
+        }
     }
 
     #[test]
