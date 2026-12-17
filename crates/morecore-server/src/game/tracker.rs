@@ -620,11 +620,14 @@ fn update_visibility(g: &mut Region, full: bool) {
 }
 
 fn viewer_indices(g: &Region, t: usize) -> Vec<usize> {
-    g.players[t]
-        .viewers
-        .iter()
-        .filter_map(|id| g.player_index(*id))
-        .collect()
+    let mut indices = Vec::new();
+    refill_viewer_indices(g, t, &mut indices);
+    indices
+}
+
+fn refill_viewer_indices(g: &Region, t: usize, indices: &mut Vec<usize>) {
+    indices.clear();
+    indices.extend(g.players[t].viewers.iter().filter_map(|id| g.player_index(*id)));
 }
 
 pub(super) fn broadcast_hurt(region: &mut Region, ctx: &Shared<'_>, victim: usize, yaw: f32) {
@@ -742,6 +745,7 @@ fn send_to_viewers<P: morecore_protocol::packets::Clientbound>(
 }
 
 fn broadcast_movement(g: &mut Region, ctx: &Shared<'_>) {
+    let mut viewers = Vec::new();
     for t in 0..g.players.len() {
         let p = &mut g.players[t];
         let Some(next) = tracked_movement_sample(p) else {
@@ -761,7 +765,7 @@ fn broadcast_movement(g: &mut Region, ctx: &Shared<'_>) {
         let entity_id = p.entity_id;
         let on_ground = p.on_ground;
         let (yaw_deg, pitch_deg) = (angle_degrees(yaw), angle_degrees(pitch));
-        let viewers = viewer_indices(g, t);
+        refill_viewer_indices(g, t, &mut viewers);
         if moved || rotated || ground {
             if small {
                 let packet = MoveEntity {
@@ -801,17 +805,18 @@ fn broadcast_movement(g: &mut Region, ctx: &Shared<'_>) {
 }
 
 fn broadcast_metadata(g: &mut Region, ctx: &Shared<'_>) {
+    let mut viewers = Vec::new();
     for t in 0..g.players.len() {
         if !g.players[t].metadata_dirty {
             continue;
         }
         g.players[t].metadata_dirty = false;
         // The player gets its own metadata too: the client draws its skin layers from it.
-        let mut viewers = viewer_indices(g, t);
+        refill_viewer_indices(g, t, &mut viewers);
         viewers.push(t);
         // Entries differ between versions (indices), so build per version.
         let mut cache: [Option<std::sync::Arc<[u8]>>; ProtocolVersion::COUNT] = Default::default();
-        for vi in viewers {
+        for &vi in &viewers {
             let v = g.players[vi].version;
             if cache[v.index()].is_none() {
                 let target = &g.players[t];
@@ -862,6 +867,7 @@ fn tracked_equipment_change(p: &mut Player) -> Option<(EquipmentSnapshot, Equipm
 
 /// Held and worn items that changed since the last tick, to every viewer.
 fn broadcast_equipment(g: &mut Region, ctx: &Shared<'_>) {
+    let mut viewers = Vec::new();
     for t in 0..g.players.len() {
         let Some((before, now)) = tracked_equipment_change(&mut g.players[t]) else {
             continue;
@@ -877,12 +883,13 @@ fn broadcast_equipment(g: &mut Region, ctx: &Shared<'_>) {
             entity_id: g.players[t].entity_id,
             items,
         };
-        let viewers = viewer_indices(g, t);
+        refill_viewer_indices(g, t, &mut viewers);
         send_to_viewers(g, ctx, &viewers, &packet);
     }
 }
 
 fn broadcast_animations(g: &mut Region, ctx: &Shared<'_>) {
+    let mut viewers = Vec::new();
     for t in 0..g.players.len() {
         if g.players[t].swings.is_empty() {
             continue;
@@ -892,7 +899,7 @@ fn broadcast_animations(g: &mut Region, ctx: &Shared<'_>) {
             continue;
         }
         let entity_id = g.players[t].entity_id;
-        let viewers = viewer_indices(g, t);
+        refill_viewer_indices(g, t, &mut viewers);
         for offhand in swings.into_hands() {
             let animation = if offhand { 3 } else { 0 };
             send_to_viewers(g, ctx, &viewers, &EntityAnimation { entity_id, animation });
@@ -1254,6 +1261,46 @@ mod tests {
             !p.metadata_dirty,
             "an already idle hand need not be published again"
         );
+    }
+
+    #[test]
+    fn viewer_scratch_matches_fresh_collection_without_residual_indices() {
+        let mut region = Region::default();
+        for i in 0..48 {
+            let mut p = player((i + 1) as PlayerId, [0.0, 65.0, 0.0], 2);
+            match i {
+                0 => p.viewers.extend(2..=49),
+                1 => p.viewers.extend([3, 5, 47, 999]),
+                2 => p.viewers.extend([998, 999]),
+                _ => {}
+            }
+            region.add_player(p);
+        }
+        let fresh = |t: usize| {
+            region.players[t]
+                .viewers
+                .iter()
+                .filter_map(|id| region.player_index(*id))
+                .collect::<Vec<_>>()
+        };
+        let mut scratch = Vec::new();
+        refill_viewer_indices(&region, 0, &mut scratch);
+        assert_eq!(scratch, fresh(0));
+        assert_eq!(scratch.len(), 47);
+        let allocation = scratch.as_ptr();
+        for t in [1, 2, 3, 0, 3] {
+            refill_viewer_indices(&region, t, &mut scratch);
+            assert_eq!(scratch, fresh(t));
+            assert_eq!(scratch.as_ptr(), allocation);
+            // Metadata adds the target itself after any tracked viewers.
+            if t != 0 {
+                scratch.push(t);
+                let mut expected = fresh(t);
+                expected.push(t);
+                assert_eq!(scratch, expected);
+                assert_eq!(scratch.as_ptr(), allocation);
+            }
+        }
     }
 
     fn assert_matches_dense(region: &Region) -> Vec<VisibilityChange> {
