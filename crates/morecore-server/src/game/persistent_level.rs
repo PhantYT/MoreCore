@@ -2961,17 +2961,21 @@ fn finish_imported_terrain(
 ) -> io::Result<()> {
     // Config publication is the readiness signal. A failed cleanup must never
     // present a copied world as startable while its import session lock remains.
-    match root.join(SESSION_FILE).symlink_metadata() {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
-        Ok(_) => return Err(io::Error::other("unfinished import session lock")),
-    }
+    let require_no_session = || match root.join(SESSION_FILE).symlink_metadata() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+        Ok(_) => Err(io::Error::other("unfinished import session lock")),
+    };
+    require_no_session()?;
     let terrain = dimension_terrain_root(root, dimension);
     sync(&terrain.join("region"))?;
     if terrain != root {
         sync(&terrain)?;
     }
-    sync(root)
+    sync(root)?;
+    // A session that appeared during the final storage fence must not be
+    // mistaken for a released import. This is not a new ownership lease.
+    require_no_session()
 }
 
 fn publish_import_file_with(
@@ -5081,6 +5085,26 @@ mod tests {
         publish_import_config(&final_path, body).unwrap();
         assert_eq!(fs::read(&final_path).unwrap(), body);
         assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn copied_terrain_refuses_session_recreated_during_final_sync() {
+        let f = Fixture::new();
+        let root = f.0.join("managed");
+        fs::create_dir_all(root.join("region")).unwrap();
+        let lock = root.join(SESSION_FILE);
+
+        let error = finish_imported_terrain(&root, Dimension::Overworld, |dir| {
+            if dir == root {
+                create_owned_file(&lock, b"new session")?;
+            }
+            sync_import_directory(dir)
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "unfinished import session lock");
+        assert_eq!(fs::read(&lock).unwrap(), b"new session");
+        fs::remove_file(lock).unwrap();
+        finish_imported_terrain(&root, Dimension::Overworld, sync_import_directory).unwrap();
     }
 
     #[test]
