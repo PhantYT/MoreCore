@@ -233,6 +233,13 @@ impl LevelData {
             };
             fence(dir).map_err(LevelDataError::VisibleUnconfirmed)?;
         }
+        let visible =
+            Self::read(path).map_err(|error| LevelDataError::VisibleUnconfirmed(io::Error::other(error)))?;
+        if !self.same_nbt(&visible) {
+            return Err(LevelDataError::VisibleUnconfirmed(io::Error::other(
+                "level.dat changed before atomic replacement confirmation",
+            )));
+        }
         Ok(())
     }
 
@@ -1149,6 +1156,45 @@ mod tests {
         assert_eq!(LevelData::read(&path).unwrap(), level);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn direct_level_atomic_replace_refuses_foreign_snapshot_after_fence() {
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-leveldat-replace-fence-{:016x}",
+            rand::random::<u64>()
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("level.dat");
+        let before = modern();
+        before.write_atomic(&path).unwrap();
+        let mut pending = before.clone();
+        pending.set_level_name("Pending snapshot".into());
+        let mut foreign = before;
+        foreign.set_level_name("Foreign snapshot".into());
+        let mut preserved = None;
+        let result = pending.write_atomic_with_directory_fence(&path, |parent| {
+            assert_eq!(parent, dir);
+            assert!(pending.same_nbt(&LevelData::read(&path).unwrap()));
+            foreign.write_atomic(&path).unwrap();
+            preserved = Some(fs::read(&path)?);
+            Ok(())
+        });
+        assert!(matches!(
+            result,
+            Err(LevelDataError::VisibleUnconfirmed(error))
+                if error.to_string() == "level.dat changed before atomic replacement confirmation"
+        ));
+        assert_eq!(fs::read(&path).unwrap(), preserved.unwrap());
+        assert!(foreign.same_nbt(&LevelData::read(&path).unwrap()));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     #[test]
