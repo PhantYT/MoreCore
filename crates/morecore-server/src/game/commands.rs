@@ -127,7 +127,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["spawnpoint"],
         level: 2,
-        usage: "/spawnpoint [<online player|@s> [<x y z> [<yaw>]]]",
+        usage: "/spawnpoint [<online player|@s> [<x y z> [<yaw> [<pitch>]]]]",
     },
     Command {
         names: &["setworldspawn"],
@@ -604,7 +604,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let root = t.literal(0, name, true);
                     let target = t.server_argument(root, "target", word, true);
                     let pos = t.argument(target, "pos", Parser::BlockPos, true);
-                    t.argument(pos, "yaw", Parser::Float { min: None, max: None }, true);
+                    let yaw = t.argument(pos, "yaw", Parser::Float { min: None, max: None }, true);
+                    t.argument(yaw, "pitch", Parser::Float { min: None, max: None }, true);
                 }
                 "setworldspawn" => {
                     let root = t.literal(0, name, true);
@@ -5610,17 +5611,18 @@ pub(super) fn run_measured(
                 );
                 return;
             }
-            let (target, raw, yaw) = match personal_spawn_arguments(&args, matches!(src, Source::Player(_))) {
-                Ok(plan) => plan,
-                Err(Some(reason)) => {
-                    error(g, src, Text::literal(reason));
-                    return;
-                }
-                Err(None) => {
-                    error(g, src, Text::literal(cmd.usage));
-                    return;
-                }
-            };
+            let (target, raw, rotation) =
+                match personal_spawn_arguments(&args, matches!(src, Source::Player(_))) {
+                    Ok(plan) => plan,
+                    Err(Some(reason)) => {
+                        error(g, src, Text::literal(reason));
+                        return;
+                    }
+                    Err(None) => {
+                        error(g, src, Text::literal(cmd.usage));
+                        return;
+                    }
+                };
             let Some(player) = exact_player_target(g, src, target).filter(|&id| !g.player(id).removed) else {
                 error(g, src, Text::literal("Expected one online player or @s."));
                 return;
@@ -5648,7 +5650,7 @@ pub(super) fn run_measured(
                 );
                 return;
             };
-            match g.set_personal_spawn(player, pos, yaw) {
+            match g.set_personal_spawn(player, pos, rotation) {
                 Ok(()) => reply(g, src, Text::literal("Personal spawn updated for this session.")),
                 Err(reason) => error(g, src, Text::literal(reason)),
             }
@@ -6537,20 +6539,25 @@ fn parse_coord(s: &str, current: f64) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
-type PersonalSpawnArguments<'a> = (&'a str, [&'a str; 3], f32);
+type PersonalSpawnArguments<'a> = (&'a str, [&'a str; 3], [f32; 2]);
 
 fn personal_spawn_arguments<'a>(
     args: &[&'a str],
     implicit_self: bool,
 ) -> Result<PersonalSpawnArguments<'a>, Option<&'static str>> {
     match args {
-        [] if implicit_self => Ok(("@s", ["~"; 3], 0.0)),
-        [target] => Ok((target, ["~"; 3], 0.0)),
-        [target, x, y, z] => Ok((target, [x, y, z], 0.0)),
-        [target, x, y, z, yaw] => {
+        [] if implicit_self => Ok(("@s", ["~"; 3], [0.0, 0.0])),
+        [target] => Ok((target, ["~"; 3], [0.0, 0.0])),
+        [target, x, y, z] => Ok((target, [x, y, z], [0.0, 0.0])),
+        [target, x, y, z, yaw] | [target, x, y, z, yaw, _] => {
             let yaw =
                 world_spawn_yaw(yaw).ok_or(Some("Expected an absolute spawn yaw between -180 and 180."))?;
-            Ok((target, [x, y, z], yaw))
+            let pitch = if let Some(raw) = args.get(5) {
+                world_spawn_pitch(raw).ok_or(Some("Expected an absolute spawn pitch between -90 and 90."))?
+            } else {
+                0.0
+            };
+            Ok((target, [x, y, z], [yaw, pitch]))
         }
         _ => Err(None),
     }
@@ -8529,16 +8536,41 @@ mod tests {
     }
 
     #[test]
+    fn exact_personal_spawn_pitch_requires_full_coordinates_and_absolute_angle() {
+        assert_eq!(
+            personal_spawn_arguments(&["@s", "1", "4", "2", "30.5", "-80.25"], true),
+            Ok(("@s", ["1", "4", "2"], [30.5, -80.25]))
+        );
+        assert_eq!(
+            personal_spawn_arguments(&["Player", "~", "4", "2", "30.5"], false),
+            Ok(("Player", ["~", "4", "2"], [30.5, 0.0]))
+        );
+        for pitch in ["~2", "90.25", "NaN", "1e1"] {
+            assert!(matches!(
+                personal_spawn_arguments(&["Player", "1", "4", "2", "30.5", pitch], false),
+                Err(Some(_))
+            ));
+        }
+        assert_eq!(
+            personal_spawn_arguments(&["Player", "1", "4", "2", "30", "5", "extra"], false),
+            Err(None)
+        );
+    }
+
+    #[test]
     fn personal_spawn_preserves_implicit_forms_and_requires_full_coordinates_for_yaw() {
-        assert_eq!(personal_spawn_arguments(&[], true), Ok(("@s", ["~"; 3], 0.0)));
+        assert_eq!(
+            personal_spawn_arguments(&[], true),
+            Ok(("@s", ["~"; 3], [0.0, 0.0]))
+        );
         assert_eq!(personal_spawn_arguments(&[], false), Err(None));
         assert_eq!(
             personal_spawn_arguments(&["Player"], false),
-            Ok(("Player", ["~"; 3], 0.0))
+            Ok(("Player", ["~"; 3], [0.0, 0.0]))
         );
         assert_eq!(
             personal_spawn_arguments(&["@s", "~", "4", "-5", "-72.5"], true),
-            Ok(("@s", ["~", "4", "-5"], -72.5))
+            Ok(("@s", ["~", "4", "-5"], [-72.5, 0.0]))
         );
         assert_eq!(personal_spawn_arguments(&["Player", "45"], true), Err(None));
         assert!(matches!(

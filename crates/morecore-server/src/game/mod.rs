@@ -2003,7 +2003,7 @@ impl Game {
         &mut self,
         player: PlayerId,
         pos: BlockPos,
-        yaw: f32,
+        rotation: [f32; 2],
     ) -> Result<(), &'static str> {
         if self.config.persistent_world || self.config.pregen_only || !self.config.experimental_death {
             return Err("Personal spawn requires enabled experimental death in a volatile world.");
@@ -2019,7 +2019,7 @@ impl Game {
         }
         let world = self.worlds[dimension as usize].as_ref().expect("indexed world");
         world.validate_spawn_landing(pos)?;
-        self.player_mut(player).personal_spawn = Some((pos, yaw));
+        self.player_mut(player).personal_spawn = Some((pos, rotation));
         Ok(())
     }
 
@@ -3566,12 +3566,12 @@ impl Game {
         }
         let world = self.worlds[dimension as usize].as_ref().expect("indexed world");
         let (spawn, [yaw, pitch]) = if dimension == Dimension::Overworld {
-            if let Some((personal, yaw)) = self
+            if let Some((personal, rotation)) = self
                 .player(id)
                 .personal_spawn
                 .filter(|&(pos, _)| world.validate_spawn_landing(pos).is_ok())
             {
-                (personal, [yaw, 0.0])
+                (personal, rotation)
             } else {
                 let configured = world.info.spawn;
                 let landing = if world.known_bad_spawn_landing(configured) {
