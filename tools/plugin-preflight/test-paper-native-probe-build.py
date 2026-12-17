@@ -129,13 +129,19 @@ with tempfile.TemporaryDirectory() as tmp:
         archive.writestr("io/papermc/paperclip/Paperclip.class", b"\xca\xfe\xba\xbe")
     def pin(path): return {"path": str(path.relative_to(inputs)), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     pins = root / "pins.json"
-    def pinned():
-        pins.write_text(json.dumps({"schema": 1, "minecraft": "1.21.11", "paper_build": 1,
+    def pinned(build=1):
+        pins.write_text(json.dumps({"schema": 1, "minecraft": "1.21.11", "paper_build": build,
                                     "server": pin(server), "api": pin(api), "cache":[pin(inputs / "cache/entry")]}))
     pinned()
     probe = root / "probe.jar"
     argv = [sys.executable, "-B", here / "build-paper-native-probe.py", inputs, pins, jdk, probe]
     def invoke(): return subprocess.run(argv, capture_output=True, text=True)
+    pinned(build=133)
+    unsupported = subprocess.run([*argv, "--official-paper-133"], capture_output=True, text=True)
+    pinned()
+    assert unsupported.returncode == 1 and not probe.exists()
+    assert "official Paper 133 compiler mode requires build 133 and its pinned API" in unsupported.stderr
+    print("Genuine JDK synthetic fixture: repinned synthetic API refused by official Paper 133 compiler mode")
     shipped = invoke()
     assert shipped.returncode == 0, shipped.stderr
     with zipfile.ZipFile(probe) as archive:

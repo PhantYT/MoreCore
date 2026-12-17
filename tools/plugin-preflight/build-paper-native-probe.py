@@ -1,6 +1,7 @@
 """Compile the owned probe against a verified API snapshot; never start Paper."""
 
 import argparse
+import hashlib
 from pathlib import Path
 import os
 import sys
@@ -17,7 +18,63 @@ FIXTURE = HERE / "paper-native-fixture"
 STEM = "org/morecore/fixture/paper/NativePaperLifecycleProbe"
 
 
-def build(root, pins, jdk, output):
+PAPER_133_SERVER = "2b1e11c038d4ea44d7932c3bbd00c41b120f7e5b7824dd008fdc4dd18e5e8db1"
+PAPER_133_API = "c577b181c11a8674310e56c92a91e31c010b7f04c9bd10b91c3be18374401070"
+PAPER_133_KEY = "eec172d63db77b40eb7abeeb25f65eedea89bd30264d057b68b12fecb731be5e"
+PAPER_133_KEY_ENTRY = "META-INF/libraries/net/kyori/adventure-key/4.26.1/adventure-key-4.26.1.jar"
+
+
+def verify_compiler_archive(path, label):
+    # javac can follow references to other archives. Every explicit compiler
+    # input is checked independently; annotation processing is also disabled.
+    with zipfile.ZipFile(path) as archive:
+        names = set()
+        for info in archive.infolist():
+            if info.filename in names:
+                raise ValueError(f"{label} contains duplicate compiler entry: {info.filename}")
+            names.add(info.filename)
+            if info.filename.startswith("META-INF/versions/") and info.filename.endswith(".class"):
+                raise ValueError(f"{label} contains a versioned compiler class: {info.filename}")
+            if info.filename.upper() == "META-INF/MANIFEST.MF":
+                if info.file_size > 64 * 1024:
+                    raise ValueError(f"{label} manifest exceeds the compiler input budget")
+                manifest = archive.read(info).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+                headers = manifest.replace(b"\n ", b"").splitlines()
+                if any(line.lower().startswith(b"class-path:") for line in headers):
+                    raise ValueError(f"{label} manifest has an external compiler class path")
+            elif info.filename.upper() == "META-INF/INDEX.LIST":
+                raise ValueError(f"{label} has an external compiler archive index")
+
+
+def official_paper_133_key(root, work, api, verifier, build_number):
+    with api.open("rb") as stream:
+        api_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    if build_number != 133 or api_sha != PAPER_133_API:
+        raise ValueError("official Paper 133 compiler mode requires build 133 and its pinned API")
+    # Read a held no-follow server handle through the same bounded verifier,
+    # with its independently fixed official digest, never just a nested pin
+    # provided by a repacked archive. Inspect only the verified snapshot.
+    server = work / "verified-server.jar"
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with server.open("xb") as snapshot:
+            verifier.verify_file(fd, "paper.jar", "server", PAPER_133_SERVER, set(), 0, snapshot)
+    finally:
+        os.close(fd)
+    with zipfile.ZipFile(server) as archive:
+        entries = [info for info in archive.infolist() if info.filename == PAPER_133_KEY_ENTRY]
+        if len(entries) != 1 or not 1 <= entries[0].file_size <= 1024 * 1024:
+            raise ValueError("official Paper 133 bundle has no unique bounded Adventure Key archive")
+        data = archive.read(entries[0])
+    if hashlib.sha256(data).hexdigest() != PAPER_133_KEY:
+        raise ValueError("official Paper 133 Adventure Key digest mismatch")
+    key = work / "adventure-key.jar"
+    key.write_bytes(data)
+    verify_compiler_archive(key, "Adventure Key")
+    return key
+
+
+def build(root, pins, jdk, output, *, official_paper_133=False):
     sys.dont_write_bytecode = True
     verifier = ModuleType("paper_runtime_artifacts")
     SourceFileLoader(verifier.__name__, str(HERE / "check-paper-runtime-artifacts.py")).exec_module(verifier)
@@ -26,40 +83,21 @@ def build(root, pins, jdk, output):
         work = Path(work)
         api = work / "api.jar"
         with api.open("xb") as snapshot:
-            verifier.verify(root, pins, api_snapshot=snapshot)
-        # javac can follow a class-path reference to another archive. Refuse
-        # any manifest that declares one; only the pinned API is supplied.
-        with zipfile.ZipFile(api) as archive:
-            names = set()
-            for info in archive.infolist():
-                # Even a repinned input must present one unambiguous entry to
-                # javac; the role verifier only checks its fixed marker names.
-                if info.filename in names:
-                    raise ValueError(f"API contains duplicate compiler entry: {info.filename}")
-                names.add(info.filename)
-                # A multi-release archive can substitute a class for the
-                # base entry checked by the role verifier. This offline probe
-                # deliberately accepts only a single base class view.
-                if info.filename.startswith("META-INF/versions/") and info.filename.endswith(".class"):
-                    raise ValueError(f"API contains a versioned compiler class: {info.filename}")
-                if info.filename.upper() == "META-INF/MANIFEST.MF":
-                    if info.file_size > 64 * 1024:
-                        raise ValueError("API manifest exceeds the compiler input budget")
-                    manifest = archive.read(info).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-                    headers = manifest.replace(b"\n ", b"").splitlines()
-                    if any(line.lower().startswith(b"class-path:") for line in headers):
-                        raise ValueError("API manifest has an external compiler class path")
-                elif info.filename.upper() == "META-INF/INDEX.LIST":
-                    raise ValueError("API has an external compiler archive index")
+            build_number, _ = verifier.verify(root, pins, api_snapshot=snapshot)
+        verify_compiler_archive(api, "API")
+        classpath = [api]
+        if official_paper_133:
+            classpath.append(official_paper_133_key(root, work, api, verifier, build_number))
         classes = work / "classes"
         classes.mkdir()
         empty = work / "empty"
         empty.mkdir()
         # Do not let inherited Java launcher options, annotation processors,
         # implicit sources or the working directory augment the class path.
+        release = ["--release", "25"] if official_paper_133 else []
         subprocess.run(
-            [str(javac), "-proc:none", "-implicit:none", "-sourcepath", str(empty),
-             "-classpath", str(api), "-d", str(classes),
+            [str(javac), *release, "-proc:none", "-implicit:none", "-sourcepath", str(empty),
+             "-classpath", os.pathsep.join(map(str, classpath)), "-d", str(classes),
              str(FIXTURE / "NativePaperLifecycleProbe.java")],
             cwd=work, env={"PATH": "/usr/bin:/bin", "HOME": str(work), "LANG": "C"},
             stdin=subprocess.DEVNULL, check=True, timeout=30,
@@ -103,9 +141,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("artifact_root", "pin_manifest", "jdk", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--official-paper-133", action="store_true",
+                        help="include the pinned Adventure Key dependency from official Paper 1.21.11 build 133")
     args = parser.parse_args()
     try:
-        build(args.artifact_root, args.pin_manifest, args.jdk, args.output)
+        build(args.artifact_root, args.pin_manifest, args.jdk, args.output,
+              official_paper_133=args.official_paper_133)
     except (OSError, ValueError, UnicodeError, zipfile.BadZipFile, RuntimeError,
             subprocess.SubprocessError) as error:
         parser.exit(1, f"Native Paper probe compilation refused: {error}\n")

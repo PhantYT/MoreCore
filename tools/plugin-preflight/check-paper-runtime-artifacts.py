@@ -94,7 +94,7 @@ def verify_jar(stream, required):
                     raise ValueError(f"invalid class-file marker in {name}")
 
 
-def verify_file(parent, name, role, digest, used, total, api_snapshot=None):
+def verify_file(parent, name, role, digest, used, total, snapshot=None):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     with os.fdopen(fd, "rb") as stream:
         metadata = os.fstat(stream.fileno())
@@ -115,8 +115,8 @@ def verify_file(parent, name, role, digest, used, total, api_snapshot=None):
             if not block:
                 raise ValueError(f"{name}: shortened while reading")
             checksum.update(block)
-            if role == "api" and api_snapshot is not None:
-                api_snapshot.write(block)
+            if snapshot is not None:
+                snapshot.write(block)
             unread -= len(block)
         if stream.read(1) or checksum.hexdigest() != digest:
             raise ValueError(f"{name}: digest mismatch")
@@ -134,7 +134,7 @@ def verify_directory(root, pins, api_snapshot=None):
     total = 0
     for path, (role, digest) in pins.items():
         if role != "cache":
-            total = verify_file(root, path, role, digest, used, total, api_snapshot)
+            total = verify_file(root, path, role, digest, used, total, api_snapshot if role == "api" else None)
 
     # Traverse only explicitly pinned cache subtrees; unpinned files and
     # directories fail without opening or reading their contents.
