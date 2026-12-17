@@ -132,7 +132,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["setworldspawn"],
         level: 2,
-        usage: "/setworldspawn [<x y z>]",
+        usage: "/setworldspawn [<x y z> [<yaw>]]",
     },
     Command {
         names: &["data"],
@@ -594,7 +594,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                 }
                 "setworldspawn" => {
                     let root = t.literal(0, name, true);
-                    t.argument(root, "pos", Parser::BlockPos, true);
+                    let pos = t.argument(root, "pos", Parser::BlockPos, true);
+                    t.argument(pos, "yaw", Parser::Float { min: None, max: None }, true);
                 }
                 "weather" => {
                     let root = t.literal(0, name, false);
@@ -5605,9 +5606,20 @@ pub(super) fn run_measured(
                 );
                 return;
             }
-            let raw = match args.as_slice() {
-                [] => ["~"; 3],
-                [x, y, z] => [*x, *y, *z],
+            let (raw, yaw) = match args.as_slice() {
+                [] => (["~"; 3], None),
+                [x, y, z] => ([*x, *y, *z], None),
+                [x, y, z, yaw] => {
+                    let Some(yaw) = world_spawn_yaw(yaw) else {
+                        error(
+                            g,
+                            src,
+                            Text::literal("Expected an absolute spawn yaw between -180 and 180."),
+                        );
+                        return;
+                    };
+                    ([*x, *y, *z], Some(yaw))
+                }
                 _ => {
                     error(g, src, Text::literal(cmd.usage));
                     return;
@@ -5632,7 +5644,7 @@ pub(super) fn run_measured(
                 );
                 return;
             };
-            match g.set_overworld_spawn(pos) {
+            match g.set_overworld_spawn(pos, yaw) {
                 Ok(changed) => reply(
                     g,
                     src,
@@ -6430,6 +6442,17 @@ fn parse_coord(s: &str, current: f64) -> Option<f64> {
     };
     let value = if relative { current + value } else { value };
     value.is_finite().then_some(value)
+}
+
+fn world_spawn_yaw(raw: &str) -> Option<f32> {
+    if !raw
+        .bytes()
+        .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-'))
+    {
+        return None;
+    }
+    let yaw: f64 = raw.parse().ok()?;
+    (-180.0..=180.0).contains(&yaw).then_some(yaw as f32)
 }
 
 fn teleport_rotation(raw: [&str; 2], yaw: f32, pitch: f32) -> Option<(f32, f32)> {
@@ -8316,6 +8339,18 @@ mod tests {
         assert_eq!(rotate_facing_angles(feet, relative), (90.0, -45.0));
         for raw in ["^", "NaN", "1e2", "+2", "30000000"] {
             assert!(rotate_facing_coordinates([raw, "64", "0"], source).is_err());
+        }
+    }
+
+    #[test]
+    fn world_spawn_yaw_accepts_only_bounded_absolute_decimal_angles() {
+        for (raw, value) in [("-180", -180.0), ("72.5", 72.5), (".25", 0.25), ("180", 180.0)] {
+            assert_eq!(world_spawn_yaw(raw), Some(value));
+        }
+        for raw in [
+            "~", "~1", "^1", "", "1e2", "NaN", "inf", "180.25", "-180.25", "1.2.3",
+        ] {
+            assert_eq!(world_spawn_yaw(raw), None, "{raw}");
         }
     }
 

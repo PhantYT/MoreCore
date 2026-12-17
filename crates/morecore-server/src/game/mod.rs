@@ -1955,20 +1955,29 @@ impl Game {
         }
     }
 
-    pub(super) fn set_overworld_spawn(&mut self, pos: BlockPos) -> Result<bool, &'static str> {
+    pub(super) fn set_overworld_spawn(
+        &mut self,
+        pos: BlockPos,
+        yaw: Option<f32>,
+    ) -> Result<bool, &'static str> {
         if self.config.pregen_only {
             return Err("Changing the world spawn is unavailable in pregen-only mode.");
+        }
+        if yaw.is_some() && self.config.persistent_world {
+            return Err("Changing the world spawn angle requires a volatile world.");
         }
         let world = self.worlds[Dimension::Overworld as usize]
             .as_mut()
             .ok_or("The Overworld is not available.")?;
         world.validate_spawn_landing(pos)?;
-        if world.info.spawn == pos {
+        let yaw = yaw.unwrap_or(world.info.spawn_rotation[0]);
+        if world.info.spawn == pos && world.info.spawn_rotation[0] == yaw {
             return Ok(false);
         }
 
         world.info.spawn = pos;
-        let [yaw, pitch] = world.info.spawn_rotation;
+        world.info.spawn_rotation[0] = yaw;
+        let pitch = world.info.spawn_rotation[1];
         let packet = morecore_protocol::packets::play::SetDefaultSpawnPosition {
             dimension: world.info.name,
             pos,
@@ -3550,28 +3559,32 @@ impl Game {
             return;
         }
         let world = self.worlds[dimension as usize].as_ref().expect("indexed world");
-        let spawn = if dimension == Dimension::Overworld {
-            self.player(id)
+        let (spawn, [yaw, pitch]) = if dimension == Dimension::Overworld {
+            if let Some(personal) = self
+                .player(id)
                 .personal_spawn
                 .filter(|&pos| world.validate_spawn_landing(pos).is_ok())
-                .unwrap_or_else(|| {
-                    let configured = world.info.spawn;
-                    if world.known_bad_spawn_landing(configured) {
-                        respawn::adjacent_landing(configured, |pos| world.validate_spawn_landing(pos).is_ok())
-                            .unwrap_or(configured)
-                    } else {
-                        configured
-                    }
-                })
+            {
+                (personal, [0.0, 0.0])
+            } else {
+                let configured = world.info.spawn;
+                let landing = if world.known_bad_spawn_landing(configured) {
+                    respawn::adjacent_landing(configured, |pos| world.validate_spawn_landing(pos).is_ok())
+                        .unwrap_or(configured)
+                } else {
+                    configured
+                };
+                (landing, world.info.spawn_rotation)
+            }
         } else {
-            world.info.spawn
+            (world.info.spawn, [0.0, 0.0])
         };
         let pos = [
             f64::from(spawn.x) + 0.5,
             f64::from(spawn.y),
             f64::from(spawn.z) + 0.5,
         ];
-        if let Err(error) = self.relocate_player(id, dimension, pos, 0.0, 0.0, true) {
+        if let Err(error) = self.relocate_player(id, dimension, pos, yaw, pitch, true) {
             tracing::warn!(player = id, %error, "could not respawn player");
         }
     }
