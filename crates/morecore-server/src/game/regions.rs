@@ -56,12 +56,18 @@ pub struct SectionRect {
 }
 
 impl SectionRect {
-    /// Sections covering the chunks within `radius` (Chebyshev) of `center`.
+    /// Sections covering representable chunks within `radius` (Chebyshev) of `center`.
     pub fn around(center: ChunkPos, radius: i32) -> Self {
         let r = radius.max(0);
         Self {
-            min: SectionPos::of(ChunkPos::new(center.x - r, center.z - r)),
-            max: SectionPos::of(ChunkPos::new(center.x + r, center.z + r)),
+            min: SectionPos::of(ChunkPos::new(
+                center.x.saturating_sub(r),
+                center.z.saturating_sub(r),
+            )),
+            max: SectionPos::of(ChunkPos::new(
+                center.x.saturating_add(r),
+                center.z.saturating_add(r),
+            )),
         }
     }
 
@@ -953,6 +959,34 @@ mod tests {
             edge.difference(corner)
                 .eq(edge.iter().filter(|pos| !corner.contains(*pos)))
         );
+    }
+
+    #[test]
+    fn rectangular_claim_clips_signed_chunk_edges_before_section_conversion() {
+        let coords = [i32::MIN, i32::MIN + 1, -1, 0, i32::MAX - 1, i32::MAX];
+        for x in coords {
+            for z in coords {
+                let center = ChunkPos::new(x, z);
+                for radius in [-1, 0, 1, 2, 8] {
+                    let actual: Vec<_> = SectionRect::around(center, radius).iter().collect();
+                    let mut expected = Vec::new();
+                    let r = i64::from(radius.max(0));
+                    for cx in i64::from(x) - r..=i64::from(x) + r {
+                        for cz in i64::from(z) - r..=i64::from(z) + r {
+                            if let (Ok(cx), Ok(cz)) = (i32::try_from(cx), i32::try_from(cz)) {
+                                expected.push(SectionPos::of(ChunkPos::new(cx, cz)));
+                            }
+                        }
+                    }
+                    expected.sort_unstable_by_key(|s| (s.x, s.z));
+                    expected.dedup();
+                    assert_eq!(actual, expected, "center=({x}, {z}) radius={radius}");
+                }
+            }
+        }
+        let huge = SectionRect::around(ChunkPos::new(i32::MAX, i32::MIN), i32::MAX);
+        assert_eq!(huge.min, SectionPos::of(ChunkPos::new(0, i32::MIN)));
+        assert_eq!(huge.max, SectionPos::of(ChunkPos::new(i32::MAX, -1)));
     }
 
     #[test]
