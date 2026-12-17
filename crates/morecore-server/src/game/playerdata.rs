@@ -922,7 +922,18 @@ fn sync_inventory_observation(_: &File, _: &Path) -> Result<(), Error> {
 
 #[cfg(unix)]
 fn sync_replace_playerdata(dir: &Path, path: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
-    use std::os::unix::fs::OpenOptionsExt as _;
+    sync_replace_playerdata_with_fence(dir, path, name, bytes, File::sync_all)
+}
+
+#[cfg(unix)]
+fn sync_replace_playerdata_with_fence(
+    dir: &Path,
+    path: &Path,
+    name: &str,
+    bytes: &[u8],
+    fence: impl FnOnce(&File) -> io::Result<()>,
+) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 
     // Discover filesystems without directory sync before we can replace the file.
     let directory = File::open(dir)?;
@@ -933,18 +944,30 @@ fn sync_replace_playerdata(dir: &Path, path: &Path, name: &str, bytes: &[u8]) ->
         .write(true)
         .mode(0o600)
         .open(&temp)?;
-    let result = (|| -> io::Result<()> {
-        let written = file.write_all(bytes).and_then(|()| file.sync_all());
-        drop(file);
-        written?;
-        fs::rename(&temp, path)?;
-        directory.sync_all()
-    })();
-    if result.is_err() {
-        // Only our exclusively created staging path; after rename this is absent.
+    let publish = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temp, path));
+    if let Err(error) = publish {
         let _ = fs::remove_file(temp);
+        return Err(error.into());
     }
-    result.map_err(Into::into)
+    // A failed post-publication fence does not imply the old image survived.
+    fence(&directory)?;
+    let held = file.metadata()?;
+    let named = fs::symlink_metadata(path)?;
+    let held_dir = directory.metadata()?;
+    let named_dir = fs::symlink_metadata(dir)?;
+    if !named.is_file()
+        || (held.dev(), held.ino()) != (named.dev(), named.ino())
+        || !named_dir.is_dir()
+        || (held_dir.dev(), held_dir.ino()) != (named_dir.dev(), named_dir.ino())
+    {
+        return Err(Error::Invalid(
+            "published playerdata participant detached during durability fence",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -1797,6 +1820,40 @@ mod tests {
         assert_eq!(fs::read(&profile).unwrap(), compressed);
         assert_eq!(fs::read(&detached).unwrap(), compressed);
         assert_eq!(read_persisted_inventory_image(&dir, uuid).unwrap(), raw);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn published_inventory_image_refuses_identical_replacement_at_final_fence() {
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-inventory-publish-{:016x}",
+            rand::random::<u64>()
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let published = dir.join("profile.dat");
+        let detached = dir.join("detached.dat");
+        let bytes = b"identical data";
+        let result = sync_replace_playerdata_with_fence(&dir, &published, "profile", bytes, |parent| {
+            fs::rename(&published, &detached)?;
+            fs::write(&published, bytes)?;
+            parent.sync_all()
+        });
+        assert!(matches!(
+            result,
+            Err(Error::Invalid(
+                "published playerdata participant detached during durability fence"
+            ))
+        ));
+        assert_eq!(fs::read(&published).unwrap(), bytes);
+        assert_eq!(fs::read(&detached).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     }
 
     #[cfg(unix)]
