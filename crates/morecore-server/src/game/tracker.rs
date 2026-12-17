@@ -82,8 +82,10 @@ fn ground_item_fall_cell(state: morecore_data::BlockState) -> FallCell {
     if info.has_fluid() {
         return FallCell::Fluid;
     }
-    if super::fall::farmland_top(state.block().name, state.get("moisture")).is_some() {
-        return FallCell::Farmland;
+    if state.block().name == "dirt_path"
+        || super::fall::farmland_top(state.block().name, state.get("moisture")).is_some()
+    {
+        return FallCell::FifteenSixteenths;
     }
     if morecore_data::block_has_tag(state.block_id(), "wool_carpets") {
         return FallCell::WoolCarpet;
@@ -958,12 +960,28 @@ mod tests {
 
         for moisture in 0..=7 {
             let state = BlockState::parse(&format!("farmland[moisture={moisture}]")).unwrap();
-            assert_eq!(super::ground_item_fall_cell(state), FallCell::Farmland);
+            assert_eq!(super::ground_item_fall_cell(state), FallCell::FifteenSixteenths);
         }
         assert_eq!(
             super::ground_item_fall_cell(BlockState::parse("dirt").unwrap()),
             FallCell::FullSolid
         );
+    }
+
+    #[test]
+    fn falling_items_classify_dirt_path_as_fifteen_sixteenths() {
+        use morecore_data::BlockState;
+
+        for (name, expected) in [
+            ("dirt_path", FallCell::FifteenSixteenths),
+            ("grass_block", FallCell::FullSolid),
+            ("dirt", FallCell::FullSolid),
+        ] {
+            assert_eq!(
+                super::ground_item_fall_cell(BlockState::parse(name).unwrap()),
+                expected
+            );
+        }
     }
 
     #[test]

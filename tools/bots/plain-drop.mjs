@@ -24,7 +24,8 @@ const slabFallMode = process.env.MC_PLAIN_DROP_SLAB_FALL
 const testSlabFall = ['1', 'oak_bottom', 'stone_top'].includes(slabFallMode)
 const testCarpetFall = process.env.MC_PLAIN_DROP_CARPET_FALL === '1'
 const testFarmlandFall = process.env.MC_PLAIN_DROP_FARMLAND_FALL === '1'
-const testPartialFall = testCarpetFall || testFarmlandFall
+const testDirtPathFall = process.env.MC_PLAIN_DROP_DIRT_PATH_FALL === '1'
+const testPartialFall = testCarpetFall || testFarmlandFall || testDirtPathFall
 const testPlacement = process.env.MC_PLAIN_PLACEMENT_PROVENANCE === '1'
 const servers = []
 const clients = new Set()
@@ -62,7 +63,8 @@ async function launch (label, experimental) {
   // Keep the drop key absent in the control fixture, but enable the test-item source.
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-ground-items = true\n' +
-    (dropPlate ? 'experimental-pressure-plates = true\nexperimental-block-use = true\n' : '') +
+    (dropPlate ? 'experimental-pressure-plates = true\n' : '') +
+    (dropPlate || testDirtPathFall ? 'experimental-block-use = true\n' : '') +
     (experimental ? 'experimental-ground-drops = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -240,8 +242,8 @@ async function check (server, state, index, enabled) {
     const pedestal = new Vec3(Math.floor(x), 4, 5)
     const slab = new Vec3(Math.floor(x), 4, 7)
     const isTop = !testPartialFall && slabFallMode === 'stone_top'
-    const surface = testFarmlandFall ? 'farmland' : 'wool carpet'
-    const slabName = testFarmlandFall ? 'farmland' : testCarpetFall ? 'red_carpet' : slabFallMode === 'oak_bottom' ? 'oak_slab' : 'stone_slab'
+    const surface = testDirtPathFall ? 'dirt path' : testFarmlandFall ? 'farmland' : 'wool carpet'
+    const slabName = testDirtPathFall ? (state.version === '1.16.5' ? 'grass_path' : 'dirt_path') : testFarmlandFall ? 'farmland' : testCarpetFall ? 'red_carpet' : slabFallMode === 'oak_bottom' ? 'oak_slab' : 'stone_slab'
     const side = slab.offset(1, 0, 0)
     const supports = [[2, 'cobblestone', pedestal]]
     if (isTop) supports.push([2, 'cobblestone', side])
@@ -255,7 +257,18 @@ async function check (server, state, index, enabled) {
       await wait(() => state.bot.blockAt(cell)?.name === name, 'real fixture block did not appear: ' + name)
     }
     for (const [slot, name, cell] of supports) await place(slot, name, cell, cell.offset(0, -1, 0), 1, 1)
-    await place(3, slabName, slab, isTop ? side : slab.offset(0, -1, 0), isTop ? 4 : 1, isTop ? 0.75 : 1)
+    if (testDirtPathFall) {
+      await place(3, 'grass_block', slab, slab.offset(0, -1, 0), 1, 1)
+      await state.bot.creative.setInventorySlot(39, new Item(state.bot.registry.itemsByName.wooden_shovel.id, 1))
+      state.bot._client.write('held_item_slot', { slotId: 3 })
+      state.bot._client.write('block_place', {
+        hand: 0, location: slab, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+        insideBlock: false, worldBorderHit: false, sequence: ++state.sequence
+      })
+      await wait(() => state.bot.blockAt(slab)?.name === slabName, 'real dirt path did not appear')
+    } else {
+      await place(3, slabName, slab, isTop ? side : slab.offset(0, -1, 0), isTop ? 4 : 1, isTop ? 0.75 : 1)
+    }
     if (!testPartialFall) assert.deepEqual(state.bot.blockAt(slab).getProperties(), { type: isTop ? 'top' : 'bottom', waterlogged: false })
     state.bot._client.write('held_item_slot', { slotId: 0 })
     state.bot.chat('/gamemode survival')
@@ -274,7 +287,7 @@ async function check (server, state, index, enabled) {
     }
     await wait(() => (testPartialFall ? Boolean(thrown()) : state.drops.length === 2) && inventoryCount(state) === 0, 'genuine elevated stack was not thrown')
     const { entityId: id } = testPartialFall ? thrown() : state.drops[1]
-    const land = () => state.moves.find(p => p.entityId === id && p.onGround && p.y === (testFarmlandFall ? 5.0625 : testCarpetFall ? 4.1875 : isTop ? 5.125 : 4.625))
+    const land = () => state.moves.find(p => p.entityId === id && p.onGround && p.y === (testFarmlandFall || testDirtPathFall ? 5.0625 : testCarpetFall ? 4.1875 : isTop ? 5.125 : 4.625))
     await wait(land, 'thrown stack did not land on the exact surface top plus clearance')
     assert.deepEqual([land().x, land().z], [x, 7.25])
     const mark = state.moves.length

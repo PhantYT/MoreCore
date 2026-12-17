@@ -28,7 +28,7 @@ pub(super) enum FallCell {
     FullSolid,
     LowerSlab,
     WoolCarpet,
-    Farmland,
+    FifteenSixteenths,
     /// Unloaded/unowned chunks, unsupported collision shapes, or undecodable states.
     Unknown,
     Fluid,
@@ -185,11 +185,14 @@ impl GroundItem {
             };
             match cell {
                 FallCell::Air => {}
-                FallCell::FullSolid | FallCell::LowerSlab | FallCell::WoolCarpet | FallCell::Farmland => {
+                FallCell::FullSolid
+                | FallCell::LowerSlab
+                | FallCell::WoolCarpet
+                | FallCell::FifteenSixteenths => {
                     let top = match cell {
                         FallCell::LowerSlab => 0.5,
                         FallCell::WoolCarpet => 1.0 / 16.0,
-                        FallCell::Farmland => 15.0 / 16.0,
+                        FallCell::FifteenSixteenths => 15.0 / 16.0,
                         _ => 1.0,
                     };
                     let resting_y = f64::from(y) + top + FLOOR_CLEARANCE;
@@ -558,7 +561,7 @@ mod tests {
         let mut item = GroundItem::new(1, 1, start, gold(3), 0, -64, 319).unwrap();
         item.enable_fall();
         let soil = |pos: BlockPos| match pos.y {
-            64 => FallCell::Farmland,
+            64 => FallCell::FifteenSixteenths,
             63 => FallCell::FullSolid,
             _ => FallCell::Air,
         };
