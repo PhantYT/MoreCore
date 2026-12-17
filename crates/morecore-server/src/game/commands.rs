@@ -4714,7 +4714,10 @@ fn setblock_removes_known_wall_torch_backing(
     old: morecore_data::BlockState,
     new: morecore_data::BlockState,
 ) -> bool {
-    old.is_valid() && matches!(old.block().name, "stone" | "dirt") && new.is_air()
+    old.is_valid()
+        && new.is_valid()
+        && matches!(old.block().name, "stone" | "dirt")
+        && (new.is_air() || new.block().name == "glass")
 }
 
 fn change_plain_command_block(
@@ -6825,6 +6828,20 @@ mod tests {
         assert!(!super::setblock_removes_known_wall_torch_backing(stone, dirt));
         assert!(!super::setblock_removes_known_wall_torch_backing(dirt, stone));
         assert!(!super::setblock_removes_known_wall_torch_backing(slab, air));
+    }
+
+    #[test]
+    fn setblock_glass_removes_only_known_wall_torch_backing() {
+        use morecore_data::BlockState;
+        let glass = BlockState::default_of("glass").unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        let slab = BlockState::default_of("stone_slab").unwrap();
+        assert!(super::setblock_removes_known_wall_torch_backing(stone, glass));
+        assert!(super::setblock_removes_known_wall_torch_backing(dirt, glass));
+        assert!(!super::setblock_removes_known_wall_torch_backing(slab, glass));
+        assert!(!super::setblock_removes_known_wall_torch_backing(glass, glass));
+        assert!(!super::setblock_removes_known_wall_torch_backing(dirt, stone));
     }
 
     use super::*;

@@ -168,7 +168,8 @@ const dragonEggFixture = process.env.MC_PLAIN_DRAGON_EGG_TELEPORT === '1'
 const soulFireChargeFixture = process.env.MC_PLAIN_SOUL_FIRE_CHARGE === '1'
 const soulFireFixture = soulFireChargeFixture || process.env.MC_PLAIN_SOUL_FIRE_IGNITION === '1'
 const soulFireSideFixture = process.env.MC_PLAIN_SOUL_FIRE_SIDE === '1'
-const setblockTorchFixture = process.env.MC_PLAIN_SETBLOCK_WALL_TORCH === '1'
+const setblockTorchGlass = process.env.MC_PLAIN_SETBLOCK_WALL_TORCH_GLASS === '1'
+const setblockTorchFixture = setblockTorchGlass || process.env.MC_PLAIN_SETBLOCK_WALL_TORCH === '1'
 const redstoneOreSurvivalTouchFixture = process.env.MC_PLAIN_SURVIVAL_ORE_TOUCH === '1'
 const redstoneOreTouchFixture = redstoneOreSurvivalTouchFixture || process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
 const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
@@ -957,10 +958,14 @@ async function check (server, actor, viewer, enabled) {
     await attach('torch', 'wall_torch', separateSupport, 5, separateTorch)
     await replace('dirt')
     assert.ok(have(west, 'wall_torch') && have(east, 'soul_wall_torch'), 'solid backing replacement removed torches')
-    await replace('air')
+    await replace(setblockTorchGlass ? 'glass' : 'air')
     await wait(() => have(west, enabled ? 'air' : 'wall_torch') &&
       have(east, enabled ? 'air' : 'soul_wall_torch'), 'plain backing removal did not detach both exact torches')
     assert.ok(have(separateTorch, 'wall_torch'), 'ordinary torch on another backing was incorrectly removed')
+    if (setblockTorchGlass) {
+      console.log(`PASS ${actor.version}: glass replacement honors side torch option ${enabled}.`)
+      return
+    }
     console.log(`PASS ${actor.version}: ${enabled ? 'plain command detaches exact side torches from erased dirt only' : 'dirt-backed torches remain with command update disabled'}.`)
     return
   }
