@@ -1728,6 +1728,7 @@ pub fn seeded_glowstone_biome_candidates(
 }
 
 /// One candidate in the offline, single-feature decoration trace.
+#[derive(Debug, PartialEq, Eq)]
 pub struct GlowstoneInvocation {
     pub origin: [i32; 3],
     pub accepted_biome: bool,
@@ -1751,6 +1752,28 @@ pub fn place_seeded_offline_nether_glowstone_variant(
     seed: i64,
     kind: NetherGlowstonePlacement,
 ) -> Option<(Vec<GlowstoneInvocation>, DecorationRandom)> {
+    let (candidate, trace, rng) = stage_seeded_nether_glowstone_variant(chunks, seed, kind)?;
+    *chunks = candidate;
+    Some((trace, rng))
+}
+
+/// Preview one default Java 1.21.11 glowstone variant over a borrowed Nether 3×3.
+/// Earlier placements are visible to later attempts in private scratch chunks;
+/// the caller's chunks, lighting, and world files are not changed.
+pub fn preview_seeded_offline_nether_glowstone_variant(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+    kind: NetherGlowstonePlacement,
+) -> Option<(Vec<GlowstoneInvocation>, DecorationRandom)> {
+    let (_, trace, rng) = stage_seeded_nether_glowstone_variant(chunks, seed, kind)?;
+    Some((trace, rng))
+}
+
+fn stage_seeded_nether_glowstone_variant(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+    kind: NetherGlowstonePlacement,
+) -> Option<([crate::Chunk; 9], Vec<GlowstoneInvocation>, DecorationRandom)> {
     validate_unlit_nether_neighborhood(chunks)?;
     let index = match kind {
         NetherGlowstonePlacement::Glowstone => 7,
@@ -1790,9 +1813,7 @@ pub fn place_seeded_offline_nether_glowstone_variant(
             }
         }
     })?;
-    let trace = trace?;
-    *chunks = candidate;
-    Some((trace, rng))
+    Some((candidate, trace?, rng))
 }
 
 /// The trace and remaining independent feature stream for one variant.
@@ -2671,7 +2692,7 @@ mod tests {
         );
     }
     #[test]
-    fn offline_glowstone_extra_matches_native_lazy_feature_invocations() {
+    fn borrowed_glowstone_extra_preview_matches_native_and_owned_staging() {
         use morecore_types::{ChunkPos, Dimension};
         let mut chunks = std::array::from_fn(|i| {
             crate::Chunk::new_in_dimension(
@@ -2692,6 +2713,12 @@ mod tests {
                 .unwrap();
         }
         let base = chunks.clone();
+        let (preview, mut preview_rng) = preview_seeded_offline_nether_glowstone_variant(
+            &base,
+            i64::MIN,
+            NetherGlowstonePlacement::GlowstoneExtra,
+        )
+        .unwrap();
         let (trace, mut rng) = place_seeded_offline_nether_glowstone_variant(
             &mut chunks,
             i64::MIN,
@@ -2700,7 +2727,8 @@ mod tests {
         .unwrap();
         let mut report = String::new();
         let mut touched = 0;
-        for invocation in trace {
+        assert_eq!(trace, preview);
+        for invocation in preview {
             assert!(invocation.accepted_biome);
             let [x, y, z] = invocation.origin;
             writeln!(report, "candidate {x} {y} {z}").unwrap();
@@ -2726,7 +2754,9 @@ mod tests {
             })
             .sum::<usize>();
         assert_eq!(differences, touched);
-        writeln!(report, "end {:016x}", rng.next_u64()).unwrap();
+        let suffix = preview_rng.next_u64();
+        assert_eq!(rng.next_u64(), suffix);
+        writeln!(report, "end {suffix:016x}").unwrap();
         assert_eq!(
             report,
             include_str!("../../../tools/datagen/worldgen-nether-glowstone-extra-compose-1.21.11.txt")
