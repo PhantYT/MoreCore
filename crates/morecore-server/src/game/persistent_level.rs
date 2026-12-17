@@ -2751,14 +2751,16 @@ fn multiworld_root_with_fence(
         create_owned_file(&marker, MULTIWORLD_SIGNATURE)?;
     } else {
         require_dir(&root)?;
-        require_file(&marker)?;
-        let mut signature = Vec::new();
-        File::open(&marker)?
-            .take((MULTIWORLD_SIGNATURE.len() + 1) as u64)
-            .read_to_end(&mut signature)?;
-        if signature != MULTIWORLD_SIGNATURE {
-            return Err(PersistentLevelError::Unowned("invalid multiworld marker"));
-        }
+    }
+    require_file(&marker)?;
+    let handle = open_ordinary_source_read_handle(&marker)?;
+    let revision = ImportRegionRevision::from_handle(&handle)?;
+    let mut signature = Vec::new();
+    (&handle)
+        .take((MULTIWORLD_SIGNATURE.len() + 1) as u64)
+        .read_to_end(&mut signature)?;
+    if signature != MULTIWORLD_SIGNATURE {
+        return Err(PersistentLevelError::Unowned("invalid multiworld marker"));
     }
     // A prior attempt may have left a valid marker after a failed fence.
     // Retry both directory syncs without recreating the marker.
@@ -2767,6 +2769,13 @@ fn multiworld_root_with_fence(
             path: directory.clone(),
             source,
         })?;
+    }
+    if revision != ImportRegionRevision::from_handle(&handle)?
+        || revision != ImportRegionRevision::capture(&marker)?
+    {
+        return Err(PersistentLevelError::Unowned(
+            "multiworld marker changed during confirmation",
+        ));
     }
     Ok(root)
 }
@@ -5603,6 +5612,29 @@ mod tests {
         assert!(read_owner(&marker).is_err());
         assert_eq!(fs::read_link(&marker).unwrap(), detached);
         assert_eq!(fs::read_to_string(&detached).unwrap(), valid);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multiworld_confirmation_refuses_replaced_marker() {
+        let f = Fixture::new();
+        let root = multiworld_root(&f.0).unwrap();
+        let marker = root.join(MULTIWORLD_MARKER);
+        let replacement = root.join("replacement-marker");
+        fs::write(&replacement, MULTIWORLD_SIGNATURE).unwrap();
+        let error = multiworld_root_with_fence(&f.0, |directory| {
+            if directory == f.0 {
+                fs::rename(&replacement, &marker)?;
+            }
+            sync_import_directory(directory)
+        })
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PersistentLevelError::Unowned("multiworld marker changed during confirmation")
+        ));
+        assert_eq!(fs::read(&marker).unwrap(), MULTIWORLD_SIGNATURE);
+        assert_eq!(multiworld_root(&f.0).unwrap(), root);
     }
 
     #[cfg(unix)]
