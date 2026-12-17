@@ -1088,6 +1088,12 @@ impl Workbench {
             {
                 ("soul_torch", 4)
             }
+            m if m.count_ones() == 2
+                && materials.contains(&Some(Ingredient::Iron))
+                && materials.contains(&Some(Ingredient::Flint)) =>
+            {
+                ("flint_and_steel", 1)
+            }
             m if m.count_ones() == 1 && uniform(Ingredient::BlazeRod) => ("blaze_powder", 2),
             m if m.count_ones() == 2
                 && materials.contains(&Some(Ingredient::BlazePowder))
@@ -2542,6 +2548,31 @@ mod tests {
                     assert_ne!(bench.contents().0[0], Some(item("shears", 1)));
                     assert_eq!(bench.backpack, backpack);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn flint_and_steel_is_shapeless_and_debits_one_of_each() {
+        for iron in 0_i16..9 {
+            for flint in (0_i16..9).filter(|cell| *cell != iron) {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item("iron_ingot", 3));
+                backpack[28] = Some(item("flint", 3));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(iron + 1, 1));
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(flint + 1, 1));
+                assert!(bench.pickup(38, 0));
+                assert_eq!(bench.contents().0[0], Some(item("flint_and_steel", 1)));
+                let edit = bench.craft_plan(false).unwrap();
+                assert_eq!(edit.crafts_paid, 1);
+                assert_eq!(edit.backpack[27], Some(item("iron_ingot", 2)));
+                assert_eq!(edit.backpack[28], Some(item("flint", 2)));
+                bench.adopt(edit);
+                assert!(bench.craft_plan(false).is_none());
             }
         }
     }
