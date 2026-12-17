@@ -3135,7 +3135,20 @@ fn weather_command(g: &mut Game, src: Source, args: &[&str]) {
     if g.weather.set(kind, g.tick, ticks) {
         g.send_overworld_weather();
     }
-    reply(g, src, Text::literal("Weather updated."));
+    reply(g, src, weather_success(kind, matches!(src, Source::Player(_))));
+}
+
+fn weather_success(kind: super::weather::Kind, player: bool) -> Text {
+    use super::weather::Kind;
+    if !player {
+        return Text::literal("Weather updated.");
+    }
+    let key = match kind {
+        Kind::Clear => "commands.weather.set.clear",
+        Kind::Rain => "commands.weather.set.rain",
+        Kind::Thunder => "commands.weather.set.thunder",
+    };
+    Text::translatable(key, Vec::new())
 }
 
 fn kill_command(g: &mut Game, src: Source, args: &[&str]) {
@@ -8133,6 +8146,24 @@ mod tests {
             assert_eq!(actual.iter().any(|name| name == "seed"), level >= 2);
             assert_eq!(actual.iter().any(|name| name == "op"), level >= 3);
             assert_eq!(actual.iter().any(|name| name == "stop"), level >= 4);
+        }
+    }
+
+    #[test]
+    fn weather_feedback_matches_vanilla_translation_on_all_protocols() {
+        use super::super::weather::Kind;
+        for (kind, key) in [
+            (Kind::Clear, "commands.weather.set.clear"),
+            (Kind::Rain, "commands.weather.set.rain"),
+            (Kind::Thunder, "commands.weather.set.thunder"),
+        ] {
+            assert_eq!(weather_success(kind, false).to_plain(), "Weather updated.");
+            for version in morecore_types::ProtocolVersion::ALL {
+                let wire = weather_success(kind, true).to_json(version);
+                let value: serde_json::Value = serde_json::from_str(&wire).unwrap();
+                assert_eq!(value["translate"].as_str(), Some(key));
+                assert!(value.get("with").is_none());
+            }
         }
     }
 
