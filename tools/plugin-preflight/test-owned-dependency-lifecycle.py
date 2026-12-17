@@ -61,6 +61,11 @@ public final class Consumer {
         System.setProperty("owned.dependency.trace",
             System.getProperty("owned.dependency.trace") + ",consumer.disable");
     }
+    public static void onDisableFailing() {
+        onDisable();
+        throw new IllegalStateException("fixed consumer teardown failure");
+    }
+
 }
 """
 
@@ -155,6 +160,43 @@ public final class OwnedDependencyLifecycle {
         }
     }
 
+    private static void verifyExceptionalShutdown(URL provider, URL consumer) throws Exception {
+        require(System.getProperty(TRACE) == null);
+        ClassLoader platform = ClassLoader.getPlatformClassLoader();
+        try (URLClassLoader parent = new URLClassLoader(new URL[] {provider}, platform);
+             URLClassLoader child = new URLClassLoader(new URL[] {consumer}, parent)) {
+            var dependency = Class.forName("owned.Provider", false, parent);
+            var dependent = Class.forName("owned.Consumer", false, child);
+            require(startProvider(dependency.getMethod("onEnable", boolean.class), false));
+            var disableProvider = dependency.getMethod("onDisable");
+            try {
+                // A failed consumer enable remains the primary error when rollback also fails.
+                try {
+                    dependent.getMethod("onEnable", boolean.class).invoke(null, true);
+                    throw new AssertionError("consumer did not fail");
+                } catch (InvocationTargetException startFailure) {
+                    try {
+                        dependent.getMethod("onDisableFailing").invoke(null);
+                        throw new AssertionError("consumer shutdown did not fail");
+                    } catch (InvocationTargetException stopFailure) {
+                        startFailure.addSuppressed(stopFailure.getCause());
+                    }
+                    throw startFailure;
+                } finally {
+                    disableProvider.invoke(null);
+                }
+            } catch (InvocationTargetException error) {
+                require("fixed consumer failure".equals(error.getCause().getMessage()));
+                require(error.getSuppressed().length == 1
+                        && "fixed consumer teardown failure".equals(error.getSuppressed()[0].getMessage()));
+            }
+            require("provider.enable,consumer.enable,consumer.disable,provider.disable"
+                    .equals(System.getProperty(TRACE)));
+        } finally {
+            System.clearProperty(TRACE);
+        }
+    }
+
     private static void verify(Path directory) throws Exception {
         var provider = directory.resolve("provider.jar").toUri().toURL();
         var consumer = directory.resolve("consumer.jar").toUri().toURL();
@@ -166,6 +208,7 @@ public final class OwnedDependencyLifecycle {
         require(cycle(provider, consumer, true, false, false, true).equals("provider.enable,provider.disable"));
         require(cycle(provider, consumer, true, false, false, false).equals("provider.enable,provider.disable"));
         require(cycle(provider, consumer, false, false, false, false).equals(sequence));
+        verifyExceptionalShutdown(provider, consumer);
         require(cycle(provider, consumer, false, false, false, true).equals(sequence));
     }
 
@@ -191,7 +234,7 @@ public final class OwnedDependencyLifecycle {
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         verify(Path.of("."));
-        System.out.println("Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup and reload");
+        System.out.println("Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, suppressed teardown and reload");
     }
 }
 """
@@ -238,7 +281,7 @@ def main(jdk):
                                 cwd=root, env=clean_environment(), capture_output=True, text=True, timeout=20, check=True)
         assert not result.stderr, result.stderr
         assert result.stdout.splitlines() == [
-            "Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup and reload"
+            "Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, suppressed teardown and reload"
         ]
         print(result.stdout.strip())
 
