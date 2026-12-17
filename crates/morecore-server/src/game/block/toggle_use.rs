@@ -437,7 +437,8 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
         "clay" => Some("flute"),
         "packed_ice" => Some("chime"),
         "bone_block" => Some("xylophone"),
-        "glass" => Some("hat"),
+        "glass" | "glass_pane" => Some("hat"),
+        name if name.ends_with("_stained_glass") || name.ends_with("_stained_glass_pane") => Some("hat"),
         "iron_block" => Some("iron_xylophone"),
         "soul_sand" => Some("cow_bell"),
         "pumpkin" => Some("didgeridoo"),
@@ -2785,6 +2786,48 @@ mod tests {
         assert_eq!(preview_plain_note(state, Some(block("stone"))), None);
         assert_eq!(preview_plain_note(state, None), None);
         assert_eq!(preview_plain_note(BlockState::AIR, Some(BlockState::AIR)), None);
+    }
+
+    #[test]
+    fn exact_stained_glass_and_pane_note_bases_use_hat_without_touching_power() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        let initial = block("note_block[instrument=harp,note=12,powered=true]");
+        let check = |base| {
+            assert_eq!(
+                learn_plain_note_base(initial, base),
+                Some(block("note_block[instrument=hat,note=12,powered=true]"))
+            );
+            let (tuned, pitch, sound) = tune_plain_note(initial, base).unwrap();
+            assert_eq!(tuned, block("note_block[instrument=hat,note=13,powered=true]"));
+            assert_eq!(pitch, 2.0_f64.powf(1.0 / 12.0) as f32);
+            assert_eq!(sound, "minecraft:block.note_block.hat");
+        };
+        check(block("glass"));
+        check(block("glass_pane"));
+        for color in [
+            "white",
+            "orange",
+            "magenta",
+            "light_blue",
+            "yellow",
+            "lime",
+            "pink",
+            "gray",
+            "light_gray",
+            "cyan",
+            "purple",
+            "blue",
+            "brown",
+            "green",
+            "red",
+            "black",
+        ] {
+            for suffix in ["stained_glass", "stained_glass_pane"] {
+                check(block(&format!("{color}_{suffix}")));
+            }
+        }
+        assert_eq!(plain_note_instrument(block("iron_bars")), None);
+        assert_eq!(plain_note_instrument(block("packed_ice")), Some("chime"));
     }
 
     #[test]
