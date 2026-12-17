@@ -29,6 +29,7 @@ pub(super) enum FallCell {
     LowerSlab,
     WoolCarpet,
     FifteenSixteenths,
+    SoulSand,
     /// Unloaded/unowned chunks, unsupported collision shapes, or undecodable states.
     Unknown,
     Fluid,
@@ -192,11 +193,13 @@ impl GroundItem {
                 FallCell::FullSolid
                 | FallCell::LowerSlab
                 | FallCell::WoolCarpet
-                | FallCell::FifteenSixteenths => {
+                | FallCell::FifteenSixteenths
+                | FallCell::SoulSand => {
                     let top = match cell {
                         FallCell::LowerSlab => 0.5,
                         FallCell::WoolCarpet => 1.0 / 16.0,
                         FallCell::FifteenSixteenths => 15.0 / 16.0,
+                        FallCell::SoulSand => 7.0 / 8.0,
                         _ => 1.0,
                     };
                     let resting_y = f64::from(y) + top + FLOOR_CLEARANCE;
@@ -684,6 +687,36 @@ mod tests {
         assert_eq!(item.fall_snapshot(), (start, false));
         assert_eq!(item.step_fall(support), FallStep::Rested);
         assert_eq!(item.fall_snapshot(), (start, true));
+    }
+
+    #[test]
+    fn falling_item_lands_at_exact_soul_sand_boundary_and_resumes() {
+        let start = [0.5, 6.125, 0.5];
+        let mut item = GroundItem::new(1, 1, start, gold(5), 0, -64, 319).unwrap();
+        item.enable_fall();
+        let sand = |p: BlockPos| match p.y {
+            4 => FallCell::SoulSand,
+            3 => FallCell::FullSolid,
+            _ => FallCell::Air,
+        };
+        for _ in 0..20 {
+            if item.step_fall(sand) == FallStep::Rested {
+                break;
+            }
+        }
+        assert_eq!(item.fall_snapshot(), ([0.5, 5.0, 0.5], true));
+        assert_eq!(item.step_fall(sand), FallStep::Rested);
+        assert_eq!(item.fall_snapshot(), ([0.5, 5.0, 0.5], true));
+        assert_eq!(
+            item.step_fall(|p| if p.y == 3 {
+                FallCell::FullSolid
+            } else {
+                FallCell::Air
+            }),
+            FallStep::Moved
+        );
+        assert!(item.pos[1] < 5.0);
+        assert_eq!(item.stack(), Some(gold(5)));
     }
 
     #[test]

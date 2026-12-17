@@ -82,6 +82,9 @@ fn ground_item_fall_cell(state: morecore_data::BlockState) -> FallCell {
     if info.has_fluid() {
         return FallCell::Fluid;
     }
+    if state.block().name == "soul_sand" {
+        return FallCell::SoulSand;
+    }
     if state.block().name == "dirt_path"
         || super::fall::farmland_top(state.block().name, state.get("moisture")).is_some()
     {
