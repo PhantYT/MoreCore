@@ -11,6 +11,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class J0ClassIsolationFixture {
     private static final String OWNED = "morecore.bridgefixture.FixedJniCallback";
@@ -241,6 +242,51 @@ public final class J0ClassIsolationFixture {
         });
     }
 
+    // The registration and locally staged callback result share one atomic
+    // slot. The result cannot be published with a check-then-write race.
+    private record ResultSlot(Registration registration, String result) {}
+
+    private static void replacedRunningRegistration(Class<?> left, Class<?> right) throws Exception {
+        ClassLoader host = Thread.currentThread().getContextClassLoader();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var old = new ResultSlot(new Registration(left, "mode=left", 12), null);
+        var next = new ResultSlot(new Registration(right, "mode=right", 22), null);
+        var active = new AtomicReference<>(old);
+        var executor = Executors.newSingleThreadExecutor(task -> {
+            Thread worker = new Thread(task, "j0-owned-reloaded-result");
+            worker.setContextClassLoader(host);
+            return worker;
+        });
+        try {
+            var pending = executor.submit(() -> {
+                String staged = scopedConfig(old.registration().type());
+                require(old.registration().privateConfig().equals(staged));
+                entered.countDown();
+                require(release.await(5, TimeUnit.SECONDS));
+                require(Thread.currentThread().getContextClassLoader() == host);
+                return active.compareAndSet(old, new ResultSlot(old.registration(), staged));
+            });
+            require(entered.await(3, TimeUnit.SECONDS));
+            require(active.compareAndSet(old, next));
+            release.countDown();
+            require(!pending.get(5, TimeUnit.SECONDS) && active.get() == next);
+
+            var fresh = executor.submit(() -> {
+                String staged = scopedConfig(next.registration().type());
+                require(Thread.currentThread().getContextClassLoader() == host);
+                return active.compareAndSet(next, new ResultSlot(next.registration(), staged));
+            });
+            require(fresh.get(5, TimeUnit.SECONDS));
+            require(active.get().registration() == next.registration()
+                && next.registration().privateConfig().equals(active.get().result()));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+            require(executor.awaitTermination(3, TimeUnit.SECONDS));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         byte[] image;
@@ -336,6 +382,10 @@ public final class J0ClassIsolationFixture {
         replacedQueuedRegistration(left, right);
         require(caller.getContextClassLoader() == original);
         System.out.println("J0 owned scheduler replacement: queued old registration refused, replacement dispatched in its own loader");
+
+        replacedRunningRegistration(left, right);
+        require(caller.getContextClassLoader() == original);
+        System.out.println("J0 owned scheduler result: replacement refuses an already-computed old callback result");
 
         try {
             a.loadClass("morecore.bridgefixture.NotOwned");
