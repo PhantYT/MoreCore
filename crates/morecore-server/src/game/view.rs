@@ -85,16 +85,15 @@ impl ChunkView {
         }
         self.center = center;
         self.radius = radius;
-        let mut forget: Vec<ChunkPos> = self
-            .sent
-            .iter()
-            .copied()
-            .filter(|p| !in_view(center, radius, *p))
-            .collect();
+        let mut forget = Vec::new();
+        self.sent.retain(|p| {
+            let keep = in_view(center, radius, *p);
+            if !keep {
+                forget.push(*p);
+            }
+            keep
+        });
         forget.sort_unstable();
-        for p in &forget {
-            self.sent.remove(p);
-        }
         self.refill();
         ViewChange { forget }
     }
@@ -214,6 +213,30 @@ mod tests {
         assert_eq!(change.forget.len(), all.len());
         assert!(v.has_pending());
         assert!(v.sent.is_empty());
+    }
+
+    #[test]
+    fn move_retires_sent_chunks_in_sorted_order_and_keeps_overlap() {
+        let mut v = ChunkView::new(ChunkPos::new(0, 0), 4);
+        let sent = v.next_legacy(200, |_| true);
+        let center = ChunkPos::new(3, -2);
+        let mut expected = sent.clone();
+        expected.retain(|&p| !in_view(center, 3, p));
+        expected.sort_unstable();
+        assert!(!expected.is_empty() && expected.len() < sent.len());
+
+        assert_eq!(v.update(center, 3).forget, expected);
+        for p in sent {
+            assert_eq!(v.sent.contains(&p), in_view(center, 3, p));
+        }
+        let admitted = v.next_legacy(200, |_| true);
+        assert!(admitted.iter().all(|&p| in_view(center, 3, p)));
+        assert!(
+            admitted
+                .iter()
+                .all(|p| v.sent.contains(p) && expected.binary_search(p).is_err())
+        );
+        assert!(v.update(center, 3).forget.is_empty());
     }
 
     #[test]
