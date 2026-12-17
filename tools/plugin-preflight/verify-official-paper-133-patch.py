@@ -153,6 +153,49 @@ def verify_block_data_link(work, javap, env):
         verify_block_data_descriptors(result.stdout, name, abstract)
 
 
+# Validate actual JVM type resolution without running any Paper/Bukkit initializer.
+LINK_PROBE = """class BukkitLinkProbe {
+    public static void main(String[] args) throws Exception {
+        var apiPath = java.nio.file.Path.of(args[0]).toRealPath();
+        var implPath = java.nio.file.Path.of(args[1]).toRealPath();
+        var loader = BukkitLinkProbe.class.getClassLoader();
+        if (args.length == 2 || args.length % 2 != 0) throw new IllegalArgumentException();
+        for (int i = 2; i < args.length; i += 2) {
+            var implementation = Class.forName(args[i], false, loader);
+            var api = Class.forName(args[i + 1], false, loader);
+            var actualImpl = java.nio.file.Path.of(
+                implementation.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath();
+            var actualApi = java.nio.file.Path.of(
+                api.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath();
+            if (!actualImpl.equals(implPath) || !actualApi.equals(apiPath) ||
+                    !api.isInterface() || !api.isAssignableFrom(implementation)) {
+                throw new IllegalStateException("Pinned artifact linkage mismatch: " + args[i]);
+            }
+        }
+        System.out.println("JVM linked " + (args.length - 2) / 2 + " pinned Bukkit implementation types without initialization.");
+    }
+}
+"""
+
+
+def verify_jvm_type_linkage(work, unshare, java, env, pins):
+    source = work / "BukkitLinkProbe.java"
+    source.write_text(LINK_PROBE, encoding="utf-8")
+    classpath = os.pathsep.join(str(work / path) for path in [
+        PATCHED_PATH, *(Path("libraries") / path for path in sorted(pins)),
+    ])
+    links = [name for pair in BUKKIT_LINKS.items() for name in pair]
+    result = subprocess.run(
+        [unshare, "-Urn", str(java), "-Xmx384M", "-Xverify:all", "--class-path", classpath,
+         str(source), str(work / PAPER_API_PATH), str(work / PATCHED_PATH), *links],
+        cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+        encoding="utf-8", timeout=45,
+    )
+    if result.returncode or result.stdout.strip() != (
+            f"JVM linked {len(BUKKIT_LINKS)} pinned Bukkit implementation types without initialization."):
+        raise ValueError(f"offline JVM type linkage refused: {result.stderr.strip()[:500]}")
+
+
 def verify(paper, mojang, jdk):
     unshare = shutil.which("unshare", path=os.defpath)
     if unshare is None:
@@ -179,6 +222,7 @@ def verify(paper, mojang, jdk):
         verify_outputs(work, pins)
         verify_bukkit_links(work, javap, env)
         verify_block_data_link(work, javap, env)
+        verify_jvm_type_linkage(work, unshare, java, env, pins)
     return len(pins)
 
 
@@ -194,6 +238,7 @@ def main():
     print(f"Official Paper 1.21.11 build 133: offline patch and {count} library hashes verified.")
     print("Verified 3 CraftBukkit/Bukkit interface declarations in patched bytecode.")
     print("Verified 3 matching BlockData JVM descriptors in pinned API and implementation.")
+    print(f"JVM linked {len(BUKKIT_LINKS)} pinned Bukkit implementation types without initialization.")
     print(f"Patched server SHA-256: {PATCHED}")
     print("Minecraft was not started; EULA was not accepted.")
 
