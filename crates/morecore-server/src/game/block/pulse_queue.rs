@@ -126,10 +126,24 @@ impl<P> PulseQueue<P> {
     }
 
     pub(in crate::game) fn split_off(&mut self, take: impl Fn(BlockPos) -> bool) -> Self {
-        let positions: Vec<_> = self.0.keys().copied().filter(|&pos| take(pos)).collect();
+        // The game-wide observer budget is 64. Keep those keys on the stack,
+        // but handle larger queues without relying on that caller invariant.
+        let mut inline = [BlockPos::new(0, 0, 0); 64];
+        let mut used = 0;
+        let mut overflow = Vec::new();
+        for pos in self.0.keys().copied().filter(|&pos| take(pos)) {
+            if let Some(slot) = inline.get_mut(used) {
+                *slot = pos;
+                used += 1;
+            } else {
+                overflow.push(pos);
+            }
+        }
         Self(
-            positions
-                .into_iter()
+            inline[..used]
+                .iter()
+                .copied()
+                .chain(overflow)
                 .map(|pos| (pos, self.0.remove(&pos).expect("position from same queue")))
                 .collect(),
         )
@@ -208,6 +222,40 @@ mod tests {
                 .is_ok()
         );
         assert!(a.due(7).is_empty());
+    }
+
+    #[test]
+    fn split_moves_exact_debts_without_refunding_tickets() {
+        let budget = PulseBudget::default();
+        let mut original = PulseQueue::default();
+        for x in -32..32 {
+            let pos = BlockPos::new(x, 5, 0);
+            let delay = u64::from(x.unsigned_abs() % 3);
+            assert!(original.arm(&budget, pos, start(pos, delay).1, || Some(x)));
+        }
+        let before = original.due(4);
+        let visits = std::cell::Cell::new(0);
+        let moved = original.split_off(|pos| {
+            visits.set(visits.get() + 1);
+            pos.x < 0
+        });
+        assert_eq!(visits.get(), before.len());
+        assert_eq!(
+            original.due(4),
+            before
+                .iter()
+                .copied()
+                .filter(|pos| pos.x >= 0)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            moved.due(4),
+            before.iter().copied().filter(|pos| pos.x < 0).collect::<Vec<_>>()
+        );
+        assert!(budget.acquire().is_none());
+        original.absorb(moved);
+        assert!(budget.acquire().is_none());
+        assert_eq!(original.due(4), before);
     }
 
     #[test]
