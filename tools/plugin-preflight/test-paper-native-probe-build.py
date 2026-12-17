@@ -229,3 +229,22 @@ with tempfile.TemporaryDirectory() as tmp:
             raise AssertionError("fault injection was not observed")
     assert not probe.exists() and not list(root.glob(".morecore-paper-probe-*"))
     print("Genuine JDK synthetic fixture: interrupted ZIP staging leaves no published or temporary archive")
+
+    # An otherwise valid fixed JAR must never be published with a descriptor
+    # pointing away from the owned class, or with a duplicate main field.
+    descriptor_dir = root / "descriptor-input"
+    descriptor_dir.mkdir()
+    descriptor = descriptor_dir / "plugin.yml"
+    original = (here / "paper-native-fixture" / "plugin.yml").read_text(encoding="utf-8")
+    main = "main: org.morecore.fixture.paper.NativePaperLifecycleProbe"
+    for changed in (original.replace(main, "main: invalid.Other"), original + main + "\n"):
+        descriptor.write_text(changed, encoding="utf-8")
+        with patch.dict(publish_probe.__globals__, FIXTURE=descriptor_dir):
+            try:
+                publish_probe(probe, classes, expected)
+            except ValueError as error:
+                assert str(error) == "owned probe descriptor does not match the fixed lifecycle entrypoint"
+            else:
+                raise AssertionError("incorrect probe descriptor was accepted")
+        assert not probe.exists() and not list(root.glob(".morecore-paper-probe-*"))
+    print("Genuine JDK synthetic fixture: wrong or duplicate descriptor main cannot be published")

@@ -72,6 +72,18 @@ def build(root, pins, jdk, output):
 
 
 def publish_probe(output, classes, expected):
+    # This is one repository-owned descriptor, not a general YAML parser.
+    # Validate exactly the four fixed fields and publish those same bytes.
+    descriptor = (FIXTURE / "plugin.yml").read_bytes()
+    declared = descriptor.decode("utf-8").splitlines()
+    required = {
+        "name: MoreCoreNativePaperProbe",
+        "version: '1.0'",
+        f"main: {STEM.replace('/', '.')}",
+        "api-version: '1.21.11'",
+    }
+    if len(declared) != len(required) or set(declared) != required:
+        raise ValueError("owned probe descriptor does not match the fixed lifecycle entrypoint")
     # Stage beside the final path, then publish the complete archive without
     # ever replacing an existing entry or exposing a partial JAR.
     with tempfile.TemporaryDirectory(prefix=".morecore-paper-probe-", dir=output.parent) as tmp:
@@ -79,11 +91,11 @@ def publish_probe(output, classes, expected):
         # Keep host timestamps, permissions and zlib out of the package.
         with zipfile.ZipFile(staged, "x") as archive:
             for name in sorted(expected | {"plugin.yml"}):
-                source = FIXTURE / name if name == "plugin.yml" else classes / name
+                data = descriptor if name == "plugin.yml" else (classes / name).read_bytes()
                 entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
                 entry.create_system = 3  # Unix file mode, independent of host.
                 entry.external_attr = 0o100644 << 16
-                archive.writestr(entry, source.read_bytes())
+                archive.writestr(entry, data)
         os.link(staged, output)
 
 
