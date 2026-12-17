@@ -19,6 +19,7 @@ let tx = 400
 const volatile = process.env.MC_TAB_VOLATILE === '1'
 const single = process.env.MC_TAB_SINGLE === '1'
 const mode = single ? 'single' : 'regions'
+const stopSyntax = process.env.MC_TAB_STOP_SYNTAX === '1'
 const difficulty = volatile ? 'peaceful' : 'hard'
 const asLong = value => Array.isArray(value)
   ? Number(BigInt.asIntN(64, (BigInt(value[0]) << 32n) | BigInt(value[1] >>> 0)))
@@ -121,7 +122,10 @@ try {
     cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
   server.once('error', e => { failure = e })
-  server.once('exit', code => { failure = new Error(`Fixture exited: ${code}`) })
+  server.once('exit', code => {
+    failure = new Error(`Fixture exited: ${code}`)
+    if (stopSyntax) console.log(`OBSERVED stop-syntax fixture exit: ${code}; ${logs.slice(-5).join(' | ')}`)
+  })
   for (const stream of [server.stdout, server.stderr]) {
     createInterface({ input: stream }).on('line', line => {
       logs.push(line)
@@ -182,6 +186,23 @@ try {
   for (const client of holding) {
     client.holdChunkAcks = false
     client.client.write('chunk_batch_received', { chunksPerTick: 8 })
+  }
+  if (stopSyntax) {
+    for (const [i, version] of versions.entries()) {
+      const [admin, guest] = clients.slice(i * 2, i * 2 + 2)
+      await expectCommand(guest, '/stop', /command.unknown.command/)
+      await expectCommand(admin, '/list', /commands.list.players/)
+      console.log(`CONTROL ${version}: stop-syntax mode=operator; unauthorized exact stop refused and fixture alive.`)
+      await expectCommand(admin, '/minecraft:stop now', /Usage: \/stop/)
+      await expectCommand(admin, '/list', /commands.list.players/)
+      assert.ok(clients.every(client => !client.ended))
+      console.log(`PASS ${version}: stop-syntax mode=operator; malformed namespaced stop is refused without shutdown.`)
+    }
+    const before = logs.length
+    server.stdin.write('stop now\n')
+    await until(() => logs.slice(before).some(line => line.includes('Usage: /stop')), 'Malformed console stop was not rejected')
+    await expectCommand(clients[0], '/list', /commands.list.players/)
+    console.log('PASS stop-syntax mode=console; malformed stop is refused without shutdown.')
   }
   server.stdin.write('random value -37..-37\n')
   await until(() => logs.some(line => line.includes('Random value: -37')), 'Console did not receive random value')
@@ -1369,6 +1390,14 @@ try {
     await until(() => clients.every(c => c.times.some(t => t.ticking && t.daytime > 6000 && t.daytime < 6300)),
       'Daytime did not resume after changing the rule')
     console.log('PASS 1.16.5/1.21.4/1.21.11: day-cycle aliases, age growth, manual set, paused join and resume.')
+  }
+  if (stopSyntax) {
+    const stopped = once(server, 'exit', { signal: AbortSignal.timeout(10000) })
+    server.stdin.write('stop  \n')
+    const [code, signal] = await stopped
+    assert.deepEqual([code, signal], [0, null], 'Legitimate stop should exit cleanly')
+    assert.ok(logs.some(line => line.includes('commands.stop.stopping')), 'Legitimate stop did not report shutdown')
+    console.log('PASS stop-syntax mode=console; exact stop with trailing whitespace exits cleanly.')
   }
 } finally {
   for (const c of [...clients, ...reconnectClients]) if (!c.ended) c.client.end('tab test finished')

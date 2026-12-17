@@ -6426,12 +6426,18 @@ pub(super) fn run_measured(
             Ok(message) => reply(g, src, Text::literal(message)),
             Err(message) => error(g, src, Text::literal(message)),
         },
-        "stop" => {
+        "stop" if valid_stop_suffix(rest) => {
             reply(g, src, tr("commands.stop.stopping", Vec::new()));
             g.stopping = true;
         }
         _ => error(g, src, Text::literal(format!("Usage: {}", cmd.usage))),
     }
+}
+
+/// The native stop command has no argument node; reject every non-whitespace suffix
+/// even when a client or the console sends text without using the command tree.
+fn valid_stop_suffix(suffix: &str) -> bool {
+    suffix.trim().is_empty()
 }
 
 fn set_game_mode(g: &mut Game, t: PlayerId, mode: GameMode) {
@@ -7862,6 +7868,16 @@ mod tests {
             }
         }
         assert_eq!(command_label("minecraft:version"), "version");
+    }
+
+    #[test]
+    fn stop_rejects_all_nonblank_suffixes() {
+        for suffix in ["", " ", "\t  "] {
+            assert!(valid_stop_suffix(suffix));
+        }
+        for suffix in [" now", " --force", " true", " \t x", " extra words"] {
+            assert!(!valid_stop_suffix(suffix));
+        }
     }
 
     #[test]
