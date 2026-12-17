@@ -194,10 +194,7 @@ impl RegionData for Region {
             watch.timing.kept_players += self.players.len();
             watch.record(|t| &mut t.players);
         }
-        let (moved_items, kept_items): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ground_items)
-            .into_iter()
-            .partition(|item| in_part(item.chunk()));
-        self.ground_items = kept_items;
+        let moved_items = split_ordered(&mut self.ground_items, |item| in_part(item.chunk()));
         let falling_blocks = split_ordered(&mut self.falling_blocks, |entity| in_part(entity.chunk()));
         let buttons = self.buttons.split_off(|pos| in_part(pos.chunk()));
         let comparators = self.comparators.split_off(|pos| in_part(pos.chunk()));
@@ -4002,6 +3999,49 @@ mod tests {
         assert_eq!(region.farmland_moisture_at(pos), Some(saturated));
         region.set_block(pos, BlockState::AIR, &tick(4)).unwrap();
         assert!(!region.chunks.has_farmland_candidates());
+    }
+
+    #[test]
+    fn ground_item_split_matches_stable_partition_for_all_side_masks() {
+        let stack = ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 1);
+        for mask in 0u16..256 {
+            let part: FxHashSet<_> = (0..8)
+                .filter(|&i| mask & (1 << i) != 0)
+                .map(|i| SectionPos::of(ChunkPos::new(i * 8, 0)))
+                .collect();
+            let mut region = Region {
+                ground_items: (0..8)
+                    .map(|i| {
+                        GroundItem::new(
+                            i + 1,
+                            (i + 1) as u128,
+                            [f64::from(i * 128) + 0.5, 65.0, 0.5],
+                            stack,
+                            0,
+                            -64,
+                            319,
+                        )
+                        .unwrap()
+                    })
+                    .collect(),
+                ..Region::default()
+            };
+            let allocation = region.ground_items.as_ptr();
+            let (moved, kept): (Vec<_>, Vec<_>) = region
+                .ground_items
+                .iter()
+                .map(|item| item.entity_id)
+                .partition(|&id| mask & (1 << (id - 1)) != 0);
+            let result = region.split_off(&part, None);
+            let ids = |items: &[GroundItem]| items.iter().map(|item| item.entity_id).collect::<Vec<_>>();
+            assert_eq!(ids(&region.ground_items), kept, "kept mask={mask:08b}");
+            assert_eq!(ids(&result.ground_items), moved, "moved mask={mask:08b}");
+            if mask == 0 {
+                assert_eq!(region.ground_items.as_ptr(), allocation);
+            } else if mask == 255 {
+                assert_eq!(result.ground_items.as_ptr(), allocation);
+            }
+        }
     }
 
     #[test]
