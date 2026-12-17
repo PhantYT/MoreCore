@@ -8,7 +8,7 @@ use morecore_protocol::packets::play::{
     CommandSuggestions, GameEvent, InitializeWorldBorder, LookAnchor, LookAtEntity, PlayerAbilities,
     PlayerInfoUpdate, SetPlayerRotation, game_event, player_info,
 };
-use morecore_text::{NamedColor, Text};
+use morecore_text::{ClickEvent, NamedColor, Text};
 use morecore_types::{BlockPos, Dimension, GameMode};
 
 use super::{Game, PlayerId, info_entry, join};
@@ -5365,6 +5365,22 @@ fn tr(key: &str, args: Vec<Text>) -> Text {
     Text::translatable(key, args)
 }
 
+/// Keep plain console output stable, and give players the vanilla copyable seed.
+fn seed_success(seed: i64, player: bool) -> Text {
+    let seed = seed.to_string();
+    let argument = if player {
+        let copyable = Text::literal(seed.clone())
+            .color(NamedColor::Green)
+            .click(ClickEvent::CopyToClipboard(seed.clone()))
+            .hover_text(tr("chat.copy.click", Vec::new()))
+            .insertion(seed);
+        tr("chat.square_brackets", vec![copyable])
+    } else {
+        Text::literal(seed)
+    };
+    tr("commands.seed.success", vec![argument])
+}
+
 fn source_name(g: &Game, src: Source) -> String {
     match src {
         Source::Console => "Server".into(),
@@ -5933,11 +5949,7 @@ pub(super) fn run_measured(
                 Source::Player(player) => g.dimension_of(player),
             };
             if let Some(seed) = g.world_seed(dimension) {
-                reply(
-                    g,
-                    src,
-                    tr("commands.seed.success", vec![Text::literal(seed.to_string())]),
-                );
+                reply(g, src, seed_success(seed, matches!(src, Source::Player(_))));
             } else {
                 error(g, src, Text::literal("World seed is not available."));
             }
@@ -7204,6 +7216,48 @@ mod tests {
             options(2, &tokens, || vec!["Player"], |_| Vec::new()),
             ["Player", "@s"]
         );
+    }
+
+    #[test]
+    fn seed_feedback_preserves_signed_long_and_clipboard_payload_on_all_protocols() {
+        use morecore_text::{Content, HoverEvent};
+
+        for seed in [i64::MIN, 0, i64::MAX] {
+            let raw = seed.to_string();
+            let text = seed_success(seed, true);
+            let Content::Translatable { key, args, .. } = &text.content else {
+                panic!("seed feedback must be translatable");
+            };
+            assert_eq!(key, "commands.seed.success");
+            let [bracketed] = args.as_slice() else {
+                panic!("expected one seed argument");
+            };
+            let Content::Translatable { key, args, .. } = &bracketed.content else {
+                panic!("expected square brackets");
+            };
+            assert_eq!(key, "chat.square_brackets");
+            let [number] = args.as_slice() else {
+                panic!("expected one number");
+            };
+            assert_eq!(number.content, Content::Literal(raw.clone()));
+            assert_eq!(number.style.color, Some(NamedColor::Green.into()));
+            assert_eq!(number.style.click, Some(ClickEvent::CopyToClipboard(raw.clone())));
+            assert_eq!(number.style.insertion.as_deref(), Some(raw.as_str()));
+            assert_eq!(
+                number.style.hover.as_deref(),
+                Some(&HoverEvent::ShowText(tr("chat.copy.click", Vec::new()))),
+            );
+            for version in morecore_types::ProtocolVersion::ALL {
+                let read = Text::from_json(&text.to_json(version)).unwrap();
+                assert_eq!(read, text);
+                let read = Text::from_nbt(&text.to_nbt(version)).unwrap();
+                assert_eq!(read, text);
+            }
+            assert_eq!(
+                seed_success(seed, false),
+                tr("commands.seed.success", vec![Text::literal(raw)]),
+            );
+        }
     }
 
     #[test]
