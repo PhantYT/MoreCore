@@ -1787,6 +1787,13 @@ impl Workbench {
             CELLS if uniform(Ingredient::PrismarineShard) => ("prismarine_bricks", 1),
             CELLS if uniform(Ingredient::Ice) => ("packed_ice", 1),
             CELLS if uniform(Ingredient::PackedIce) => ("blue_ice", 1),
+            CELLS if uniform(Ingredient::Bamboo) => {
+                let output = item_by_name("bamboo_block")?;
+                if morecore_data::remap::item_substituted(self.version, output) {
+                    return None;
+                }
+                ("bamboo_block", 1)
+            }
             CELLS if uniform(Ingredient::MelonSlice) => ("melon", 1),
             CELLS if uniform(Ingredient::NetherWart) => ("nether_wart_block", 1),
             CELLS
@@ -6734,6 +6741,36 @@ mod tests {
             assert_eq!(plan.backpack[27], Some(item("gold_nugget", 1)));
             assert_eq!(plan.backpack[28], Some(item("carrot", 1)));
             assert_eq!(plan.backpack[35], Some(item("golden_carrot", 1)));
+        }
+    }
+
+    #[test]
+    fn exact_bamboo_block_requires_nine_and_supported_client() {
+        for version in [
+            ProtocolVersion::V1_16_5,
+            ProtocolVersion::V1_21_4,
+            ProtocolVersion::V1_21_11,
+        ] {
+            let mut original = [None; BACKPACK];
+            original[27] = Some(item("bamboo", 10));
+            let mut bench = Workbench::for_version(1, BlockPos::new(0, 0, 0), original, version);
+            assert!(bench.pickup(37, 0));
+            for cell in 1..=8 {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(9, 1));
+            assert!(bench.pickup(37, 0));
+            if version == ProtocolVersion::V1_16_5 {
+                assert!(bench.result().is_none());
+                assert!(bench.craft_plan(false).is_none());
+            } else {
+                assert_eq!(bench.result(), Some(item("bamboo_block", 1)));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item("bamboo", 1)));
+                assert_eq!(plan.backpack[35], Some(item("bamboo_block", 1)));
+            }
+            assert_eq!(bench.backpack, original);
         }
     }
 

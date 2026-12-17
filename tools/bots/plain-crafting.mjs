@@ -38,8 +38,9 @@ const testWorkbenchNativeFlowerDyes = process.env.MC_PLAIN_WORKBENCH_NATIVE_FLOW
 const testWorkbenchPrimaryDyes = testWorkbenchNativeFlowerDyes || testWorkbenchFlowerDyes || process.env.MC_PLAIN_WORKBENCH_PRIMARY_DYES === '1'
 const testWorkbenchColoredCarpet = process.env.MC_PLAIN_WORKBENCH_COLORED_CARPET === '1'
 const testWorkbenchAmethyst = process.env.MC_PLAIN_WORKBENCH_AMETHYST === '1'
+const testWorkbenchBambooBlock = process.env.MC_PLAIN_WORKBENCH_BAMBOO_BLOCK === '1'
 const testWorkbenchMelon = process.env.MC_PLAIN_WORKBENCH_MELON === '1'
-const testWorkbenchBuildingCompression = testWorkbenchMelon || process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
+const testWorkbenchBuildingCompression = testWorkbenchBambooBlock || testWorkbenchMelon || process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
 const testWorkbenchPrismarine = process.env.MC_PLAIN_WORKBENCH_PRISMARINE === '1'
 const testWorkbenchNetherite = process.env.MC_PLAIN_WORKBENCH_NETHERITE === '1'
 const testWorkbenchMealRecipes = process.env.MC_PLAIN_WORKBENCH_MEAL_RECIPES === '1'
@@ -2216,6 +2217,29 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchBuildingCompression) {
+      if (testWorkbenchBambooBlock) {
+        await receiveFurnaceMaterial('bamboo', 10, 37, true)
+        let live = await action(await open(), 38, 0, 0)
+        for (const cell of [2, 4, 6, 8, 1, 3, 5, 9]) live = await action(live, cell, 0, 1)
+        assert.equal(itemName(live.items[0]), null, 'eight bamboo cannot make a bamboo block')
+        live = await action(live, 7, 0, 1)
+        live = await action(live, 38, 0, 0)
+        if (state.legacy) {
+          assert.equal(itemName(live.items[0]), null, 'unsupported bamboo block must not be offered')
+          await close(live)
+          assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'bamboo:10' })
+          console.log(`PASS ${state.version}: no bamboo block recipe and all ten bamboo retained.`)
+        } else {
+          assert.equal(itemName(live.items[0]), 'bamboo_block:1')
+          live = await action(live, 0, 1, 0)
+          assert.equal(itemName(live.items[0]), null)
+          await close(live)
+          assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'bamboo:1', 44: 'bamboo_block:1' })
+          console.log(`PASS ${state.version}: nine bamboo craft one bamboo block; eight refuse and the spare remains.`)
+        }
+        assertFurnaceGround()
+        return
+      }
       if (testWorkbenchMelon) {
         await receiveFurnaceMaterial('melon_slice', 10, 37, true)
         let live = await action(await open(), 38, 0, 0)

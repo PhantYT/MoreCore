@@ -1015,6 +1015,7 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
+    "bamboo",
     "cobbled_deepslate",
     "polished_blackstone_bricks",
     "deepslate_bricks",
@@ -6898,7 +6899,7 @@ mod tests {
             parse_test_item(&["test-item", "minecraft:andesite", "64"]),
             Some(("andesite", 64))
         );
-        for name in ["crying_obsidian", "glowstone"] {
+        for name in ["crying_obsidian", "glowstone", "bamboo"] {
             assert!(CRAFTING_FIXTURE_NAMES.contains(&name));
             assert!(!TEST_ITEM_NAMES.contains(&name));
             assert_eq!(parse_test_item(&["test-item", name, "7"]), Some((name, 7)));
