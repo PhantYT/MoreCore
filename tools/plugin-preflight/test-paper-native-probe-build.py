@@ -8,6 +8,63 @@ import warnings
 import zipfile
 from pathlib import Path
 
+
+LIFECYCLE_HOST = """
+import java.util.ArrayList;
+import java.util.List;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import org.morecore.fixture.paper.NativePaperLifecycleProbe;
+
+public final class OwnedNativeProbeFixture {
+    private static void refuses(Runnable call, String detail) {
+        try {
+            call.run();
+        } catch (IllegalStateException failure) {
+            if (("MCORE_NATIVE_PAPER_PROBE unexpected phase " + detail).equals(failure.getMessage())) return;
+            throw new AssertionError("incorrect refusal", failure);
+        }
+        throw new AssertionError("out-of-order callback was accepted");
+    }
+
+    private static void cycle() {
+        var probe = new NativePaperLifecycleProbe();
+        refuses(probe::onDisable, "NEW at onDisable");
+        refuses(probe::onEnable, "NEW at onEnable");
+        probe.onLoad();
+        refuses(probe::onLoad, "LOADED at onLoad");
+        refuses(probe::onDisable, "LOADED at onDisable");
+        probe.onEnable();
+        refuses(probe::onEnable, "ENABLED at onEnable");
+        probe.onDisable();
+        refuses(probe::onDisable, "DISABLED at onDisable");
+        refuses(probe::onLoad, "DISABLED at onLoad");
+    }
+
+    public static void main(String[] args) {
+        Logger logger = Logger.getLogger("owned.synthetic.native-probe");
+        var observed = new ArrayList<String>();
+        logger.setUseParentHandlers(false);
+        logger.addHandler(new Handler() {
+            @Override public void publish(LogRecord record) { observed.add(record.getMessage()); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        });
+        cycle();
+        cycle();
+        var expected = new ArrayList<String>();
+        for (int i = 0; i < 2; ++i) {
+            for (String phase : List.of("onLoad", "onEnable", "onDisable")) {
+                expected.add("MCORE_NATIVE_PAPER_PROBE " + phase);
+            }
+        }
+        if (!expected.equals(observed)) throw new AssertionError(observed);
+        System.out.println("Genuine JDK synthetic fixture: packaged probe lifecycle rejects out-of-order callbacks and reloads");
+    }
+}
+"""
+
 here = Path(__file__).resolve().parent
 jdk = Path(sys.argv[1])
 with tempfile.TemporaryDirectory() as tmp:
@@ -21,7 +78,9 @@ with tempfile.TemporaryDirectory() as tmp:
         "org.bukkit.Bukkit": "public class Bukkit {}",
         "org.bukkit.plugin.java.JavaPlugin": """public class JavaPlugin {
               public void onLoad() {} public void onEnable() {} public void onDisable() {}
-              public java.util.logging.Logger getLogger() {return null;} }""",
+              public java.util.logging.Logger getLogger() {
+                  return java.util.logging.Logger.getLogger("owned.synthetic.native-probe");
+              } }""",
         "io.papermc.paper.plugin.bootstrap.PluginBootstrap": "public interface PluginBootstrap {}",
         "io.papermc.paper.plugin.loader.PluginLoader": "public interface PluginLoader {}",
     }
@@ -56,6 +115,21 @@ with tempfile.TemporaryDirectory() as tmp:
         assert sorted(archive.namelist()) == [
             "org/morecore/fixture/paper/NativePaperLifecycleProbe$Phase.class",
             "org/morecore/fixture/paper/NativePaperLifecycleProbe.class", "plugin.yml"]
+    # Execute only the probe just built from repository-owned sources against
+    # the synthetic API. No real Paper server or arbitrary archive is invoked.
+    host_source = root / "OwnedNativeProbeFixture.java"
+    host_source.write_text(LIFECYCLE_HOST, encoding="utf-8")
+    host_classes = root / "host-classes"
+    deps = os.pathsep.join(map(str, (api, probe)))
+    env = {"PATH": os.defpath, "LANG": "C", "HOME": str(root)}
+    subprocess.run([jdk / "bin/javac", "-proc:none", "-cp", deps, "-d", host_classes, host_source],
+                   cwd=root, env=env, check=True, timeout=20)
+    launched = subprocess.run([jdk / "bin/java", "-cp", str(host_classes) + os.pathsep + deps,
+                               "OwnedNativeProbeFixture"],
+                              cwd=root, env=env, capture_output=True, text=True, timeout=20)
+    exact = "Genuine JDK synthetic fixture: packaged probe lifecycle rejects out-of-order callbacks and reloads"
+    assert launched.returncode == 0 and not launched.stderr and launched.stdout.strip() == exact, launched
+    print(exact)
     snapshot = probe.read_bytes()
     already = invoke()
     assert already.returncode == 1 and probe.read_bytes() == snapshot
