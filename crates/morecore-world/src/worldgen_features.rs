@@ -240,6 +240,26 @@ pub fn preview_carved_nether_fluid_sources(
     chunks: &[crate::Chunk; 9],
     seed: i64,
 ) -> Option<NetherFluidSourcePreview> {
+    let (_, report) = stage_carved_nether_fluid_sources(chunks, seed)?;
+    Some(report)
+}
+
+/// Apply the selected delta, blob, spring and magma sequence to caller-owned
+/// Nether scratch terrain. All stages must succeed before publishing the
+/// snapshot. Lava sources stay static: no fluid ticks, lighting, or I/O run.
+pub fn place_seeded_offline_nether_fluid_sources(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<NetherFluidSourcePreview> {
+    let (staged, report) = stage_carved_nether_fluid_sources(chunks, seed)?;
+    *chunks = staged;
+    Some(report)
+}
+
+fn stage_carved_nether_fluid_sources(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<([crate::Chunk; 9], NetherFluidSourcePreview)> {
     use crate::{
         worldgen_nether_blobs::NetherReplacementBlob,
         worldgen_nether_delta::preview_carved_nether_delta_then_blobs,
@@ -295,13 +315,16 @@ pub fn preview_carved_nether_fluid_sources(
         spring(&mut scratch, NetherLavaSpringPlacement::ClosedDouble)?,
         spring(&mut scratch, NetherLavaSpringPlacement::Closed)?,
     ];
-    Some(NetherFluidSourcePreview {
-        early,
-        open,
-        magma,
-        magma_random,
-        closed,
-    })
+    Some((
+        scratch,
+        NetherFluidSourcePreview {
+            early,
+            open,
+            magma,
+            magma_random,
+            closed,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -319,6 +342,7 @@ mod natural_fluid_source_stage_tests {
         writes: usize,
         seams: usize,
         hash: u64,
+        final_kinds: std::collections::HashMap<[i32; 3], i32>,
     }
     impl Recorder {
         fn feature(&mut self, name: &str) {
@@ -336,6 +360,7 @@ mod natural_fluid_source_stage_tests {
         }
         fn write(&mut self, [x, y, z]: [i32; 3], kind: i32) {
             self.writes += 1;
+            self.final_kinds.insert([x, y, z], kind);
             self.seams += usize::from(x.div_euclid(16) != 0 || z.div_euclid(16) != -16);
             for word in [x, y, z, kind] {
                 self.hash = (self.hash ^ u64::from(word as u32)).wrapping_mul(0x100_0000_01b3);
@@ -380,8 +405,8 @@ mod natural_fluid_source_stage_tests {
     }
 
     #[test]
-    fn independent_spring_previews_and_selected_stages_preserve_native_order() {
-        let chunks = std::array::from_fn(|i| {
+    fn offline_fluid_source_application_preserves_native_stage_order() {
+        let mut chunks = std::array::from_fn(|i| {
             stage_carved_nether_chunk(0, ChunkPos::new((i % 3) as i32 - 1, (i / 3) as i32 - 17))
                 .unwrap()
                 .chunk
@@ -398,13 +423,14 @@ mod natural_fluid_source_stage_tests {
             run.attempts.iter().filter(|call| call.intent.is_some()).count()
         });
         assert_eq!(independent, [0, 1, 4, 6]);
+        let source = chunks.clone();
         let NetherFluidSourcePreview {
             early,
             open,
             magma,
             magma_random,
             closed,
-        } = preview_carved_nether_fluid_sources(&chunks, 0).unwrap();
+        } = place_seeded_offline_nether_fluid_sources(&mut chunks, 0).unwrap();
         let mut r = Recorder {
             out: String::from("seed 0 0 -16\n"),
             scans: 0,
@@ -413,6 +439,7 @@ mod natural_fluid_source_stage_tests {
             writes: 0,
             seams: 0,
             hash: 0,
+            final_kinds: std::collections::HashMap::new(),
         };
         r.feature("delta");
         for s in early.delta.searches {
@@ -456,8 +483,31 @@ mod natural_fluid_source_stage_tests {
             r.out,
             include_str!("../../../tools/datagen/worldgen-nether-fluid-source-stages-1.21.11.txt")
         );
+        let states = [
+            BlockState::default_of("magma_block").unwrap(),
+            BlockState::parse("lava[level=0]").unwrap(),
+            BlockState::parse("basalt[axis=y]").unwrap(),
+            BlockState::default_of("blackstone").unwrap(),
+        ];
+        for (after, before) in chunks.iter().zip(&source) {
+            let pos = after.pos();
+            for y in 0..128 {
+                for z in pos.z * 16..pos.z * 16 + 16 {
+                    for x in pos.x * 16..pos.x * 16 + 16 {
+                        let expected = r
+                            .final_kinds
+                            .get(&[x, y, z])
+                            .map_or_else(|| before.block(x, y, z), |kind| states[*kind as usize]);
+                        assert_eq!(after.block(x, y, z), expected);
+                    }
+                }
+            }
+        }
         let mut malformed = chunks;
         malformed.swap(0, 1);
+        let held_pos = malformed[0].pos();
+        assert!(place_seeded_offline_nether_fluid_sources(&mut malformed, 0).is_none());
+        assert_eq!(malformed[0].pos(), held_pos);
         for variant in variants {
             assert!(preview_carved_nether_lava_spring(&malformed, 0, variant).is_none());
         }
