@@ -1,0 +1,134 @@
+"""Repatch exact official Paper 1.21.11 build 133 offline, without starting Minecraft.
+
+Provide the PaperMC Fill build 133 distribution, its pinned Mojang server
+JAR and trusted JDK 25. Linux user/network namespaces are required; there is
+no fallback to an attached network. The temporary products are not retained.
+Paperclip mode: https://docs.papermc.io/paper/reference/system-properties/#paperclippatchonly
+"""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import zipfile
+
+
+PAPER = "2b1e11c038d4ea44d7932c3bbd00c41b120f7e5b7824dd008fdc4dd18e5e8db1"
+MOJANG = "f83b8e093865806f931c7e34aae41b177d4c076335263dd124c75d6d65dd1726"
+PATCHED = "266aa45b40bb0d27f10d22a148f878bb0b6f3ed7789dbc1a55fb849abe41bd3a"
+PATCHED_PATH = "versions/1.21.11/paper-1.21.11.jar"
+
+
+def verified_bytes(source, expected, limit, *, exact_size=None, copy_to=None):
+    fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        metadata = os.fstat(stream.fileno())
+        size = metadata.st_size
+        if not stat.S_ISREG(metadata.st_mode) or not 1 <= size <= limit:
+            raise ValueError(f"{source.name}: not a bounded regular file")
+        if exact_size is not None and size != exact_size:
+            raise ValueError(f"{source.name}: official size mismatch")
+        digest = hashlib.sha256()
+        unread = size
+        while unread:
+            block = stream.read(min(unread, 1024 * 1024))
+            if not block:
+                raise ValueError(f"{source.name}: shortened while reading")
+            digest.update(block)
+            if copy_to is not None:
+                copy_to.write(block)
+            unread -= len(block)
+        if stream.read(1) or digest.hexdigest() != expected:
+            raise ValueError(f"{source.name}: digest mismatch")
+
+
+def library_pins(server):
+    with zipfile.ZipFile(server) as archive:
+        entry = archive.getinfo("META-INF/libraries.list")
+        if not 1 <= entry.file_size <= 65536:
+            raise ValueError("invalid bounded Paper library inventory")
+        lines = archive.read(entry).decode("ascii").splitlines()
+    result = {}
+    for line in lines:
+        digest, _, text = line.split("\t")
+        path = PurePosixPath(text)
+        if (not re.fullmatch(r"[a-f0-9]{64}", digest)
+                or not re.fullmatch(r"[a-zA-Z0-9._+/-]+[.]jar", text)
+                or path.is_absolute() or ".." in path.parts or path.as_posix() != text or path in result):
+            raise ValueError("invalid official library inventory entry")
+        result[path] = digest
+    if len(result) != 114:
+        raise ValueError("unexpected official library count")
+    return result
+
+
+def verify_outputs(work, pins):
+    if {entry.name for entry in work.iterdir()} != {"paper.jar", "cache", "versions", "libraries"}:
+        raise ValueError("unexpected Paperclip output; expected patch-only working files")
+    if any((work / folder).is_symlink() for folder in ("cache", "versions", "libraries")):
+        raise ValueError("unexpected symbolic link in Paperclip outputs")
+    outputs = {}
+    base = work / "libraries"
+    for parent, directories, files in os.walk(base, followlinks=False):
+        for name in directories:
+            if (Path(parent) / name).is_symlink():
+                raise ValueError("unexpected symbolic link in Paperclip libraries")
+        for name in files:
+            path = Path(parent) / name
+            outputs[path.relative_to(base)] = path
+    if outputs.keys() != pins.keys():
+        raise ValueError("observed library inventory does not match the official bundle")
+    for path, digest in pins.items():
+        verified_bytes(outputs[path], digest, 64 * 1024 * 1024)
+    if (work / "versions/1.21.11").is_symlink():
+        raise ValueError("unexpected symbolic link in Paperclip version directory")
+    verified_bytes(work / PATCHED_PATH, PATCHED, 64 * 1024 * 1024)
+
+
+def verify(paper, mojang, jdk):
+    unshare = shutil.which("unshare", path=os.defpath)
+    if unshare is None:
+        raise ValueError("Linux user and network namespace support is required")
+    java = (jdk / "bin/java").resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="morecore-paper133-patch-") as directory:
+        work = Path(directory)
+        cache = work / "cache"
+        cache.mkdir()
+        server = work / "paper.jar"
+        with server.open("xb") as snapshot:
+            verified_bytes(paper, PAPER, 54844192, exact_size=54844192, copy_to=snapshot)
+        with (cache / "mojang_1.21.11.jar").open("xb") as snapshot:
+            verified_bytes(mojang, MOJANG, 56327581, exact_size=56327581, copy_to=snapshot)
+        pins = library_pins(server)
+        env = {"PATH": os.defpath, "LANG": "C", "HOME": str(work), "TMPDIR": str(work)}
+        # Do not accept the EULA or launch the server. No user-provided JVM
+        # options, plugins, configs, or network peers enter this directory.
+        subprocess.run(
+            [unshare, "-Urn", str(java), "-Xmx512M", "-Dpaperclip.patchonly=true", "-jar", str(server)],
+            cwd=work, env=env, stdin=subprocess.DEVNULL, check=True, timeout=90,
+        )
+        verify_outputs(work, pins)
+    return len(pins)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("paper_distribution", "mojang_server", "jdk"):
+        parser.add_argument(name, type=Path)
+    args = parser.parse_args()
+    try:
+        count = verify(args.paper_distribution, args.mojang_server, args.jdk)
+    except (OSError, ValueError, UnicodeError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+        parser.exit(1, f"Official Paper patch-only verification refused: {error}\n")
+    print(f"Official Paper 1.21.11 build 133: offline patch and {count} library hashes verified.")
+    print(f"Patched server SHA-256: {PATCHED}")
+    print("Minecraft was not started; EULA was not accepted.")
+
+
+if __name__ == "__main__":
+    main()
