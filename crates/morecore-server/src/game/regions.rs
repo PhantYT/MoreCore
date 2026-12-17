@@ -737,7 +737,9 @@ fn connected_parts(sections: impl Iterator<Item = SectionPos>) -> Vec<Vec<Sectio
         left.remove(&start);
         let mut part = vec![start];
         let mut next = 0;
-        while next < part.len() {
+        // A connected part may still have queued nodes after claiming the
+        // final section. There are no neighbours left for them to discover.
+        while next < part.len() && !left.is_empty() {
             let s = part[next];
             next += 1;
             for n in s.near(MERGE_RADIUS) {
@@ -1114,6 +1116,57 @@ mod tests {
             }
         }
         assert_eq!(outcomes[0], outcomes[1]);
+    }
+
+    #[test]
+    fn component_walk_stops_after_last_claim_without_changing_breadth_first_order() {
+        let before = |sections: &[SectionPos]| {
+            let mut left: FxHashSet<_> = sections.iter().copied().collect();
+            let mut parts = Vec::new();
+            while let Some(&seed) = left.iter().next() {
+                left.remove(&seed);
+                let mut part = vec![seed];
+                let mut next = 0;
+                while next < part.len() {
+                    let pos = part[next];
+                    next += 1;
+                    part.extend(pos.near(MERGE_RADIUS).filter(|p| left.remove(p)));
+                }
+                parts.push(part);
+            }
+            parts
+        };
+        let pool = [
+            s(-2, -1),
+            s(-1, -1),
+            s(-1, 0),
+            s(0, -1),
+            s(0, 0),
+            s(2, 1),
+            s(3, 0),
+            s(3, 2),
+            s(4, 1),
+            s(i32::MIN, 0),
+            s(i32::MIN + 1, 1),
+            s(i32::MAX, 0),
+        ];
+        for mask in 0..(1 << pool.len()) {
+            let mut sections: Vec<_> = pool
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &p)| (mask & (1 << i) != 0).then_some(p))
+                .collect();
+            for _ in 0..2 {
+                assert_eq!(
+                    connected_parts(sections.iter().copied()),
+                    before(&sections),
+                    "mask={mask:012b}"
+                );
+                sections.reverse();
+            }
+        }
+        let dense: Vec<_> = (-8..=8).flat_map(|x| (-8..=8).map(move |z| s(x, z))).collect();
+        assert_eq!(connected_parts(dense.iter().copied()), before(&dense));
     }
 
     #[test]
