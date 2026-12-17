@@ -4,6 +4,7 @@
 pub mod core;
 pub mod properties;
 
+use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -259,14 +260,26 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> ConfigError + '_ {
     }
 }
 
+/// A NotFound from the earlier read must never authorize truncating a
+/// newly created file or following a dangling final-component link.
+fn create_default_file(path: &Path, text: &str) -> Result<(), ConfigError> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(io_err(path))?;
+    file.write_all(text.as_bytes()).map_err(io_err(path))?;
+    file.sync_all().map_err(io_err(path))
+}
+
 impl ServerConfig {
     /// Loads (and creates missing) configuration files in `dir`. Like vanilla, the files are written
     /// before the EULA check, so they can be edited before the first real start.
     pub fn load(dir: &Path) -> Result<Self, ConfigError> {
         let props_path = dir.join("server.properties");
-        let mut props = match std::fs::read_to_string(&props_path) {
-            Ok(text) => Properties::parse(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Properties::default(),
+        let (mut props, create_props) = match std::fs::read_to_string(&props_path) {
+            Ok(text) => (Properties::parse(&text), false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Properties::default(), true),
             Err(e) => return Err(io_err(&props_path)(e)),
         };
         let core_path = dir.join("morecore.toml");
@@ -283,10 +296,15 @@ impl ServerConfig {
         // Never bootstrap files for an invalid world mode.
         parse_world(&core.world)?;
         if props.fill_defaults() {
-            std::fs::write(&props_path, props.to_file_string()).map_err(io_err(&props_path))?;
+            let text = props.to_file_string();
+            if create_props {
+                create_default_file(&props_path, &text)?;
+            } else {
+                std::fs::write(&props_path, text).map_err(io_err(&props_path))?;
+            }
         }
         if write_core {
-            std::fs::write(&core_path, DEFAULT_FILE).map_err(io_err(&core_path))?;
+            create_default_file(&core_path, DEFAULT_FILE)?;
         }
 
         check_eula(dir)?;
@@ -964,7 +982,7 @@ fn check_eula(dir: &Path) -> Result<(), ConfigError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let text = "#By changing the setting below to TRUE you are indicating your agreement to our EULA \
                         (https://aka.ms/MinecraftEULA).\neula=false\n";
-            std::fs::write(&path, text).map_err(io_err(&path))?;
+            create_default_file(&path, text)?;
             Err(ConfigError::Eula(path))
         }
         Err(e) => Err(io_err(&path)(e)),
@@ -1155,6 +1173,49 @@ mod tests {
         assert_eq!(overworld.layers[0].height, 2);
         let end = config.flat_for(Dimension::End);
         assert_eq!(end.layers[0].block, BlockState::parse("end_stone").unwrap());
+    }
+
+    #[test]
+    fn bootstrap_default_file_never_overwrites_a_newly_present_config() {
+        let dir =
+            std::env::temp_dir().join(format!("morecore-bootstrap-test-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let target = dir.join("morecore.toml");
+        assert!(!target.exists());
+        std::fs::write(&target, "# administrator file").unwrap();
+        assert!(matches!(
+            create_default_file(&target, DEFAULT_FILE),
+            Err(ConfigError::Io { source, .. }) if source.kind() == std::io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "# administrator file");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let eula = dir.join("eula.txt");
+            let missing = dir.join("must-not-be-created");
+            symlink(&missing, &eula).unwrap();
+            assert!(matches!(
+                check_eula(&dir),
+                Err(ConfigError::Io { source, .. }) if source.kind() == std::io::ErrorKind::AlreadyExists
+            ));
+            assert_eq!(std::fs::read_link(&eula).unwrap(), missing);
+            assert!(!missing.exists());
+            std::fs::remove_file(eula).unwrap();
+        }
+        assert!(matches!(check_eula(&dir), Err(ConfigError::Eula(_))));
+        assert!(
+            std::fs::read_to_string(dir.join("eula.txt"))
+                .unwrap()
+                .ends_with("eula=false\n")
+        );
     }
 
     #[test]
