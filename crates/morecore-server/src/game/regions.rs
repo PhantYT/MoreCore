@@ -86,10 +86,17 @@ impl SectionRect {
     pub fn difference(self, other: Self) -> impl Iterator<Item = SectionPos> {
         let (x0, x1) = (i64::from(self.min.x), i64::from(self.max.x) + 1);
         let (z0, z1) = (i64::from(self.min.z), i64::from(self.max.z) + 1);
-        let left = i64::from(other.min.x).clamp(x0, x1);
-        let right = (i64::from(other.max.x) + 1).clamp(left, x1);
-        let bottom = i64::from(other.min.z).clamp(z0, z1);
-        let top = (i64::from(other.max.z) + 1).clamp(bottom, z1);
+        let left = i64::from(other.min.x).max(x0);
+        let right = (i64::from(other.max.x) + 1).min(x1);
+        let bottom = i64::from(other.min.z).max(z0);
+        let top = (i64::from(other.max.z) + 1).min(z1);
+        // No intersection on either axis: emit one band of whole rows rather
+        // than walking an unchanged x span through two separate z ranges.
+        let (left, right) = if left >= right || bottom >= top {
+            (x1, x1)
+        } else {
+            (left, right)
+        };
         let whole_row = move |x| (z0..z1).map(move |z| SectionPos::new(x as i32, z as i32));
         let middle_start = if bottom == z0 && top == z1 { right } else { left };
         (x0..left)
@@ -1058,6 +1065,30 @@ mod tests {
             }
         }
         assert_eq!(outcomes[0], outcomes[1]);
+    }
+
+    #[test]
+    fn disjoint_claim_bands_match_ordered_filter_on_both_axes() {
+        let rect = |x0, x1, z0, z1| SectionRect {
+            min: s(x0, z0),
+            max: s(x1, z1),
+        };
+        let center = rect(-64, 64, -1, 1);
+        for other in [
+            rect(-70, 30, -5, -2),
+            rect(-30, 70, 2, 5),
+            rect(-70, -65, -1, 1),
+            rect(65, 70, -1, 1),
+            rect(-70, 30, -5, -1),
+            rect(64, 70, 1, 5),
+        ] {
+            for (a, b) in [(center, other), (other, center)] {
+                assert!(a.difference(b).eq(a.iter().filter(|point| !b.contains(*point))));
+            }
+        }
+        let edge = rect(i32::MAX - 2, i32::MAX, i32::MIN, i32::MIN + 1);
+        let other = rect(i32::MAX, i32::MAX, i32::MIN + 2, i32::MIN + 2);
+        assert!(edge.difference(other).eq(edge.iter()));
     }
 
     #[test]
