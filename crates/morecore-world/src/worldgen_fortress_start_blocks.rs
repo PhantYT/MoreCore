@@ -1122,6 +1122,28 @@ fn offline_dry_fortress_fence_state(bits: u8) -> Option<morecore_data::BlockStat
         })
 }
 
+fn offline_dry_fortress_block_state(block: StartBlock) -> Option<morecore_data::BlockState> {
+    use morecore_data::BlockState;
+    match block {
+        StartBlock::Air => Some(BlockState::AIR),
+        StartBlock::NetherBricks => BlockState::default_of("nether_bricks"),
+        StartBlock::SoulSand => BlockState::default_of("soul_sand"),
+        StartBlock::NetherWartAgeZero => BlockState::parse("nether_wart[age=0]"),
+        StartBlock::DryFence(bits) => offline_dry_fortress_fence_state(bits),
+        StartBlock::DryStraightStair(facing) => {
+            let facing = match facing {
+                FortressFacing::North => "north",
+                FortressFacing::East => "east",
+                FortressFacing::South => "south",
+                FortressFacing::West => "west",
+            };
+            BlockState::parse("nether_brick_stairs[half=bottom,shape=straight,waterlogged=false]")?
+                .with("facing", facing)
+        }
+        StartBlock::SourceLava => None,
+    }
+}
+
 fn observe_offline_dry_fortress_block(state: morecore_data::BlockState) -> Option<StartBlock> {
     if !state.is_valid() {
         return None;
@@ -1131,6 +1153,22 @@ fn observe_offline_dry_fortress_block(state: morecore_data::BlockState) -> Optio
     }
     match state.block().name {
         "nether_bricks" => Some(StartBlock::NetherBricks),
+        "soul_sand" => Some(StartBlock::SoulSand),
+        "nether_wart" if state.get("age") == Some("0") => Some(StartBlock::NetherWartAgeZero),
+        "nether_brick_stairs"
+            if state.get("half") == Some("bottom")
+                && state.get("shape") == Some("straight")
+                && state.get("waterlogged") == Some("false") =>
+        {
+            let facing = match state.get("facing")? {
+                "north" => FortressFacing::North,
+                "east" => FortressFacing::East,
+                "south" => FortressFacing::South,
+                "west" => FortressFacing::West,
+                _ => return None,
+            };
+            Some(StartBlock::DryStraightStair(facing))
+        }
         "nether_brick_fence" if state.get("waterlogged") == Some("false") => {
             let bits = FORTRESS_FENCE_SIDES
                 .into_iter()
@@ -1146,7 +1184,8 @@ fn observe_offline_dry_fortress_block(state: morecore_data::BlockState) -> Optio
     }
 }
 
-/// Apply ordered dry air/brick/fence intents and the proven fence postpass to
+/// Apply the ordered dry fortress palette, including straight bottom stairs,
+/// soul sand, and age-zero Nether wart, plus the proven fence postpass to
 /// one owned unlit Nether scratch chunk. Read the other chunks solely through
 /// the seam callback. Unknown neighbors, unmodeled states, or malformed marks
 /// refuse the entire transaction. No ticks, propagation, or files are touched.
@@ -1155,7 +1194,6 @@ pub fn apply_offline_dry_fortress_fence_intents(
     intents: &[FortressChunkIntent],
     mut observe_seam: impl FnMut([i32; 3]) -> Option<morecore_data::BlockState>,
 ) -> Option<Vec<FortressDryFenceShapeChange>> {
-    use morecore_data::BlockState;
     if chunk.dimension() != morecore_types::Dimension::Nether
         || chunk.min_y() != 0
         || chunk.height() != 128
@@ -1165,7 +1203,7 @@ pub fn apply_offline_dry_fortress_fence_intents(
     }
     let pos = chunk.pos();
     let origin = [pos.x.checked_mul(16)?, pos.z.checked_mul(16)?];
-    let changes = fortress_dry_fence_shape_changes(intents, origin, 0, 127, |at @ [x, y, z]| {
+    let changes = fortress_dry_typed_fence_shape_changes(intents, origin, 0, 127, |at @ [x, y, z]| {
         let state = if x.div_euclid(16) == pos.x && z.div_euclid(16) == pos.z {
             chunk.block(x, y, z)
         } else {
@@ -1177,7 +1215,6 @@ pub fn apply_offline_dry_fortress_fence_intents(
         return Some(changes);
     }
     let mut staged = chunk.clone();
-    let bricks = BlockState::default_of("nether_bricks")?;
     for &intent in intents {
         let FortressChunkIntent::SetBlock {
             pos: [x, y, z],
@@ -1190,12 +1227,7 @@ pub fn apply_offline_dry_fortress_fence_intents(
         if observe_offline_dry_fortress_block(prior).is_none() && prior.block().name != "netherrack" {
             return None;
         }
-        let state = match block {
-            StartBlock::Air => BlockState::AIR,
-            StartBlock::NetherBricks => bricks,
-            StartBlock::DryFence(bits) => offline_dry_fortress_fence_state(bits)?,
-            _ => return None,
-        };
+        let state = offline_dry_fortress_block_state(block)?;
         staged.set_block_deferred_light(x, y, z, state)?;
     }
     for change in &changes {
@@ -1349,7 +1381,7 @@ mod typed_dry_fence_shape_tests {
     use StartBlock::{Air, DryFence, DryStraightStair, NetherBricks, NetherWartAgeZero, SoulSand};
 
     #[test]
-    fn native_dry_fence_shapes_match_sturdy_stairs_and_crop_neighbors() {
+    fn offline_typed_fortress_application_matches_native_stairs_and_crop_neighbors() {
         let cases = include_str!("../../../tools/datagen/nether-fortress-typed-fence-shape-1.21.11.txt");
         assert_eq!(cases.lines().count(), 344);
         let pos = [15, 47, 0];
@@ -1405,6 +1437,58 @@ mod typed_dry_fence_shape_tests {
                 Some(states[i])
             })
             .unwrap();
+            let mut chunk = crate::Chunk::new_in_dimension(
+                morecore_types::ChunkPos::new(0, 0),
+                0,
+                128,
+                0,
+                morecore_types::Dimension::Nether,
+            );
+            let encode = |state| offline_dry_fortress_block_state(state).unwrap();
+            for i in 2..6 {
+                if matches!(states[i], DryFence(_)) {
+                    let [x, y, z] = neighbors[i];
+                    chunk
+                        .set_block_deferred_light(x, y, z, encode(states[i]))
+                        .unwrap();
+                }
+            }
+            let bad_seam = morecore_data::BlockState::parse("nether_brick_stairs[half=top]").unwrap();
+            assert!(
+                apply_offline_dry_fortress_fence_intents(&mut chunk, &intents, |_| Some(bad_seam)).is_none()
+            );
+            assert_eq!(chunk.block(15, 47, 0), encode(Air));
+            let applied = apply_offline_dry_fortress_fence_intents(&mut chunk, &intents, |at| {
+                (0..2).find(|&i| neighbors[i] == at).map(|i| encode(states[i]))
+            })
+            .unwrap();
+            assert_eq!(applied, actual, "{line}");
+            assert_eq!(chunk.block(15, 47, 0), encode(DryFence(after_nesw)), "{line}");
+            for i in 2..6 {
+                let [x, y, z] = neighbors[i];
+                let state = chunk.block(x, y, z);
+                assert_eq!(
+                    observe_offline_dry_fortress_block(state),
+                    Some(states[i]),
+                    "{line}"
+                );
+                match states[i] {
+                    DryStraightStair(facing) => {
+                        let direction = match facing {
+                            North => "north",
+                            East => "east",
+                            South => "south",
+                            West => "west",
+                        };
+                        assert_eq!(state.get("facing"), Some(direction));
+                        assert_eq!(state.get("half"), Some("bottom"));
+                        assert_eq!(state.get("shape"), Some("straight"));
+                        assert_eq!(state.get("waterlogged"), Some("false"));
+                    }
+                    NetherWartAgeZero => assert_eq!(state.get("age"), Some("0")),
+                    _ => {}
+                }
+            }
             assert!(external.contains(&0) && external.contains(&1));
             if before_nesw == after_nesw {
                 assert!(actual.is_empty(), "{line}");
