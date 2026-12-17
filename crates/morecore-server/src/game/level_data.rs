@@ -135,19 +135,34 @@ impl LevelData {
 
     /// Read bounded gzip bytes from offset zero of a source handle checked by the caller.
     /// This advances the cursor; the caller must serialize use of the handle.
-    pub(super) fn read_gzip_handle(mut file: &File) -> Result<Vec<u8>, LevelDataError> {
+    pub(super) fn read_gzip_handle(file: &File) -> Result<Vec<u8>, LevelDataError> {
+        Self::read_gzip_handle_with(file, |mut file, len| {
+            file.seek(SeekFrom::Start(0))?;
+            let mut bytes = Vec::new();
+            file.take(len + 1).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        })
+    }
+
+    fn read_gzip_handle_with(
+        file: &File,
+        read: impl FnOnce(&File, u64) -> io::Result<Vec<u8>>,
+    ) -> Result<Vec<u8>, LevelDataError> {
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "level.dat is not a regular file").into());
         }
-        if metadata.len() > MAX_COMPRESSED as u64 {
+        let len = metadata.len();
+        if len > MAX_COMPRESSED as u64 {
             return Err(LevelDataError::CompressedLimit);
         }
-        file.seek(SeekFrom::Start(0))?;
-        let mut bytes = Vec::new();
-        file.take(MAX_COMPRESSED as u64 + 1).read_to_end(&mut bytes)?;
+        let bytes = read(file, len)?;
         if bytes.len() > MAX_COMPRESSED {
             return Err(LevelDataError::CompressedLimit);
+        }
+        let after = file.metadata()?;
+        if bytes.len() as u64 != len || after.len() != len || after.modified()? != metadata.modified()? {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "level.dat changed while reading").into());
         }
         Ok(bytes)
     }
@@ -1094,6 +1109,51 @@ mod tests {
             LevelData::decode_gzip(&bytes).unwrap();
         }
         assert_eq!(fs::read(path).unwrap(), original);
+    }
+
+    #[test]
+    fn held_level_gzip_refuses_file_growth_after_complete_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-leveldat-size-read-{:016x}",
+            rand::random::<u64>()
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("level.dat");
+        modern().write_atomic(&path).unwrap();
+        let original = fs::read(&path).unwrap();
+        let input = File::open(&path).unwrap();
+        let mut editor = OpenOptions::new().append(true).open(&path).unwrap();
+        let result = LevelData::read_gzip_handle_with(&input, |mut file, len| {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            assert_eq!(len, original.len() as u64);
+            assert_eq!(bytes, original);
+            editor.write_all(b"later")?;
+            editor.sync_all()?;
+            Ok(bytes)
+        });
+        assert!(matches!(
+            result,
+            Err(LevelDataError::Io(error))
+                if error.kind() == io::ErrorKind::InvalidData
+                    && error.to_string() == "level.dat changed while reading"
+        ));
+        assert_eq!(fs::read(&path).unwrap(), [original.as_slice(), b"later"].concat());
+        drop(editor);
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(original.len() as u64)
+            .unwrap();
+        assert_eq!(LevelData::read_gzip_handle(&input).unwrap(), original);
     }
 
     #[test]
