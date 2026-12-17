@@ -257,7 +257,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["kick"],
         level: 3,
-        usage: "/kick <player> [reason]",
+        usage: "/kick <player|@s> [reason]",
     },
     Command {
         names: &["whitelist"],
@@ -1573,10 +1573,17 @@ fn options<'a>(
                 .map(str::to_owned)
                 .collect();
         }
+        ("kick", []) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
         ("pardon", []) => return operator_targets(AccessTargetHints::BannedPlayers),
         ("whitelist", ["remove"]) => return operator_targets(AccessTargetHints::Whitelist),
         ("tp", [target, _, _, _]) if is_valid_name(target) || *target == "@s" => &["facing"],
-        ("msg" | "tp" | "op" | "deop" | "kick" | "ban" | "ban-ip", []) | ("whitelist", ["add"]) => {
+        ("msg" | "tp" | "op" | "deop" | "ban" | "ban-ip", []) | ("whitelist", ["add"]) => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
         _ => &[],
@@ -5967,7 +5974,7 @@ pub(super) fn run_measured(
             );
         }
         "kick" if !args.is_empty() => {
-            let Some(t) = g.find_player(args[0]) else {
+            let Some(t) = exact_player_target(g, src, args[0]) else {
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
                 return;
             };
@@ -6908,6 +6915,14 @@ mod tests {
         let opts = |level| options(level, &["morecore", "test-item"], Vec::new, |_| Vec::new());
         assert!(opts(2).is_empty());
         assert_eq!(opts(3), TEST_ITEM_NAMES);
+    }
+
+    #[test]
+    fn kick_suggests_only_exact_targets_to_level_three() {
+        let options_for = |level| options(level, &["kick"], || vec!["Player"], |_| Vec::new());
+        assert!(options_for(0).is_empty());
+        assert!(options_for(2).is_empty());
+        assert_eq!(options_for(3), ["Player", "@s"]);
     }
 
     #[test]

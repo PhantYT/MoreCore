@@ -110,7 +110,7 @@ try {
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
   await writeFile(join(dir, 'server.properties'), `online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\nlevel-seed=777\ndifficulty=${difficulty}\n`)
   await writeFile(join(dir, 'morecore.toml'), `[world]\npersistent = ${!volatile}\nflat-biome = "desert"\n[threading]\nmode = "${mode}"\ntick-threads = 2\n`)
-  await writeFile(join(dir, 'ops.json'), JSON.stringify(versions.map((_, i) => op(`Admin${i}`))))
+  await writeFile(join(dir, 'ops.json'), JSON.stringify(versions.flatMap((_, i) => [op(`Admin${i}`), op(`KickSelf${i}`)])))
   await writeFile(join(dir, 'whitelist.json'), JSON.stringify([{ name: 'AllowedOffline', uuid: op('AllowedOffline').uuid }]))
   await writeFile(join(dir, 'banned-players.json'), JSON.stringify([
     { name: 'DeniedOffline', uuid: op('DeniedOffline').uuid, expires: 'forever', reason: 'private fixture reason' },
@@ -1192,6 +1192,20 @@ try {
         await until(() => client.x === x && client.y === y && client.z === z, 'Facing fixture did not restore position')
       }
     }
+
+    await complete(guest, '/kick @', 6, 1, [])
+    await expectCommand(guest, '/kick @s not-allowed', /command.unknown.command/)
+    await expectCommand(admin, '/kick @a not-supported', /argument.entity.notfound.player/)
+    const kickSelf = openClient(port, version, `KickSelf${i}`)
+    reconnectClients.push(kickSelf)
+    await until(() => kickSelf.centerChunkReady, `${version}: self-kick fixture not ready`)
+    await complete(kickSelf, '/kick @', 6, 1, ['@s'])
+    kickSelf.client.chat('/minecraft:kick @s exact-self-kick-reason')
+    await until(() => kickSelf.ended, `${version}: self-kick fixture was not disconnected`)
+    assert.match(kickSelf.error ?? '', /exact-self-kick-reason/)
+    assert.equal(admin.ended, false)
+    assert.equal(guest.ended, false)
+    console.log(`PASS ${version}: operator kick @s disconnects only self with the specified reason.`)
 
     const sessionName = `TagSession${i}`
     const enterTagSession = async () => {
