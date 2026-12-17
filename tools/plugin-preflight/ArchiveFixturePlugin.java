@@ -29,6 +29,16 @@ public final class ArchiveFixturePlugin {
     }
 
     public static String load() { return step("initialized", "load"); }
+    public static void loadFail() {
+        step("initialized", "load-failed");
+        throw new IllegalStateException("fixed load failure");
+    }
+
+    public static String observedTrace() {
+        requireContext();
+        return trace;
+    }
+
     public static String enable() { return step("initialized,load", "enable"); }
     public static String stop() { return step("initialized,load,enable", "stop"); }
 

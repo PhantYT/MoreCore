@@ -51,7 +51,7 @@ public final class J0OwnedArchiveLifecycle {
         }
     }
 
-    private static void run(Path path, boolean failEnable, boolean checkResource) throws Exception {
+    private static void run(Path path, boolean failLoad, boolean failEnable, boolean checkResource) throws Exception {
         require(System.getProperty(MARKER) == null);
         requireOnlyOwnedArchive(path);
         URL[] archive = {path.toUri().toURL()};
@@ -72,15 +72,31 @@ public final class J0OwnedArchiveLifecycle {
             var stop = type.getMethod("stop");
             var broken = type.getMethod("enableFail");
             var abort = type.getMethod("abortEnable");
+            var brokenLoad = type.getMethod("loadFail");
+            var observedTrace = type.getMethod("observedTrace");
             require(System.getProperty(MARKER) == null);
-            require(invokeScoped(load, loader).equals("initialized,load"));
+            if (failLoad) {
+                try {
+                    invokeScoped(brokenLoad, loader);
+                    throw new AssertionError("expected an owned load exception");
+                } catch (InvocationTargetException failure) {
+                    require(failure.getCause() instanceof IllegalStateException
+                        && "fixed load failure".equals(failure.getCause().getMessage()));
+                }
+                require(Thread.currentThread().getContextClassLoader() == host);
+                require(invokeScoped(observedTrace, loader).equals("initialized,load-failed"));
+            } else {
+                require(invokeScoped(load, loader).equals("initialized,load"));
+            }
             require(Thread.currentThread().getContextClassLoader() == host);
             if (checkResource) {
                 require(invokeScoped(type.getMethod("privateResource"), loader).equals("archive-only"));
                 require(Thread.currentThread().getContextClassLoader() == host);
             }
             require("initialized".equals(System.getProperty(MARKER)));
-            if (failEnable) {
+            if (failLoad) {
+                require(invokeScoped(observedTrace, loader).equals("initialized,load-failed"));
+            } else if (failEnable) {
                 try {
                     invokeScoped(broken, loader);
                     throw new AssertionError("expected an owned callback exception");
@@ -118,9 +134,10 @@ public final class J0OwnedArchiveLifecycle {
         Path jar = directory.resolve("fixture.jar");
         try {
             Files.write(jar, archive);
-            run(jar, false, true);
-            run(jar, true, true);
-            run(jar, false, true);
+            run(jar, false, false, true);
+            run(jar, true, false, true);
+            run(jar, false, true, true);
+            run(jar, false, false, true);
         } finally {
             try {
                 Files.deleteIfExists(jar);
@@ -134,8 +151,11 @@ public final class J0OwnedArchiveLifecycle {
 
     public static void main(String[] args) throws Exception {
         require(args.length == 1);
-        run(Path.of(args[0]), false, false);
+        run(Path.of(args[0]), false, false, false);
+        run(Path.of(args[0]), true, false, false);
+        run(Path.of(args[0]), false, false, false);
         System.out.println("Owned archive: reflection is inert; load, enable, stop run in order.");
         System.out.println("Owned archive close: existing class identity retained, new class definition refused.");
+        System.out.println("Owned archive load failure: no enable or stop, loader closed, fresh instance succeeds.");
     }
 }

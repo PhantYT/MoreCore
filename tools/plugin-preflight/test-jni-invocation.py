@@ -123,11 +123,13 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
         standalone = run(java_home / "bin/java", "-cp", root / "archive-loader", "J0OwnedArchiveLifecycle", owned_jar)
         assert standalone.returncode == 0 and not standalone.stderr, standalone.stderr
         close_line = "Owned archive close: existing class identity retained, new class definition refused."
+        load_failure = "Owned archive load failure: no enable or stop, loader closed, fresh instance succeeds."
         assert standalone.stdout.splitlines() == [
             "Owned archive: reflection is inert; load, enable, stop run in order.",
             close_line,
+            load_failure,
         ], standalone.stdout
-        print(close_line)
+        print(close_line, load_failure, sep="\n")
         # A single-archive fixture must never resolve paths named by that archive.
         for hidden_entry, contents, reason in [
             ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\nClass-Path: side.jar\n\n",
