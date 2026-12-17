@@ -556,7 +556,12 @@ impl<T: RegionData> Regionizer<T> {
             self.free.push(id);
             return;
         }
-        if self.single || deletion_has_local_detour(&removed[..removed_len], &sections.map) {
+        // A singleton cannot split. Newly assigned isolated regions can
+        // request this check, so spare them the component set and queue.
+        if self.single
+            || sections.map.len() == 1
+            || deletion_has_local_detour(&removed[..removed_len], &sections.map)
+        {
             return;
         }
         let mut parts = connected_parts(sections.map.keys().copied());
@@ -984,6 +989,39 @@ mod tests {
         }
         let extremes = [s(i32::MIN, 0), s(i32::MAX, 0)];
         assert!(!neighbors_share_hub(&extremes));
+    }
+
+    #[test]
+    fn singleton_region_matches_full_component_scan_before_and_after_prune() {
+        let origin = s(0, 0);
+        let neighbor = s(1, 0);
+        let mut r = Regionizer::<Things>::new(false);
+        let region = add(&mut r, 1, origin);
+        for (tick, expected_dead) in [(1, 0), (3, 1)] {
+            if expected_dead != 0 {
+                let owner = r.get_mut(region).unwrap();
+                owner.sections.add_ref(neighbor);
+                owner.items.push((2, neighbor));
+                r.resolve(tick - 1);
+                remove(&mut r, 2);
+            }
+            let sections = &r.get(region).unwrap().sections;
+            assert_eq!(sections.dead, expected_dead);
+            assert_eq!(
+                connected_parts(sections.map.iter().filter(|(_, s)| !s.is_dead()).map(|(&p, _)| p)),
+                vec![vec![origin]]
+            );
+            let mut timing = ResolverTiming::default();
+            assert!(r.resolve_timed(tick, Some(&mut timing)).is_empty());
+            assert_eq!((timing.checks, timing.splits), (1, 0));
+            let sections = &r.get(region).unwrap().sections;
+            assert_eq!((sections.checked, sections.dead), (tick, 0));
+            assert!(!sections.check_connectivity);
+            assert_eq!(r.owner.len(), 1);
+            assert_eq!(r.owner.get(&origin), Some(&region));
+            assert_eq!(region_of(&r, 1), region);
+            r.check();
+        }
     }
 
     #[test]
