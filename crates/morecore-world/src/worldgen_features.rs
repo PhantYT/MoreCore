@@ -2171,7 +2171,18 @@ fn stage_seeded_nether_glowstone_variant(
     seed: i64,
     kind: NetherGlowstonePlacement,
 ) -> Option<([crate::Chunk; 9], Vec<GlowstoneInvocation>, DecorationRandom)> {
-    validate_unlit_nether_neighborhood(chunks)?;
+    let mut candidate = chunks.clone();
+    let (trace, rng) = place_glowstone_in_staged_neighborhood(&mut candidate, seed, kind)?;
+    Some((candidate, trace, rng))
+}
+
+// May partially mutate on failure. Only call with private staged chunks.
+fn place_glowstone_in_staged_neighborhood(
+    candidate: &mut [crate::Chunk; 9],
+    seed: i64,
+    kind: NetherGlowstonePlacement,
+) -> Option<(Vec<GlowstoneInvocation>, DecorationRandom)> {
+    validate_unlit_nether_neighborhood(candidate)?;
     let index = match kind {
         NetherGlowstonePlacement::Glowstone => 7,
         NetherGlowstonePlacement::GlowstoneExtra => 6,
@@ -2180,13 +2191,12 @@ fn stage_seeded_nether_glowstone_variant(
         worldgen_climate::{LegacyNetherClimate, nether_biome},
         worldgen_density::{biome_zoom_seed, nearest_biome_quart},
     };
-    let center = chunks[4].pos();
+    let center = candidate[4].pos();
     if !(-1_874_998..=1_874_998).contains(&center.x) || !(-1_874_998..=1_874_998).contains(&center.z) {
         return None;
     }
     let climate = LegacyNetherClimate::from_seed(seed)?;
     let zoom = biome_zoom_seed(seed);
-    let mut candidate = chunks.clone();
     let mut trace = Some(Vec::new());
     let (_, rng) = seeded_nether_glowstone_origins(seed, center, kind, index, 7, |origin, rng| {
         if let Some(mut steps) = trace.take() {
@@ -2194,7 +2204,7 @@ fn stage_seeded_nether_glowstone_variant(
                 let biome = nether_biome(climate.sample(nearest_biome_quart(zoom, origin))?)?;
                 let accepted_biome = default_nether_glowstone_biome(biome)?;
                 let placements = if accepted_biome {
-                    place_glowstone(&mut candidate, origin, rng, DecorationRandom::next_bounded)?
+                    place_glowstone(candidate, origin, rng, DecorationRandom::next_bounded)?
                 } else {
                     Vec::new()
                 };
@@ -2210,7 +2220,7 @@ fn stage_seeded_nether_glowstone_variant(
             }
         }
     })?;
-    Some((candidate, trace?, rng))
+    Some((trace?, rng))
 }
 
 /// The trace and remaining independent feature stream for one variant.
@@ -2230,7 +2240,7 @@ pub fn place_seeded_offline_nether_glowstone_pair(
 ) -> Option<[GlowstoneVariantResult; 2]> {
     let mut staged = chunks.clone();
     let mut place = |kind| {
-        let (invocations, random) = place_seeded_offline_nether_glowstone_variant(&mut staged, seed, kind)?;
+        let (invocations, random) = place_glowstone_in_staged_neighborhood(&mut staged, seed, kind)?;
         Some(GlowstoneVariantResult {
             kind,
             invocations,
