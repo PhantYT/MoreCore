@@ -72,6 +72,7 @@ const testWorkbenchCutCopper = process.env.MC_PLAIN_WORKBENCH_CUT_COPPER === '1'
 const testWorkbenchCopperShapes = process.env.MC_PLAIN_WORKBENCH_COPPER_SHAPES === '1'
 const testWorkbenchCopperMechanisms = process.env.MC_PLAIN_WORKBENCH_COPPER_MECHANISMS === '1'
 const fixtureMetalAccess = process.env.MC_PLAIN_WORKBENCH_METAL_ACCESS ?? null
+const testWorkbenchIronArmor = process.env.MC_PLAIN_WORKBENCH_IRON_ARMOR === '1'
 const testWorkbenchIronLights = process.env.MC_PLAIN_WORKBENCH_IRON_LIGHTS === '1'
 assert.ok(fixtureMetalAccess === null || ['iron', 'copper'].includes(fixtureMetalAccess),
   'Choose iron or copper for workbench access recipes')
@@ -128,7 +129,7 @@ const testWorkbenchQuartzMasonry = process.env.MC_PLAIN_WORKBENCH_QUARTZ_MASONRY
 const testWorkbenchStainedGlass = process.env.MC_PLAIN_WORKBENCH_STAINED_GLASS === '1'
 const testWorkbenchDirectDye = process.env.MC_PLAIN_WORKBENCH_DIRECT_DYE === '1'
 const testWorkbenchConcrete = process.env.MC_PLAIN_WORKBENCH_CONCRETE_POWDER === '1'
-const testWorkbenchCoalBlock = testWorkbenchEndRod || testWorkbenchRespawnAnchor || testWorkbenchGlowFrame || testWorkbenchChiseledBookshelf || fixtureStorageBulk !== null || fixtureStorageGems !== null || testWorkbenchConcrete || testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchRawBlackstone || testWorkbenchBlackstoneFinishes || testWorkbenchPolishedBlackstone || testWorkbenchRawTuffFinishes || testWorkbenchTuffFinishes || testWorkbenchTuff || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || testWorkbenchShield || fixtureStorageMetal !== null ||
+const testWorkbenchCoalBlock = testWorkbenchEndRod || testWorkbenchRespawnAnchor || testWorkbenchGlowFrame || testWorkbenchChiseledBookshelf || fixtureStorageBulk !== null || fixtureStorageGems !== null || testWorkbenchConcrete || testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchRawBlackstone || testWorkbenchBlackstoneFinishes || testWorkbenchPolishedBlackstone || testWorkbenchRawTuffFinishes || testWorkbenchTuffFinishes || testWorkbenchTuff || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || testWorkbenchShield || testWorkbenchIronArmor || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -649,6 +650,9 @@ async function check (server, state, index, enabled, stems) {
       }
       if (testWorkbenchShield) {
         console.log(`PASS ${state.version}: shield-craft mode=default-off; workbench stays closed.`)
+      }
+      if (testWorkbenchIronArmor) {
+        console.log(`PASS ${state.version}: iron-armor mode=default-off; workbench stays closed.`)
       }
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
@@ -4039,6 +4043,39 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'glowstone_dust:2', 38: 'redstone:1', 44: 'redstone_lamp:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: shifted dust square crafts glowstone; a centered redstone cross crafts one lamp and consumes exactly four dust.`)
+      return
+    }
+
+    if (testWorkbenchIronArmor) {
+      await receiveFurnaceMaterial('iron_ingot', 26, 37, true)
+      const stage = async cells => {
+        let live = await action(await open(), 38, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, 38, 0, 0)
+      }
+      let live = await stage([1, 2, 3, 4, 5])
+      assert.equal(itemName(live.items[0]), null, 'wrong iron shape should have no armor preview')
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:26' })
+      let remaining = 26
+      for (const [cells, output, target] of [
+        [[4, 5, 6, 7, 9], 'iron_helmet', 44],
+        [[1, 3, 4, 5, 6, 7, 8, 9], 'iron_chestplate', 43],
+        [[1, 2, 3, 4, 6, 7, 9], 'iron_leggings', 42],
+        [[4, 6, 7, 9], 'iron_boots', 41]
+      ]) {
+        live = await stage(cells)
+        assert.deepEqual(live.items.slice(1, 10).map(itemName),
+          Array.from({ length: 9 }, (_, j) => cells.includes(j + 1) ? 'iron_ingot:1' : null))
+        console.log(`CONTROL ${state.version}: iron-armor mode=enabled; actual ${output} pattern staged.`)
+        assert.equal(itemName(live.items[0]), `${output}:1`)
+        await close(await action(live, 0, 1, 0))
+        remaining -= cells.length
+        assert.equal(itemName(state.slots[37]), `iron_ingot:${remaining}`)
+        assert.equal(itemName(state.slots[target]), `${output}:1`)
+      }
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: iron-armor mode=enabled; four exact shapes debit 24 ingots and retain two.`)
       return
     }
 

@@ -143,6 +143,12 @@ const BUCKET_UPPER: u16 = (1 << 0) | (1 << 2) | (1 << 4);
 const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
 const BOW_RIGHT: u16 = 0b110_101_110;
 const BOW_LEFT: u16 = 0b011_101_011;
+const HELMET_TOP: u16 = 0b101_111;
+const HELMET_BOTTOM: u16 = HELMET_TOP << 3;
+const CHESTPLATE_MASK: u16 = 0b111_111_101;
+const LEGGINGS_MASK: u16 = 0b101_101_111;
+const BOOTS_TOP: u16 = 0b101_101;
+const BOOTS_BOTTOM: u16 = BOOTS_TOP << 3;
 const SHIELD_OR_CROSSBOW_FRAME: u16 = 0b010_111_111;
 const TRIPWIRE_COLUMN: u16 = (1 << 0) | (1 << 3) | (1 << 6);
 const TRIPWIRE_MIDDLE: u16 = TRIPWIRE_COLUMN << 1;
@@ -1669,6 +1675,10 @@ impl Workbench {
             {
                 ("bow", 1)
             }
+            HELMET_TOP | HELMET_BOTTOM if uniform(Iron) => ("iron_helmet", 1),
+            CHESTPLATE_MASK if uniform(Iron) => ("iron_chestplate", 1),
+            LEGGINGS_MASK if uniform(Iron) => ("iron_leggings", 1),
+            BOOTS_TOP | BOOTS_BOTTOM if uniform(Iron) => ("iron_boots", 1),
             SHIELD_OR_CROSSBOW_FRAME
                 if materials[1] == Some(Iron)
                     && [0, 2, 3, 4, 5, 7]
@@ -4696,6 +4706,47 @@ mod tests {
     }
 
     #[test]
+    fn exact_iron_armor_shapes_allow_only_native_offsets_and_debit_each_ingot() {
+        for (cells, output) in [
+            (&[1, 2, 3, 4, 6][..], Some("iron_helmet")),
+            (&[4, 5, 6, 7, 9][..], Some("iron_helmet")),
+            (&[1, 3, 4, 5, 6, 7, 8, 9][..], Some("iron_chestplate")),
+            (&[1, 2, 3, 4, 6, 7, 9][..], Some("iron_leggings")),
+            (&[1, 3, 4, 6][..], Some("iron_boots")),
+            (&[4, 6, 7, 9][..], Some("iron_boots")),
+            (&[1, 2, 3, 4, 5][..], None),
+            (&[1, 2, 4, 5][..], Some("iron_trapdoor")),
+        ] {
+            let count = cells.len() as i32;
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("iron_ingot", count + 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), output.map(|name| item(name, 1)));
+            if let Some(output) = output {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                assert_eq!(plan.backpack[27], Some(item("iron_ingot", 1)));
+            }
+        }
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("iron_ingot", 3));
+        backpack[28] = Some(item("gold_ingot", 1));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in [1, 3, 4] {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(6, 1));
+        assert!(bench.result().is_none());
+    }
+
+    #[test]
     fn exact_shield_accepts_mixed_planks_only_around_its_top_iron() {
         for (metal, iron_cell, extra, valid) in [
             ("iron_ingot", 2, false, true),
@@ -5647,10 +5698,11 @@ mod tests {
 
     #[test]
     fn exact_minecart_shape_accepts_two_offsets_without_consuming_extra_iron() {
-        for (cells, valid) in [
-            ([1, 3, 4, 5, 6], true),
-            ([4, 6, 7, 8, 9], true),
-            ([4, 5, 6, 7, 9], false),
+        for (cells, output) in [
+            ([1, 3, 4, 5, 6], Some("minecart")),
+            ([4, 6, 7, 8, 9], Some("minecart")),
+            ([4, 5, 6, 7, 9], Some("iron_helmet")),
+            ([1, 2, 3, 5, 7], None),
         ] {
             let mut backpack = [None; BACKPACK];
             backpack[27] = Some(item("iron_ingot", 6));
@@ -5660,10 +5712,10 @@ mod tests {
                 assert!(bench.pickup(cell, 1));
             }
             assert!(bench.pickup(37, 0));
-            if valid {
-                assert_eq!(bench.result(), Some(item("minecart", 1)));
+            if let Some(output) = output {
+                assert_eq!(bench.result(), Some(item(output, 1)));
                 let plan = bench.craft_plan(false).unwrap();
-                assert_eq!(plan.backpack[35], Some(item("minecart", 1)));
+                assert_eq!(plan.backpack[35], Some(item(output, 1)));
                 assert_eq!(plan.backpack[27], Some(item("iron_ingot", 1)));
             } else {
                 assert!(bench.result().is_none());
