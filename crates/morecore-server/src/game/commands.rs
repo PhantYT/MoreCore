@@ -237,7 +237,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["experience", "xp"],
         level: 2,
-        usage: "/experience query <player|@s> <points|levels> | /experience add <player|@s> <1–64> [points]",
+        usage: "/experience query <player|@s> <points|levels> | /experience add <player|@s> <1–64> [points/levels]",
     },
     Command {
         names: &["difficulty"],
@@ -572,6 +572,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                         true,
                     );
                     t.literal(amount, "points", true);
+                    t.literal(amount, "levels", true);
                 }
                 "difficulty" => {
                     let root = t.literal(0, name, true);
@@ -1324,7 +1325,7 @@ fn options<'a>(
                 .collect();
         }
         ("experience", ["query", _]) => &["points", "levels"],
-        ("experience", ["add", _, _]) => &["points"],
+        ("experience", ["add", _, _]) => &["points", "levels"],
         ("difficulty", []) => DIFFICULTIES,
         ("gamerule", []) => {
             return DAY_RULES
@@ -5817,7 +5818,12 @@ pub(super) fn run_measured(
             }
         }
         "experience" => {
-            if let ["add", target, amount] | ["add", target, amount, "points"] = args.as_slice() {
+            let award = match args.as_slice() {
+                ["add", target, amount] | ["add", target, amount, "points"] => Some((target, amount, false)),
+                ["add", target, amount, "levels"] => Some((target, amount, true)),
+                _ => None,
+            };
+            if let Some((target, amount, levels)) = award {
                 if g.config.persistent_world || g.config.pregen_only {
                     error(
                         g,
@@ -5827,7 +5833,12 @@ pub(super) fn run_measured(
                     return;
                 }
                 let Ok(amount) = amount.parse::<u32>() else {
-                    error(g, src, Text::literal("Expected 1–64 experience points."));
+                    let message = if levels {
+                        "Expected 1–64 experience levels."
+                    } else {
+                        "Expected 1–64 experience points."
+                    };
+                    error(g, src, Text::literal(message));
                     return;
                 };
                 let Some(id) = exact_player_target(g, src, target).filter(|&id| !g.player(id).removed) else {
@@ -5835,7 +5846,12 @@ pub(super) fn run_measured(
                     return;
                 };
                 let selected = g.player_mut(id);
-                match selected.experience.add_points(amount) {
+                let update = if levels {
+                    selected.experience.add_levels(amount)
+                } else {
+                    selected.experience.add_points(amount)
+                };
+                match update {
                     Ok(update) => {
                         selected.conn.send(&update);
                         let name = selected.name().to_owned();
@@ -5843,7 +5859,11 @@ pub(super) fn run_measured(
                             g,
                             src,
                             tr(
-                                "commands.experience.add.points.success.single",
+                                if levels {
+                                    "commands.experience.add.levels.success.single"
+                                } else {
+                                    "commands.experience.add.points.success.single"
+                                },
                                 vec![Text::literal(amount.to_string()), Text::literal(name)],
                             ),
                         );

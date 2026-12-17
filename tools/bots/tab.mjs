@@ -812,7 +812,7 @@ try {
       return read
     })
     await expectCommand(guest, '/xp add @s 7 points', /command.unknown.command/)
-    await expectCommand(admin, '/xp add @s 7 levels', /experience query/)
+    await expectCommand(guest, '/xp add @s 2 levels', /command.unknown.command/)
     if (volatile) {
       await expectCommand(admin, '/xp add @a 9 points', /argument.entity.notfound.player/)
       await expectCommand(admin, '/xp add @s 65 points', /Expected 1–64 experience points/)
@@ -832,10 +832,26 @@ try {
       await sleep(100)
       assert.deepEqual(xpEvents.map(list => list.length),
         clients.map((_, j) => (j === i * 2 || j === i * 2 + 1) ? 1 : 0))
+      const xpAwardKind = '/experience add @s 2 '
+      await complete(admin, xpAwardKind, xpAwardKind.length, 0, ['levels', 'points'])
+      await expectCommand(admin, '/xp add @a 2 levels', /argument.entity.notfound.player/)
+      await expectCommand(admin, '/xp add @s 65 levels', /Expected 1–64 experience levels/)
+      await expectCommand(admin, `/xp add ${guest.username} 2 levels`, /commands.experience.add.levels.success.single/)
+      await until(() => xpEvents[i * 2 + 1].length === 2, 'Target did not receive the level update')
+      const raised = xpEvents[i * 2 + 1][1]
+      assert.deepEqual([raised.experienceBar, raised.level, raised.totalExperience],
+        [gained.experienceBar, 3, 9], version)
+      const queried = await expectCommand(admin, `/xp query ${guest.username} points`, /commands.experience.query.points/)
+      assert.ok(queried.replaceAll('\\', '').includes('"2"'), queried)
+      await sleep(100)
+      assert.deepEqual(xpEvents.map(list => list.length),
+        clients.map((_, j) => j === i * 2 ? 1 : j === i * 2 + 1 ? 2 : 0))
     } else {
+      await expectCommand(admin, '/xp add @s 2 levels', /require a volatile world/)
       await expectCommand(admin, '/xp add @s 7 points', /require a volatile world/)
       assert.ok(xpEvents.every(list => list.length === 0))
     }
+    console.log(`PASS ${version}: bounded level award ${volatile ? 'preserves fraction and total and reaches only its recipient' : 'refuses a managed world'}.`)
     xpHandlers.forEach((handler, j) => clients[j].client.off('experience', handler))
     console.log(`PASS ${version}: bounded experience award ${volatile ? 'uses native float progress, recipient-only HUD and exact query' : 'refuses a managed world'}.`)
     await expectCommand(guest, '/difficulty', /command.unknown.command/)

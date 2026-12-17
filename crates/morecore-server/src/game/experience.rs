@@ -54,6 +54,20 @@ impl Experience {
         })
     }
 
+    /// Positive level awards leave both the displayed fraction and earned XP unchanged.
+    pub(super) fn add_levels(&mut self, amount: u32) -> Result<SetExperience, &'static str> {
+        if !(1..=64).contains(&amount) {
+            return Err("Expected 1–64 experience levels.");
+        }
+        let old = self.packet();
+        let level = old.level as u32 + amount;
+        if level > 1024 {
+            return Err("Volatile experience level award cannot exceed level 1024.");
+        }
+        self.displayed = Some((level, old.progress));
+        Ok(self.packet())
+    }
+
     fn snapshot(&self) -> (SetExperience, u64) {
         if let Some((level, progress)) = self.displayed {
             return (
@@ -115,6 +129,30 @@ fn level_start(level: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_awards_preserve_progress_and_total_and_refuse_overflow() {
+        let mut xp = Experience::default();
+        let old = xp.add_points(9).unwrap();
+        let new = xp.add_levels(2).unwrap();
+        assert_eq!(
+            (new.level, new.total, new.progress.to_bits()),
+            (3, 9, old.progress.to_bits())
+        );
+        assert_eq!(xp.query_points(), 2);
+        let next = xp.add_points(1).unwrap();
+        assert_eq!((next.level, next.total), (3, 10));
+        assert_eq!(next.progress.to_bits(), (new.progress + 1.0 / 13.0).to_bits());
+        for _ in 0..15 {
+            xp.add_levels(64).unwrap();
+        }
+        let cap = xp.add_levels(61).unwrap();
+        assert_eq!(cap.level, 1024);
+        for amount in [0, 1, 65, u32::MAX] {
+            assert!(xp.add_levels(amount).is_err());
+            assert_eq!(xp.packet(), cap);
+        }
+    }
 
     #[test]
     fn exact_java_totals_and_piecewise_costs() {
