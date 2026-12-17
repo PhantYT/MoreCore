@@ -40,7 +40,8 @@ const testWorkbenchColoredCarpet = process.env.MC_PLAIN_WORKBENCH_COLORED_CARPET
 const testWorkbenchAmethyst = process.env.MC_PLAIN_WORKBENCH_AMETHYST === '1'
 const testWorkbenchBambooBlock = process.env.MC_PLAIN_WORKBENCH_BAMBOO_BLOCK === '1'
 const testWorkbenchMelon = process.env.MC_PLAIN_WORKBENCH_MELON === '1'
-const testWorkbenchBuildingCompression = testWorkbenchBambooBlock || testWorkbenchMelon || process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
+const testWorkbenchBambooStick = process.env.MC_PLAIN_WORKBENCH_BAMBOO_STICK === '1'
+const testWorkbenchBuildingCompression = testWorkbenchBambooStick || testWorkbenchBambooBlock || testWorkbenchMelon || process.env.MC_PLAIN_WORKBENCH_BUILDING_COMPRESSION === '1'
 const testWorkbenchPrismarine = process.env.MC_PLAIN_WORKBENCH_PRISMARINE === '1'
 const testWorkbenchNetherite = process.env.MC_PLAIN_WORKBENCH_NETHERITE === '1'
 const testWorkbenchMealRecipes = process.env.MC_PLAIN_WORKBENCH_MEAL_RECIPES === '1'
@@ -2217,6 +2218,27 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchBuildingCompression) {
+      if (testWorkbenchBambooStick) {
+        await receiveFurnaceMaterial('bamboo', 3, 37, true)
+        let live = await action(await open(), 38, 0, 0)
+        live = await action(live, 2, 0, 1)
+        live = await action(live, 3, 0, 1)
+        assert.equal(itemName(live.items[0]), null, 'horizontal bamboo must not yield a stick')
+        await close(live)
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'bamboo:3' })
+        live = await action(await open(), 38, 0, 0)
+        live = await action(live, 2, 0, 1)
+        live = await action(live, 5, 0, 1)
+        live = await action(live, 38, 0, 0)
+        assert.equal(itemName(live.items[0]), 'stick:1')
+        live = await action(live, 0, 1, 0)
+        assert.equal(itemName(live.items[0]), null)
+        await close(live)
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'bamboo:1', 44: 'stick:1' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: vertical bamboo crafts one stick; horizontal bamboo is retained.`)
+        return
+      }
       if (testWorkbenchBambooBlock) {
         await receiveFurnaceMaterial('bamboo', 10, 37, true)
         let live = await action(await open(), 38, 0, 0)

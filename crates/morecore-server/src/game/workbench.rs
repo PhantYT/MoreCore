@@ -1787,6 +1787,12 @@ impl Workbench {
             CELLS if uniform(Ingredient::PrismarineShard) => ("prismarine_bricks", 1),
             CELLS if uniform(Ingredient::Ice) => ("packed_ice", 1),
             CELLS if uniform(Ingredient::PackedIce) => ("blue_ice", 1),
+            m if m.count_ones() == 2
+                && m == (0b1001 << m.trailing_zeros())
+                && uniform(Ingredient::Bamboo) =>
+            {
+                ("stick", 1)
+            }
             CELLS if uniform(Ingredient::Bamboo) => {
                 let output = item_by_name("bamboo_block")?;
                 if morecore_data::remap::item_substituted(self.version, output) {
@@ -6741,6 +6747,30 @@ mod tests {
             assert_eq!(plan.backpack[27], Some(item("gold_nugget", 1)));
             assert_eq!(plan.backpack[28], Some(item("carrot", 1)));
             assert_eq!(plan.backpack[35], Some(item("golden_carrot", 1)));
+        }
+    }
+
+    #[test]
+    fn exact_bamboo_stick_requires_two_vertically_adjacent_stalks() {
+        for first in 0..9 {
+            for second in first + 1..9 {
+                let mut original = [None; BACKPACK];
+                original[27] = Some(item("bamboo", 3));
+                let mut bench =
+                    Workbench::for_version(1, BlockPos::new(0, 0, 0), original, ProtocolVersion::V1_16_5);
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(first + 1, 1));
+                assert!(bench.pickup(second + 1, 1));
+                assert!(bench.pickup(37, 0));
+                assert_eq!(bench.result(), (second == first + 3).then(|| item("stick", 1)));
+                if second == first + 3 {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[27], Some(item("bamboo", 1)));
+                    assert_eq!(plan.backpack[35], Some(item("stick", 1)));
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                }
+            }
         }
     }
 
