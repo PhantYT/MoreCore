@@ -127,6 +127,12 @@ pub fn claim_of(center: ChunkPos, radius: i32) -> SectionRect {
 }
 
 /// Loads a chunk if the region owns its section; false if the region may not use the chunk.
+/// The same bounded cyclic sample as modular indexing, without a division per candidate.
+fn terrain_viewer_window<T>(players: &[T], start: usize) -> impl Iterator<Item = &T> {
+    let (before, after) = players.split_at(start);
+    after.iter().chain(before).take(TERRAIN_VIEWERS_PER_PROBE)
+}
+
 fn load(chunks: &mut Chunks, sections: &mut Sections, pos: ChunkPos, ctx: &Shared<'_>) -> bool {
     let s = SectionPos::of(pos);
     if !sections.owns(s) {
@@ -1443,16 +1449,17 @@ impl Region {
     }
 
     fn has_active_terrain_viewer(&self, chunk: ChunkPos, range: u32, start: usize) -> bool {
-        let players = self.players.len();
-        (0..players.min(TERRAIN_VIEWERS_PER_PROBE)).any(|offset| {
-            let p = &self.players[(start + offset) % players];
+        terrain_viewer_window(&self.players, start).any(|p| {
+            if p.removed
+                || !p.vitals.is_alive()
+                || p.game_mode == GameMode::Spectator
+                || p.awaiting_teleport.is_some()
+                || p.dimension_switch_pending
+            {
+                return false;
+            }
             let center = p.chunk();
-            !p.removed
-                && p.vitals.is_alive()
-                && p.game_mode != GameMode::Spectator
-                && p.awaiting_teleport.is_none()
-                && !p.dimension_switch_pending
-                && center.x.abs_diff(chunk.x) <= range
+            center.x.abs_diff(chunk.x) <= range
                 && center.z.abs_diff(chunk.z) <= range
                 && p.view.sent.contains(&chunk)
         })
@@ -3974,6 +3981,29 @@ mod tests {
         let mut dense = (0..100).collect();
         split.remove_cross_region_viewers(&mut dense, |index| assert_eq!(index, 0));
         assert!(matches!(split.compact, Some(OppositePlayers::One((42, 0)))));
+    }
+
+    #[test]
+    fn terrain_viewer_window_matches_bounded_cyclic_probe_order() {
+        let input: Vec<_> = (0..=96).collect();
+        assert_eq!(terrain_viewer_window::<u32>(&[], 0).next(), None);
+        for len in 1..=input.len() {
+            for start in 0..len {
+                let players = &input[..len];
+                let expected =
+                    (0..len.min(TERRAIN_VIEWERS_PER_PROBE)).map(|offset| players[(start + offset) % len]);
+                assert!(
+                    terrain_viewer_window(players, start).copied().eq(expected),
+                    "len={len} start={start}"
+                );
+            }
+        }
+        let mut visited = Vec::new();
+        assert!(terrain_viewer_window(&input, input.len() - 2).any(|&p| {
+            visited.push(p);
+            p == 0
+        }));
+        assert_eq!(visited, [95, 96, 0]);
     }
 
     #[test]
