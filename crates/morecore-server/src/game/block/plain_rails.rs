@@ -105,9 +105,9 @@ pub(in crate::game) fn reconcile(
     Some(edits)
 }
 
-/// Only a two-cell dry straight pair on stone. Recompute from the adjacent
-/// redstone blocks, not the rails' old powered bits, so the pair cannot latch.
-pub(in crate::game) fn powered_pair(
+/// Only two or three dry, straight, matching rails on stone. Recompute from
+/// adjacent redstone blocks, not old powered bits, so the line cannot latch.
+pub(in crate::game) fn powered_line(
     seed: BlockPos,
     initial: BlockState,
     mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
@@ -123,24 +123,30 @@ pub(in crate::game) fn powered_pair(
         "east_west" => [Direction::East, Direction::West],
         _ => return None,
     };
-    let mut second = None;
+    let mut line = Vec::with_capacity(MAX_RAILS);
+    line.push((seed, initial));
     for side in sides {
-        let pos = seed.relative(side);
-        let state = known(seed, pos, &mut loaded)?;
-        if state.block_id() == initial.block_id()
-            && state.get("shape") == initial.get("shape")
-            && state.get("waterlogged") == Some("false")
-        {
-            if second.is_some() {
+        let mut pos = seed.relative(side);
+        loop {
+            let state = known(seed, pos, &mut loaded)?;
+            if state.block_id() != initial.block_id()
+                || state.get("shape") != initial.get("shape")
+                || state.get("waterlogged") != Some("false")
+            {
+                break;
+            }
+            if line.len() == MAX_RAILS {
                 return None;
             }
-            second = Some((pos, state));
+            line.push((pos, state));
+            pos = pos.relative(side);
         }
     }
-    let (other, second) = second?;
-    let pair = [(seed, initial), (other, second)];
+    if line.len() < 2 {
+        return None;
+    }
     let mut powered = false;
-    for &(pos, _) in &pair {
+    for &(pos, _) in &line {
         if known(seed, pos.relative(Direction::Down), &mut loaded)?
             .block()
             .name
@@ -151,7 +157,7 @@ pub(in crate::game) fn powered_pair(
         for side in Direction::ALL {
             let at = pos.relative(side);
             let state = known(seed, at, &mut loaded)?;
-            if track(state) && !pair.iter().any(|&(member, _)| at == member) {
+            if track(state) && !line.iter().any(|&(member, _)| at == member) {
                 return None;
             }
             if state.block().name == "redstone_block" {
@@ -167,7 +173,7 @@ pub(in crate::game) fn powered_pair(
         }
     }
     let desired = if powered { "true" } else { "false" };
-    pair.into_iter()
+    line.into_iter()
         .filter(|&(_, state)| state.get("powered") != Some(desired))
         .map(|(pos, state)| Some((pos, state.with("powered", desired)?)))
         .collect()
@@ -187,7 +193,7 @@ mod tests {
         let south = second.relative(South);
         let stone = parse("stone");
         let expected = |rails: &[(BlockPos, BlockState)], unknown| {
-            powered_pair(base, rails[0].1, |p| {
+            powered_line(base, rails[0].1, |p| {
                 if Some(p) == unknown {
                     return None;
                 }
@@ -211,7 +217,6 @@ mod tests {
                 expected(&[(base, on), (second, on)], None),
                 Some(vec![(base, off), (second, off)])
             );
-            assert_eq!(expected(&[(base, off), (second, off), (beyond, off)], None), None);
             assert_eq!(
                 expected(&[(base, off), (second, off), (south, parse("rail"))], None),
                 None
@@ -224,6 +229,72 @@ mod tests {
                 None
             );
             assert_eq!(expected(&[(base, off), (second, off)], Some(beyond)), None);
+        }
+    }
+
+    #[test]
+    fn exact_three_rail_line_propagates_and_clears_end_to_end_without_old_power() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for (axis, ahead, behind, branch) in [
+            ("east_west", East, West, North),
+            ("north_south", South, North, West),
+        ] {
+            let middle = BlockPos::new(8, 8, 8);
+            let first = middle.relative(behind);
+            let last = middle.relative(ahead);
+            let end = last.relative(ahead);
+            let side = middle.relative(branch);
+            for name in ["powered_rail", "activator_rail"] {
+                let dry = block(&format!("{name}[shape={axis},powered=false,waterlogged=false]"));
+                let on = dry.with("powered", "true").unwrap();
+                let simulate = |seed, states: [(BlockPos, BlockState); 3], extra, unknown| {
+                    let initial = states.iter().find(|entry| entry.0 == seed).unwrap().1;
+                    powered_line(seed, initial, |pos| {
+                        if Some(pos) == unknown {
+                            return None;
+                        }
+                        Some(
+                            states
+                                .iter()
+                                .copied()
+                                .chain(extra)
+                                .find(|&(at, _)| at == pos)
+                                .map(|(_, state)| state)
+                                .unwrap_or_else(|| {
+                                    if pos.y == 7 {
+                                        block("stone")
+                                    } else {
+                                        BlockState::AIR
+                                    }
+                                }),
+                        )
+                    })
+                };
+                let unpowered = [(first, dry), (middle, dry), (last, dry)];
+                let powered = [(first, on), (middle, on), (last, on)];
+                let source = Some((end, block("redstone_block")));
+                assert_eq!(simulate(first, unpowered, source, None), Some(powered.to_vec()));
+                let mut middle_edits = simulate(middle, unpowered, source, None).unwrap();
+                middle_edits.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+                assert_eq!(middle_edits, powered);
+                assert_eq!(
+                    simulate(last, powered, None, None),
+                    Some(vec![(last, dry), (middle, dry), (first, dry)])
+                );
+                assert_eq!(simulate(first, powered, source, None), Some(Vec::new()));
+                assert_eq!(simulate(first, unpowered, Some((end, dry)), None), None);
+                assert_eq!(
+                    simulate(first, unpowered, Some((side, block("rail"))), None),
+                    None
+                );
+                assert_eq!(simulate(first, unpowered, source, Some(end)), None);
+                let mut wet = unpowered;
+                wet[1].1 = dry.with("waterlogged", "true").unwrap();
+                assert_eq!(simulate(first, wet, source, None), None);
+                let mut mixed = unpowered;
+                mixed[1].1 = block("detector_rail");
+                assert_eq!(simulate(first, mixed, source, None), None);
+            }
         }
     }
 

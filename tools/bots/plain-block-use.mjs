@@ -202,9 +202,10 @@ const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
 const hopperButtonFixture = process.env.MC_PLAIN_HOPPER_SIDE_BUTTON === '1'
 const hopperLockFixture = hopperButtonFixture || hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
 const railPowerPairFixture = process.env.MC_PLAIN_DIRECT_RAIL_PAIR === '1'
+const railPowerTripleFixture = process.env.MC_PLAIN_DIRECT_RAIL_TRIPLE === '1'
 const railButtonFixture = process.env.MC_PLAIN_POWERED_RAIL_BUTTON === '1'
 const railLeverFixture = process.env.MC_PLAIN_POWERED_RAIL_LEVER === '1'
-const railPowerFixture = railButtonFixture || railLeverFixture || railPowerPairFixture || process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
+const railPowerFixture = railButtonFixture || railLeverFixture || railPowerPairFixture || railPowerTripleFixture || process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
 const poweredLeverSupportFixture = process.env.MC_PLAIN_POWERED_LEVER_SUPPORT === '1'
 const poweredButtonSlabFixture = process.env.MC_PLAIN_POWERED_BUTTON_SLAB_SUPPORT === '1'
 const poweredButtonSupportFixture = poweredButtonSlabFixture || process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
@@ -5315,30 +5316,40 @@ async function check (server, actor, viewer, enabled) {
       actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
       await wait(() => have(pos, 'air'), 'powered-rail edit did not commit')
     }
-    if (railPowerPairFixture) {
+    if (railPowerPairFixture || railPowerTripleFixture) {
+      const length = railPowerTripleFixture ? 3 : 2
       for (const [name, floor] of [['powered_rail', at(-2, 1)], ['activator_rail', at(2, 1)]]) {
         const first = floor.offset(0, 1, 0)
-        const second = first.offset(0, 0, 1)
+        const rails = Array.from({ length }, (_, i) => first.offset(0, 0, i))
         const source = first.offset(0, 0, -1)
         const diagonal = source.offset(0, 0, -1).offset(1, 0, 1)
-        for (const pos of [first, second, source, diagonal]) await place('stone', 0, pos.offset(0, -1, 0))
+        for (const pos of [...rails, source, diagonal]) await place('stone', 0, pos.offset(0, -1, 0))
         actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
-        await place(name, 0, first)
-        await place(name, 0, second)
-        const exact = powered => [first, second].every(pos =>
+        for (const rail of rails) await place(name, 0, rail)
+        const exact = powered => rails.every(pos =>
           have(pos, name) && prop(pos, 'shape', 'north_south') && prop(pos, 'powered', powered))
         await place('redstone_block', 1, diagonal)
         await sendFence()
-        assert.ok(exact(false), 'diagonal-only source powered a rail pair')
+        assert.ok(exact(false), 'diagonal-only source powered a rail line')
         await place('redstone_block', 1, source)
         await sendFence()
-        console.log(`CONTROL ${actor.version}: actual adjacent source touches one end of two aligned dry ${name} tracks.`)
-        await wait(() => exact(enabled), 'two exact rails did not share one adjacent source')
+        console.log(`CONTROL ${actor.version}: actual adjacent source touches one end of ${length} aligned dry ${name} tracks.`)
+        await wait(() => exact(enabled), 'aligned rails did not share one adjacent source')
         await mine(source)
-        await wait(() => exact(false), 'the pair retained power after last actual source loss')
+        await wait(() => exact(false), 'the line retained power after last actual source loss')
         assert.ok(have(diagonal, 'redstone_block'), 'unrelated diagonal control source changed')
+        if (railPowerTripleFixture) {
+          const fourth = first.offset(0, 0, length)
+          await place('stone', 0, fourth.offset(0, -1, 0))
+          await place(name, 0, fourth)
+          await place('redstone_block', 1, source)
+          await sendFence()
+          assert.ok(exact(false) && have(fourth, name) &&
+            prop(fourth, 'shape', 'north_south') && prop(fourth, 'powered', false),
+          'four rails exceeded the admitted direct-power bound')
+        }
       }
-      console.log(`PASS ${actor.version}: two same-kind rails share one direct source without latching (opt-in ${enabled}).`)
+      console.log(`PASS ${actor.version}: ${length} same-kind rails share one direct source without latching (opt-in ${enabled}).`)
       return
     }
     for (const [name, floor] of [['powered_rail', at(-2, 3)], ['activator_rail', at(2, 2)]]) {
