@@ -295,6 +295,97 @@ pub fn stage_nether_quartz_ore_preview(
         .ok_or(BatchError::QuartzOreUnavailable(center))
 }
 
+/// The relit center of the owned post-quartz neighborhood.
+pub struct QuartzLightPreview {
+    pub center: Chunk,
+    pub variants: [morecore_world::worldgen_magma::NetherQuartzOreRun; 2],
+}
+
+/// Apply the two selected Java quartz variants before rebuilding center light.
+/// No other features, runtime structures, or saved chunks are touched.
+pub fn stage_lit_nether_quartz_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<QuartzLightPreview, BatchError> {
+    let positions = neighborhood(center)?;
+    let snapshots = stage_nether_batch(seed, &positions, workers, true)?;
+    let mut chunks: [Chunk; 9] = snapshots
+        .try_into()
+        .map_err(|_| BatchError::QuartzOreUnavailable(center))?;
+    let variants =
+        morecore_world::worldgen_features::place_seeded_offline_nether_quartz_pair(&mut chunks, seed)
+            .ok_or(BatchError::QuartzOreUnavailable(center))?;
+    let lit_inputs = chunks
+        .into_iter()
+        .map(|chunk| {
+            let pos = chunk.pos();
+            chunk
+                .into_unlit_nether_envelope()
+                .ok_or(BatchError::EnvelopeUnavailable(pos))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(QuartzLightPreview {
+        center: light_center(lit_inputs),
+        variants,
+    })
+}
+
+#[cfg(test)]
+mod quartz_light_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn native_quartz_writes_reach_lit_center_without_changing_lava_light() {
+        let center = ChunkPos::new(0, -16);
+        let before = stage_lit_carved_nether_center(0, center, 2).unwrap();
+        let QuartzLightPreview {
+            center: after,
+            variants,
+        } = stage_lit_nether_quartz_preview(0, center, 2).unwrap();
+        let native_writes =
+            include_str!("../../../tools/datagen/worldgen-nether-natural-quartz-ore-1.21.11.txt")
+                .lines()
+                .filter_map(|line| {
+                    let mut coords = line.strip_prefix("write ")?.split_whitespace();
+                    let mut next = || coords.next().unwrap().parse::<i32>().unwrap();
+                    Some([next(), next(), next()])
+                })
+                .collect::<Vec<_>>();
+        let staged_writes = variants
+            .iter()
+            .flat_map(|run| &run.attempts)
+            .flat_map(|call| call.writes.iter().copied())
+            .collect::<Vec<_>>();
+        assert_eq!(native_writes.len(), 183);
+        assert_eq!(staged_writes, native_writes);
+        let local = native_writes
+            .into_iter()
+            .filter(|[x, _, z]| x.div_euclid(16) == center.x && z.div_euclid(16) == center.z)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(local.len(), 167);
+        for x in 0..16 {
+            for z in -256..-240 {
+                for y in 0..128 {
+                    if local.contains(&[x, y, z]) {
+                        assert_eq!(before.block(x, y, z).block().name, "netherrack");
+                        assert_eq!(after.block(x, y, z).block().name, "nether_quartz_ore");
+                    } else {
+                        assert_eq!(before.block(x, y, z), after.block(x, y, z));
+                    }
+                }
+            }
+        }
+        let (old, new) = (before.block_light(), after.block_light());
+        assert_eq!((old.len(), new.len()), (18, 18));
+        assert!(old.iter().any(|layer| (0..4096).any(|i| layer.get(i) > 0)));
+        for (old, new) in old.iter().zip(new) {
+            assert!((0..4096).all(|i| old.get(i) == new.get(i)));
+        }
+    }
+}
+
 /// The freshly lit center and the earlier magma write intentions used for it.
 pub struct MagmaLightPreview {
     pub center: Chunk,
