@@ -4080,11 +4080,20 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
+        native_fixture_loopback(ProtocolVersion::V1_16_5).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_fixture_modern_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
+        native_fixture_loopback(ProtocolVersion::V1_21_11).await;
+    }
+
+    async fn native_fixture_loopback(version: ProtocolVersion) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::{
             BlockState, biome_by_name,
-            packets::{LoginS2C, PlayS2C},
+            packets::{ConfigurationC2S, ConfigurationS2C, LoginC2S, LoginS2C, PlayC2S, PlayS2C},
         };
         use morecore_protocol::{Reader, Write, frame::FrameDecoder};
         use morecore_world::{
@@ -4100,16 +4109,19 @@ mod tests {
             time::timeout,
         };
 
-        const VERSION: ProtocolVersion = ProtocolVersion::V1_16_5;
         const DIM: Dimension = Dimension::Nether;
         const DEADLINE: Duration = Duration::from_secs(15);
         const TARGET: ChunkPos = storage_io::NativeNetherFixtureRoot::TARGET;
 
-        async fn receive_target(addr: SocketAddr, name: &str) -> io::Result<Vec<u8>> {
+        async fn receive_target(
+            addr: SocketAddr,
+            name: &str,
+            version: ProtocolVersion,
+        ) -> io::Result<Vec<u8>> {
             let mut socket = TcpStream::connect(addr).await?;
             let encoder = FrameEncoder::new(None, 4);
             let mut handshake = vec![0];
-            handshake.write_varint(VERSION.protocol());
+            handshake.write_varint(version.protocol());
             handshake
                 .write_string_checked("127.0.0.1", 255)
                 .map_err(io::Error::other)?;
@@ -4118,27 +4130,88 @@ mod tests {
             socket.write_all(&encoder.frame_to_vec(&handshake)).await?;
             let mut login = vec![0];
             login.write_string_checked(name, 16).map_err(io::Error::other)?;
+            let modern = version.has_configuration_state();
+            if modern {
+                login.write_uuid(crate::profile::GameProfile::offline(name).uuid);
+            }
             socket.write_all(&encoder.frame_to_vec(&login)).await?;
 
             let mut decoder = FrameDecoder::new();
             let mut scratch = [0; 8192];
-            let mut in_play = false;
+            #[derive(PartialEq, Eq)]
+            enum Phase {
+                Login,
+                Configuration,
+                Play,
+            }
+            let mut phase = Phase::Login;
+            let mut selected_pack = false;
+            let mut saw_registry = false;
             let mut joined = false;
+            let mut loaded = false;
             loop {
                 while let Some(packet) = decoder.next_packet().map_err(io::Error::other)? {
                     let mut r = Reader::new(&packet);
-                    let id = r.varint().map_err(io::Error::other)?;
-                    if !in_play {
-                        if Some(id) != LoginS2C::Success.id(VERSION) {
+                    let id = Some(r.varint().map_err(io::Error::other)?);
+                    if phase == Phase::Login {
+                        if id != LoginS2C::Success.id(version) {
                             return Err(io::Error::other("local fixture login refused"));
                         }
-                        in_play = true;
+                        if modern {
+                            let mut reply = Vec::new();
+                            reply.write_varint(LoginC2S::LoginAcknowledged.id(version).unwrap());
+                            socket.write_all(&encoder.frame_to_vec(&reply)).await?;
+                            phase = Phase::Configuration;
+                        } else {
+                            phase = Phase::Play;
+                        }
                         continue;
                     }
-                    if Some(id) == PlayS2C::Login.id(VERSION) {
+                    if phase == Phase::Configuration {
+                        let mut reply = Vec::new();
+                        if id == ConfigurationS2C::SelectKnownPacks.id(version) {
+                            let mut known = Vec::new();
+                            known.write_varint(1);
+                            known.write_string("minecraft");
+                            known.write_string("core");
+                            known.write_string(version.name());
+                            if selected_pack || r.rest() != known {
+                                return Err(io::Error::other("unexpected local known pack offer"));
+                            }
+                            selected_pack = true;
+                            reply.write_varint(ConfigurationC2S::SelectKnownPacks.id(version).unwrap());
+                            reply.extend_from_slice(&known);
+                        } else if id == ConfigurationS2C::RegistryData.id(version) {
+                            saw_registry = true;
+                            continue;
+                        } else if id == ConfigurationS2C::FinishConfiguration.id(version) {
+                            if !selected_pack || !saw_registry || !r.is_empty() {
+                                return Err(io::Error::other("incomplete local configuration"));
+                            }
+                            reply.write_varint(ConfigurationC2S::FinishConfiguration.id(version).unwrap());
+                            phase = Phase::Play;
+                        } else {
+                            continue;
+                        }
+                        socket.write_all(&encoder.frame_to_vec(&reply)).await?;
+                        continue;
+                    }
+                    if id == PlayS2C::Login.id(version) {
                         joined = true;
                     }
-                    if joined && Some(id) == PlayS2C::MapChunk.id(VERSION) {
+                    if modern && id == PlayS2C::ChunkBatchFinished.id(version) {
+                        let mut ack = Vec::new();
+                        ack.write_varint(PlayC2S::ChunkBatchReceived.id(version).unwrap());
+                        Write::write_f32(&mut ack, 8.0);
+                        socket.write_all(&encoder.frame_to_vec(&ack)).await?;
+                    }
+                    if joined && id == PlayS2C::MapChunk.id(version) {
+                        if modern && !loaded {
+                            let mut ack = Vec::new();
+                            ack.write_varint(PlayC2S::PlayerLoaded.id(version).unwrap());
+                            socket.write_all(&encoder.frame_to_vec(&ack)).await?;
+                            loaded = true;
+                        }
                         let x = r.i32().map_err(io::Error::other)?;
                         let z = r.i32().map_err(io::Error::other)?;
                         if ChunkPos::new(x, z) == TARGET {
@@ -4154,7 +4227,12 @@ mod tests {
             }
         }
 
-        async fn play_fixture(dir: &Path, storage: PersistentChunks, name: &str) -> Vec<u8> {
+        async fn play_fixture(
+            dir: &Path,
+            storage: PersistentChunks,
+            name: &str,
+            version: ProtocolVersion,
+        ) -> Vec<u8> {
             let mut props = Properties::default();
             props.fill_defaults();
             let mut config = ServerConfig::from_parts(dir, &props, &CoreFile::default()).unwrap();
@@ -4193,7 +4271,7 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let network = task::spawn(crate::net::listen(listener, net, shutdown_rx));
             let running = task::spawn_blocking(move || game.run());
-            let packet = timeout(DEADLINE, receive_target(addr, name)).await;
+            let packet = timeout(DEADLINE, receive_target(addr, name, version)).await;
             let _ = events_tx.send(GameEvent::Shutdown);
             let _ = shutdown.send(true);
             timeout(DEADLINE, network).await.unwrap().unwrap();
@@ -4254,6 +4332,7 @@ mod tests {
             &dir.0,
             PersistentChunks::from_native_fixture_storage(worker),
             "NativeFirst",
+            version,
         )
         .await;
         assert_eq!(read_neighbor(), before);
@@ -4263,20 +4342,43 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(chunk.chunk().block(-11, 38, -245).block().name, "magma_block");
-        let body = chunk_packets(chunk.chunk(), VERSION)
+        let body = chunk_packets(chunk.chunk(), version)
             .into_iter()
             .find_map(|(kind, bytes)| (kind == PlayS2C::MapChunk).then_some(bytes))
             .unwrap();
         let mut expected = Vec::new();
-        expected.write_varint(PlayS2C::MapChunk.id(VERSION).unwrap());
+        expected.write_varint(PlayS2C::MapChunk.id(version).unwrap());
         expected.extend_from_slice(&body);
-        assert_eq!(first, expected);
+        // Modern MapChunk carries relight state. Compare the authoritative
+        // terrain prefix (coordinates, heightmaps, sections/biomes and block
+        // entity count) without relying on asynchronous light completion.
+        fn terrain_prefix(packet: &[u8], version: ProtocolVersion) -> &[u8] {
+            if !version.chunk_packet_has_light() {
+                return packet;
+            }
+            assert_eq!(version, ProtocolVersion::V1_21_11);
+            let mut r = Reader::new(packet);
+            assert_eq!(r.varint().ok(), PlayS2C::MapChunk.id(version));
+            assert_eq!(ChunkPos::new(r.i32().unwrap(), r.i32().unwrap()), TARGET);
+            for _ in 0..r.len_prefix(6).unwrap() {
+                r.varint().unwrap();
+                let byte_count = r.len_prefix(512).unwrap() * 8;
+                r.bytes(byte_count).unwrap();
+            }
+            assert!(!r.byte_array(1024 * 1024).unwrap().is_empty());
+            assert_eq!(r.varint().unwrap(), 0);
+            &packet[..packet.len() - r.remaining()]
+        }
+        assert_eq!(
+            terrain_prefix(&first, version),
+            terrain_prefix(&expected, version)
+        );
         drop(disk);
 
         let persisted = std::fs::read(&path).unwrap();
         let ordinary = PersistentChunks::start(root.path(), DIM, true).unwrap();
-        let second = play_fixture(&dir.0, ordinary, "NativeSecond").await;
-        assert_eq!(second, first);
+        let second = play_fixture(&dir.0, ordinary, "NativeSecond", version).await;
+        assert_eq!(terrain_prefix(&second, version), terrain_prefix(&first, version));
         assert_eq!(read_neighbor(), before);
         assert_eq!(std::fs::read(&path).unwrap(), persisted);
     }
