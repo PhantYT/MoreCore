@@ -438,21 +438,8 @@ pub fn stage_lit_nether_delta_preview(
     let mut chunks: [Chunk; 9] = snapshots
         .try_into()
         .map_err(|_| BatchError::DeltaUnavailable(center))?;
-    let delta = morecore_world::worldgen_nether_delta::preview_carved_nether_delta(&chunks, seed)
+    let delta = morecore_world::worldgen_nether_delta::place_seeded_offline_nether_delta(&mut chunks, seed)
         .ok_or(BatchError::DeltaUnavailable(center))?;
-    for call in &delta.attempts {
-        for write in &call.writes {
-            let [x, y, z] = write.at;
-            let dx = x.div_euclid(16) - center.x + 1;
-            let dz = z.div_euclid(16) - center.z + 1;
-            if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
-                return Err(BatchError::DeltaUnavailable(center));
-            }
-            chunks[(dz * 3 + dx) as usize]
-                .set_block_deferred_light(x, y, z, write.state)
-                .ok_or(BatchError::DeltaUnavailable(center))?;
-        }
-    }
     let chunks = chunks
         .into_iter()
         .map(|chunk| {
@@ -594,13 +581,13 @@ pub fn stage_selected_nether_stages_preview(
     use morecore_data::BlockState;
     use morecore_world::{
         worldgen_features::preview_carved_nether_selected_ores_with_gold,
-        worldgen_magma::NetherSelectedBandedOre, worldgen_nether_blobs::NetherReplacementBlob,
-        worldgen_nether_delta::preview_carved_nether_delta_then_blobs,
+        worldgen_magma::NetherSelectedBandedOre,
+        worldgen_nether_delta::place_seeded_offline_nether_delta_then_blobs,
     };
     let err = BatchError::SelectedStagesUnavailable(center);
     let snapshots = stage_nether_batch(seed, &neighborhood(center)?, workers, true)?;
     let mut scratch: [Chunk; 9] = snapshots.try_into().map_err(|_| err)?;
-    let early = preview_carved_nether_delta_then_blobs(&scratch, seed).ok_or(err)?;
+    let early = place_seeded_offline_nether_delta_then_blobs(&mut scratch, seed).ok_or(err)?;
     let apply =
         |scratch: &mut [Chunk; 9], [x, y, z]: [i32; 3], state: BlockState| -> Result<(), BatchError> {
             let dx = x.div_euclid(16) - center.x + 1;
@@ -613,23 +600,6 @@ pub fn stage_selected_nether_stages_preview(
                 .ok_or(err)?;
             Ok(())
         };
-    for call in &early.delta.attempts {
-        for write in &call.writes {
-            apply(&mut scratch, write.at, write.state)?;
-        }
-    }
-    for run in &early.blobs {
-        let state = match run.kind {
-            NetherReplacementBlob::Basalt => BlockState::parse("basalt[axis=y]"),
-            NetherReplacementBlob::Blackstone => BlockState::default_of("blackstone"),
-        }
-        .ok_or(err)?;
-        for call in &run.attempts {
-            for &pos in &call.writes {
-                apply(&mut scratch, pos, state)?;
-            }
-        }
-    }
     let ores = preview_carved_nether_selected_ores_with_gold(&scratch, seed).ok_or(err)?;
     let magma = BlockState::default_of("magma_block").ok_or(err)?;
     for call in &ores.magma {
