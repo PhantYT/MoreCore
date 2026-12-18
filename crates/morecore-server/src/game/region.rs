@@ -26,6 +26,7 @@ use super::comparator_runtime::ComparatorRuntime;
 use super::daylight_watches::{DaylightWatches, SampleStamp, periodic_daylight_due};
 use super::falling_block::FallingBlock;
 use super::ground_item::GroundItem;
+use super::passive_fixture::PassiveMob;
 use super::player::Player;
 use super::regions::{PlayerSplitPlans, RegionData, SectionPos, SectionRect, Sections, SplitPayloadTiming};
 use super::world::Chunks;
@@ -121,6 +122,8 @@ pub struct Region {
     pub players: Vec<Player>,
     pub(super) ground_items: Vec<GroundItem>,
     pub(super) falling_blocks: Vec<FallingBlock>,
+    // Migration payload only; the live diagnostic actor still uses its global slot.
+    passive_actors: Vec<PassiveMob>,
     pub(super) gravity_notification_budget: (u64, u8),
     pub(super) buttons: ButtonQueue,
     pub(super) comparators: ComparatorRuntime,
@@ -183,6 +186,7 @@ impl RegionData for Region {
         self.chunks.absorb(other.chunks);
         self.ground_items.extend(other.ground_items);
         self.falling_blocks.append(&mut other.falling_blocks);
+        self.passive_actors.append(&mut other.passive_actors);
         self.buttons.absorb(other.buttons);
         self.comparators.absorb(other.comparators);
         self.daylight_watches.absorb(other.daylight_watches);
@@ -225,6 +229,7 @@ impl RegionData for Region {
         }
         let moved_items = split_ordered(&mut self.ground_items, |item| in_part(item.chunk()));
         let falling_blocks = split_ordered(&mut self.falling_blocks, |entity| in_part(entity.chunk()));
+        let passive_actors = split_ordered(&mut self.passive_actors, |actor| in_part(actor.feet().chunk()));
         let buttons = self.buttons.split_off(|pos| in_part(pos.chunk()));
         let comparators = self.comparators.split_off(|pos| in_part(pos.chunk()));
         let daylight_watches = self.daylight_watches.split_off(|pos| in_part(pos.chunk()));
@@ -251,6 +256,7 @@ impl RegionData for Region {
             players: moved,
             ground_items: moved_items,
             falling_blocks,
+            passive_actors,
             visibility_dirty: true,
             ..Region::default()
         };
@@ -4211,6 +4217,37 @@ mod tests {
                 .map(|item| item.entity_id)
                 .collect::<Vec<_>>(),
             [1, 2]
+        );
+    }
+
+    #[test]
+    fn passive_payload_moves_by_current_feet_without_resetting_identity_or_lifetime() {
+        use super::super::passive_fixture::{Species, Step};
+
+        let west = BlockPos::new(-1, 4, 0);
+        let east = BlockPos::new(0, 4, 0);
+        let mut crossing = PassiveMob::new(42, 7, west, 100, Species::Chicken, 1);
+        crossing.commit_step(east, Step::East, 200);
+        let mut region = Region {
+            passive_actors: vec![PassiveMob::new(41, 8, west, 101, Species::Chicken, 1), crossing],
+            ..Region::default()
+        };
+        let moved = region.split_off(&[SectionPos::of(east.chunk())].into_iter().collect(), None);
+        assert_eq!(region.passive_actors.len(), 1);
+        assert_eq!(region.passive_actors[0].id, 41);
+        assert_eq!(moved.passive_actors.len(), 1);
+        let actor = &moved.passive_actors[0];
+        assert_eq!((actor.id, actor.creator(), actor.feet()), (42, 7, east));
+        assert!(!actor.expired(2499));
+        assert!(actor.expired(2500));
+        region.absorb(moved);
+        assert_eq!(
+            region
+                .passive_actors
+                .iter()
+                .map(|actor| actor.id)
+                .collect::<Vec<_>>(),
+            [41, 42]
         );
     }
 
