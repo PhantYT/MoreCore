@@ -268,3 +268,73 @@ fn selected_nether_stages_nbt_matches_every_native_light_cell_without_files() {
     }
     assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
 }
+
+#[test]
+fn cli_selected_nether_diagnostic_reads_into_bounded_owned_scratch() {
+    use morecore_nbt::{ReadLimits, Tag, read_named, write_named};
+    use morecore_server::offline_nether_batch::{
+        OfflineNetherDiagnosticError as Expected, read_selected_nether_diagnostic,
+    };
+    use morecore_types::{ChunkPos, Dimension};
+
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = EmptyWorkdir(
+        std::env::temp_dir().join(format!("morecore-nether-readback-{}-{nonce}", std::process::id())),
+    );
+    fs::create_dir(&scratch.0).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_morecore"))
+        .current_dir(&scratch.0)
+        .args(["nether-preview-nbt", "--selected-stages-lit", "0", "-1", "-16"])
+        .output()
+        .unwrap();
+    assert!(output.status.success() && output.stderr.is_empty());
+    let pos = ChunkPos::new(-1, -16);
+    let read = |bytes: &[u8]| read_selected_nether_diagnostic(bytes, 0, pos);
+    let preview = read(&output.stdout).unwrap();
+    assert_eq!(preview.terrain.pos(), pos);
+    assert_eq!(preview.terrain.dimension(), Dimension::Nether);
+    assert_eq!(preview.terrain.height(), 256);
+    assert_eq!(preview.recorded_block_light.len(), 18 * 2048);
+    assert!(preview.recorded_block_light.iter().any(|&value| value != 0));
+    for y in (0..256).step_by(4) {
+        assert_eq!(preview.terrain.biome(8, y, 4), preview.terrain.biome(8, 0, 4));
+    }
+    assert!(matches!(
+        read_selected_nether_diagnostic(&output.stdout, 1, pos),
+        Err(Expected::Envelope)
+    ));
+    assert!(matches!(
+        read_selected_nether_diagnostic(&output.stdout, 0, ChunkPos::new(-2, -16)),
+        Err(Expected::Envelope)
+    ));
+    let mut trailing = output.stdout.clone();
+    trailing.push(0);
+    assert!(matches!(read(&trailing), Err(Expected::Envelope)));
+    let (_, root) = read_named(&mut output.stdout.as_slice(), ReadLimits::default()).unwrap();
+    let mut changed = root.clone();
+    changed.insert("BlockLightBytes", Tag::ByteArray(vec![1]));
+    let mut bytes = Vec::new();
+    write_named(&mut bytes, "", &changed).unwrap();
+    assert!(matches!(read(&bytes), Err(Expected::Light)));
+
+    let Some(Tag::ByteArray(terrain)) = root.get("TerrainNbt") else {
+        panic!("no terrain");
+    };
+    let raw = terrain.iter().map(|&byte| byte as u8).collect::<Vec<_>>();
+    let (name, mut terrain) = read_named(&mut raw.as_slice(), ReadLimits::default()).unwrap();
+    terrain.insert("InhabitedTime", 99_i64);
+    let mut altered = Vec::new();
+    write_named(&mut altered, &name, &terrain).unwrap();
+    changed = root;
+    changed.insert(
+        "TerrainNbt",
+        Tag::ByteArray(altered.into_iter().map(|byte| byte as i8).collect()),
+    );
+    bytes.clear();
+    write_named(&mut bytes, "", &changed).unwrap();
+    assert!(matches!(read(&bytes), Err(Expected::Terrain)));
+    assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
+}

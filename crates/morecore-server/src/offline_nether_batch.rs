@@ -1449,3 +1449,114 @@ mod source_intent_light_tests {
         );
     }
 }
+
+/// Bounded, in-memory readback of a selected-stages NBT diagnostic.
+/// Raw recorded light remains separate and is not installed onto the chunk.
+pub struct OfflineSelectedNetherDiagnostic {
+    pub terrain: Chunk,
+    pub recorded_block_light: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OfflineNetherDiagnosticError {
+    Envelope,
+    Terrain,
+    Biome,
+    Light,
+}
+
+/// Read a selected-stages export into owned scratch. The outer envelope,
+/// normalized terrain record, position and seeded biomes must all agree.
+/// This authenticates neither terrain generation history nor recorded
+/// lighting, and must not be used to admit an artifact to a live world.
+pub fn read_selected_nether_diagnostic(
+    bytes: &[u8],
+    seed: i64,
+    center: ChunkPos,
+) -> Result<OfflineSelectedNetherDiagnostic, OfflineNetherDiagnosticError> {
+    use OfflineNetherDiagnosticError::{Biome, Envelope, Light, Terrain};
+    use morecore_data::biome_by_name;
+    use morecore_nbt::{ReadLimits, Tag, read_named_with_duplicates};
+    use morecore_types::Dimension;
+    use morecore_world::{
+        chunk_nbt::ChunkNbt,
+        light::LAYER_BYTES,
+        worldgen_climate::{LegacyNetherClimate, nether_biome},
+    };
+
+    const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
+    const MAX_CENTER: i32 = MAX_CHUNK_COORD - 1;
+    if bytes.len() > MAX_DIAGNOSTIC_BYTES
+        || !(-MAX_CENTER..=MAX_CENTER).contains(&center.x)
+        || !(-MAX_CENTER..=MAX_CENTER).contains(&center.z)
+    {
+        return Err(Envelope);
+    }
+    let mut input = bytes;
+    let (name, root, duplicates) = read_named_with_duplicates(
+        &mut input,
+        ReadLimits {
+            max_depth: 8,
+            max_bytes: MAX_DIAGNOSTIC_BYTES * 4,
+        },
+    )
+    .map_err(|_| Envelope)?;
+    if duplicates
+        || !name.is_empty()
+        || !input.is_empty()
+        || root.len() != 8
+        || root.get_str("Format") != Some("morecore:nether_selected_stages_preview_v1")
+        || root.get("Seed") != Some(&Tag::Long(seed))
+        || root.get("ChunkX") != Some(&Tag::Int(center.x))
+        || root.get("ChunkZ") != Some(&Tag::Int(center.z))
+        || root.get("LogicalHeight") != Some(&Tag::Int(128))
+        || root.get("FirstLightSection") != Some(&Tag::Int(-1))
+    {
+        return Err(Envelope);
+    }
+    let dim = Dimension::Nether;
+    let Some(Tag::ByteArray(light)) = root.get("BlockLightBytes") else {
+        return Err(Light);
+    };
+    if light.len() != (dim.height() as usize / 16 + 2) * LAYER_BYTES {
+        return Err(Light);
+    }
+    let Some(Tag::ByteArray(raw_terrain)) = root.get("TerrainNbt") else {
+        return Err(Terrain);
+    };
+    let raw = raw_terrain.iter().map(|&byte| byte as u8).collect::<Vec<_>>();
+    let default = biome_by_name("nether_wastes").ok_or(Biome)?;
+    let terrain = ChunkNbt::decode_in_dimension(&raw, center, dim.min_y(), dim.height(), default, dim)
+        .map_err(|_| Terrain)?
+        .into_chunk();
+    // Reject retained data, missing sections, duplicate tags or untrusted
+    // heightmaps instead of silently normalizing them during scratch import.
+    if ChunkNbt::from_chunk(terrain.clone())
+        .encode()
+        .map_err(|_| Terrain)?
+        != raw
+    {
+        return Err(Terrain);
+    }
+
+    let climate = LegacyNetherClimate::from_seed(seed).ok_or(Biome)?;
+    for dz in 0..4 {
+        for dx in 0..4 {
+            let at = [center.x * 4 + dx, 0, center.z * 4 + dz];
+            let expected = climate
+                .sample(at)
+                .and_then(nether_biome)
+                .and_then(biome_by_name)
+                .ok_or(Biome)?;
+            for y in (0..dim.height() as i32).step_by(4) {
+                if terrain.biome(dx * 4, y, dz * 4) != expected {
+                    return Err(Biome);
+                }
+            }
+        }
+    }
+    Ok(OfflineSelectedNetherDiagnostic {
+        terrain,
+        recorded_block_light: light.iter().map(|&byte| byte as u8).collect(),
+    })
+}
