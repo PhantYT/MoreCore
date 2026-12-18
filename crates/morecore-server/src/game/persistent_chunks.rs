@@ -62,6 +62,8 @@ enum Pending {
     Pregen(ChunkPos),
     PregenAudit(ChunkPos, Dimension),
     PregenSave(ChunkSaveToken),
+    #[cfg(test)]
+    NativeFixtureProbe(ChunkPos),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -130,6 +132,8 @@ pub(super) struct PersistentChunks {
     restore_done: FxHashMap<PlayerId, RestoreResult>,
     #[cfg(test)]
     fixture_probe_ack: Option<(Ticket, Option<PlayerId>, ChunkPos, Dimension, bool)>,
+    #[cfg(test)]
+    native_fixture_slot: Option<(Ticket, ChunkPos, Option<Completion>)>,
     failed_portal_loads: VecDeque<(ChunkPos, Instant)>,
     pub(super) pregen: Pregen,
 }
@@ -172,6 +176,8 @@ impl PersistentChunks {
             restore_done: FxHashMap::default(),
             #[cfg(test)]
             fixture_probe_ack: None,
+            #[cfg(test)]
+            native_fixture_slot: None,
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
         }
@@ -286,6 +292,8 @@ impl PersistentChunks {
                 Pending::Load(_) => load += 1,
                 Pending::PortalLoad(_) => portal += 1,
                 Pending::RestoreProbe { .. } => {}
+                #[cfg(test)]
+                Pending::NativeFixtureProbe(_) => {}
                 Pending::Save(_) => save += 1,
                 Pending::Pregen(_) | Pending::PregenAudit(_, _) | Pending::PregenSave(_) => pregen += 1,
             }
@@ -388,6 +396,67 @@ impl PersistentChunks {
         &mut self,
     ) -> Option<(Ticket, Option<PlayerId>, ChunkPos, Dimension, bool)> {
         self.fixture_probe_ack.take()
+    }
+
+    /// Test-only native admission on the ordinary disk worker. The target's
+    /// ordinary load slot remains reserved until the exact reply is collected.
+    #[cfg(test)]
+    fn reserve_native_fixture_probe(
+        &mut self,
+        pos: ChunkPos,
+        world: &WorldInfo,
+    ) -> io::Result<Option<Ticket>> {
+        if world.dimension != Dimension::Nether
+            || self.chest_fenced()
+            || self.native_fixture_slot.is_some()
+            || self.loading.contains(&pos)
+            || self.pending.len() >= CAPACITY - READ_BUDGET - WRITE_BUDGET
+            || self.pending.values().any(|work| match work {
+                Pending::Pregen(queued) => *queued == pos,
+                Pending::Save(token) | Pending::PregenSave(token) => token.pos == pos,
+                _ => false,
+            })
+        {
+            return Ok(None);
+        }
+        let ticket = match self.io.submit(DiskWork::ProbeSavedTerrain {
+            pos,
+            dimension: Dimension::Nether,
+            default_biome: world.default_biome(),
+        }) {
+            Ok(ticket) => ticket,
+            Err(error) if error.why == SubmitFailure::Busy => return Ok(None),
+            Err(error) => return Err(io::Error::other(format!("{:?}", error.why))),
+        };
+        self.pending.insert(ticket, Pending::NativeFixtureProbe(pos));
+        self.loading.insert(pos);
+        self.native_fixture_slot = Some((ticket, pos, None));
+        Ok(Some(ticket))
+    }
+
+    #[cfg(test)]
+    fn take_native_fixture_probe(&mut self, ticket: Ticket) -> Option<Completion> {
+        let (expected, pos, reply) = self.native_fixture_slot.as_ref()?;
+        if ticket != *expected || reply.is_none() {
+            return None;
+        }
+        self.loading.remove(pos);
+        self.native_fixture_slot.take()?.2
+    }
+
+    #[cfg(test)]
+    fn native_fixture_reply_matches(reply: &Completion, pos: ChunkPos) -> bool {
+        match &reply.result {
+            Ok(DiskReply::SavedTerrain {
+                pos: got,
+                dimension: Dimension::Nether,
+                ..
+            }) => *got == pos,
+            Err(failure) => matches!(&failure.work, DiskWork::ProbeSavedTerrain {
+                pos: got, dimension: Dimension::Nether, ..
+            } if *got == pos),
+            _ => false,
+        }
     }
 
     /// Submit a speculative portal read after normal tick admission. Calls never block.
@@ -743,11 +812,28 @@ impl PersistentChunks {
                 )));
             }
         }
+        #[cfg(test)]
+        if let Some(Pending::NativeFixtureProbe(pos)) = self.pending.get(&work.ticket) {
+            let matching = Self::native_fixture_reply_matches(&work, *pos);
+            if !matching {
+                return Err(io::Error::other("mismatched native fixture probe reply"));
+            }
+        }
         let pending = self
             .pending
             .remove(&work.ticket)
             .ok_or_else(|| io::Error::other("unknown world IO completion"))?;
         match pending {
+            #[cfg(test)]
+            Pending::NativeFixtureProbe(pos) => {
+                let Some((ticket, reserved, reply)) = self.native_fixture_slot.as_mut() else {
+                    return Err(io::Error::other("missing native fixture reservation"));
+                };
+                if *ticket != work.ticket || *reserved != pos || reply.is_some() {
+                    return Err(io::Error::other("mismatched native fixture reservation"));
+                }
+                *reply = Some(work);
+            }
             Pending::Load(pos) | Pending::PortalLoad(pos) => {
                 let portal = matches!(pending, Pending::PortalLoad(_));
                 if portal {
@@ -950,6 +1036,13 @@ impl PersistentChunks {
         for completion in completions {
             if chest_in_flight.is_some_and(|(ticket, _)| ticket == completion.ticket) {
                 continue;
+            }
+            #[cfg(test)]
+            if let Some(Pending::NativeFixtureProbe(pos)) = pending.get(&completion.ticket) {
+                if Self::native_fixture_reply_matches(&completion, *pos) {
+                    pending.remove(&completion.ticket);
+                    continue;
+                }
             }
             let error = match (pending.remove(&completion.ticket), completion.result) {
                 (
@@ -1215,6 +1308,37 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(3));
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn native_fixture_probe_reserves_only_exact_coordinate_while_normal_worker_loads_neighbor() {
+        let f = Fixture::new();
+        let world = WorldInfo::flat(Dimension::Nether, Default::default());
+        let target = ChunkPos::new(-1, -16);
+        let neighbor = ChunkPos::new(-2, -16);
+        let mut io = PersistentChunks::start(&f.0, world.dimension, true).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let ticket = io.reserve_native_fixture_probe(target, &world).unwrap().unwrap();
+        assert!(io.take_native_fixture_probe(ticket).is_none());
+        assert!(!io.preload_portal(target, &world).unwrap());
+        assert!(io.preload_portal(neighbor, &world).unwrap());
+        assert_eq!(io.pending.len(), 2);
+        wait_for_poll(&mut io, &mut regions, &world);
+        assert_eq!(io.portal_reads, 0);
+        assert!(!io.loading.contains(&neighbor));
+        assert!(io.loading.contains(&target));
+        assert!(io.take_native_fixture_probe(ticket.wrapping_add(1)).is_none());
+        assert!(!io.preload_portal(target, &world).unwrap());
+        let actual = io.take_native_fixture_probe(ticket).unwrap();
+        assert_eq!(actual.ticket, ticket);
+        assert!(matches!(actual.result, Ok(DiskReply::SavedTerrain {
+            pos, dimension: Dimension::Nether, present: false
+        }) if pos == target));
+        assert!(io.take_native_fixture_probe(ticket).is_none());
+        assert!(io.preload_portal(target, &world).unwrap());
+        wait_for_poll(&mut io, &mut regions, &world);
+        assert_eq!(regions.iter().count(), 0);
+        assert!(!f.0.join("DIM-1/region/r.-1.-1.mca").exists());
     }
 
     #[test]
