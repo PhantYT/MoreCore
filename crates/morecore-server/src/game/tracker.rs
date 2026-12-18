@@ -171,6 +171,8 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
     } else {
         FxHashSet::default()
     };
+    let has_delivered_view =
+        !region.ground_items.is_empty() && region.players.iter().any(|player| !player.view.sent.is_empty());
     let mut index = 0;
     while index < region.ground_items.len() {
         let item = &mut region.ground_items[index];
@@ -218,38 +220,43 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
             pitch: 0.0,
             on_ground: fall == FallStep::Rested,
         });
-        let mut moves = movement.as_ref().map(|packet| Frames::new(packet, ctx.encoder));
-        let chunk = item.chunk();
-        let mut merge_updates = merged
-            .contains(&item.entity_id)
-            .then(|| ItemStackUpdates::new(appearance));
-        for p in &mut region.players {
-            let visible = !p.removed
-                && !p.conn.is_closed()
-                && p.awaiting_teleport.is_none()
-                && !p.dimension_switch_pending
-                && p.view.sent.contains(&chunk)
-                && (p.version != ProtocolVersion::V1_16_5 || (0.0..256.0).contains(&item.pos[1]));
-            if visible {
-                if item.has_viewer(p.id) {
-                    if let Some(updates) = &mut merge_updates {
-                        updates.send(&mut p.conn);
+        // A region with no delivered chunks cannot discover a new recipient.
+        // Old recipients still need removal; item physics and plates run regardless.
+        if has_delivered_view || item.has_any_viewers() {
+            let mut moves = movement.as_ref().map(|packet| Frames::new(packet, ctx.encoder));
+            let chunk = item.chunk();
+            let mut merge_updates = merged
+                .contains(&item.entity_id)
+                .then(|| ItemStackUpdates::new(appearance));
+            for p in &mut region.players {
+                let visible = !p.removed
+                    && !p.conn.is_closed()
+                    && p.awaiting_teleport.is_none()
+                    && !p.dimension_switch_pending
+                    && p.view.sent.contains(&chunk)
+                    && (p.version != ProtocolVersion::V1_16_5 || (0.0..256.0).contains(&item.pos[1]));
+                if visible {
+                    if item.has_viewer(p.id) {
+                        if let Some(updates) = &mut merge_updates {
+                            updates.send(&mut p.conn);
+                        }
+                        if let Some(frame) = moves.as_mut().and_then(|packets| packets.get(p.version)) {
+                            p.conn.send_frame(frame);
+                        }
+                    } else if let Some((spawn, metadata)) =
+                        reserve_ground_view(item, appearance, p.id, p.version)
+                    {
+                        p.conn.send(&spawn);
+                        p.conn.send(&metadata);
                     }
-                    if let Some(frame) = moves.as_mut().and_then(|packets| packets.get(p.version)) {
-                        p.conn.send_frame(frame);
-                    }
-                } else if let Some((spawn, metadata)) = reserve_ground_view(item, appearance, p.id, p.version)
-                {
-                    p.conn.send(&spawn);
-                    p.conn.send(&metadata);
+                } else if item.remove_viewer(p.id) {
+                    forget_ground_item(p, item.entity_id);
                 }
-            } else if item.remove_viewer(p.id) {
-                forget_ground_item(p, item.entity_id);
             }
         }
 
         let mut collected_any = false;
-        if item.ready_for_pickup(ctx.tick) {
+        if item.can_scan_pickups(ctx.tick) {
             for index in 0..region.players.len() {
                 let Some(stack) = item.stack() else { break };
                 let p = &mut region.players[index];

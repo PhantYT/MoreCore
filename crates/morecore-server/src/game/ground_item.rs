@@ -318,6 +318,15 @@ impl GroundItem {
         self.viewers.contains(&id)
     }
 
+    pub(super) fn has_any_viewers(&self) -> bool {
+        !self.viewers.is_empty()
+    }
+
+    /// The regional collector loop only admits established item viewers.
+    pub(super) fn can_scan_pickups(&self, now: u64) -> bool {
+        self.has_any_viewers() && self.ready_for_pickup(now)
+    }
+
     #[cfg(test)]
     pub fn viewers(&self) -> impl Iterator<Item = PlayerId> + '_ {
         self.viewers.iter().copied()
@@ -808,6 +817,34 @@ mod tests {
         assert_eq!(item.take(40, 2), Some(gold(2)));
         assert_eq!(item.take(40, 1), None);
         assert!(item.appearance().is_none());
+    }
+
+    #[test]
+    fn skipping_unwatched_pickup_search_preserves_ordered_candidates() {
+        for mask in 0..16 {
+            let players = [7, 2, 19, 3];
+            let mut item = drop_at(25);
+            for (index, id) in players.into_iter().enumerate() {
+                if mask & (1 << index) != 0 {
+                    assert!(item.add_viewer(id));
+                }
+            }
+            for now in [24, 34, 35, 6024, 6025] {
+                let candidates = |admit| {
+                    players
+                        .into_iter()
+                        .filter(|&id| admit && item.has_viewer(id))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    candidates(item.can_scan_pickups(now)),
+                    candidates(item.ready_for_pickup(now))
+                );
+                if mask == 0 {
+                    assert!(!item.can_scan_pickups(now));
+                }
+            }
+        }
     }
 
     #[test]
