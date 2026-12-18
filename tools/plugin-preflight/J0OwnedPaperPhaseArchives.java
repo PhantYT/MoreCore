@@ -6,6 +6,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 public final class J0OwnedPaperPhaseArchives {
     private static final String RESOURCE = "owned/phase.txt";
@@ -53,9 +55,46 @@ public final class J0OwnedPaperPhaseArchives {
             require(result.equals(name + ":" + method));
         }
 
+        String statusCommand() throws ReflectiveOperationException {
+            return (String) scoped(loader, () -> entry.getMethod("statusCommand").invoke(fixture));
+        }
+
         @Override public void close() throws java.io.IOException {
             loader.close();
             require(loader.getResource(RESOURCE) == null);
+        }
+    }
+
+    // The host publishes the fixed, scoped command set only after both enable phases succeed.
+    // The map stays private so admission cannot escape to an older or partially enabled archive.
+    private static final class HostCommands {
+        private final Map<String, Archive> pending = new LinkedHashMap<>();
+        private Map<String, Archive> active = Map.of();
+
+        void stage(Archive archive) {
+            var name = archive.name.equals("Provider") ? "provider:status" : "consumer:status";
+            require(active.isEmpty() && pending.putIfAbsent(name, archive) == null);
+        }
+
+        void publish() {
+            require(active.isEmpty() && pending.size() == 2);
+            active = Map.copyOf(pending);
+            pending.clear();
+        }
+
+        void revoke() {
+            active = Map.of();
+            pending.clear();
+        }
+
+        String dispatch(String name) throws ReflectiveOperationException {
+            var owner = active.get(name);
+            return owner == null ? "unavailable" : owner.statusCommand();
+        }
+
+        void requireHidden() throws ReflectiveOperationException {
+            require(dispatch("provider:status").equals("unavailable")
+                && dispatch("consumer:status").equals("unavailable"));
         }
     }
 
@@ -80,9 +119,11 @@ public final class J0OwnedPaperPhaseArchives {
         var trace = new ArrayList<String>();
         var loaded = new HashSet<String>();
         var enabled = new HashSet<String>();
+        var commands = new HostCommands();
         try (var provider = new Archive("Provider", "provider-owned.jar");
              var consumer = new Archive("Consumer", "consumer-owned.jar")) {
             for (var step : EXPECTED_PLAN) {
+                commands.requireHidden();
                 var parts = step.split(":", 2);
                 var phase = parts[0];
                 var archive = parts[1].equals("Provider") ? provider : consumer;
@@ -110,6 +151,7 @@ public final class J0OwnedPaperPhaseArchives {
                     try {
                         archive.callback("enable", archive == consumer ? failStartup : failPostworld);
                         require(enabled.add(archive.name));
+                        commands.stage(archive);
                     } catch (InvocationTargetException error) {
                         require(archive == consumer ? failStartup && enabled.isEmpty()
                             : failPostworld && enabled.equals(java.util.Set.of("Consumer")));
@@ -118,6 +160,9 @@ public final class J0OwnedPaperPhaseArchives {
                             && primary.getMessage().equals("owned " + phase + " failure"));
                         require(thread.getContextClassLoader() == host);
                         trace.add(step + ":failed");
+                        commands.revoke();
+                        commands.requireHidden();
+                        trace.add("commands-withheld");
                         try {
                             archive.callback("abort", failAbort);
                             trace.add("abort:" + archive.name);
@@ -157,6 +202,17 @@ public final class J0OwnedPaperPhaseArchives {
             }
             if (!failStartup && !failPostworld) {
                 require(enabled.size() == 2);
+                commands.requireHidden();
+                commands.publish();
+                require(commands.dispatch("status").equals("unavailable"));
+                require(commands.dispatch("consumer:status").equals("Consumer:status"));
+                require(thread.getContextClassLoader() == host);
+                require(commands.dispatch("provider:status").equals("Provider:status"));
+                require(thread.getContextClassLoader() == host);
+                trace.add("commands-dispatched");
+                commands.revoke();
+                commands.requireHidden();
+                trace.add("commands-revoked");
                 provider.callback("disable", false);
                 consumer.callback("disable", false);
                 trace.add("disable:Provider");
@@ -166,6 +222,7 @@ public final class J0OwnedPaperPhaseArchives {
             }
         }
         require(thread.getContextClassLoader() == host);
+        commands.requireHidden();
         trace.add("archives-closed");
         trace.forEach(System.out::println);
     }

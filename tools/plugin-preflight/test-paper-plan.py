@@ -62,6 +62,10 @@ def check_owned_phase_archives(root, java, javac, plan, java_release):
               if (f) throw new IllegalStateException("owned abort failure");
               return OWNER + ":abort";
             }
+            public String statusCommand() throws Exception {
+              scoped(); if (!enabled || finished) throw new AssertionError("command outside enabled lifetime");
+              return OWNER + ":status";
+            }
             public String disable(boolean f) throws Exception {
               scoped(); if (!enabled || finished) throw new AssertionError("bad disable");
               finished = true;
@@ -82,23 +86,26 @@ def check_owned_phase_archives(root, java, javac, plan, java_release):
     callbacks = [java, str(HERE / "J0OwnedPaperPhaseArchives.java")]
     positive = subprocess.run(callbacks + ["success"] + plan, cwd=root, capture_output=True, timeout=10)
     assert positive.returncode == 0 and not positive.stderr, positive.stderr
-    assert positive.stdout.decode().splitlines() == plan + ["disable:Provider", "disable:Consumer", "archives-closed"]
+    assert positive.stdout.decode().splitlines() == plan + [
+        "commands-dispatched", "commands-revoked", "disable:Provider", "disable:Consumer", "archives-closed"]
     negative = subprocess.run(callbacks + ["consumer-fails"] + plan, cwd=root, capture_output=True, timeout=10)
     assert negative.returncode == 0 and not negative.stderr, negative.stderr
     assert negative.stdout.decode().splitlines() == plan[:4] + [
-        "startup:Consumer:failed", "abort:Consumer", "archives-closed"]
+        "startup:Consumer:failed", "commands-withheld", "abort:Consumer", "archives-closed"]
     for mode, abort in [("provider-fails", "abort:Provider"),
                         ("provider-abort-fails", "abort:Provider:failed")]:
         postworld_failure = subprocess.run(callbacks + [mode] + plan, cwd=root,
                                            capture_output=True, timeout=10)
         assert postworld_failure.returncode == 0 and not postworld_failure.stderr, postworld_failure.stderr
         assert postworld_failure.stdout.decode().splitlines() == plan[:-1] + [
-            "postworld:Provider:failed", abort, "disable:Consumer", "archives-closed"]
+            "postworld:Provider:failed", "commands-withheld", abort, "disable:Consumer", "archives-closed"]
     double_cleanup = subprocess.run(callbacks + ["both-cleanups-fail"] + plan, cwd=root,
                                     capture_output=True, timeout=10)
     assert double_cleanup.returncode == 0 and not double_cleanup.stderr, double_cleanup.stderr
     assert double_cleanup.stdout.decode().splitlines() == plan[:-1] + [
-        "postworld:Provider:failed", "abort:Provider:failed", "disable:Consumer:failed", "archives-closed"]
+        "postworld:Provider:failed", "commands-withheld", "abort:Provider:failed",
+        "disable:Consumer:failed", "archives-closed"]
+    print("Owned phase commands: dispatched after both enables, withheld on failure, revoked before disable")
     print("Owned phase rollback: both cleanup failures suppressed in order; both archives closed")
     malformed = subprocess.run(callbacks + ["success"] + plan[:-1], cwd=root, capture_output=True, timeout=10)
     assert malformed.returncode != 0 and not malformed.stdout
