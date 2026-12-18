@@ -1,0 +1,189 @@
+//! Explicitly opt-in, repository-owned J0-1 lifecycle. Never reads a user JAR.
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const LIMIT: Duration = Duration::from_secs(15);
+const MAX_FRAME: u64 = 128;
+const SOURCE: &str = include_str!("../../../tools/plugin-preflight/J0LifecycleWorker.java");
+
+pub(crate) struct OwnedJava {
+    dir: PathBuf,
+    child: Option<Child>,
+    input: Option<ChildStdin>,
+    state: Arc<AtomicBool>,
+    lines: std::sync::mpsc::Receiver<Vec<u8>>,
+}
+
+fn clean_command(tool: &Path) -> Command {
+    let mut command = Command::new(tool);
+    command.env_clear();
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    command
+}
+
+fn wait_bounded(child: &mut Child) -> Result<ExitStatus, String> {
+    let end = Instant::now() + LIMIT;
+    while Instant::now() < end {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            return Ok(status);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err("owned Java subprocess deadline".into())
+}
+
+impl OwnedJava {
+    pub(crate) fn start(java: &Path) -> Result<Self, String> {
+        if !java.is_absolute() || !java.is_file() {
+            return Err("owned Java fixture needs an explicit absolute JDK java executable".into());
+        }
+        let dir = std::env::temp_dir().join(format!("morecore-owned-java-{}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&dir)
+            .map_err(|error| format!("cannot reserve owned Java scratch: {error}"))?;
+        let (sender, lines) = std::sync::mpsc::sync_channel(1);
+        let mut fixture = Self {
+            dir,
+            child: None,
+            input: None,
+            state: Arc::new(AtomicBool::new(false)),
+            lines,
+        };
+        let source = fixture.dir.join("J0LifecycleWorker.java");
+        std::fs::write(&source, SOURCE)
+            .map_err(|error| format!("cannot write owned Java source: {error}"))?;
+        let mut compile = clean_command(java)
+            .current_dir(&fixture.dir)
+            .args(["-m", "jdk.compiler/com.sun.tools.javac.Main", "-proc:none", "-d"])
+            .arg(&fixture.dir)
+            .arg(&source)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("cannot start owned javac: {error}"))?;
+        let outcome = wait_bounded(&mut compile);
+        if outcome.is_err() {
+            let _ = compile.kill();
+            let _ = compile.wait();
+        }
+        if !outcome?.success() {
+            return Err("owned Java compilation failed".into());
+        }
+        let child = clean_command(java)
+            .current_dir(&fixture.dir)
+            .args(["-Xmx128m", "-cp"])
+            .arg(&fixture.dir)
+            .args(["J0LifecycleWorker", "--fixture-owned-archive-bootstrap"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|error| format!("cannot start owned Java: {error}"))?;
+        fixture.child = Some(child);
+        let child = fixture.child.as_mut().expect("started child");
+        fixture.input = child.stdin.take();
+        let stdout = child.stdout.take().ok_or("missing owned Java stdout")?;
+        let state = fixture.state.clone();
+        std::thread::Builder::new()
+            .name("morecore-owned-java".into())
+            .spawn(move || {
+                let mut output = BufReader::new(stdout);
+                loop {
+                    let mut frame = Vec::new();
+                    if output
+                        .by_ref()
+                        .take(MAX_FRAME + 1)
+                        .read_until(b'\n', &mut frame)
+                        .is_err()
+                        || frame.len() as u64 > MAX_FRAME
+                        || frame.last() != Some(&b'\n')
+                    {
+                        break;
+                    }
+                    if frame == b"OK COMMAND pong\n" {
+                        state.store(true, Ordering::Release);
+                    }
+                    if sender.try_send(frame).is_err() {
+                        break;
+                    }
+                }
+                state.store(false, Ordering::Release);
+            })
+            .map_err(|error| format!("cannot supervise owned Java: {error}"))?;
+        for (request, reply) in [
+            ("HELLO J0-1", "OK READY"),
+            ("LOAD", "OK LOAD"),
+            ("ENABLE", "OK ENABLE"),
+            ("REGISTERED", "OK REGISTERED ping"),
+            ("SERVICE permissions", "OK SERVICE permissions"),
+            ("COMMAND ping", "OK COMMAND pong"),
+        ] {
+            fixture.exchange(request, reply)?;
+        }
+        if !fixture.state.load(Ordering::Acquire) {
+            return Err("owned Java exited during startup".into());
+        }
+        Ok(fixture)
+    }
+
+    fn exchange(&mut self, request: &str, reply: &str) -> Result<(), String> {
+        let input = self.input.as_mut().ok_or("missing owned Java stdin")?;
+        writeln!(input, "{request}").map_err(|error| format!("cannot write owned J0 command: {error}"))?;
+        let expected = format!("{reply}\n");
+        if self.lines.recv_timeout(LIMIT).as_deref().ok() == Some(expected.as_bytes()) {
+            Ok(())
+        } else {
+            Err(format!(
+                "owned Java did not acknowledge the fixed J0 request {request}"
+            ))
+        }
+    }
+
+    pub(crate) fn active(&self) -> Arc<AtomicBool> {
+        self.state.clone()
+    }
+
+    pub(crate) fn stop(mut self) -> Result<(), String> {
+        self.state.store(false, Ordering::Release);
+        for (request, reply) in [
+            ("DISABLE", "OK DISABLE"),
+            ("REGISTERED", "OK REGISTERED"),
+            ("STOP", "OK STOP"),
+        ] {
+            self.exchange(request, reply)?;
+        }
+        drop(self.input.take());
+        let status = wait_bounded(self.child.as_mut().ok_or("missing owned Java child")?)?;
+        self.child = None;
+        if !status.success()
+            || self.lines.recv_timeout(LIMIT) != Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        {
+            return Err("owned J0 worker did not stop cleanly".into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OwnedJava {
+    fn drop(&mut self) {
+        self.state.store(false, Ordering::Release);
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}

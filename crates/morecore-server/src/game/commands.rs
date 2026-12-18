@@ -5595,7 +5595,11 @@ pub(super) fn run_measured(
         "plugins" if args.is_empty() => reply(
             g,
             src,
-            Text::literal("Loaded plugins (0). The Java/Paper plugin bridge is not implemented."),
+            Text::literal(if g.owned_java_fixture_active() {
+                "Loaded plugins (0). Owned Java lifecycle fixture active: OwnedLifecycle (not Bukkit)."
+            } else {
+                "Loaded plugins (0). The Java/Paper plugin bridge is not implemented."
+            }),
         ),
         "tps" => {
             let (avg, max) = g.stats.mspt();

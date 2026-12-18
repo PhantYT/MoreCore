@@ -17,6 +17,7 @@ mod bridge_preflight;
 mod chest_recover;
 mod nether_fortress_plan;
 mod nether_preview;
+mod owned_java;
 mod paper_plan;
 mod plugin_plan;
 mod world_import;
@@ -401,13 +402,25 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     // Open the managed world and validate all startup state before accepting any connection.
-    let game = Game::new(
+    let mut game = Game::new(
         Arc::clone(&config),
         Arc::clone(&shared),
         events_rx,
         shutdown_tx,
         dir,
     )?;
+    let owned_java = std::env::var_os("MORECORE_OWNED_JAVA_FIXTURE")
+        .map(|java| {
+            if !config.bind.ip().is_loopback() {
+                return Err("owned Java fixture requires an explicit loopback bind".into());
+            }
+            owned_java::OwnedJava::start(Path::new(&java))
+        })
+        .transpose()?;
+    if let Some(java) = &owned_java {
+        game.set_owned_java_fixture(java.active());
+        tracing::info!("Owned Java archive enabled (experimental fixture; Bukkit not enabled)");
+    }
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind(config.bind))
         .map_err(|e| format!("**** FAILED TO BIND TO PORT! {}: {e}", config.bind))?;
@@ -429,8 +442,13 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
     runtime.shutdown_timeout(Duration::from_secs(3));
     // Dropping the last network reference drains the accepted access-list writes.
     drop(shared);
+    let java_stop = owned_java.map_or(Ok(()), |java| {
+        java.stop()?;
+        tracing::info!("Owned Java archive disabled");
+        Ok(())
+    });
     tracing::info!("Stopped");
-    result
+    result.and(java_stop)
 }
 
 fn warn_about_settings(config: &ServerConfig) {

@@ -899,6 +899,7 @@ pub struct Game {
     portal_tickets: FxHashMap<PlayerId, PortalTicket>,
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
     passive_chicken: Option<passive_fixture::Chicken>,
+    owned_java_fixture: Option<Arc<std::sync::atomic::AtomicBool>>,
     passive_stand: Option<stand_fixture::Stand>,
     boss_bars: bossbar::BossBars,
     scoreboard: scoreboard::Scoreboard,
@@ -913,6 +914,16 @@ pub struct Game {
 }
 
 impl Game {
+    pub fn set_owned_java_fixture(&mut self, state: Arc<std::sync::atomic::AtomicBool>) {
+        self.owned_java_fixture = Some(state);
+    }
+
+    fn owned_java_fixture_active(&self) -> bool {
+        self.owned_java_fixture
+            .as_ref()
+            .is_some_and(|state| state.load(std::sync::atomic::Ordering::Acquire))
+    }
+
     pub fn new(
         config: Arc<ServerConfig>,
         net: Arc<NetShared>,
@@ -1006,6 +1017,7 @@ impl Game {
             portal_tickets: FxHashMap::default(),
             end_gateway_passages: FxHashMap::default(),
             passive_chicken: None,
+            owned_java_fixture: None,
             passive_stand: None,
             boss_bars: bossbar::BossBars::default(),
             scoreboard: scoreboard::Scoreboard::default(),

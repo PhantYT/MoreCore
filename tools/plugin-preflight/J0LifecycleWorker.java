@@ -506,11 +506,34 @@ public final class J0LifecycleWorker {
         }
     }
 
+    /** Fixed archive contract; no externally named classes or registration payloads. */
+    public static final class FixedOwnedBootstrap {
+        private static int phase;
+        private static void at(int expected) {
+            if (phase != expected ||
+                Thread.currentThread().getContextClassLoader() != FixedOwnedBootstrap.class.getClassLoader())
+                throw new IllegalStateException("owned bootstrap lifecycle/scope");
+        }
+
+        public static void load() { at(0); phase = 1; }
+        public static void enable() { at(1); phase = 2; }
+        public static String service() { at(2); return "permissions"; }
+        public static String command() { at(2); return "pong"; }
+        public static void disable() { at(2); phase = 3; }
+    }
+
     private static final class FixedArchiveLoader extends ClassLoader {
         FixedArchiveLoader() { super(ClassLoader.getPlatformClassLoader()); }
 
         Class<?> definePlacement() throws IOException {
-            String name = "J0LifecycleWorker$FixedOwnedPlacement";
+            return defineFixed("J0LifecycleWorker$FixedOwnedPlacement");
+        }
+
+        Class<?> defineBootstrap() throws IOException {
+            return defineFixed("J0LifecycleWorker$FixedOwnedBootstrap");
+        }
+
+        private Class<?> defineFixed(String name) throws IOException {
             String entry = name + ".class";
             byte[] compiled;
             try (var source = J0LifecycleWorker.class.getResourceAsStream("/" + entry)) {
@@ -578,7 +601,69 @@ public final class J0LifecycleWorker {
         }
     }
 
+    private static Object invokeOwnedBootstrap(Class<?> type, String method)
+            throws ReflectiveOperationException {
+        var thread = Thread.currentThread();
+        var original = thread.getContextClassLoader();
+        thread.setContextClassLoader(type.getClassLoader());
+        try {
+            return type.getMethod(method).invoke(null);
+        } finally {
+            thread.setContextClassLoader(original);
+        }
+    }
+
+    private static int runOwnedArchiveBootstrap() {
+        try {
+            exchangeOwnedArchive("HELLO J0-1", "OK READY");
+            if (!"LOAD".equals(request())) return 2;
+            var loader = new FixedArchiveLoader();
+            var type = loader.defineBootstrap();
+            if (type.getClassLoader() != loader) return 2;
+            invokeOwnedBootstrap(type, "load");
+            ownedArchiveReply("OK LOAD");
+            if (!"ENABLE".equals(request())) return 2;
+            invokeOwnedBootstrap(type, "enable");
+            try {
+                ownedArchiveReply("OK ENABLE");
+                boolean disabling = false;
+                for (String frame; !disabling && (frame = request()) != null;) {
+                    switch (frame) {
+                        case "REGISTERED" -> ownedArchiveReply("OK REGISTERED ping");
+                        case "SERVICE permissions" -> {
+                            if (!"permissions".equals(invokeOwnedBootstrap(type, "service"))) return 2;
+                            ownedArchiveReply("OK SERVICE permissions");
+                        }
+                        case "COMMAND ping" -> {
+                            if (!"pong".equals(invokeOwnedBootstrap(type, "command"))) return 2;
+                            ownedArchiveReply("OK COMMAND pong");
+                        }
+                        case "DISABLE" -> disabling = true;
+                        default -> ownedArchiveReply("ERR COMMAND");
+                    }
+                }
+                if (!disabling) return 2;
+            } finally {
+                invokeOwnedBootstrap(type, "disable");
+            }
+            ownedArchiveReply("OK DISABLE");
+            for (String frame; (frame = request()) != null;) {
+                switch (frame) {
+                    case "STOP" -> { ownedArchiveReply("OK STOP"); return 0; }
+                    case "REGISTERED" -> ownedArchiveReply("OK REGISTERED");
+                    default -> ownedArchiveReply("ERR STATE");
+                }
+            }
+        } catch (IOException | ReflectiveOperationException ignored) {
+            // Fixed wire only; do not echo callback errors or input bytes.
+        }
+        return 2;
+    }
+
     public static void main(String[] args) throws InterruptedException {
+        if (args.length == 1 && args[0].equals("--fixture-owned-archive-bootstrap")) {
+            System.exit(runOwnedArchiveBootstrap());
+        }
         if (args.length == 1 && (args[0].equals("--fixture-owned-archive-allow")
                 || args[0].equals("--fixture-owned-archive-cancel"))) {
             System.exit(runOwnedArchivePlacement(args[0].endsWith("cancel")));
