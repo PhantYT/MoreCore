@@ -292,7 +292,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid> | /morecore test-stand <spawn|remove|arms on|off|baseplate on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb> | /morecore test-stand <spawn|remove|arms on|off|baseplate on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
     },
     Command {
         names: &["op"],
@@ -1320,7 +1320,7 @@ fn options<'a>(
         ("morecore", ["test-stand"]) => &["spawn", "remove", "arms", "baseplate"],
         ("morecore", ["test-stand", "arms" | "baseplate"]) => &["on", "off"],
         ("morecore", ["test-chicken"]) => &["spawn", "remove", "step", "wander"],
-        ("morecore", ["test-chicken", "wander"]) => &["on", "off", "avoid"],
+        ("morecore", ["test-chicken", "wander"]) => &["on", "off", "avoid", "climb"],
         ("morecore", ["test-chicken", "step"]) => super::passive_fixture::STEP_NAMES,
         ("morecore", ["stats"]) => &["queues"],
         ("morecore", ["test-pickaxe"]) => TEST_PICKAXES,
@@ -6401,8 +6401,12 @@ pub(super) fn run_measured(
                     Err(message) => error(g, src, Text::literal(message)),
                 }
             }
-            ["test-chicken", "wander", toggle @ ("on" | "off" | "avoid")] => {
-                match g.set_test_chicken_wandering(*toggle != "off", *toggle == "avoid") {
+            [
+                "test-chicken",
+                "wander",
+                toggle @ ("on" | "off" | "avoid" | "climb"),
+            ] => {
+                match g.set_test_chicken_wandering(*toggle != "off", *toggle == "avoid", *toggle == "climb") {
                     Ok(()) => reply(
                         g,
                         src,
@@ -6439,7 +6443,7 @@ pub(super) fn run_measured(
                 g,
                 src,
                 Text::literal(
-                    "Usage: /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid>",
+                    "Usage: /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb>",
                 ),
             ),
         },
@@ -8682,7 +8686,7 @@ mod tests {
                 );
                 assert_eq!(
                     options_at(&["morecore", "test-chicken", "wander"]),
-                    ["on", "off", "avoid"]
+                    ["on", "off", "avoid", "climb"]
                 );
                 assert_eq!(
                     options_at(&["morecore", "test-chicken", "step"]),

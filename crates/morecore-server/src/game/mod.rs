@@ -1596,7 +1596,7 @@ impl Game {
             .passive_chicken
             .as_ref()
             .ok_or("No passive chicken exists.")?;
-        let to = self.check_chicken_step(entity, step)?;
+        let to = self.check_chicken_step(entity, step, false)?;
         let mut entity = self.passive_chicken.take().expect("checked passive chicken");
         entity.commit_step(to, step, self.tick);
         self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Step);
@@ -1604,7 +1604,12 @@ impl Game {
         Ok(to)
     }
 
-    fn set_test_chicken_wandering(&mut self, enabled: bool, avoid: bool) -> Result<(), &'static str> {
+    fn set_test_chicken_wandering(
+        &mut self,
+        enabled: bool,
+        avoid: bool,
+        climb: bool,
+    ) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken
             .as_mut()
@@ -1614,6 +1619,7 @@ impl Game {
         }
         entity.set_wandering(enabled, self.tick);
         entity.set_wander_avoidance(avoid);
+        entity.set_wander_climbing(climb);
         Ok(())
     }
 
@@ -1621,6 +1627,7 @@ impl Game {
         &self,
         entity: &passive_fixture::Chicken,
         step: passive_fixture::Step,
+        autonomously: bool,
     ) -> Result<BlockPos, &'static str> {
         let (from, to) = entity.plan_step(step, self.tick)?;
         let world = self.worlds[Dimension::Overworld as usize]
@@ -1632,8 +1639,26 @@ impl Game {
             return Err("The passive chicken can only step inside one loaded region.");
         }
         world.validate_spawn_landing(from)?;
-        world.validate_spawn_landing(to)?;
-        Ok(to)
+        let landing = world.validate_spawn_landing(to);
+        if landing.is_ok() {
+            return Ok(to);
+        }
+        let Some(up) = entity.wander_step_up(to).filter(|_| autonomously) else {
+            return landing.map(|()| to);
+        };
+        let clear_overhead = from_owner
+            .and_then(|owner| world.regions.get(owner))
+            .and_then(|region| {
+                region
+                    .chunks
+                    .loaded_terrain_block(BlockPos::new(from.x, from.y + 2, from.z))
+            })
+            == Some(morecore_data::BlockState::AIR);
+        if !clear_overhead {
+            return Err("The passive chicken needs clear overhead for an elevated step.");
+        }
+        world.validate_spawn_landing(up)?;
+        Ok(up)
     }
 
     fn touch_test_chicken(&mut self, actor: PlayerId, target: i32) {
@@ -1759,9 +1784,11 @@ impl Game {
             && !self.player(owner).conn.is_closed();
         let movement = if active {
             entity.due_wander_step(self.tick).and_then(|preferred| {
-                entity
-                    .wander_candidates(preferred)
-                    .find_map(|step| self.check_chicken_step(&entity, step).ok().map(|to| (to, step)))
+                entity.wander_candidates(preferred).find_map(|step| {
+                    self.check_chicken_step(&entity, step, true)
+                        .ok()
+                        .map(|to| (to, step))
+                })
             })
         } else {
             None

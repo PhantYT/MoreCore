@@ -74,6 +74,7 @@ struct Wander {
     due: u64,
     heading: usize,
     avoid: bool,
+    climb: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,6 +141,7 @@ impl Chicken {
                 due: now.saturating_add(WANDER_INTERVAL),
                 heading: 0,
                 avoid: false,
+                climb: false,
             });
         } else {
             self.wander = None;
@@ -150,6 +152,18 @@ impl Chicken {
         if let Some(wander) = &mut self.wander {
             wander.avoid = avoid;
         }
+    }
+
+    pub fn set_wander_climbing(&mut self, climb: bool) {
+        if let Some(wander) = &mut self.wander {
+            wander.climb = climb;
+        }
+    }
+
+    /// The caller checks source overhead and the full elevated landing column.
+    pub fn wander_step_up(&self, flat_destination: BlockPos) -> Option<BlockPos> {
+        (self.feet.y == self.origin.y && self.wander.as_ref().is_some_and(|wander| wander.climb))
+            .then(|| BlockPos::new(flat_destination.x, flat_destination.y + 1, flat_destination.z))
     }
 
     /// Take at most one scheduled heading per tick. Missed intervals are never replayed.
@@ -393,6 +407,21 @@ mod tests {
         assert!(!entity.may_feed(5));
         assert!(!entity.may_feed(99));
         assert_eq!(entity.next_contact, 30);
+    }
+
+    #[test]
+    fn wander_climbing_is_opt_in_and_cannot_stack_height_steps() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let start = BlockPos::new(0, 4, 0);
+        let mut chicken = Chicken::new(1, 21, start, 0, canonical);
+        chicken.set_wandering(true, 0);
+        let east = Step::East.destination(start);
+        assert_eq!(chicken.wander_step_up(east), None);
+        chicken.set_wander_climbing(true);
+        assert_eq!(chicken.wander_step_up(east), Some(BlockPos::new(1, 5, 0)));
+        chicken.commit_step(BlockPos::new(1, 5, 0), Step::East, 20);
+        assert_eq!(chicken.wander_step_up(BlockPos::new(2, 5, 0)), None);
+        assert_eq!(chicken.feet(), BlockPos::new(1, 5, 0));
     }
 
     #[test]
