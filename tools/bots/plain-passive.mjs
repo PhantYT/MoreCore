@@ -19,7 +19,8 @@ const binary = process.env.MC_PASSIVE_BINARY
 const stepping = process.env.MC_PASSIVE_STEP === '1'
 const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const descending = process.env.MC_PASSIVE_DESCEND === '1'
-const luring = process.env.MC_PASSIVE_COW_LURE === '1'
+const lureOwnership = process.env.MC_PASSIVE_COW_LURE_OWNER === '1'
+const luring = lureOwnership || process.env.MC_PASSIVE_COW_LURE === '1'
 const cow = luring || process.env.MC_PASSIVE_COW === '1'
 const passiveSpecies = cow ? 'cow' : 'chicken'
 const spawnCommand = '/morecore test-chicken spawn' + (cow ? ' cow' : '')
@@ -67,6 +68,7 @@ function enter (version, username) {
   const type = mcData(version).entitiesByName[passiveSpecies].id
   viewer.events = []
   viewer.responses = []
+  if (lureOwnership) viewer.client.once('login', ({ entityId }) => { viewer.ownEntityId = entityId })
   viewer.blocks = new Map()
   viewer.slots = Array(46).fill(null)
   viewer.client.on('packet', (packet, meta) => {
@@ -234,6 +236,23 @@ try {
       'Could not start cow luring goal', watchers)
     held('wheat_seeds')
     await fence()
+    if (lureOwnership) {
+      // A real, distinct player on the opposite side holds wheat. Observe
+      // the server's applied main-hand equipment, not merely our input packet.
+      const guest = near[2]
+      let guestWheatObserved = false
+      admin.client.on('entity_equipment', packet => {
+        if (packet.entityId !== guest.ownEntityId) return
+        const held = packet.equipments.find(entry => entry.slot === 0)
+        if (held && Item.fromNotch(held.item)?.name === 'wheat') guestWheatObserved = true
+      })
+      consoleCommand('gamemode creative PassiveNear2\ntp PassiveNear2 -0.5 4 0.5')
+      await until(() => guest.x === -0.5 && ready(guest), 'Guest lure distance was not established', [guest])
+      guest.client.write('set_creative_slot', { slot: 44, item: Item.toNotch(new Item(registry.itemsByName.wheat.id, 1)) })
+      guest.client.write('held_item_slot', { slotId: 8 })
+      await until(() => guestWheatObserved, 'Server did not confirm the guest wheat equipment', [admin, guest])
+    }
+
     await waitGameTicks(25)
     assert.ok(watchers.every(c => count(c, 'move', first.id) === 0), 'Cow followed the chicken-only lure')
     held('wheat')
@@ -256,6 +275,7 @@ try {
     consoleCommand('morecore test-chicken wander off')
     expectedPose = { ...first, pos: [4.5, 4, 0.5], yaw: -64, head: -64 }
     console.log('PASS passive cow lure: wheat seeds and empty hand fail; wheat attracts without chicken interactions.')
+    if (lureOwnership) console.log('PASS passive cow lure ownership: held wheat was confirmed for a nearer guest but only the owner attracted the cow.')
   }
   if (stepping) {
     const watchers = [admin, ...near]
@@ -741,25 +761,31 @@ try {
     assert.equal(count(far, 'hurt', second), 0)
   }
 
-  if (process.env.MC_PASSIVE_OWNER_DISCONNECT === '1') {
-    admin.client.chat('/morecore test-chicken spawn')
+  if (lureOwnership || process.env.MC_PASSIVE_OWNER_DISCONNECT === '1') {
+    admin.client.chat(spawnCommand)
     const viewers = [legacy, cross, fresh]
     const spawned = c => c.events.find(e => e.event === 'chicken' && e.id !== first.id)
     await until(() => viewers.every(spawned), 'Second fixture was not visible', viewers)
     const second = spawned(legacy).id
     assert.ok(viewers.every(c => spawned(c).id === second))
+    if (lureOwnership) {
+      consoleCommand('tp PassiveOp 13.5 4 0.5\nmorecore test-chicken wander lure')
+      await until(() => viewers.every(c => count(c, 'move', second) === 1),
+        'Second cow did not have an active lure goal before logout', viewers)
+    }
     admin.client.end('owner disconnect fixture')
     await until(() => lines.some(line => line.includes('PassiveOp left the game'))
       && viewers.every(c => count(c, 'remove', second) === 1),
       'Fixture survived its owner connection', viewers)
     const replacement = enter('1.21.11', 'PassiveOp')
     await until(() => ready(replacement), 'Replacement owner did not receive terrain', [replacement])
-    replacement.client.chat('/morecore test-chicken spawn')
+    replacement.client.chat(spawnCommand)
     const third = c => c.events.find(e => e.event === 'chicken' && e.id !== first.id && e.id !== second)
     await until(() => viewers.every(third), 'New owner could not use the cleared fixture slot', viewers)
     assert.equal(count(replacement, 'chicken', second), 0)
     assert.ok(viewers.every(c => count(c, 'remove', second) === 1))
     console.log('PASS passive owner disconnect: every version sees one removal and the slot can be reused.')
+    if (lureOwnership) console.log('PASS passive cow lure disconnect: active goal retired with its original connection; relog did not inherit it.')
   }
 
   proc.stdin.end('stop\n')
@@ -767,7 +793,7 @@ try {
   console.log('PASS passive chicken: native spawn after chunk (three versions), isolation, cap, matched removal/re-entry/dimension/reconnect, explicit despawn.')
   if (stepping) console.log('PASS passive step: obstacle and missing floor reject; one valid step and east-facing angle observed across all three versions; re-entry keeps the new pose.')
   if (avoiding) console.log('PASS passive avoidance: east and south blocked, west selected in all three versions.')
-  if (cow) console.log('PASS passive cow: versioned living spawn, shared bounded wandering and clean despawn on all three versions.')
+  if (cow && !luring) console.log('PASS passive cow: versioned living spawn, shared bounded wandering and clean despawn on all three versions.')
   if (descending) console.log('PASS passive descent: all three versions return to the original ground layer.')
   else if (climbing) console.log('PASS passive climb: one-block elevated landing and re-entry pose on three versions.')
   if (wandering && !avoiding && !climbing) console.log('PASS passive wander: starts disabled, skips blocked east, moves south with wire updates across three versions, stops when disabled, persists pose only in the current session.')
