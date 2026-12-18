@@ -4088,6 +4088,11 @@ mod tests {
         native_fixture_loopback(ProtocolVersion::V1_21_11).await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_fixture_1_21_4_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
+        native_fixture_loopback(ProtocolVersion::V1_21_4).await;
+    }
+
     async fn native_fixture_loopback(version: ProtocolVersion) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
@@ -4356,14 +4361,25 @@ mod tests {
             if !version.chunk_packet_has_light() {
                 return packet;
             }
-            assert_eq!(version, ProtocolVersion::V1_21_11);
             let mut r = Reader::new(packet);
             assert_eq!(r.varint().ok(), PlayS2C::MapChunk.id(version));
             assert_eq!(ChunkPos::new(r.i32().unwrap(), r.i32().unwrap()), TARGET);
-            for _ in 0..r.len_prefix(6).unwrap() {
-                r.varint().unwrap();
-                let byte_count = r.len_prefix(512).unwrap() * 8;
-                r.bytes(byte_count).unwrap();
+            if version.heightmaps_as_nbt() {
+                // 1.21.4 has the modern inline light field but still sends
+                // nameless NBT heightmaps, unlike the numbered 1.21.11 table.
+                let heightmaps = r.nbt(version).unwrap().unwrap();
+                for name in ["WORLD_SURFACE", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"] {
+                    assert!(matches!(
+                        heightmaps.get(name),
+                        Some(morecore_nbt::Tag::LongArray(longs)) if !longs.is_empty()
+                    ));
+                }
+            } else {
+                for _ in 0..r.len_prefix(6).unwrap() {
+                    r.varint().unwrap();
+                    let byte_count = r.len_prefix(512).unwrap() * 8;
+                    r.bytes(byte_count).unwrap();
+                }
             }
             assert!(!r.byte_array(1024 * 1024).unwrap().is_empty());
             assert_eq!(r.varint().unwrap(), 0);
