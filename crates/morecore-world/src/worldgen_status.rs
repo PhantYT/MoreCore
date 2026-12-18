@@ -252,10 +252,149 @@ fn check_observed_rings(
     Ok(())
 }
 
+/// A caller-produced block change whose old state was captured during planning.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OwnedGenerationBlockWrite {
+    pub at: [i32; 3],
+    pub expected: morecore_data::BlockState,
+    pub next: morecore_data::BlockState,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedGenerationApplyError {
+    Limits,
+    Footprint(GenerationWriteError),
+    Dependencies(GenerationDependencyError),
+    DuplicateChunk(ChunkPos),
+    WrongChunkGeometry(ChunkPos),
+    MissingChunk(ChunkPos),
+    InvalidWrite([i32; 3]),
+    StaleBlock([i32; 3]),
+}
+
+/// Apply an explicit, bounded block plan to caller-owned terrain, after checking
+/// the native direct read and write footprints separately. Validation occurs
+/// before changes, and touched chunks are replaced only after every edit succeeds.
+/// Observed stages are caller-provided, not inferred or promoted. Resulting
+/// terrain/heightmaps are updated; light remains deferred, with no live publication.
+pub fn apply_owned_generation_block_plan(
+    target: GenerationStage,
+    center: ChunkPos,
+    dimension: morecore_types::Dimension,
+    scratch: &mut [crate::Chunk],
+    writes: &[OwnedGenerationBlockWrite],
+    observed: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<(), OwnedGenerationApplyError> {
+    use OwnedGenerationApplyError::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    if scratch.len() > 9 || writes.len() > 4096 {
+        return Err(Limits);
+    }
+    let radius = target
+        .block_write_radius()
+        .ok_or(Footprint(GenerationWriteError::StageCannotWriteBlocks))?;
+    check_direct_dependencies(target, center, observed).map_err(Dependencies)?;
+    let positions = |[x, _, z]: [i32; 3]| ChunkPos::new(x.div_euclid(16), z.div_euclid(16));
+    check_block_write_destinations(target, center, writes.iter().map(|edit| positions(edit.at)))
+        .map_err(Footprint)?;
+
+    let mut slots = BTreeMap::new();
+    for (slot, chunk) in scratch.iter().enumerate() {
+        let pos = chunk.pos();
+        if chunk.dimension() != dimension
+            || chunk.min_y() != dimension.min_y()
+            || chunk.height() != dimension.height()
+            || center.x.abs_diff(pos.x).max(center.z.abs_diff(pos.z)) > u32::from(radius)
+        {
+            return Err(WrongChunkGeometry(pos));
+        }
+        if slots.insert((pos.x, pos.z), slot).is_some() {
+            return Err(DuplicateChunk(pos));
+        }
+    }
+
+    let mut seen = BTreeSet::new();
+    let mut plan = Vec::with_capacity(writes.len());
+    for edit in writes {
+        let [x, y, z] = edit.at;
+        let pos = positions(edit.at);
+        let slot = *slots.get(&(pos.x, pos.z)).ok_or(MissingChunk(pos))?;
+        let chunk = &scratch[slot];
+        if y < chunk.min_y()
+            || y >= chunk.min_y() + chunk.height() as i32
+            || usize::from(edit.expected.0) >= morecore_data::STATE_COUNT
+            || usize::from(edit.next.0) >= morecore_data::STATE_COUNT
+            || !seen.insert(edit.at)
+        {
+            return Err(InvalidWrite(edit.at));
+        }
+        if chunk.block(x, y, z) != edit.expected {
+            return Err(StaleBlock(edit.at));
+        }
+        plan.push((slot, edit));
+    }
+
+    let mut staged: [Option<crate::Chunk>; 9] = std::array::from_fn(|_| None);
+    for (slot, edit) in plan {
+        let [x, y, z] = edit.at;
+        let chunk = staged[slot].get_or_insert_with(|| scratch[slot].clone());
+        if chunk.set_block_deferred_light(x, y, z, edit.next) != Some(edit.expected) {
+            return Err(StaleBlock(edit.at));
+        }
+    }
+    for (chunk, proposed) in scratch.iter_mut().zip(staged) {
+        if let Some(proposed) = proposed {
+            *chunk = proposed;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use GenerationStage::*;
+
+    #[test]
+    fn overworld_owned_generation_plan_checks_native_footprints_and_late_stale_write() {
+        use morecore_data::BlockState;
+        use morecore_types::Dimension;
+
+        let dim = Dimension::Overworld;
+        let center = ChunkPos::new(-1, -1);
+        let east = ChunkPos::new(0, -1);
+        let mut scratch =
+            [center, east].map(|pos| crate::Chunk::new_in_dimension(pos, dim.min_y(), dim.height(), 0, dim));
+        let stone = BlockState::default_of("stone").unwrap();
+        let edits = [[-1, 0, -1], [0, 0, -1]].map(|at| OwnedGenerationBlockWrite {
+            at,
+            expected: BlockState::AIR,
+            next: stone,
+        });
+        let observed = |_| Some(Carvers);
+        assert!(matches!(
+            apply_owned_generation_block_plan(Carvers, center, dim, &mut scratch, &edits, observed),
+            Err(OwnedGenerationApplyError::Footprint(GenerationWriteError::OutsideWriteRadius { pos, radius: 0 }))
+                if pos == east
+        ));
+        let mut stale = edits;
+        stale[1].expected = stone;
+        assert_eq!(
+            apply_owned_generation_block_plan(Features, center, dim, &mut scratch, &stale, observed),
+            Err(OwnedGenerationApplyError::StaleBlock(edits[1].at))
+        );
+        assert_eq!(scratch[0].block(-1, 0, -1), BlockState::AIR);
+        assert!(matches!(
+            apply_owned_generation_block_plan(Features, center, dim, &mut scratch, &edits,
+                |pos| (pos != east).then_some(Carvers)),
+            Err(OwnedGenerationApplyError::Dependencies(GenerationDependencyError::Unsatisfied { pos, .. }))
+                if pos == east
+        ));
+        apply_owned_generation_block_plan(Features, center, dim, &mut scratch, &edits, observed).unwrap();
+        assert_eq!(scratch[0].block(-1, 0, -1), stone);
+        assert_eq!(scratch[1].block(0, 0, -1), stone);
+    }
 
     #[test]
     fn native_stage_read_footprint_never_grants_block_writes() {
