@@ -36,6 +36,22 @@ fn solid_cover(cover: BlockState) -> bool {
             | "chiseled_red_sandstone"
             | "cut_red_sandstone"
             | "smooth_red_sandstone"
+            | "white_concrete"
+            | "orange_concrete"
+            | "magenta_concrete"
+            | "light_blue_concrete"
+            | "yellow_concrete"
+            | "lime_concrete"
+            | "pink_concrete"
+            | "gray_concrete"
+            | "light_gray_concrete"
+            | "cyan_concrete"
+            | "purple_concrete"
+            | "blue_concrete"
+            | "brown_concrete"
+            | "green_concrete"
+            | "red_concrete"
+            | "black_concrete"
     ) || morecore_data::block_has_tag(id, "planks")
         || morecore_data::block_has_tag(id, "terracotta")
 }
@@ -72,6 +88,33 @@ mod tests {
                 let farm = BlockState::parse(&format!("farmland[moisture={moisture}]")).unwrap();
                 assert_eq!(farmland_replacement(farm, cover), expected, "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn exact_concrete_cubes_cover_path_and_farmland_without_widening_to_other_blocks() {
+        let path = BlockState::default_of("dirt_path");
+        let dirt = BlockState::default_of("dirt");
+        assert!(dirt.is_some());
+        let mut tested = 0;
+        for block in &morecore_data::BLOCKS {
+            if !block.name.ends_with("_concrete") {
+                continue;
+            }
+            let cover = Some(BlockState(block.default_state));
+            assert_eq!(replacement(path, cover), dirt, "{}", block.name);
+            for moisture in [0, 7] {
+                let farm = BlockState::parse(&format!("farmland[moisture={moisture}]")).unwrap();
+                assert_eq!(farmland_replacement(farm, cover), dirt, "{}", block.name);
+            }
+            tested += 1;
+        }
+        assert_eq!(tested, 16);
+        let farm = BlockState::parse("farmland[moisture=7]").unwrap();
+        for name in ["white_carpet", "glass_pane", "smooth_stone_slab[type=top]"] {
+            let cover = Some(BlockState::parse(name).unwrap());
+            assert_eq!(replacement(path, cover), None, "{name}");
+            assert_eq!(farmland_replacement(farm, cover), None, "{name}");
         }
     }
 
