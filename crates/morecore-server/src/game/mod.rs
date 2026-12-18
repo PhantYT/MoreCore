@@ -1,6 +1,7 @@
 //! The game coordinator owns global state and runs independent regions on a dedicated pool.
 //! Network tasks communicate via [`GameEvent`] and connections' outbound queues (TZ §6.7).
 
+mod actor_bindings;
 mod autosave;
 pub mod block;
 mod bossbar;
@@ -911,6 +912,7 @@ pub struct Game {
     portal_tickets: FxHashMap<PlayerId, PortalTicket>,
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
     passive_chicken: Option<passive_fixture::PassiveMob>,
+    passive_actor_bindings: actor_bindings::ActorBindings<1>,
     owned_java_fixture: Option<Arc<std::sync::atomic::AtomicBool>>,
     pinned_vault: Option<PinnedVaultRoute>,
     passive_stand: Option<stand_fixture::Stand>,
@@ -1055,6 +1057,7 @@ impl Game {
             portal_tickets: FxHashMap::default(),
             end_gateway_passages: FxHashMap::default(),
             passive_chicken: None,
+            passive_actor_bindings: actor_bindings::ActorBindings::default(),
             owned_java_fixture: None,
             pinned_vault: None,
             passive_stand: None,
@@ -1649,6 +1652,9 @@ impl Game {
         let canonical =
             morecore_data::entity_type_by_name(species.name()).ok_or("Passive mob registry unavailable.")?;
         let id = self.allocate_entity_id().ok_or("Entity id space is exhausted.")?;
+        if !self.passive_actor_bindings.admit(id, player) {
+            return Err("The passive actor binding could not be admitted.");
+        }
         self.passive_chicken = Some(passive_fixture::PassiveMob::new(
             id, player, feet, self.tick, species, canonical,
         ));
@@ -1780,11 +1786,11 @@ impl Game {
         let Some(&(Dimension::Overworld, owner)) = self.index.get(&actor) else {
             return;
         };
-        let Some(entity) = self
-            .passive_chicken
-            .as_mut()
-            .filter(|entity| entity.id == target && entity.species.supports_chicken_interactions())
-        else {
+        let Some(entity) = self.passive_chicken.as_mut().filter(|entity| {
+            entity.id == target
+                && self.passive_actor_bindings.matches(target, entity.creator())
+                && entity.species.supports_chicken_interactions()
+        }) else {
             return;
         };
         let world = self.worlds[Dimension::Overworld as usize]
@@ -1862,7 +1868,7 @@ impl Game {
             let mut entity = self.passive_chicken.take().expect("validated passive target");
             self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Hurt);
             if exhausted {
-                self.net.set_passive_target(None);
+                self.retire_passive_binding(&entity);
                 self.sync_chicken(&mut entity, false, passive_fixture::ViewUpdate::Unchanged);
             } else {
                 self.passive_chicken = Some(entity);
@@ -1893,9 +1899,15 @@ impl Game {
         let Some(mut entity) = self.passive_chicken.take() else {
             return false;
         };
-        self.net.set_passive_target(None);
+        self.retire_passive_binding(&entity);
         self.sync_chicken(&mut entity, false, passive_fixture::ViewUpdate::Unchanged);
         true
+    }
+
+    fn retire_passive_binding(&mut self, entity: &passive_fixture::PassiveMob) {
+        if self.passive_actor_bindings.retire(entity.id, entity.creator()) {
+            self.net.set_passive_target(None);
+        }
     }
 
     fn sync_chicken(
@@ -2038,11 +2050,12 @@ impl Game {
         } else {
             passive_fixture::ViewUpdate::Unchanged
         };
+        if !active {
+            self.retire_passive_binding(&entity);
+        }
         self.sync_chicken(&mut entity, active, update);
         if active {
             self.passive_chicken = Some(entity);
-        } else {
-            self.net.set_passive_target(None);
         }
     }
 
