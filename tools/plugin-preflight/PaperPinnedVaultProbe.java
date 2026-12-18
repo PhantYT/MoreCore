@@ -152,6 +152,7 @@ public final class PaperPinnedVaultProbe {
                     scope.plugins = new PaperOwnedPluginManager(plugin);
                     var retainedManager = scope.plugins.view();
                     var retainedView = scope.view;
+                    Class<?> probeEconomy = null;
                     try {
                         commands.stage(plugin, List.of(
                             new BukkitCommandsHost.Declaration("vault-info", "vault.admin", true),
@@ -219,12 +220,15 @@ public final class PaperPinnedVaultProbe {
                         }
                         if (output.stream().noneMatch(line -> line.contains("1.7.3"))) throw new AssertionError(output);
                         System.out.println("PASS: /vault-info response: " + output);
+                        probeEconomy = readOnlyEconomyProbe(loader, plugin, retainedView, commands, op, output);
                         }
                     } finally {
                         commands.retire(plugin);
                         try {
                             if (plugin.isEnabled()) {
                                 plugin.setEnabled(false);
+                                if (probeEconomy != null && !retainedView.getRegistrations(probeEconomy).isEmpty())
+                                    throw new AssertionError("Vault onDisable did not unregister the fixture providers");
                                 System.out.println("PASS: genuine Vault onDisable");
                             }
                         } finally {
@@ -262,6 +266,55 @@ public final class PaperPinnedVaultProbe {
         }
         System.out.println("PASS: pinned genuine Vault command and lifecycle");
     }
+    /** One-shot witness only; not available in the MoreCore worker or player economy. */
+    private static <T> Class<T> readOnlyEconomyProbe(ClassLoader loader, JavaPlugin plugin,
+            ServicesManager view, BukkitCommandsHost commands, CommandSender op, List<String> output)
+            throws ReflectiveOperationException {
+        @SuppressWarnings("unchecked")
+        var economy = (Class<T>) Class.forName("net.milkbowl.vault.economy.Economy", false, loader);
+        if (!economy.isInterface() || economy.getClassLoader() != loader || view.load(economy) != null)
+            throw new AssertionError("Expected an isolated genuine Vault Economy from the pinned archive");
+        var fallback = fixedProvider(loader, economy, "OwnedReadOnlyFallback", 3.25);
+        var selected = fixedProvider(loader, economy, "OwnedReadOnlyEconomy", 17.50);
+        view.register(economy, fallback, plugin, org.bukkit.plugin.ServicePriority.Low);
+        view.register(economy, selected, plugin, org.bukkit.plugin.ServicePriority.High);
+        var registration = view.getRegistration(economy);
+        var all = List.copyOf(view.getRegistrations(economy));
+        if (registration == null || registration.getPlugin() != plugin || registration.getProvider() != selected ||
+                view.load(economy) != selected || all.size() != 2 || all.get(0).getProvider() != selected ||
+                all.get(1).getProvider() != fallback)
+            throw new AssertionError("Genuine Economy service selection or scope differs");
+        var balance = economy.getMethod("getBalance", String.class);
+        if (!Double.valueOf(17.50).equals(balance.invoke(registration.getProvider(), "owned-only")))
+            throw new AssertionError("Unexpected immutable synthetic balance");
+        try {
+            balance.invoke(selected, "not-an-owned-account");
+            throw new AssertionError("Foreign balance lookup admitted");
+        } catch (java.lang.reflect.InvocationTargetException expected) {
+            if (!(expected.getCause() instanceof UnsupportedOperationException)) throw expected;
+        }
+
+        output.clear();
+        expect(commands.dispatch(op, "vault-info", new String[0]), BukkitCommandsHost.Result.HANDLED);
+        if (output.stream().noneMatch(line ->
+                line.contains("Economy: OwnedReadOnlyEconomy") && line.contains("OwnedReadOnlyFallback")))
+            throw new AssertionError("Genuine /vault-info did not discover selected provider: " + output);
+        System.out.println("PASS: genuine Vault discovered two scoped Economy providers; selected immutable owned balance 17.5");
+        return economy;
+    }
+
+    private static <T> T fixedProvider(ClassLoader loader, Class<T> type, String name, double balance) {
+        return type.cast(Proxy.newProxyInstance(loader, new Class<?>[] {type}, (self, method, values) -> {
+            if (Thread.currentThread().getContextClassLoader() != loader)
+                throw new IllegalStateException("Economy fixture is not accessible outside the owner loader");
+            if (method.getName().equals("getName") && method.getParameterCount() == 0) return name;
+            if (method.getName().equals("isEnabled") && method.getParameterCount() == 0) return true;
+            if (method.getName().equals("getBalance") && method.getParameterCount() == 1 &&
+                    method.getParameterTypes()[0] == String.class && "owned-only".equals(values[0])) return balance;
+            throw new UnsupportedOperationException("Economy fixture has no mutating or real-account operations");
+        }));
+    }
+
     private static String frame() throws java.io.IOException {
         var line = new StringBuilder();
         for (int c; (c = System.in.read()) >= 0; ) {
