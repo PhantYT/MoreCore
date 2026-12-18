@@ -1560,3 +1560,118 @@ pub fn read_selected_nether_diagnostic(
         recorded_block_light: light.iter().map(|&byte| byte as u8).collect(),
     })
 }
+
+/// Independently relit scratch terrain and a comparison with the center artifact.
+/// Neighbor recordings are never installed or used to compute light.
+pub struct RelitNetherDiagnostic {
+    pub center: Chunk,
+    pub recorded_center_matches: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RelitNetherDiagnosticError {
+    Neighborhood(BatchError),
+    Artifact(ChunkPos, OfflineNetherDiagnosticError),
+}
+
+/// Read and relight exactly nine selected-stage artifacts in neighborhood order.
+/// All slots are validated before relighting. A matching recording establishes only
+/// consistency with these supplied blocks, not their generation history or suitability
+/// for insertion into a live world.
+pub fn relight_selected_nether_diagnostics(
+    seed: i64,
+    center: ChunkPos,
+    artifacts: [&[u8]; 9],
+) -> Result<RelitNetherDiagnostic, RelitNetherDiagnosticError> {
+    use RelitNetherDiagnosticError::{Artifact, Neighborhood};
+
+    let positions = neighborhood(center).map_err(Neighborhood)?;
+    let mut terrain = Vec::with_capacity(9);
+    let mut recorded_center = Vec::new();
+    for (index, (pos, bytes)) in positions.into_iter().zip(artifacts).enumerate() {
+        let diagnostic =
+            read_selected_nether_diagnostic(bytes, seed, pos).map_err(|error| Artifact(pos, error))?;
+        if index == 4 {
+            recorded_center = diagnostic.recorded_block_light;
+        }
+        terrain.push(diagnostic.terrain);
+    }
+    let invalid = Neighborhood(BatchError::EnvelopeUnavailable(center));
+    let mut chunks: [Chunk; 9] = terrain.try_into().map_err(|_| invalid)?;
+    morecore_world::block_light::relight_complete_center(&mut chunks).ok_or(invalid)?;
+    let [_, _, _, _, center, ..] = chunks;
+    let mut calculated = Vec::with_capacity(recorded_center.len());
+    for layer in center.block_light() {
+        layer.write_bytes(&mut calculated);
+    }
+    Ok(RelitNetherDiagnostic {
+        center,
+        recorded_center_matches: recorded_center == calculated,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn diagnostic_neighborhood_relights_without_using_recorded_donor_light() {
+    use morecore_nbt::{Compound, Tag, write_named};
+    use morecore_world::chunk_nbt::ChunkNbt;
+    use morecore_world::worldgen_density::expand_seeded_nether_envelope;
+
+    let center = ChunkPos::new(-4, -18);
+    let positions = neighborhood(center).unwrap();
+    let scratch = stage_nether_batch(0, &positions, 2, true).unwrap();
+    let reference =
+        finish_lit_seeded_nether_neighborhood(0, center, scratch.clone().try_into().unwrap()).unwrap();
+    let mut light = Vec::new();
+    for layer in reference.block_light() {
+        layer.write_bytes(&mut light);
+    }
+    let mut inputs: [Vec<u8>; 9] = std::array::from_fn(|_| Vec::new());
+    let mut dishonest = Vec::new();
+    for (index, chunk) in scratch.into_iter().enumerate() {
+        let pos = chunk.pos();
+        let terrain = expand_seeded_nether_envelope(0, chunk).unwrap();
+        let record = ChunkNbt::from_chunk(terrain).encode().unwrap();
+        let envelope = |recorded: Vec<i8>| {
+            Compound::new()
+                .with("Format", "morecore:nether_selected_stages_preview_v1")
+                .with("Seed", 0_i64)
+                .with("ChunkX", pos.x)
+                .with("ChunkZ", pos.z)
+                .with("LogicalHeight", 128_i32)
+                .with("FirstLightSection", -1_i32)
+                .with("BlockLightBytes", Tag::ByteArray(recorded))
+                .with(
+                    "TerrainNbt",
+                    Tag::ByteArray(record.iter().map(|&byte| byte as i8).collect()),
+                )
+        };
+        write_named(
+            &mut inputs[index],
+            "",
+            &envelope(if index == 4 {
+                light.iter().map(|&byte| byte as i8).collect()
+            } else {
+                vec![-1; light.len()]
+            }),
+        )
+        .unwrap();
+        if index == 4 {
+            write_named(&mut dishonest, "", &envelope(vec![-1; light.len()])).unwrap();
+        }
+    }
+    let mut bytes = std::array::from_fn(|i| inputs[i].as_slice());
+    let verified = relight_selected_nether_diagnostics(0, center, bytes).unwrap();
+    assert!(verified.recorded_center_matches);
+    assert_eq!(verified.center.block_light(), reference.block_light());
+    bytes[4] = &dishonest;
+    let relit = relight_selected_nether_diagnostics(0, center, bytes).unwrap();
+    assert!(!relit.recorded_center_matches);
+    assert_eq!(relit.center.block_light(), reference.block_light());
+    bytes[8] = bytes[0];
+    assert!(matches!(
+        relight_selected_nether_diagnostics(0, center, bytes),
+        Err(RelitNetherDiagnosticError::Artifact(pos, OfflineNetherDiagnosticError::Envelope))
+            if pos == positions[8]
+    ));
+}
