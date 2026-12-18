@@ -2,8 +2,10 @@
 from hashlib import sha256
 from pathlib import Path
 import argparse
+from contextlib import contextmanager
 import os
 import re
+import stat
 import subprocess
 import tempfile
 from zipfile import ZipFile
@@ -22,6 +24,54 @@ SAFETY = "me.clip.placeholderapi.util.ExpansionSafetyCheck"
 def require(condition, reason):
     if not condition:
         raise SystemExit(f"PlaceholderAPI static preflight refused: {reason}")
+
+
+PROFILE = {
+    "PlaceholderAPI": b"check_updates: false\ncloud_enabled: false\ndetect_malicious_expansions: true\n",
+    "bStats": b"enabled: false\nserverUuid: '00000000-0000-4000-8000-000000000001'\n",
+}
+
+
+@contextmanager
+def opened_profile_path(path, flags, parent=None):
+    try:
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    except OSError as error:
+        raise SystemExit(f"PlaceholderAPI static preflight refused: unsafe profile entry {path}: "
+                         f"{error.strerror}") from None
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def check_profile(path):
+    # This is the config-only staging witness, not a launch ticket or an OS sandbox.
+    # No path traversal beneath the supplied root: every child is opened relative to its owner FD.
+    def owner_mode(fd, mode):
+        info = os.fstat(fd)
+        require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == mode,
+                "profile owner or permissions differ")
+        return info
+
+    require(os.name == "posix" and all(hasattr(os, flag) for flag in (
+        "O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK", "O_CLOEXEC")),
+        "config profile check needs POSIX no-follow directory opens")
+    with opened_profile_path(path, os.O_RDONLY | os.O_DIRECTORY) as root:
+        owner_mode(root, 0o700)
+        require(set(os.listdir(root)) == PROFILE.keys(),
+                "profile may contain only the two config directories")
+        for plugin, expected in PROFILE.items():
+            with opened_profile_path(plugin, os.O_RDONLY | os.O_DIRECTORY, root) as folder:
+                owner_mode(folder, 0o700)
+                require(os.listdir(folder) == ["config.yml"],
+                        "each profile directory must contain only config.yml; expansions must be absent")
+                with opened_profile_path("config.yml", os.O_RDONLY | os.O_NONBLOCK, folder) as file:
+                    info = owner_mode(file, 0o600)
+                    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == len(expected),
+                            "profile config is not an exact single-link regular file")
+                    require(os.read(file, len(expected) + 1) == expected, "profile config bytes differ")
+    print("PASS: PlaceholderAPI config-only staging tree is exact; not a launch ticket.")
 
 
 def check_startup_guards(report):
@@ -156,5 +206,10 @@ if __name__ == "__main__":
     parser.add_argument("--runtime", action="store_true", help="inspect the official shaded GitHub release")
     parser.add_argument("archive", type=Path)
     parser.add_argument("java", type=Path)
+    parser.add_argument("--profile", type=Path, help="check the config-only plugins directory; requires --runtime")
     args = parser.parse_args()
+    if args.profile is not None and not args.runtime:
+        parser.error("--profile requires --runtime")
     check(args.archive.absolute(), args.java.resolve(strict=True), args.runtime)
+    if args.profile is not None:
+        check_profile(args.profile.absolute())
