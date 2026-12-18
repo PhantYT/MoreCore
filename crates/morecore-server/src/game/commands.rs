@@ -292,7 +292,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|at <chunk-x> <chunk-z> <radius>|audit [at <chunk-x> <chunk-z>] <radius>|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|navigate|peck on|off|glow on|off|spar on|off|flee> | /morecore test-stand <spawn|remove|arms on|off|baseplate on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
+        usage: "/morecore pregen <radius|at <chunk-x> <chunk-z> <radius>|audit [at <chunk-x> <chunk-z>] <radius>|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn [cow]|remove|step north|south|west|east|wander on|off|avoid|climb|follow|navigate|peck on|off|glow on|off|spar on|off|flee> | /morecore test-stand <spawn|remove|arms on|off|baseplate on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
     },
     Command {
         names: &["op"],
@@ -935,7 +935,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                         t.literal(part, "off", true);
                     }
                     let passive = t.literal(root, "test-chicken", false);
-                    t.literal(passive, "spawn", true);
+                    let spawn = t.literal(passive, "spawn", true);
+                    t.literal(spawn, "cow", true);
                     t.literal(passive, "remove", true);
                     let wander = t.literal(passive, "wander", false);
                     t.literal(wander, "on", true);
@@ -1356,6 +1357,7 @@ fn options<'a>(
         ("morecore", ["test-chicken", "peck" | "glow"]) => &["on", "off"],
         ("morecore", ["test-chicken", "spar"]) => &["on", "off", "flee"],
         ("morecore", ["test-chicken", "wander"]) => &["on", "off", "avoid", "climb", "follow", "navigate"],
+        ("morecore", ["test-chicken", "spawn"]) => &["cow"],
         ("morecore", ["test-chicken", "step"]) => super::passive_fixture::STEP_NAMES,
         ("morecore", ["stats"]) => &["queues"],
         ("morecore", ["test-pickaxe"]) => TEST_PICKAXES,
@@ -6524,17 +6526,26 @@ pub(super) fn run_measured(
             }
         }
         "morecore" if args.first() == Some(&"test-chicken") => match args.as_slice() {
-            ["test-chicken", "spawn"] => {
+            ["test-chicken", "spawn"] | ["test-chicken", "spawn", "cow"] => {
+                let species = if args.last() == Some(&"cow") {
+                    super::passive_fixture::Species::Cow
+                } else {
+                    super::passive_fixture::Species::Chicken
+                };
                 let Source::Player(player) = src else {
                     error(
                         g,
                         src,
-                        Text::literal("Spawning a chicken requires an in-game operator."),
+                        Text::literal("Spawning a passive fixture requires an in-game operator."),
                     );
                     return;
                 };
-                match g.spawn_test_chicken(player) {
-                    Ok(id) => reply(g, src, Text::literal(format!("Spawned passive chicken {id}."))),
+                match g.spawn_test_passive(player, species) {
+                    Ok(id) => reply(
+                        g,
+                        src,
+                        Text::literal(format!("Spawned passive {} {id}.", species.name())),
+                    ),
                     Err(message) => error(g, src, Text::literal(message)),
                 }
             }
@@ -6612,7 +6623,7 @@ pub(super) fn run_measured(
                 g,
                 src,
                 Text::literal(
-                    "Usage: /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|navigate|peck on|off|glow on|off|spar on|off|flee>",
+                    "Usage: /morecore test-chicken <spawn [cow]|remove|step north|south|west|east|wander on|off|avoid|climb|follow|navigate|peck on|off|glow on|off|spar on|off|flee>",
                 ),
             ),
         },

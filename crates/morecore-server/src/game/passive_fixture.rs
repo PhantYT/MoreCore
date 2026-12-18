@@ -1,4 +1,4 @@
-//! One short-lived passive chicken in the volatile Overworld. Manually requested steps and
+//! One short-lived passive mob in the volatile Overworld. Manually requested steps and
 //! explicitly enabled wandering use the same validated, bounded movement; ownership is global
 //! so it cannot be duplicated by region changes. Interactions are bounded; no pathfinding or breeding.
 
@@ -121,7 +121,26 @@ pub(super) enum ViewUpdate {
     Fed { turned: bool },
 }
 
-pub(super) struct Chicken {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Species {
+    Chicken,
+    Cow,
+}
+
+impl Species {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Chicken => "chicken",
+            Self::Cow => "cow",
+        }
+    }
+
+    pub fn supports_chicken_interactions(self) -> bool {
+        self == Self::Chicken
+    }
+}
+
+pub(super) struct PassiveMob {
     pub id: i32,
     creator: PlayerId,
     fed: bool,
@@ -144,12 +163,20 @@ pub(super) struct Chicken {
     peck_restore: Option<(u64, f32)>,
     uuid: u128,
     canonical: u16,
+    pub species: Species,
     end_tick: u64,
     viewers: FxHashSet<PlayerId>,
 }
 
-impl Chicken {
-    pub fn new(id: i32, creator: PlayerId, feet: BlockPos, start: u64, canonical: u16) -> Self {
+impl PassiveMob {
+    pub fn new(
+        id: i32,
+        creator: PlayerId,
+        feet: BlockPos,
+        start: u64,
+        species: Species,
+        canonical: u16,
+    ) -> Self {
         Self {
             id,
             creator,
@@ -173,6 +200,7 @@ impl Chicken {
             peck_restore: None,
             uuid: rand::random::<u128>().max(1),
             canonical,
+            species,
             end_tick: start.saturating_add(TIME_TO_LIVE),
             viewers: FxHashSet::default(),
         }
@@ -610,10 +638,40 @@ impl Chicken {
 mod tests {
     use super::*;
 
+    fn chicken_fixture(id: i32, creator: PlayerId, feet: BlockPos, start: u64, canonical: u16) -> PassiveMob {
+        PassiveMob::new(id, creator, feet, start, Species::Chicken, canonical)
+    }
+
+    #[test]
+    fn cow_fixture_uses_versioned_living_type_without_chicken_interactions() {
+        let cow_id = morecore_data::entity_type_by_name("cow").unwrap();
+        let chicken_id = morecore_data::entity_type_by_name("chicken").unwrap();
+        let start = BlockPos::new(0, 4, 0);
+        let cow = PassiveMob::new(1, 21, start, 0, Species::Cow, cow_id);
+        assert!(!cow.species.supports_chicken_interactions());
+        assert!(Species::Chicken.supports_chicken_interactions());
+        for version in [
+            ProtocolVersion::V1_16_5,
+            ProtocolVersion::V1_21_4,
+            ProtocolVersion::V1_21_11,
+        ] {
+            let packet = cow.spawn_packet(version).unwrap();
+            assert_eq!(
+                packet.entity_type,
+                i32::from(morecore_data::remap::entity_type(version, cow_id).unwrap())
+            );
+            assert_ne!(
+                Some(packet.entity_type),
+                morecore_data::remap::entity_type(version, chicken_id).map(i32::from)
+            );
+            assert_eq!(packet.pos, center(start));
+        }
+    }
+
     #[test]
     fn only_creator_connection_can_feed_once() {
         let chicken = morecore_data::entity_type_by_name("chicken").unwrap();
-        let mut entity = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, chicken);
+        let mut entity = chicken_fixture(1, 21, BlockPos::new(0, 4, 0), 0, chicken);
         assert!(entity.may_feed(21));
         assert!(!entity.may_feed(22));
         assert!(matches!(
@@ -629,7 +687,7 @@ mod tests {
     fn committed_feed_rotates_to_feeder_without_moving_and_keeps_lifetime_cap() {
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
         let start = BlockPos::new(2, 4, 0);
-        let mut entity = Chicken::new(41, 5, start, 0, canonical);
+        let mut entity = chicken_fixture(41, 5, start, 0, canonical);
         assert!(entity.may_feed(5));
         assert!(matches!(
             entity.mark_fed([0.5, 5.62, 0.5], 20),
@@ -646,7 +704,7 @@ mod tests {
     #[test]
     fn spar_panic_is_opt_in_and_consumes_one_delayed_away_attempt() {
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
-        let mut chicken = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
+        let mut chicken = chicken_fixture(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
         chicken.set_sparring(true);
         assert_eq!(chicken.commit_spar_hit(21, 0), Some(false));
         chicken.schedule_spar_panic([-1.0, 4.0, 1.0], 0);
@@ -669,7 +727,7 @@ mod tests {
     #[test]
     fn passive_spar_is_owner_only_bounded_and_never_resets_on_toggle() {
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
-        let mut chicken = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
+        let mut chicken = chicken_fixture(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
         assert_eq!(chicken.commit_spar_hit(21, 0), None);
         chicken.set_sparring(true);
         assert_eq!(chicken.commit_spar_hit(22, 0), None);
@@ -688,7 +746,7 @@ mod tests {
     fn passive_glow_toggles_only_the_shared_glow_flag() {
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
         let start = BlockPos::new(0, 4, 0);
-        let mut chicken = Chicken::new(1, 21, start, 0, canonical);
+        let mut chicken = chicken_fixture(1, 21, start, 0, canonical);
         assert!(!chicken.set_glowing(false));
         assert!(chicken.set_glowing(true));
         assert!(!chicken.set_glowing(true));
@@ -708,7 +766,7 @@ mod tests {
     fn idle_peck_is_opt_in_restores_view_and_yields_to_contact() {
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
         let start = BlockPos::new(0, 4, 0);
-        let mut chicken = Chicken::new(1, 21, start, 0, canonical);
+        let mut chicken = chicken_fixture(1, 21, start, 0, canonical);
         assert!(chicken.face_actor([1.5, 5.0, 0.5], 0));
         let initial_pitch = chicken.pitch;
         assert!(!chicken.poll_peck(40));
@@ -774,7 +832,7 @@ mod tests {
     #[test]
     fn bounded_follow_approaches_only_a_local_same_level_target() {
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
-        let mut chicken = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
+        let mut chicken = chicken_fixture(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
         chicken.set_wandering(true, 0);
         assert!(!chicken.follows_owner());
         chicken.set_wander_following(true);
@@ -801,7 +859,7 @@ mod tests {
     fn wander_climbing_is_opt_in_and_cannot_stack_height_steps() {
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
         let start = BlockPos::new(0, 4, 0);
-        let mut chicken = Chicken::new(1, 21, start, 0, canonical);
+        let mut chicken = chicken_fixture(1, 21, start, 0, canonical);
         chicken.set_wandering(true, 0);
         let east = Step::East.destination(start);
         assert_eq!(chicken.wander_step_up(east), None);
@@ -816,7 +874,7 @@ mod tests {
     fn wander_descent_requires_climb_and_returns_only_to_origin_height() {
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
         let start = BlockPos::new(0, 4, 0);
-        let mut chicken = Chicken::new(1, 21, start, 0, canonical);
+        let mut chicken = chicken_fixture(1, 21, start, 0, canonical);
         chicken.set_wandering(true, 0);
         chicken.set_wander_climbing(true);
         assert_eq!(chicken.wander_step_down(Step::East.destination(start)), None);
@@ -835,7 +893,7 @@ mod tests {
     #[test]
     fn wander_avoidance_candidates_rotate_once_without_repetition() {
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
-        let mut chicken = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
+        let mut chicken = chicken_fixture(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
         chicken.set_wandering(true, 0);
         assert!(chicken.wander_candidates(Step::West).eq([Step::West]));
         chicken.set_wander_avoidance(true);
@@ -855,7 +913,7 @@ mod tests {
     fn accepted_contact_holds_wander_then_resumes_same_heading_once() {
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
         let start = BlockPos::new(0, 4, 0);
-        let mut chicken = Chicken::new(1, 21, start, 0, canonical);
+        let mut chicken = chicken_fixture(1, 21, start, 0, canonical);
         chicken.set_wandering(true, 0);
         assert!(chicken.face_actor([2.5, 5.62, 0.5], 19));
         assert_eq!(chicken.position(), center(start));
@@ -873,7 +931,7 @@ mod tests {
     #[test]
     fn wander_is_opt_in_spaced_and_does_not_replay_missed_attempts() {
         let feet = BlockPos::new(0, 4, 0);
-        let mut chicken = Chicken::new(
+        let mut chicken = chicken_fixture(
             1,
             21,
             feet,
@@ -901,7 +959,7 @@ mod tests {
     fn steps_respect_cooldown_anchor_and_angle_without_mutating_when_planned() {
         let feet = BlockPos::new(-1, 4, 2);
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
-        let mut chicken = Chicken::new(72, 1, feet, 20, canonical);
+        let mut chicken = chicken_fixture(72, 1, feet, 20, canonical);
         assert!(Step::parse("up").is_none());
         let (from, to) = chicken.plan_step(Step::West, 20).unwrap();
         assert_eq!((from, to), (feet, BlockPos::new(-2, 4, 2)));
@@ -942,7 +1000,7 @@ mod tests {
     fn chicken_contact_updates_bounded_eye_pitch_and_step_resets_it() {
         let feet = BlockPos::new(0, 4, 0);
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
-        let mut chicken = Chicken::new(72, 1, feet, 0, canonical);
+        let mut chicken = chicken_fixture(72, 1, feet, 0, canonical);
         let level = 4.0 + EYE_HEIGHT;
         assert!(!chicken.face_actor([0.5, level, 0.5], 0));
         assert!(!chicken.face_actor([f64::NAN, level, 0.5], 0));
@@ -969,7 +1027,7 @@ mod tests {
     fn one_fixed_chicken_has_versioned_type_range_and_bounded_lifetime() {
         let feet = BlockPos::new(-1, 4, 2);
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
-        let chicken = Chicken::new(72, 1, feet, 20, canonical);
+        let chicken = chicken_fixture(72, 1, feet, 20, canonical);
         assert!(chicken.in_range([31.5, 4.0, 2.5]));
         assert!(!chicken.in_range([31.501, 4.0, 2.5]));
         assert!(!chicken.in_range([-0.5, f64::NAN, 2.5]));

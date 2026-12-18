@@ -905,7 +905,7 @@ pub struct Game {
     portal_build_available: bool,
     portal_tickets: FxHashMap<PlayerId, PortalTicket>,
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
-    passive_chicken: Option<passive_fixture::Chicken>,
+    passive_chicken: Option<passive_fixture::PassiveMob>,
     owned_java_fixture: Option<Arc<std::sync::atomic::AtomicBool>>,
     pinned_vault: Option<PinnedVaultRoute>,
     passive_stand: Option<stand_fixture::Stand>,
@@ -1601,18 +1601,25 @@ impl Game {
         }
     }
 
-    pub(super) fn spawn_test_chicken(&mut self, player: PlayerId) -> Result<i32, &'static str> {
+    fn spawn_test_passive(
+        &mut self,
+        player: PlayerId,
+        species: passive_fixture::Species,
+    ) -> Result<i32, &'static str> {
         if self.config.persistent_world || self.config.pregen_only {
-            return Err("The passive chicken requires a volatile Overworld.");
+            return Err("The passive fixture requires a volatile Overworld.");
         }
-        if self.passive_chicken.is_some() {
-            return Err("One passive chicken already exists.");
+        if let Some(current) = &self.passive_chicken {
+            return Err(match current.species {
+                passive_fixture::Species::Chicken => "One passive chicken already exists.",
+                passive_fixture::Species::Cow => "One passive cow already exists.",
+            });
         }
         let Some(&(dimension, _)) = self.index.get(&player) else {
             return Err("The operator is no longer online.");
         };
         if dimension != Dimension::Overworld {
-            return Err("The passive chicken requires a volatile Overworld.");
+            return Err("The passive fixture requires a volatile Overworld.");
         }
         let p = self.player(player);
         if p.removed || p.awaiting_teleport.is_some() || p.dimension_switch_pending {
@@ -1624,7 +1631,7 @@ impl Game {
             || z.abs() >= 29_999_984.0
             || !(0.0..256.0).contains(&y)
         {
-            return Err("The passive chicken location is outside the supported Overworld bounds.");
+            return Err("The passive fixture location is outside the supported Overworld bounds.");
         }
         let feet = BlockPos::new(x.floor() as i32 + 2, y.round() as i32, z.floor() as i32);
         if (f64::from(feet.y) - y).abs() > 0.001 || !p.view.sent.contains(&feet.chunk()) {
@@ -1635,10 +1642,10 @@ impl Game {
             .expect("indexed world")
             .validate_spawn_landing(feet)?;
         let canonical =
-            morecore_data::entity_type_by_name("chicken").ok_or("Chicken registry unavailable.")?;
+            morecore_data::entity_type_by_name(species.name()).ok_or("Passive mob registry unavailable.")?;
         let id = self.allocate_entity_id().ok_or("Entity id space is exhausted.")?;
-        self.passive_chicken = Some(passive_fixture::Chicken::new(
-            id, player, feet, self.tick, canonical,
+        self.passive_chicken = Some(passive_fixture::PassiveMob::new(
+            id, player, feet, self.tick, species, canonical,
         ));
         self.net.set_passive_target(Some(id));
         Ok(id)
@@ -1699,6 +1706,9 @@ impl Game {
             .passive_chicken
             .as_mut()
             .ok_or("No passive chicken exists.")?;
+        if !entity.species.supports_chicken_interactions() {
+            return Err("This action requires a chicken fixture.");
+        }
         if entity.expired(self.tick) {
             return Err("The passive chicken has expired.");
         }
@@ -1708,7 +1718,7 @@ impl Game {
 
     fn check_chicken_step(
         &self,
-        entity: &passive_fixture::Chicken,
+        entity: &passive_fixture::PassiveMob,
         step: passive_fixture::Step,
         autonomously: bool,
     ) -> Result<BlockPos, &'static str> {
@@ -1755,6 +1765,9 @@ impl Game {
             .passive_chicken
             .as_mut()
             .ok_or("No passive chicken exists.")?;
+        if !entity.species.supports_chicken_interactions() {
+            return Err("This action requires a chicken fixture.");
+        }
         if entity.expired(self.tick) {
             return Err("The passive chicken has expired.");
         }
@@ -1767,7 +1780,11 @@ impl Game {
         let Some(&(Dimension::Overworld, owner)) = self.index.get(&actor) else {
             return;
         };
-        let Some(entity) = self.passive_chicken.as_mut().filter(|entity| entity.id == target) else {
+        let Some(entity) = self
+            .passive_chicken
+            .as_mut()
+            .filter(|entity| entity.id == target && entity.species.supports_chicken_interactions())
+        else {
             return;
         };
         let world = self.worlds[Dimension::Overworld as usize]
@@ -1883,7 +1900,7 @@ impl Game {
 
     fn sync_chicken(
         &mut self,
-        entity: &mut passive_fixture::Chicken,
+        entity: &mut passive_fixture::PassiveMob,
         active: bool,
         update: passive_fixture::ViewUpdate,
     ) {

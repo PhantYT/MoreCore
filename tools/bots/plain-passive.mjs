@@ -19,6 +19,9 @@ const binary = process.env.MC_PASSIVE_BINARY
 const stepping = process.env.MC_PASSIVE_STEP === '1'
 const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const descending = process.env.MC_PASSIVE_DESCEND === '1'
+const cow = process.env.MC_PASSIVE_COW === '1'
+const passiveSpecies = cow ? 'cow' : 'chicken'
+const spawnCommand = '/morecore test-chicken spawn' + (cow ? ' cow' : '')
 const climbing = descending || process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
 const navigating = process.env.MC_PASSIVE_NAVIGATE === '1'
@@ -56,7 +59,7 @@ async function until (ready, message, observers = []) {
 function enter (version, username) {
   const viewer = openClient(port, version, username)
   const kind = version === '1.16.5' ? 'spawn_entity_living' : 'spawn_entity'
-  const type = mcData(version).entitiesByName.chicken.id
+  const type = mcData(version).entitiesByName[passiveSpecies].id
   viewer.events = []
   viewer.responses = []
   viewer.blocks = new Map()
@@ -148,14 +151,14 @@ try {
   await until(() => [admin, ...near, far].every(ready), 'Clients did not receive terrain', [admin, ...near, far])
   assert.ok(clients.every(c => count(c, 'chicken') === 0), 'Entity appeared without explicit spawn')
 
-  near[0].client.chat('/morecore test-chicken spawn')
+  near[0].client.chat(spawnCommand)
   await until(() => near[0].responses.some(p => p.includes('command.unknown.command')),
     'Guest did not get permission refusal', [near[0]])
   assert.ok(clients.every(c => count(c, 'chicken') === 0))
 
   consoleCommand('tp PassiveFar 256.5 4 0.5')
   await until(() => far.x === 256.5 && ready(far), 'Distant player did not teleport', [far])
-  admin.client.chat('/morecore test-chicken spawn')
+  admin.client.chat(spawnCommand)
   await until(() => [admin, ...near].every(c => count(c, 'chicken') === 1), 'Versioned chicken packets were not received', [admin, ...near])
   const first = admin.events.find(e => e.event === 'chicken')
   assert.deepEqual(first.pos, [2.5, 4, 0.5])
@@ -166,11 +169,25 @@ try {
   assert.equal(count(far, 'chicken'), 0)
 
   admin.client.chat('/morecore test-chicken spawn')
-  await until(() => admin.responses.some(p => p.includes('One passive chicken already exists.')),
+  await until(() => admin.responses.some(p => p.includes(`One passive ${passiveSpecies} already exists.`)),
     'Repeated spawn did not honor the cap', [admin])
   assert.equal(count(admin, 'chicken'), 1)
 
   let expectedPose = first
+  if (cow) {
+    const watchers = [admin, ...near]
+    await sleep(1150)
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 0), 'Cow wandered before explicit opt-in')
+    consoleCommand('morecore test-chicken spar on\nmorecore test-chicken wander on')
+    await until(() => lines.some(line => line.includes('This action requires a chicken fixture.'))
+      && watchers.every(c => count(c, 'move', first.id) === 1), 'Cow did not use shared bounded wandering', watchers)
+    consoleCommand('morecore test-chicken wander off')
+    for (const watcher of watchers) {
+      const move = watcher.events.find(e => e.id === first.id && e.event === 'move')
+      assert.deepEqual(move.pos, [3.5, 4, 0.5])
+    }
+    expectedPose = { ...first, pos: [3.5, 4, 0.5], yaw: -64, head: -64 }
+  }
   if (stepping) {
     const watchers = [admin, ...near]
     const blocked = 'Spawn needs a safe floor and two clear blocks.'
@@ -637,6 +654,7 @@ try {
   console.log('PASS passive chicken: native spawn after chunk (three versions), isolation, cap, matched removal/re-entry/dimension/reconnect, explicit despawn.')
   if (stepping) console.log('PASS passive step: obstacle and missing floor reject; one valid step and east-facing angle observed across all three versions; re-entry keeps the new pose.')
   if (avoiding) console.log('PASS passive avoidance: east and south blocked, west selected in all three versions.')
+  if (cow) console.log('PASS passive cow: versioned living spawn, shared bounded wandering and clean despawn on all three versions.')
   if (descending) console.log('PASS passive descent: all three versions return to the original ground layer.')
   else if (climbing) console.log('PASS passive climb: one-block elevated landing and re-entry pose on three versions.')
   if (wandering && !avoiding && !climbing) console.log('PASS passive wander: starts disabled, skips blocked east, moves south with wire updates across three versions, stops when disabled, persists pose only in the current session.')
