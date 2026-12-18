@@ -28,6 +28,7 @@ pub enum BatchError {
     DeltaUnavailable(ChunkPos),
     SelectedStagesUnavailable(ChunkPos),
     QuartzOreUnavailable(ChunkPos),
+    WirePreviewTooLarge(ChunkPos),
 }
 
 /// Returns snapshots in caller order. The first failure is reported in caller
@@ -770,6 +771,37 @@ pub fn decorate_lit_nether_selected_from_carved(
     })
 }
 
+/// Packet bodies for an offline chunk preview, in client sending order.
+/// There is no session, socket, world insertion, or claim of full native generation.
+pub struct SelectedNetherWirePreview {
+    pub version: morecore_types::ProtocolVersion,
+    pub packets: Vec<(morecore_data::packets::PlayS2C, Vec<u8>)>,
+}
+
+/// Admit a caller-owned post-carver neighborhood through the selected stages
+/// and use the standard chunk codec to encode the same relit center for every
+/// supported client version. Nothing is returned if admission or the frame
+/// size check fails. No packets are sent and no save data is written.
+pub fn prepare_selected_nether_wire_previews(
+    seed: i64,
+    center: ChunkPos,
+    scratch: [Chunk; 9],
+) -> Result<[SelectedNetherWirePreview; 3], BatchError> {
+    let preview = decorate_lit_nether_selected_from_carved(seed, center, scratch)?;
+    let previews = morecore_types::ProtocolVersion::ALL.map(|version| SelectedNetherWirePreview {
+        version,
+        packets: morecore_world::net::chunk_packets(&preview.center, version),
+    });
+    let too_large = previews
+        .iter()
+        .flat_map(|preview| &preview.packets)
+        .any(|(_, bytes)| bytes.len().saturating_add(5) > morecore_protocol::frame::MAX_FRAME);
+    if too_large {
+        return Err(BatchError::WirePreviewTooLarge(center));
+    }
+    Ok(previews)
+}
+
 #[cfg(test)]
 mod selected_stages_tests {
     use super::*;
@@ -869,6 +901,127 @@ mod selected_stages_tests {
         assert_eq!(out.center.pos(), center);
         assert_eq!(out.center.height(), 256);
         assert_eq!(out.center.block_light().len(), 18);
+    }
+
+    #[test]
+    fn selected_nether_wire_previews_preserve_native_light_for_all_versions() {
+        use morecore_data::packets::PlayS2C;
+        use morecore_protocol::Reader;
+        use morecore_types::ProtocolVersion;
+
+        let center = ChunkPos::new(-1, -16);
+        let positions = neighborhood(center).unwrap();
+        let staged = stage_nether_batch(0, &positions, 2, true).unwrap();
+        let scratch: [Chunk; 9] = staged.try_into().unwrap();
+        let mut wrong_slot = scratch.clone();
+        wrong_slot.swap(3, 4);
+        assert!(matches!(
+            prepare_selected_nether_wire_previews(0, center, wrong_slot),
+            Err(BatchError::EnvelopeUnavailable(pos)) if pos == positions[3]
+        ));
+
+        let previews = prepare_selected_nether_wire_previews(0, center, scratch).unwrap();
+        assert_eq!(
+            previews.each_ref().map(|preview| preview.version),
+            ProtocolVersion::ALL
+        );
+        let native_light = include_str!("../../../tools/datagen/worldgen-nether-selected-stages-1.21.11.txt")
+            .lines()
+            .filter_map(|line| line.strip_prefix("light "))
+            .map(|line| {
+                let (_, runs) = line.split_once(' ').unwrap();
+                let mut levels = Vec::new();
+                for run in runs.split(',') {
+                    let (count, value) = run.split_once(':').unwrap();
+                    levels.extend(std::iter::repeat_n(
+                        u8::from_str_radix(value, 16).unwrap(),
+                        count.parse::<usize>().unwrap(),
+                    ));
+                }
+                assert_eq!(levels.len(), 4096);
+                levels
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(native_light.len(), 18);
+        let lit_mask = native_light
+            .iter()
+            .enumerate()
+            .filter(|(_, levels)| levels.iter().any(|&value| value != 0))
+            .fold(0u64, |mask, (i, _)| mask | (1 << i));
+        let dark_mask = ((1 << 18) - 1) ^ lit_mask;
+
+        for SelectedNetherWirePreview { version, packets } in previews {
+            let legacy = version == ProtocolVersion::V1_16_5;
+            assert_eq!(packets.len(), if legacy { 2 } else { 1 });
+            let (kind, body) = packets.last().unwrap();
+            assert_eq!(*kind, PlayS2C::MapChunk);
+            let mut chunk = Reader::new(body);
+            assert_eq!(chunk.i32().unwrap(), center.x);
+            assert_eq!(chunk.i32().unwrap(), center.z);
+            if legacy {
+                assert!(chunk.bool().unwrap());
+                assert_ne!(chunk.varint().unwrap(), 0); // present sections
+            }
+            if version.heightmaps_as_nbt() {
+                assert!(chunk.nbt(version).unwrap().is_some());
+            } else {
+                assert_eq!(chunk.varint().unwrap(), 3); // heightmaps
+                for _ in 0..3 {
+                    chunk.varint().unwrap(); // kind
+                    let count = chunk.varint().unwrap();
+                    assert!(count > 0);
+                    for _ in 0..count {
+                        chunk.u64().unwrap();
+                    }
+                }
+            }
+            if legacy {
+                assert_eq!(chunk.varint().unwrap(), 1024);
+                for _ in 0..1024 {
+                    chunk.varint().unwrap();
+                }
+            }
+            assert!(!chunk.byte_array(1024 * 1024).unwrap().is_empty());
+            assert_eq!(chunk.varint().unwrap(), 0); // block entities
+            let mut light = if legacy {
+                chunk.finish().unwrap();
+                assert_eq!(packets[0].0, PlayS2C::UpdateLight);
+                let mut light = Reader::new(&packets[0].1);
+                assert_eq!(light.varint().unwrap(), center.x);
+                assert_eq!(light.varint().unwrap(), center.z);
+                assert!(light.bool().unwrap());
+                assert_eq!(light.varint().unwrap(), 0); // no sky
+                assert_eq!(light.varint().unwrap(), lit_mask as i32);
+                assert_eq!(light.varint().unwrap(), 0);
+                assert_eq!(light.varint().unwrap(), dark_mask as i32);
+                light
+            } else {
+                assert_eq!(chunk.varint().unwrap(), 0); // no sky mask longs
+                assert_eq!(chunk.varint().unwrap(), 1);
+                assert_eq!(chunk.u64().unwrap(), lit_mask);
+                assert_eq!(chunk.varint().unwrap(), 0); // no empty sky mask longs
+                assert_eq!(chunk.varint().unwrap(), 1);
+                assert_eq!(chunk.u64().unwrap(), dark_mask);
+                assert_eq!(chunk.varint().unwrap(), 0); // sky arrays
+                assert_eq!(chunk.varint().unwrap(), lit_mask.count_ones() as i32);
+                chunk
+            };
+            for (section, levels) in native_light.iter().enumerate() {
+                if lit_mask & (1 << section) == 0 {
+                    continue;
+                }
+                let actual = light.byte_array(2048).unwrap();
+                assert_eq!(actual.len(), 2048);
+                for (i, pair) in levels.chunks_exact(2).enumerate() {
+                    assert_eq!(
+                        actual[i],
+                        pair[0] | (pair[1] << 4),
+                        "{version:?} section {section}"
+                    );
+                }
+            }
+            light.finish().unwrap();
+        }
     }
 
     #[test]
