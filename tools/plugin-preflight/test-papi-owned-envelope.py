@@ -1,4 +1,4 @@
-"""Network-isolated, repo-owned lifecycle probe. Takes only a JDK, never a plugin JAR."""
+"""Network-isolated, repo-owned lifecycle probe. Verifies optional stock JAR bytes but never loads them."""
 import os
 from contextlib import ExitStack
 from pathlib import Path
@@ -12,6 +12,12 @@ PROFILE = runpy.run_path(str(BASE / "check-pinned-papi.py"))
 NET = runpy.run_path(str(BASE / "test-vault-disabled-profile.py"))
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}
 DONE = "PASS: owned placeholder lifecycle with egress disabled; stock PlaceholderAPI not launched."
+INERT_JAVA = r"""
+package proof;
+public final class AdmissionOnly {
+    static { if (AdmissionOnly.class != null) throw new AssertionError("unexpected initialization"); }
+}
+"""
 OWNED_JAVA = r"""
 import java.util.HashMap;
 import java.util.Locale;
@@ -73,12 +79,55 @@ public final class OwnedPapiEnvelope {
             throw new AssertionError("lifecycle not enforced");
         } catch (IllegalStateException expected) { }
     }
+    static final class AdmissionLoader extends ClassLoader {
+        private final byte[] owned;
+        AdmissionLoader(byte[] owned) {
+            super(null);
+            this.owned = owned.clone();
+        }
+        @Override protected synchronized Class<?> loadClass(String name, boolean resolve)
+                throws ClassNotFoundException {
+            if (name.equals("java.lang.Object")) return super.loadClass(name, resolve);
+            if (!name.equals("proof.AdmissionOnly")) throw new ClassNotFoundException(name);
+            Class<?> type = findLoadedClass(name);
+            if (type == null) type = defineClass(name, owned, 0, owned.length);
+            if (resolve) resolveClass(type);
+            return type;
+        }
+    }
+
+    private static void proveAdmission(String expectedPin) throws Exception {
+        var path = java.nio.file.Path.of("/sealed/AdmissionOnly.class");
+        require(!java.nio.file.Files.isWritable(path));
+        byte[] owned;
+        try (var stream = java.nio.file.Files.newInputStream(path)) {
+            owned = stream.readNBytes(4097);
+        }
+        require(owned.length > 0 && owned.length <= 4096);
+        var digest = java.security.MessageDigest.getInstance("SHA-256").digest(owned);
+        require(java.util.HexFormat.of().formatHex(digest).equals(expectedPin));
+        require(ClassLoader.getSystemResource("proof/AdmissionOnly.class") == null);
+        var loader = new AdmissionLoader(owned);
+        var admitted = loader.loadClass("proof.AdmissionOnly", true);
+        require(admitted.getClassLoader() == loader);
+        require(Class.forName("proof.AdmissionOnly", false, loader) == admitted);
+        for (String denied : new String[]{"java.lang.System", "OwnedPapiEnvelope",
+                "me.clip.placeholderapi.PlaceholderAPIPlugin"}) {
+            try {
+                loader.loadClass(denied);
+                throw new AssertionError("Unexpected fallback for " + denied);
+            } catch (ClassNotFoundException expected) { }
+        }
+        System.out.println("PASS: fixed sealed owned class resolved without initialization or classpath fallback.");
+    }
+
     public static void main(String[] args) throws Exception {
-        if (args.length == 2) {
+        proveAdmission(args[1]);
+        if (args.length == 3) {
             var archive = java.nio.file.Path.of("/sealed/PlaceholderAPI.jar");
             var digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(java.nio.file.Files.readAllBytes(archive));
-            require(java.util.HexFormat.of().formatHex(digest).equals(args[1]));
+            require(java.util.HexFormat.of().formatHex(digest).equals(args[2]));
             require(ClassLoader.getSystemResource("me/clip/placeholderapi/PlaceholderAPIPlugin.class") == null);
             try (var unexpected = java.nio.file.Files.newByteChannel(archive, java.nio.file.StandardOpenOption.WRITE)) {
                 throw new AssertionError("Sealed stock artifact accepted a write handle");
@@ -158,6 +207,9 @@ def jailed_run(scratch, outside, stock):
         import shutil
         shutil.copytree(scratch / "plugins", jail / "work" / "plugins")
 
+        inert = scratch / "proof" / "AdmissionOnly.class"
+        bind(str(inert), jail / "sealed" / inert.name, "nodev,noexec")
+        pin = PROFILE["sha256"](inert.read_bytes()).hexdigest()
         if stock is not None:
             bind(str(stock), jail / "sealed" / "PlaceholderAPI.jar", "nodev,noexec")
 
@@ -167,7 +219,7 @@ def jailed_run(scratch, outside, stock):
 
         subprocess.run(["/usr/bin/setpriv", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all",
                         "--no-new-privs", f"{jre}/bin/java", "-XX:-UsePerfData",
-                        "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-cp", "/work", "OwnedPapiEnvelope", str(outside),
+                        "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-cp", "/work", "OwnedPapiEnvelope", str(outside), pin,
                         *([PROFILE["RUNTIME_PIN"]] if stock is not None else [])],
                        env={**ENV, "LD_LIBRARY_PATH": f"{jre}/lib:{jre}/lib/server"}, stdin=subprocess.DEVNULL,
                        close_fds=True, preexec_fn=confine, timeout=5, check=True)
@@ -202,9 +254,11 @@ def child(outer, java, archive=None):
         PROFILE["check_profile"](plugins)
         source = scratch / "OwnedPapiEnvelope.java"
         source.write_text(OWNED_JAVA, encoding="utf-8")
+        inert_source = scratch / "AdmissionOnly.java"
+        inert_source.write_text(INERT_JAVA, encoding="utf-8")
         jvm = [java, "-XX:-UsePerfData", "-Duser.home=" + str(scratch), "-Djava.io.tmpdir=" + str(scratch)]
         subprocess.run([*jvm, "-m", "jdk.compiler/com.sun.tools.javac.Main", "-proc:none",
-                        "-d", str(scratch), source], cwd=scratch, env=ENV, stdin=subprocess.DEVNULL,
+                        "-d", str(scratch), source, inert_source], cwd=scratch, env=ENV, stdin=subprocess.DEVNULL,
                        close_fds=True, timeout=15, check=True)
         outside = scratch / "outside-jail-witness"
         outside.write_text("synthetic host-only marker", encoding="utf-8")
