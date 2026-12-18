@@ -227,6 +227,18 @@ impl StorageIo {
                 completions.len()
             )));
         }
+        // A single worker acknowledges jobs in channel order. Checking only
+        // the count lets a duplicate acknowledgement mask another missing write.
+        let first = self.next.wrapping_sub(self.pending as Ticket);
+        for (offset, completion) in completions.iter().enumerate() {
+            let expected = first.wrapping_add(offset as Ticket);
+            if completion.ticket != expected {
+                return Err(io::Error::other(format!(
+                    "world IO completion order mismatch: expected ticket {expected}, received {}",
+                    completion.ticket
+                )));
+            }
+        }
         Ok(completions)
     }
 
@@ -864,6 +876,66 @@ mod tests {
             .expect("drain cannot acknowledge a missing completion");
         assert_eq!(error.kind(), io::ErrorKind::Other);
         assert!(error.to_string().contains("expected 2, received 1"));
+    }
+
+    #[test]
+    fn shutdown_requires_exact_ticket_sequence_across_wrap() {
+        for duplicate in [false, true] {
+            let (tx, rx) = crossbeam_channel::bounded::<Job>(3);
+            let (events, done) = crossbeam_channel::unbounded();
+            let join = std::thread::spawn(move || {
+                let (consumed, _) = rx.recv().unwrap();
+                events
+                    .send(Completion {
+                        ticket: consumed,
+                        result: Ok(DiskReply::Saved),
+                    })
+                    .unwrap();
+                let (first_pending, _) = rx.recv().unwrap();
+                events
+                    .send(Completion {
+                        ticket: first_pending,
+                        result: Ok(DiskReply::Saved),
+                    })
+                    .unwrap();
+                let (second_pending, _) = rx.recv().unwrap();
+                let ticket = if duplicate { first_pending } else { second_pending };
+                events
+                    .send(Completion {
+                        ticket,
+                        result: Ok(DiskReply::Saved),
+                    })
+                    .unwrap();
+            });
+            let mut io = StorageIo {
+                tx: Some(tx),
+                done,
+                join: Some(join),
+                next: Ticket::MAX - 1,
+                pending: 0,
+                capacity: 3,
+            };
+            for uuid in [11, 12, 13] {
+                let data = PlayerData::new(
+                    uuid,
+                    [1.0, 4.0, 0.0],
+                    [0.0; 2],
+                    morecore_types::GameMode::Creative,
+                    "minecraft:overworld",
+                );
+                io.submit(DiskWork::SavePlayer(Box::new(data)))
+                    .map_err(|e| e.why)
+                    .unwrap();
+            }
+            assert_eq!(io.wait().unwrap().ticket, Ticket::MAX - 1);
+            let result = io.finish();
+            if duplicate {
+                assert!(result.err().unwrap().to_string().contains("expected ticket 0"));
+            } else {
+                let tickets: Vec<_> = result.unwrap().iter().map(|reply| reply.ticket).collect();
+                assert_eq!(tickets, [Ticket::MAX, 0]);
+            }
+        }
     }
 
     #[test]
