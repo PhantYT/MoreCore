@@ -1,5 +1,6 @@
 """Network-isolated, repo-owned lifecycle probe. Takes only a JDK, never a plugin JAR."""
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import runpy
 import subprocess
@@ -73,6 +74,13 @@ public final class OwnedPapiEnvelope {
         } catch (IllegalStateException expected) { }
     }
     public static void main(String[] args) {
+        if (args.length == 1) {
+            var path = java.nio.file.Path.of(args[0]);
+            if (java.nio.file.Files.exists(path) || java.nio.file.Files.exists(java.nio.file.Path.of("/proc/self")) ||
+                    !java.nio.file.Files.isRegularFile(java.nio.file.Path.of("/work/plugins/PlaceholderAPI/config.yml")))
+                throw new AssertionError("Owned filesystem boundary failed");
+            System.out.println("PASS: jailed owned JVM sees its profile but not host witness or procfs.");
+        }
         var host = new Host();
         host.load();
         refused(() -> host.parse("literal"));
@@ -102,6 +110,52 @@ public final class OwnedPapiEnvelope {
 """
 
 
+def jailed_run(scratch, outside):
+    # This fixed system JRE is the only one available in the jail; no caller path is mounted.
+    jre = "/usr/lib/jvm/java-21-openjdk-amd64"
+    jail = scratch / "jail"
+    jail.mkdir()
+    for name in ("work", "tmp", "dev"):
+        (jail / name).mkdir()
+    for name in ("lib", "lib64"):
+        (jail / name).symlink_to(f"usr/{name}")
+
+    def command(*args):
+        subprocess.run(args, env=ENV, stdin=subprocess.DEVNULL, close_fds=True, timeout=5, check=True)
+
+    command("/usr/bin/mount", "--make-rprivate", "/")
+    with ExitStack() as mounts:
+        def bind(source, target, flags):
+            if Path(source).is_file() or source.startswith("/dev/"):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+            else:
+                target.mkdir(parents=True, exist_ok=True)
+            command("/usr/bin/mount", "--bind", source, str(target))
+            mounts.callback(command, "/usr/bin/umount", str(target))
+            command("/usr/bin/mount", "-o", "remount,bind,ro,nosuid," + flags, str(target))
+
+        for source in ("/usr/lib", "/usr/lib64", "/usr/bin/setpriv", "/etc/java-21-openjdk"):
+            bind(source, jail / source.lstrip("/"), "nodev")
+        for dev in ("null", "random", "urandom"):
+            bind(f"/dev/{dev}", jail / "dev" / dev, "noexec")
+        # Only the fixture and exact configs are copied, not the supplied JDK or anything from an archive.
+        for fixture in scratch.glob("OwnedPapiEnvelope*.class"):
+            (jail / "work" / fixture.name).write_bytes(fixture.read_bytes())
+        import shutil
+        shutil.copytree(scratch / "plugins", jail / "work" / "plugins")
+
+        def confine():
+            os.chroot(jail)
+            os.chdir("/work")
+
+        subprocess.run(["/usr/bin/setpriv", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all",
+                        "--no-new-privs", f"{jre}/bin/java", "-XX:-UsePerfData",
+                        "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-cp", "/work", "OwnedPapiEnvelope", str(outside)],
+                       env={**ENV, "LD_LIBRARY_PATH": f"{jre}/lib:{jre}/lib/server"}, stdin=subprocess.DEVNULL,
+                       close_fds=True, preexec_fn=confine, timeout=5, check=True)
+
+
 def child(outer, java):
     # Fail before any JVM starts unless the kernel namespace/route/egress checks pass.
     NET["require_isolated"](outer)
@@ -124,8 +178,9 @@ def child(outer, java):
         subprocess.run([*jvm, "-m", "jdk.compiler/com.sun.tools.javac.Main", "-proc:none",
                         "-d", str(scratch), source], cwd=scratch, env=ENV, stdin=subprocess.DEVNULL,
                        close_fds=True, timeout=15, check=True)
-        subprocess.run([*jvm, "-cp", str(scratch), "OwnedPapiEnvelope"], cwd=scratch, env=ENV,
-                       stdin=subprocess.DEVNULL, close_fds=True, timeout=5, check=True)
+        outside = scratch / "outside-jail-witness"
+        outside.write_text("synthetic host-only marker", encoding="utf-8")
+        jailed_run(scratch, outside)
     print(DONE)
 
 
@@ -145,9 +200,9 @@ def main():
             raise
     else:
         raise AssertionError("same network namespace admitted")
-    subprocess.run(["/usr/bin/unshare", "-Urn", sys.executable, "-I", str(Path(__file__).resolve()),
+    subprocess.run(["/usr/bin/unshare", "-Urnm", sys.executable, "-I", str(Path(__file__).resolve()),
                     "--child", outer, java], env=ENV, stdin=subprocess.DEVNULL,
-                   close_fds=True, timeout=25, check=True)
+                   close_fds=True, timeout=45, check=True)
 
 
 if __name__ == "__main__":
