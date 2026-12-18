@@ -34,7 +34,9 @@ assert.ok(!navigateExit || !navigateRepair, 'Run navigation departure and repair
 const navigating = navigateExit || navigateRepair || process.env.MC_PASSIVE_NAVIGATE === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
 const fleeing = process.env.MC_PASSIVE_FLEE === '1'
-const sparring = fleeing || process.env.MC_PASSIVE_SPAR === '1'
+const staleAttack = process.env.MC_PASSIVE_STALE_ATTACK === '1'
+assert.ok(!staleAttack || !fleeing, 'Run stale-attack proof without flee')
+const sparring = staleAttack || fleeing || process.env.MC_PASSIVE_SPAR === '1'
 const glowing = process.env.MC_PASSIVE_GLOW === '1'
 const pecking = process.env.MC_PASSIVE_PECK === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
@@ -765,9 +767,9 @@ try {
     const spawned = c => c.events.find(e => e.event === 'chicken' && e.id !== first.id)
     await until(() => active.every(spawned), 'Spar fixture did not spawn', active)
     const second = spawned(admin).id
-    const hit = watcher => {
+    const hit = (watcher, target = second) => {
       watcher.client.write('look', { yaw: -90, pitch: 32.4, flags: { onGround: true, hasHorizontalCollision: false } })
-      watcher.client.write('use_entity', { target: second, mouse: 1, sneaking: false })
+      watcher.client.write('use_entity', { target, mouse: 1, sneaking: false })
     }
     const fence = async () => {
       const prior = admin.responses.length
@@ -811,6 +813,32 @@ try {
     if (!fleeing) {
       await until(() => active.every(c => count(c, 'remove', second) === 1), 'Spar fixture did not retire', active)
       console.log('PASS passive spar: owner-only bounded hits and one retire on all three versions.')
+    }
+    if (staleAttack) {
+      // The exact slot is reused, at the same spot, by the same live operator.
+      // Only the never-recycled wire identity distinguishes the two packets.
+      admin.client.chat('/morecore test-chicken spawn')
+      const next = c => c.events.find(e => e.event === 'chicken' && e.id !== first.id && e.id !== second)
+      await until(() => active.every(next), 'Spar slot was not reused after retirement', active)
+      const replacement = next(admin)
+      assert.deepEqual(replacement.pos, spawned(admin).pos)
+      const starts = lines.filter(line => line.includes('Passive chicken sparring: on.')).length
+      consoleCommand('morecore test-chicken spar on')
+      await until(() => lines.filter(line => line.includes('Passive chicken sparring: on.')).length > starts,
+        'Replacement sparring was not enabled', active)
+      hit(admin, second)
+      admin.client.write('use_entity', { target: second, mouse: 0, hand: 0, sneaking: false })
+      await fence()
+      for (const watcher of active) {
+        assert.equal(count(watcher, 'hurt', second), 4, 'Retired fixture accepted another hit')
+        assert.equal(count(watcher, 'remove', second), 1, 'Retired fixture was removed again')
+        assert.equal(count(watcher, 'hurt', replacement.id), 0, 'Stale ID hurt the replacement')
+        assert.equal(count(watcher, 'look', replacement.id), 0, 'Stale ID turned the replacement')
+      }
+      hit(admin, replacement.id)
+      await until(() => active.every(watcher => count(watcher, 'hurt', replacement.id) === 1),
+        'Current ID did not work under the same authorization', active)
+      console.log('PASS passive stale input: a retired ID could not target the same-slot replacement; the current ID worked.')
     }
     assert.equal(count(far, 'hurt', second), 0)
   }
