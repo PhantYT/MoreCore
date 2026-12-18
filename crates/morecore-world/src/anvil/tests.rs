@@ -216,6 +216,32 @@ fn stale_anvil_writer_refuses_to_overwrite_another_slots_sectors() {
 }
 
 #[test]
+fn anvil_discards_truncated_staged_payload_before_publishing_slot() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    let mut writer = RegionFile::open_or_create(&path, REGION).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 5, b"original A")
+        .unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let error = writer
+        .write_chunk_with_staging_fence(A, Compression::Uncompressed, 6, b"staged A", || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_len(original.len() as u64)
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("staged Anvil record was truncated"));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let mut reopened = RegionFile::open(&path, REGION).unwrap();
+    let a = reopened.read_chunk(A).unwrap().unwrap();
+    assert_eq!(a.timestamp, 5);
+    assert_eq!(a.payload, ChunkPayload::Inline(b"original A".to_vec()));
+}
+
+#[test]
 fn anvil_update_and_confirmation_refuse_truncated_neighbor_with_same_header() {
     let dir = Temp::new();
     let path = dir.file(REGION);

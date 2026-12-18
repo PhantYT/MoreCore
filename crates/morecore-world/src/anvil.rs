@@ -380,6 +380,17 @@ impl RegionFile {
         timestamp: u32,
         encoded: &[u8],
     ) -> io::Result<()> {
+        self.write_chunk_with_staging_fence(pos, compression, timestamp, encoded, || Ok(()))
+    }
+
+    fn write_chunk_with_staging_fence(
+        &mut self,
+        pos: ChunkPos,
+        compression: Compression,
+        timestamp: u32,
+        encoded: &[u8],
+        after_payload_sync: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         self.check_handle()?;
         if self.write_header.is_none() {
             return Err(io::Error::new(
@@ -429,6 +440,14 @@ impl RegionFile {
         let padding = count as usize * SECTOR - bytes;
         self.file.write_all(&[0; SECTOR][..padding])?;
         self.file.sync_data()?;
+        after_payload_sync()?;
+        // Never point a slot at a staged record that disappeared before
+        // publication, or publish using a header that changed during staging.
+        self.require_current_write_header()?;
+        let staged_end = location.offset() + u64::from(count) * SECTOR as u64;
+        if self.file.metadata()?.len() < staged_end {
+            return Err(invalid("staged Anvil record was truncated before publication"));
+        }
 
         self.publication_failed = true;
         self.file.seek(SeekFrom::Start((SECTOR + slot * 4) as u64))?;
