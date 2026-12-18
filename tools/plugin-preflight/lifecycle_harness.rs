@@ -463,5 +463,18 @@ fn main() {
         ),
     );
     println!("J0 owned session generation: stale reconnect requests and mixed paths refused");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nSESSION decide-chat 1 allow\nSESSION join 1\nSESSION decide-chat 1 cancel\nSESSION quit 1\nSESSION join 2\nSESSION decide-chat 1 allow\nSESSION decide-chat 2 allow\nSESSION quit 2\nEVENT join\nSESSION decide-chat 2 cancel\nEVENT quit\nDISABLE\nSESSION decide-chat 2 cancel\nCHATTRACE\nSTOP\n",
+        true,
+        concat!(
+            "OK READY\nOK LOAD\nOK ENABLE\nERR SESSION\nOK SESSION join 1\nOK SESSION CHAT 1 cancelled\n",
+            "OK SESSION quit 1\nOK SESSION join 2\nERR SESSION\nOK SESSION CHAT 2 delivered\n",
+            "OK SESSION quit 2\nOK EVENT join\nERR STATE\nOK EVENT quit\nOK DISABLE\nERR STATE\n",
+            "OK CHATTRACE 2 1\nOK STOP\n"
+        ),
+    );
+    println!("J0 owned session chat decision: stale clients refused; cancel and delivery scoped to generation");
     println!("J0 lifecycle fixture: callbacks, scheduler, refusal and worker deadline passed");
 }

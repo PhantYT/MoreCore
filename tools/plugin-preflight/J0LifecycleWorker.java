@@ -211,6 +211,17 @@ public final class J0LifecycleWorker {
                 if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
                 yield hooks.onCancelableChat(command.equals("CHAT cancel"));
             }
+            // A cancellation decision is scoped to the currently admitted owned session,
+            // not the legacy fixture participant or a previous connection generation.
+            case "SESSION decide-chat 1 allow", "SESSION decide-chat 1 cancel",
+                 "SESSION decide-chat 2 allow", "SESSION decide-chat 2 cancel" -> {
+                if (state != State.ENABLED || fixturePresent) yield "ERR STATE";
+                int generation = command.charAt("SESSION decide-chat ".length()) - '0';
+                if (generation != activeSession) yield "ERR SESSION";
+                boolean cancel = command.endsWith("cancel");
+                String decision = hooks.onCancelableChat(cancel);
+                yield "OK SESSION CHAT " + generation + " " + decision.substring("OK CHAT ".length());
+            }
             case "CHATTRACE" -> {
                 if (state == State.NEW || state == State.STOPPED) yield "ERR STATE";
                 yield hooks.chatTrace();
