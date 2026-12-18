@@ -1007,7 +1007,7 @@ fn broadcast_animations(g: &mut Region, ctx: &Shared<'_>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     use crate::{
@@ -1019,7 +1019,7 @@ mod tests {
     use std::{collections::VecDeque, net::Ipv4Addr, sync::Arc, time::Instant};
     use tokio::sync::mpsc;
 
-    fn player(id: PlayerId, pos: [f64; 3], radius: i32) -> Player {
+    pub(in crate::game) fn player(id: PlayerId, pos: [f64; 3], radius: i32) -> Player {
         let (tx, _) = mpsc::unbounded_channel();
         let version = ProtocolVersion::CANONICAL;
         let center = ChunkPos::from_block_coords(pos[0], pos[2]);

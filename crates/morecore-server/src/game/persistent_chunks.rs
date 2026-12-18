@@ -2030,6 +2030,149 @@ mod tests {
     }
 
     #[test]
+    fn native_fixture_view_waits_for_durable_record_and_queues_reloaded_chunk() {
+        use crate::{
+            config::{ServerConfig, core::CoreFile, properties::Properties},
+            game::{Shared, tracker, world_disk::StoredChunk},
+            net::outbound::{ConnState, Outbound, PlayerConn},
+            offline_nether_batch::stage_selected_nether_stages_preview,
+        };
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_types::ProtocolVersion;
+        use std::{path::Path, sync::Arc};
+        use tokio::sync::mpsc;
+
+        // A private fixture intercepts exactly one ordinary view read. No
+        // live-world configuration points at this single-slot generator.
+        let root = std::env::temp_dir().join(format!(
+            "morecore-native-missing-view-{:032x}",
+            rand::random::<u128>()
+        ));
+        fs::create_dir(&root).unwrap();
+        let f = Fixture(root);
+        let dim = Dimension::Nether;
+        let world = WorldInfo::flat(dim, Default::default());
+        let target = ChunkPos::new(-1, -16);
+        let section = SectionPos::of(target);
+        let magma = morecore_data::BlockState::default_of("magma_block").unwrap();
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut config = ServerConfig::from_parts(Path::new("."), &props, &CoreFile::default()).unwrap();
+        // Keep unloaded columns out of the region's delivery loop until the
+        // regular persistent load completion has installed a holder.
+        config.persistent_world = true;
+        let ctx = Shared {
+            config: &config,
+            world: &world,
+            tick: 2,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let mut regions = Regionizer::<Region>::new(false);
+        let owner = regions.create();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let version = ProtocolVersion::V1_21_11;
+        let mut viewer = tracker::tests::player(1, [-11.5, 39.0, -244.5], 1);
+        viewer.conn = PlayerConn::new(tx, Arc::new(ConnState::new()), version, 1 << 20);
+        regions.get_mut(owner).unwrap().add_player(viewer);
+        regions.resolve(1);
+        let owner = regions.owner_of(section).unwrap();
+
+        let mut disk = PersistentChunks::start(&f.0, dim, true).unwrap();
+        disk.queue_player_reads(&regions, &world, world.default_biome(), 1)
+            .unwrap();
+        let missing = disk.io.wait().unwrap();
+        let first = *disk.pending.keys().next().unwrap();
+        assert_eq!(disk.pending.len(), 1);
+        let same_target_missing = |completion: &Completion| {
+            completion.ticket == first
+                && matches!(&completion.result, Ok(DiskReply::Chunk { pos, chunk: None }) if *pos == target)
+        };
+        assert!(!same_target_missing(&Completion {
+            ticket: first.wrapping_add(1),
+            result: Ok(DiskReply::Chunk {
+                pos: target,
+                chunk: None
+            }),
+        }));
+        assert!(!same_target_missing(&Completion {
+            ticket: first,
+            result: Ok(DiskReply::Chunk {
+                pos: ChunkPos::new(0, -16),
+                chunk: None
+            }),
+        }));
+        assert!(!same_target_missing(&Completion {
+            ticket: first,
+            result: Ok(DiskReply::Chunk {
+                pos: target,
+                chunk: Some(Box::new(StoredChunk::new(
+                    world.flat_generator().generate(target)
+                ))),
+            }),
+        }));
+        assert!(same_target_missing(&missing));
+        assert!(matches!(disk.pending.remove(&first), Some(Pending::Load(pos)) if pos == target));
+        assert!(disk.loading.remove(&target));
+        // Permit no normal fallback/placeholder publication for the intercepted
+        // test request. The real region send loop must still wait.
+        let region = regions.get_mut(owner).unwrap();
+        region.tick(&ctx, 2, None, None);
+        assert!(region.players[0].view.has_pending());
+        assert!(!region.chunks.is_loaded(target));
+        while let Ok(message) = rx.try_recv() {
+            assert!(!matches!(message, Outbound::Chunk(_)));
+        }
+
+        let generated = stage_selected_nether_stages_preview(0, target, 2).unwrap().center;
+        let ticket = disk
+            .io
+            .submit(DiskWork::SaveChunk(Box::new(StoredChunk::new(generated))))
+            .map_err(|error| error.why)
+            .unwrap();
+        let saved = disk.io.wait().unwrap();
+        assert_eq!(saved.ticket, ticket);
+        assert!(matches!(
+            saved.result,
+            Ok(DiskReply::ChunkSaved(snapshot))
+                if snapshot.has_disk_revision() && snapshot.chunk().pos() == target && snapshot.chunk().dimension() == dim
+        ));
+        assert!(!regions.get_mut(owner).unwrap().chunks.is_loaded(target));
+        disk.finish(&mut regions, &world, ctx.tick).unwrap();
+
+        // Do not install the generator's memory snapshot: reopen the real disk
+        // and route the still-pending player view through the ordinary read path.
+        let mut restarted = PersistentChunks::start(&f.0, dim, true).unwrap();
+        restarted
+            .queue_player_reads(&regions, &world, world.default_biome(), 1)
+            .unwrap();
+        let loaded = restarted.io.wait().unwrap();
+        assert!(matches!(
+            &loaded.result,
+            Ok(DiskReply::Chunk { pos, chunk: Some(saved) }) if *pos == target && saved.has_disk_revision()
+        ));
+        restarted
+            .apply_result(&mut regions, &world, ctx.tick, loaded, false)
+            .unwrap();
+
+        let region = regions.get_mut(owner).unwrap();
+        region.tick(&ctx, 2, None, None);
+        assert!(region.players[0].view.sent.contains(&target));
+        let mut chunks = 0;
+        while let Ok(message) = rx.try_recv() {
+            if let Outbound::Chunk(frame) = message {
+                assert_eq!(frame.chunk().pos(), target);
+                assert_eq!(frame.chunk().block(-11, 38, -245), magma);
+                assert!(!frame.frames(version, ctx.encoder).is_empty());
+                chunks += 1;
+            }
+        }
+        assert_eq!(chunks, 1);
+        restarted.finish(&mut regions, &world, ctx.tick).unwrap();
+    }
+
+    #[test]
     fn pregen_only_serves_absent_chunks_as_readonly_air_and_saves_real_edits() {
         use super::super::world_disk::{StoredChunk, WorldDisk};
         use morecore_data::BlockState;
