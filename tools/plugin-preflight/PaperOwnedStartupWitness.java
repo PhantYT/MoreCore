@@ -345,6 +345,13 @@ public final class PaperOwnedStartupWitness {
             viewers.remove(((org.bukkit.event.player.PlayerQuitEvent) event).getPlayer());
         private final PluginManager manager;
         private final Server audienceServer;
+        // The returned capability never hands out a raw recipient or an iterable.
+        private final net.kyori.adventure.audience.Audience messages = new net.kyori.adventure.audience.Audience() {
+            @Override public void sendMessage(net.kyori.adventure.text.Component message) {
+                requireOpen();
+                net.kyori.adventure.audience.Audience.audience(List.copyOf(viewers)).sendMessage(message);
+            }
+        };
         private RegisteredListener onJoin;
         private RegisteredListener onQuit;
         private boolean open;
@@ -455,7 +462,21 @@ public final class PaperOwnedStartupWitness {
                 EventPriority.LOWEST, audience.join, new Identity("OwnedFixture"), true);
             throw new AssertionError("Same-name foreign owner admitted");
         } catch (IllegalArgumentException expected) { }
-        var viewer = seal(org.bukkit.entity.Player.class, name -> { throw unsupported(name); });
+        var received = new ArrayList<net.kyori.adventure.text.Component>();
+        var viewer = (org.bukkit.entity.Player) Proxy.newProxyInstance(
+            org.bukkit.entity.Player.class.getClassLoader(), new Class<?>[] {org.bukkit.entity.Player.class},
+            (self, method, args) -> {
+                if (method.getName().equals("sendMessage") && method.getParameterCount() == 1 &&
+                        method.getParameterTypes()[0] == net.kyori.adventure.text.Component.class) {
+                    received.add((net.kyori.adventure.text.Component) args[0]);
+                    return null;
+                }
+                throw unsupported(method.getName());
+            });
+        var retainedMessages = audience.messages;
+        var marker = net.kyori.adventure.text.Component.text("owned audience fixture");
+        retainedMessages.sendMessage(marker);
+        requires(received.isEmpty());
         var joined = new org.bukkit.event.player.PlayerJoinEvent(viewer, (net.kyori.adventure.text.Component) null);
         var departed = new org.bukkit.event.player.PlayerQuitEvent(viewer, (net.kyori.adventure.text.Component) null,
             org.bukkit.event.player.PlayerQuitEvent.QuitReason.DISCONNECTED);
@@ -465,8 +486,11 @@ public final class PaperOwnedStartupWitness {
         } catch (IllegalArgumentException expected) { }
         joinSlot.callEvent(joined);
         requires(audience.viewers.size() == 1 && audience.viewers.contains(viewer));
+        retainedMessages.sendMessage(marker);
+        requires(received.size() == 1 && received.get(0) == marker);
         quitSlot.callEvent(departed);
-        requires(audience.viewers.isEmpty());
+        retainedMessages.sendMessage(marker);
+        requires(audience.viewers.isEmpty() && received.size() == 1);
         joinSlot.callEvent(joined);
         audience.close();
         requires(audience.viewers.isEmpty() && HandlerList.getRegisteredListeners(scope.owner).isEmpty());
@@ -478,6 +502,12 @@ public final class PaperOwnedStartupWitness {
             audience.audienceServer.getOnlinePlayers();
             throw new AssertionError("Closed audience could read online viewers");
         } catch (IllegalStateException expected) { }
+        try {
+            retainedMessages.sendMessage(marker);
+            throw new AssertionError("Closed audience forwarded a message");
+        } catch (IllegalStateException expected) { }
+        requires(received.size() == 1);
+        System.out.println("PASS: genuine Adventure component forwarding to one owned viewer; quit and close revoke delivery.");
         System.out.println("PASS: genuine Paper direct audience listener ABI, owned viewer cleanup and rollback.");
     }
 
