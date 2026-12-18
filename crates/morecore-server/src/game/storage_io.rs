@@ -328,6 +328,18 @@ impl StorageIo {
         Ok(completions)
     }
 
+    /// Stop accepting work without waiting for accepted disk operations.
+    #[allow(dead_code, reason = "only used by the inactive native generation coordinator")]
+    pub(super) fn begin_close(&mut self) {
+        self.tx.take();
+    }
+
+    /// The caller can safely join this single worker after it has exited.
+    #[allow(dead_code, reason = "only used by the inactive native generation coordinator")]
+    pub(super) fn worker_exited(&self) -> bool {
+        self.join.as_ref().is_none_or(|worker| worker.is_finished())
+    }
+
     fn close(&mut self) -> io::Result<()> {
         self.tx.take();
         if let Some(join) = self.join.take() {

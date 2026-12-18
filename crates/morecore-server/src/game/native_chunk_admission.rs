@@ -364,6 +364,23 @@ impl<'holder> NativeLeaseJob<'holder> {
         })
     }
 
+    /// Revoke publication and stop accepting saves. Advance once per tick
+    /// until true; dropping the job before then can still join the disk worker.
+    /// A save already accepted by storage may finish durably, but cannot update
+    /// the volatile holder after revocation.
+    pub(super) fn poll_cancelled_drained(&mut self) -> bool {
+        self.phase = NativeLeasePhase::Retired;
+        self.io.begin_close();
+        let _ = self.compute.poll(None);
+        if !self.io.worker_exited() || self.compute.active.is_some() {
+            return false;
+        }
+        // The worker has exited, so any accepted acknowledgement is already
+        // visible. Capacity is one. Consume without calling publish.
+        let _ = self.io.poll();
+        true
+    }
+
     pub(super) fn poll(&mut self, owner: Option<NonZeroU64>, tick: u64) -> NativeLeasePoll {
         use NativeLeasePoll::*;
         use crossbeam_channel::TryRecvError;
@@ -449,6 +466,48 @@ mod tests {
                 present,
             }),
         }
+    }
+
+    #[test]
+    fn native_lease_cancel_after_save_drains_without_volatile_adoption() {
+        use std::{
+            fs,
+            time::{Duration, Instant},
+        };
+
+        let dir = std::env::temp_dir().join(format!("morecore-native-drain-{:032x}", rand::random::<u128>()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        fs::create_dir(&dir).unwrap();
+        let root = Cleanup(dir);
+        let owner = NonZeroU64::new(1).unwrap();
+        let biome = morecore_data::biome_by_name("nether_wastes").unwrap();
+        let mut holder = super::super::world::Chunks::default();
+        let mut job = NativeLeaseJob::start(root.0.clone(), owner, 0, CENTER, biome, &mut holder).unwrap();
+        let start = Instant::now();
+        while !matches!(job.phase, NativeLeasePhase::Save(_)) {
+            assert_eq!(job.poll(Some(owner), 1), NativeLeasePoll::Pending);
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        while !job.poll_cancelled_drained() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(job.poll(Some(owner), 1), NativeLeasePoll::Retired);
+        drop(job);
+        assert!(!holder.is_loaded(CENTER));
+        let dim = Dimension::Nether;
+        let mut disk = super::super::world_disk::WorldDisk::open_in_dimension(&root.0, dim).unwrap();
+        assert!(
+            disk.load_chunk(CENTER, dim.min_y(), dim.height(), biome)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
