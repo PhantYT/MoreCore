@@ -18,6 +18,27 @@ public final class AdmissionOnly {
     static { if (AdmissionOnly.class != null) throw new AssertionError("unexpected initialization"); }
 }
 """
+LIFECYCLE_JAVA = r"""
+package proof;
+public final class LifecycleOnly {
+    private int phase;
+    public boolean onLoad() {
+        if (phase != 0) return false;
+        phase = 1;
+        return true;
+    }
+    public boolean onEnable() {
+        if (phase != 1) return false;
+        phase = 2;
+        return true;
+    }
+    public boolean onDisable() {
+        if (phase != 2) return false;
+        phase = 3;
+        return true;
+    }
+}
+"""
 OWNED_JAVA = r"""
 import java.util.HashMap;
 import java.util.Locale;
@@ -81,23 +102,29 @@ public final class OwnedPapiEnvelope {
     }
     static final class AdmissionLoader extends ClassLoader {
         private final byte[] owned;
-        AdmissionLoader(byte[] owned) {
+        private final byte[] lifecycle;
+        AdmissionLoader(byte[] owned, byte[] lifecycle) {
             super(null);
             this.owned = owned.clone();
+            this.lifecycle = lifecycle.clone();
         }
         @Override protected synchronized Class<?> loadClass(String name, boolean resolve)
                 throws ClassNotFoundException {
             if (name.equals("java.lang.Object")) return super.loadClass(name, resolve);
-            if (!name.equals("proof.AdmissionOnly")) throw new ClassNotFoundException(name);
+            byte[] bytes = switch (name) {
+                case "proof.AdmissionOnly" -> owned;
+                case "proof.LifecycleOnly" -> lifecycle;
+                default -> throw new ClassNotFoundException(name);
+            };
             Class<?> type = findLoadedClass(name);
-            if (type == null) type = defineClass(name, owned, 0, owned.length);
+            if (type == null) type = defineClass(name, bytes, 0, bytes.length);
             if (resolve) resolveClass(type);
             return type;
         }
     }
 
-    private static void proveAdmission(String expectedPin) throws Exception {
-        var path = java.nio.file.Path.of("/sealed/AdmissionOnly.class");
+    private static byte[] readSealed(String filename, String expectedPin) throws Exception {
+        var path = java.nio.file.Path.of("/sealed", filename);
         require(!java.nio.file.Files.isWritable(path));
         byte[] owned;
         try (var stream = java.nio.file.Files.newInputStream(path)) {
@@ -106,8 +133,14 @@ public final class OwnedPapiEnvelope {
         require(owned.length > 0 && owned.length <= 4096);
         var digest = java.security.MessageDigest.getInstance("SHA-256").digest(owned);
         require(java.util.HexFormat.of().formatHex(digest).equals(expectedPin));
+        return owned;
+    }
+
+    private static void proveAdmission(String admissionPin, String lifecyclePin) throws Throwable {
         require(ClassLoader.getSystemResource("proof/AdmissionOnly.class") == null);
-        var loader = new AdmissionLoader(owned);
+        require(ClassLoader.getSystemResource("proof/LifecycleOnly.class") == null);
+        var loader = new AdmissionLoader(readSealed("AdmissionOnly.class", admissionPin),
+                readSealed("LifecycleOnly.class", lifecyclePin));
         var admitted = loader.loadClass("proof.AdmissionOnly", true);
         require(admitted.getClassLoader() == loader);
         require(Class.forName("proof.AdmissionOnly", false, loader) == admitted);
@@ -119,15 +152,37 @@ public final class OwnedPapiEnvelope {
             } catch (ClassNotFoundException expected) { }
         }
         System.out.println("PASS: fixed sealed owned class resolved without initialization or classpath fallback.");
+        proveLifecycle(loader);
     }
 
-    public static void main(String[] args) throws Exception {
-        proveAdmission(args[1]);
-        if (args.length == 3) {
+    private static void proveLifecycle(AdmissionLoader loader) throws Throwable {
+        var type = Class.forName("proof.LifecycleOnly", false, loader);
+        require(type.getClassLoader() == loader);
+        var access = java.lang.invoke.MethodHandles.publicLookup();
+        var descriptor = java.lang.invoke.MethodType.methodType(boolean.class);
+        var load = access.findVirtual(type, "onLoad", descriptor);
+        var enable = access.findVirtual(type, "onEnable", descriptor);
+        var disable = access.findVirtual(type, "onDisable", descriptor);
+        try {
+            access.findVirtual(type, "onEnable", java.lang.invoke.MethodType.methodType(void.class));
+            throw new AssertionError("Wrong method descriptor accepted");
+        } catch (NoSuchMethodException expected) { }
+        var instance = type.getConstructor().newInstance();
+        require(!(boolean) enable.invoke(instance) && !(boolean) disable.invoke(instance));
+        require((boolean) load.invoke(instance) && !(boolean) load.invoke(instance));
+        require((boolean) enable.invoke(instance) && !(boolean) enable.invoke(instance));
+        require((boolean) disable.invoke(instance) && !(boolean) disable.invoke(instance));
+        require(!(boolean) enable.invoke(instance) && !(boolean) load.invoke(instance));
+        System.out.println("PASS: fixed sealed owned lifecycle matched exact descriptors and refused re-enable.");
+    }
+
+    public static void main(String[] args) throws Throwable {
+        proveAdmission(args[1], args[2]);
+        if (args.length == 4) {
             var archive = java.nio.file.Path.of("/sealed/PlaceholderAPI.jar");
             var digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(java.nio.file.Files.readAllBytes(archive));
-            require(java.util.HexFormat.of().formatHex(digest).equals(args[2]));
+            require(java.util.HexFormat.of().formatHex(digest).equals(args[3]));
             require(ClassLoader.getSystemResource("me/clip/placeholderapi/PlaceholderAPIPlugin.class") == null);
             try (var unexpected = java.nio.file.Files.newByteChannel(archive, java.nio.file.StandardOpenOption.WRITE)) {
                 throw new AssertionError("Sealed stock artifact accepted a write handle");
@@ -210,6 +265,9 @@ def jailed_run(scratch, outside, stock):
         inert = scratch / "proof" / "AdmissionOnly.class"
         bind(str(inert), jail / "sealed" / inert.name, "nodev,noexec")
         pin = PROFILE["sha256"](inert.read_bytes()).hexdigest()
+        lifecycle = scratch / "proof" / "LifecycleOnly.class"
+        bind(str(lifecycle), jail / "sealed" / lifecycle.name, "nodev,noexec")
+        lifecycle_pin = PROFILE["sha256"](lifecycle.read_bytes()).hexdigest()
         if stock is not None:
             bind(str(stock), jail / "sealed" / "PlaceholderAPI.jar", "nodev,noexec")
 
@@ -219,7 +277,7 @@ def jailed_run(scratch, outside, stock):
 
         subprocess.run(["/usr/bin/setpriv", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all",
                         "--no-new-privs", f"{jre}/bin/java", "-XX:-UsePerfData",
-                        "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-cp", "/work", "OwnedPapiEnvelope", str(outside), pin,
+                        "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-cp", "/work", "OwnedPapiEnvelope", str(outside), pin, lifecycle_pin,
                         *([PROFILE["RUNTIME_PIN"]] if stock is not None else [])],
                        env={**ENV, "LD_LIBRARY_PATH": f"{jre}/lib:{jre}/lib/server"}, stdin=subprocess.DEVNULL,
                        close_fds=True, preexec_fn=confine, timeout=5, check=True)
@@ -256,9 +314,11 @@ def child(outer, java, archive=None):
         source.write_text(OWNED_JAVA, encoding="utf-8")
         inert_source = scratch / "AdmissionOnly.java"
         inert_source.write_text(INERT_JAVA, encoding="utf-8")
+        lifecycle_source = scratch / "LifecycleOnly.java"
+        lifecycle_source.write_text(LIFECYCLE_JAVA, encoding="utf-8")
         jvm = [java, "-XX:-UsePerfData", "-Duser.home=" + str(scratch), "-Djava.io.tmpdir=" + str(scratch)]
         subprocess.run([*jvm, "-m", "jdk.compiler/com.sun.tools.javac.Main", "-proc:none",
-                        "-d", str(scratch), source, inert_source], cwd=scratch, env=ENV, stdin=subprocess.DEVNULL,
+                        "-d", str(scratch), source, inert_source, lifecycle_source], cwd=scratch, env=ENV, stdin=subprocess.DEVNULL,
                        close_fds=True, timeout=15, check=True)
         outside = scratch / "outside-jail-witness"
         outside.write_text("synthetic host-only marker", encoding="utf-8")
