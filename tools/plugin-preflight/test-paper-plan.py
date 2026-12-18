@@ -62,9 +62,14 @@ def check_owned_phase_archives(root, java, javac, plan, java_release):
               if (f) throw new IllegalStateException("owned abort failure");
               return OWNER + ":abort";
             }
-            public String statusCommand() throws Exception {
+            public String statusCommand(String sender, String argument) throws Exception {
               scoped(); if (!enabled || finished) throw new AssertionError("command outside enabled lifetime");
-              return OWNER + ":status";
+              if (!sender.equals("operator") && !sender.equals("console"))
+                throw new AssertionError("denied invocation entered fixture");
+              if (argument.equals("fail")) throw new IllegalStateException("owned command failed");
+              if (!argument.equals("summary") && !argument.equals("detail"))
+                throw new AssertionError("invalid invocation entered fixture");
+              return OWNER + ":status:" + sender + ":" + argument;
             }
             public String disable(boolean f) throws Exception {
               scoped(); if (!enabled || finished) throw new AssertionError("bad disable");
@@ -87,7 +92,8 @@ def check_owned_phase_archives(root, java, javac, plan, java_release):
     positive = subprocess.run(callbacks + ["success"] + plan, cwd=root, capture_output=True, timeout=10)
     assert positive.returncode == 0 and not positive.stderr, positive.stderr
     assert positive.stdout.decode().splitlines() == plan + [
-        "commands-dispatched", "commands-revoked", "disable:Provider", "disable:Consumer", "archives-closed"]
+        "commands-dispatched", "command-denial-usage-and-failure-contained", "commands-revoked",
+        "disable:Provider", "disable:Consumer", "archives-closed"]
     negative = subprocess.run(callbacks + ["consumer-fails"] + plan, cwd=root, capture_output=True, timeout=10)
     assert negative.returncode == 0 and not negative.stderr, negative.stderr
     assert negative.stdout.decode().splitlines() == plan[:4] + [
@@ -106,6 +112,7 @@ def check_owned_phase_archives(root, java, javac, plan, java_release):
         "postworld:Provider:failed", "commands-withheld", "abort:Provider:failed",
         "disable:Consumer:failed", "archives-closed"]
     print("Owned phase commands: dispatched after both enables, withheld on failure, revoked before disable")
+    print("Owned host dispatch: authorized sender and argument passed; denial, usage and callback failure isolated")
     print("Owned phase rollback: both cleanup failures suppressed in order; both archives closed")
     malformed = subprocess.run(callbacks + ["success"] + plan[:-1], cwd=root, capture_output=True, timeout=10)
     assert malformed.returncode != 0 and not malformed.stdout

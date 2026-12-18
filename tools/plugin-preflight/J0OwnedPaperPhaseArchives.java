@@ -55,8 +55,9 @@ public final class J0OwnedPaperPhaseArchives {
             require(result.equals(name + ":" + method));
         }
 
-        String statusCommand() throws ReflectiveOperationException {
-            return (String) scoped(loader, () -> entry.getMethod("statusCommand").invoke(fixture));
+        String statusCommand(String sender, String argument) throws ReflectiveOperationException {
+            return (String) scoped(loader, () -> entry.getMethod("statusCommand", String.class, String.class)
+                .invoke(fixture, sender, argument));
         }
 
         @Override public void close() throws java.io.IOException {
@@ -67,6 +68,13 @@ public final class J0OwnedPaperPhaseArchives {
 
     // The host publishes the fixed, scoped command set only after both enable phases succeed.
     // The map stays private so admission cannot escape to an older or partially enabled archive.
+    private enum Sender {
+        CONSOLE("console"), OPERATOR("operator"), PLAYER("player");
+
+        final String displayName;
+        Sender(String displayName) { this.displayName = displayName; }
+    }
+
     private static final class HostCommands {
         private final Map<String, Archive> pending = new LinkedHashMap<>();
         private Map<String, Archive> active = Map.of();
@@ -87,14 +95,25 @@ public final class J0OwnedPaperPhaseArchives {
             pending.clear();
         }
 
-        String dispatch(String name) throws ReflectiveOperationException {
+        String dispatch(Sender sender, String name, List<String> arguments) throws ReflectiveOperationException {
             var owner = active.get(name);
-            return owner == null ? "unavailable" : owner.statusCommand();
+            if (owner == null) return "unavailable";
+            // Permission and usage checks happen before the archive callback.
+            if (sender == Sender.PLAYER) return "denied";
+            if (arguments.size() != 1 || !List.of("summary", "detail", "fail").contains(arguments.getFirst()))
+                return "usage";
+            try {
+                return owner.statusCommand(sender.displayName, arguments.getFirst());
+            } catch (InvocationTargetException error) {
+                if (error.getCause() instanceof IllegalStateException cause
+                        && "owned command failed".equals(cause.getMessage())) return "command-failed";
+                throw error;
+            }
         }
 
         void requireHidden() throws ReflectiveOperationException {
-            require(dispatch("provider:status").equals("unavailable")
-                && dispatch("consumer:status").equals("unavailable"));
+            require(dispatch(Sender.CONSOLE, "provider:status", List.of("summary")).equals("unavailable")
+                && dispatch(Sender.CONSOLE, "consumer:status", List.of("summary")).equals("unavailable"));
         }
     }
 
@@ -204,12 +223,20 @@ public final class J0OwnedPaperPhaseArchives {
                 require(enabled.size() == 2);
                 commands.requireHidden();
                 commands.publish();
-                require(commands.dispatch("status").equals("unavailable"));
-                require(commands.dispatch("consumer:status").equals("Consumer:status"));
+                require(commands.dispatch(Sender.OPERATOR, "status", List.of("summary")).equals("unavailable"));
+                require(commands.dispatch(Sender.PLAYER, "consumer:status", List.of("detail")).equals("denied"));
+                require(commands.dispatch(Sender.CONSOLE, "consumer:status", List.of()).equals("usage"));
+                require(commands.dispatch(Sender.OPERATOR, "consumer:status", List.of("other")).equals("usage"));
+                require(commands.dispatch(Sender.OPERATOR, "consumer:status", List.of("fail"))
+                    .equals("command-failed"));
                 require(thread.getContextClassLoader() == host);
-                require(commands.dispatch("provider:status").equals("Provider:status"));
+                require(commands.dispatch(Sender.CONSOLE, "provider:status", List.of("summary"))
+                    .equals("Provider:status:console:summary"));
+                require(commands.dispatch(Sender.OPERATOR, "consumer:status", List.of("detail"))
+                    .equals("Consumer:status:operator:detail"));
                 require(thread.getContextClassLoader() == host);
                 trace.add("commands-dispatched");
+                trace.add("command-denial-usage-and-failure-contained");
                 commands.revoke();
                 commands.requireHidden();
                 trace.add("commands-revoked");
