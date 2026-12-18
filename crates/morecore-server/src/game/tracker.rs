@@ -138,6 +138,11 @@ fn ground_item_fall_cell(state: morecore_data::BlockState) -> FallCell {
     {
         return FallCell::FifteenSixteenths;
     }
+    if morecore_data::block_has_tag(state.block_id(), "beds")
+        && matches!(state.get("part"), Some("head" | "foot"))
+    {
+        return FallCell::Bed;
+    }
     if morecore_data::block_has_tag(state.block_id(), "wool_carpets") {
         return FallCell::WoolCarpet;
     }
@@ -1114,6 +1119,27 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn falling_items_classify_both_bed_halves_and_reject_non_bed_partial_blocks() {
+        use morecore_data::BlockState;
+
+        for color in ["red", "white", "black"] {
+            for part in ["head", "foot"] {
+                for facing in ["north", "south", "east", "west"] {
+                    for occupied in [false, true] {
+                        let state = BlockState::parse(&format!(
+                            "{color}_bed[facing={facing},occupied={occupied},part={part}]"
+                        ))
+                        .unwrap();
+                        assert_eq!(super::ground_item_fall_cell(state), FallCell::Bed);
+                    }
+                }
+            }
+        }
+        let fence = BlockState::default_of("oak_fence");
+        assert_eq!(super::ground_item_fall_cell(fence.unwrap()), FallCell::Unknown);
     }
 
     #[test]
