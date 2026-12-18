@@ -665,6 +665,106 @@ mod tests {
     }
 
     #[test]
+    fn native_nether_fixture_worker_saves_one_missing_slot_and_reopens_without_neighbor_write() {
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_world::{
+            Chunk,
+            anvil::{RegionFile, RegionPos},
+            chunk_nbt::ChunkNbt,
+        };
+
+        // Always create a new private root before attaching its worker; no
+        // runtime/world import option grants this test access to other worlds.
+        let root = std::env::temp_dir().join(format!(
+            "morecore-native-nether-io-{:032x}",
+            rand::random::<u128>()
+        ));
+        fs::create_dir(&root).unwrap();
+        let f = Fixture(root);
+        let dim = Dimension::Nether;
+        let center = ChunkPos::new(-1, -16);
+        let neighbor = ChunkPos::new(-2, -16);
+        let region = RegionPos::from_chunk(center);
+        assert_eq!(region, RegionPos::from_chunk(neighbor));
+        let path = f.0.join("DIM-1/region").join(region.file_name());
+        let biome = biome_by_name("nether_wastes").unwrap();
+
+        let mut io = StorageIo::start_in_dimension(f.0.clone(), 1, dim).unwrap();
+        let work = |io: &mut StorageIo, work| {
+            let ticket = io.submit(work).map_err(|error| error.why).unwrap();
+            let reply = io.wait().unwrap();
+            assert_eq!(reply.ticket, ticket);
+            reply.result
+        };
+        let request = || DiskWork::LoadChunk {
+            pos: center,
+            dimension: dim,
+            default_biome: biome,
+        };
+        let mut existing = Chunk::new_in_dimension(neighbor, dim.min_y(), dim.height(), biome, dim);
+        let marker = BlockState::default_of("blackstone").unwrap();
+        assert_eq!(existing.set_block(1, 38, 1, marker), Some(BlockState::AIR));
+        assert!(matches!(
+            work(&mut io, DiskWork::SaveChunk(Box::new(StoredChunk::new(existing)))),
+            Ok(DiskReply::ChunkSaved(saved)) if saved.chunk().pos() == neighbor && saved.has_disk_revision()
+        ));
+        let read_neighbor = || {
+            RegionFile::open(&path, region)
+                .unwrap()
+                .read_chunk(neighbor)
+                .unwrap()
+                .unwrap()
+        };
+        let previous = read_neighbor();
+        assert!(matches!(
+            work(&mut io, request()),
+            Ok(DiskReply::Chunk { pos, chunk: None }) if pos == center
+        ));
+
+        // This is test-owned scratch, not a production generation callback.
+        let generated = crate::offline_nether_batch::stage_selected_nether_stages_preview(0, center, 2)
+            .unwrap()
+            .center;
+        let expected = ChunkNbt::from_chunk(generated.clone()).encode().unwrap();
+        assert!(matches!(
+            work(&mut io, DiskWork::SaveChunk(Box::new(StoredChunk::new(generated.clone())))),
+            Ok(DiskReply::ChunkSaved(saved)) if saved.chunk().pos() == center && saved.has_disk_revision()
+        ));
+        assert!(io.finish().unwrap().is_empty());
+        assert_eq!(read_neighbor(), previous);
+
+        let mut restarted = StorageIo::start_in_dimension(f.0.clone(), 1, dim).unwrap();
+        let Ok(DiskReply::Chunk {
+            pos,
+            chunk: Some(loaded),
+        }) = work(&mut restarted, request())
+        else {
+            panic!("new storage owner must load the committed slot");
+        };
+        assert_eq!(pos, center);
+        assert!(loaded.has_disk_revision());
+        assert_eq!(loaded.chunk().dimension(), dim);
+        assert_eq!(loaded.fixture_document().encode().unwrap(), expected);
+        let fixture_magma = BlockState::default_of("magma_block").unwrap();
+        assert_eq!(loaded.chunk().block(-11, 38, -245), fixture_magma);
+        // Current saves encode terrain but do not persist calculated light.
+        // Lighting on a new game session must be proved separately.
+        assert!(!loaded.chunk().has_skylight());
+
+        let durable = fs::read(&path).unwrap();
+        assert!(matches!(
+            work(&mut restarted, DiskWork::SaveChunk(Box::new(StoredChunk::new(generated)))),
+            Err(DiskFailure {
+                error: WorldDiskError::StaleChunk(got),
+                work: DiskWork::SaveChunk(_),
+            }) if got == center
+        ));
+        assert!(restarted.finish().unwrap().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), durable);
+        assert_eq!(read_neighbor(), previous);
+    }
+
+    #[test]
     fn pregen_uses_workers_dimension_and_preserves_no_sky_on_load() {
         let f = Fixture::new();
         let dimension = Dimension::Nether;
