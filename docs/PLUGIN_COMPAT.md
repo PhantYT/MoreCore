@@ -488,3 +488,33 @@ node tools/bots/owned-java.mjs target/release/morecore /absolute/jdk/bin/java
 успешной обработкой `/vault-info` и штатным выключением. Это не проверка
 поставщиков экономики, чата или прав. Успех на Paper не подтверждает успех
 на MoreCore; встроенный owned-архив не считается результатом Tier 1.
+
+## PlaceholderAPI: второй кандидат Tier 1, пока только статическая проверка
+
+[Официальный релиз 2.12.3](https://github.com/PlaceholderAPI/PlaceholderAPI/releases/tag/2.12.3):
+[архив Maven](https://repo.extendedclip.com/releases/me/clip/placeholderapi/2.12.3/placeholderapi-2.12.3.jar)
+и [контрольная сумма издателя](https://repo.extendedclip.com/releases/me/clip/placeholderapi/2.12.3/placeholderapi-2.12.3.jar.sha256).
+Проверены 159 446 байт, точный SHA-256, Bukkit-описатель, Java 8 major
+основного класса (не нижняя граница для всех зависимостей), сигнатура
+`setPlaceholders(OfflinePlayer, String)` и вызовы жизненного цикла.
+
+```sh
+python3 tools/plugin-preflight/check-pinned-papi.py /absolute/PlaceholderAPI.jar /absolute/jdk/bin/java
+```
+
+Команда читает архив и разбирает байткод штатным `javap`, не загружает
+классы плагина и не запускает его. В штатной конфигурации включены
+обновления и eCloud, bStats создаётся в `onEnable`, а проверка безопасности
+расширений в `onLoad` содержит сетевой вызов. Для первого прогона нужен
+отдельный профиль без исходящей сети со своим пустым каталогом расширений,
+отключёнными updater/eCloud/bStats и проверкой, что в пустом каталоге
+`onLoad` не обращается в сеть. Не отключать проверку расширений ради
+поддержки произвольных архивов. Кроме Bukkit-команды и событий нужны
+планировщик и `BukkitAudiences` (создание и закрытие).
+
+Критерий первого прогона: настоящий плагин проходит load/enable/disable
+в изоляции; одна внутренняя тестовая подстановка разрешается через
+`setPlaceholders`, неизвестная сохраняется, а после disable регистрация
+и задачи отсутствуют. Установка расширений, сторонние команды eCloud и
+права реальных игроков в этот сценарий не входят. Совместимость с
+MoreCore пока не подтверждена.
