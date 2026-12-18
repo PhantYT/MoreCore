@@ -668,6 +668,23 @@ impl PersistentChunks {
                 Err(io::Error::other("mismatched chest transfer completion"))
             };
         }
+        // A save reply must refer to the snapshot admitted under this ticket.
+        // Otherwise dropping the reservation could allow a second writer while
+        // the real write is still outstanding, or advance pregen prematurely.
+        if let Some(Pending::Save(token) | Pending::PregenSave(token)) = self.pending.get(&work.ticket) {
+            let matching = match &work.result {
+                Ok(DiskReply::ChunkSaved(snapshot)) => snapshot.chunk().pos() == token.pos,
+                Err(failure) => matches!(&failure.work, DiskWork::SaveChunk(snapshot)
+                    if snapshot.chunk().pos() == token.pos),
+                _ => false,
+            };
+            if !matching {
+                return Err(io::Error::other(format!(
+                    "mismatched chunk save reply for {:?}",
+                    token.pos
+                )));
+            }
+        }
         let pending = self
             .pending
             .remove(&work.ticket)
@@ -979,6 +996,73 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn foreign_chunk_save_reply_does_not_release_the_admitted_write() {
+        use super::super::{
+            storage_io::DiskFailure,
+            world_disk::{StoredChunk, WorldDisk, WorldDiskError},
+        };
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut disk = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let target = BlockPos::new(0, 8, 0);
+        let foreign = ChunkPos::new(64, 0);
+        let id = regions.create();
+        regions
+            .get_mut(id)
+            .unwrap()
+            .sections
+            .add_ref(SectionPos::of(target.chunk()));
+        regions.resolve(1);
+        let id = regions.owner_of(SectionPos::of(target.chunk())).unwrap();
+        let stone = morecore_data::BlockState::default_of("stone").unwrap();
+        let chunks = &mut regions.get_mut(id).unwrap().chunks;
+        assert!(chunks.load(target.chunk(), 0, &world));
+        assert_eq!(
+            chunks.set_block(target, stone),
+            Some(morecore_data::BlockState::AIR)
+        );
+        disk.queue_saves(&mut regions, 1).unwrap();
+        let ticket = *disk.pending.keys().next().unwrap();
+        let snapshot = || Box::new(StoredChunk::new(world.flat_generator().generate(foreign)));
+        for result in [
+            Ok(DiskReply::ChunkSaved(snapshot())),
+            Err(DiskFailure {
+                work: DiskWork::SaveChunk(snapshot()),
+                error: WorldDiskError::Io(io::Error::other("foreign snapshot")),
+            }),
+        ] {
+            let failure = disk.apply_result(&mut regions, &world, 1, Completion { ticket, result }, false);
+            assert!(
+                failure
+                    .unwrap_err()
+                    .to_string()
+                    .contains("mismatched chunk save reply")
+            );
+            disk.queue_saves(&mut regions, 1).unwrap();
+            assert_eq!(disk.pending.len(), 1);
+            assert!(disk.pending.contains_key(&ticket));
+        }
+        let done = disk.io.wait().unwrap();
+        assert_eq!(done.ticket, ticket);
+        disk.apply_result(&mut regions, &world, 2, done, false).unwrap();
+        assert!(!regions.get_mut(id).unwrap().chunks.has_unsaved());
+        disk.finish(&mut regions, &world, 2).unwrap();
+        let mut actual = WorldDisk::open(&f.0).unwrap();
+        let stored = actual
+            .load_chunk(
+                target.chunk(),
+                world.dimension.min_y(),
+                world.dimension.height(),
+                world.default_biome(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.chunk().block(0, target.y, 0), stone);
     }
 
     #[test]
