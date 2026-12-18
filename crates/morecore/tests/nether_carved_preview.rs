@@ -368,3 +368,78 @@ fn cli_diagnostic_relight_refuses_invalid_or_oversized_slot_without_output() {
     assert!(String::from_utf8_lossy(&oversized.stderr).contains("Cannot read diagnostic slot 0"));
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 }
+
+#[test]
+fn cli_coast_scratch_export_creates_expected_region_and_refuses_existing_or_invalid() {
+    use morecore_data::{BlockState, biome_by_name};
+    use morecore_types::{ChunkPos, Dimension};
+    use morecore_world::{Chunk, anvil::RegionFile, chunk_nbt::ChunkNbt};
+
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        EmptyWorkdir(std::env::temp_dir().join(format!("morecore-coast-cli-{}-{nonce}", std::process::id())));
+    fs::create_dir(&dir.0).unwrap();
+    let root = dir.0.canonicalize().unwrap();
+    let output = root.join("output");
+    let pos = ChunkPos::new(-1, -1);
+    let dim = Dimension::Overworld;
+    let stone = BlockState::default_of("stone").unwrap();
+    let ocean = biome_by_name("ocean").unwrap();
+    let plains = biome_by_name("plains").unwrap();
+    let inputs: [_; 9] = std::array::from_fn(|slot| {
+        let at = ChunkPos::new(pos.x + slot as i32 % 3 - 1, pos.z + slot as i32 / 3 - 1);
+        let mut chunk = Chunk::new_in_dimension(at, dim.min_y(), dim.height(), ocean, dim);
+        if slot == 4 {
+            for z in -16..0 {
+                for x in -16..0 {
+                    if x < -8 {
+                        for y in 67..=71 {
+                            chunk.set_block_deferred_light(x, y, z, stone).unwrap();
+                        }
+                        chunk.set_biome(x, 71, z, plains);
+                    } else {
+                        chunk.set_block_deferred_light(x, 59, z, stone).unwrap();
+                    }
+                }
+            }
+        }
+        let path = root.join(format!("record-{slot}.nbt"));
+        fs::write(&path, ChunkNbt::from_chunk(chunk).encode().unwrap()).unwrap();
+        path
+    });
+    let launch = |target: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&root)
+            .args(["coast-scratch-export", "--owned-fixture"])
+            .arg(target)
+            .args(["-1", "-1"])
+            .args(&inputs)
+            .output()
+            .unwrap()
+    };
+    let result = launch(&output);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Scratch region: r.-1.-1.mca"));
+    let file = output.join("r.-1.-1.mca");
+    let bytes = fs::read(&file).unwrap();
+    let mut region = RegionFile::open(&file, morecore_world::anvil::RegionPos::from_chunk(pos)).unwrap();
+    assert!(region.read_chunk(pos).unwrap().is_some());
+    drop(region);
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+    let exists = launch(&output);
+    assert!(!exists.status.success() && exists.stdout.is_empty());
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    fs::write(&inputs[8], b"not terrain").unwrap();
+    let invalid = root.join("invalid");
+    let refused = launch(&invalid);
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("NoncanonicalTerrain"));
+    assert!(!invalid.exists());
+}

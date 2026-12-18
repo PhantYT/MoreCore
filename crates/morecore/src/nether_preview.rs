@@ -583,6 +583,66 @@ pub(crate) fn run_diagnostic_relight(args: impl Iterator<Item = OsString>) -> Re
     ))
 }
 
+/// Only a freshly created directory can receive the artifact. The explicit
+/// switch limits the supplied status attestations to owned offline fixtures,
+/// and none of them are used to admit or write an existing world.
+pub(crate) fn run_coast_scratch_export(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    use morecore_world::{
+        anvil::RegionPos,
+        worldgen_status::{GenerationStage, export_owned_overworld_coast_region},
+    };
+    use std::{io::Read, path::Path};
+
+    const USAGE: &str = "Usage: morecore coast-scratch-export --owned-fixture <new-absolute-directory> <center-x> <center-z> <nw> <n> <ne> <w> <center> <e> <sw> <s> <se>";
+    const MAX_BYTES: usize = 1024 * 1024;
+    let args: Vec<_> = args.take(14).collect();
+    let [flag, out, x, z, paths @ ..] = args.as_slice() else {
+        return Err(USAGE.into());
+    };
+    let out = Path::new(out);
+    if flag != "--owned-fixture" || paths.len() != 9 || !out.is_absolute() || out.file_name().is_none() {
+        return Err(USAGE.into());
+    }
+    let coord = |value: &OsString| value.to_str().and_then(|s| s.parse::<i32>().ok()).ok_or(USAGE);
+    let center = ChunkPos::new(coord(x)?, coord(z)?);
+    let mut records: [Vec<u8>; 9] = std::array::from_fn(|_| Vec::new());
+    for (index, (path, record)) in paths.iter().zip(&mut records).enumerate() {
+        let mut read = || -> std::io::Result<()> {
+            let metadata = std::fs::symlink_metadata(path)?;
+            if !metadata.is_file() || metadata.len() > MAX_BYTES as u64 {
+                return Err(std::io::Error::other("expected bounded regular terrain record"));
+            }
+            std::fs::File::open(path)?
+                .take(MAX_BYTES as u64 + 1)
+                .read_to_end(record)?;
+            if record.len() > MAX_BYTES {
+                return Err(std::io::Error::other("terrain record size limit exceeded"));
+            }
+            Ok(())
+        };
+        read().map_err(|error| format!("Cannot read terrain slot {index}: {error}"))?;
+    }
+    std::fs::create_dir(out).map_err(|error| format!("Cannot create new scratch directory: {error}"))?;
+    let filename = RegionPos::from_chunk(center).file_name();
+    let written = export_owned_overworld_coast_region(
+        &out.join(&filename),
+        center,
+        std::array::from_fn(|i| records[i].as_slice()),
+        |_| Some(GenerationStage::Biomes),
+        |_| Some(GenerationStage::Noise),
+        |_| Some(GenerationStage::InitializeLight),
+    );
+    if let Err(error) = written {
+        // Remove a just-created empty directory on validation refusal; do not
+        // remove any files after a partial I/O failure.
+        let _ = std::fs::remove_dir(out);
+        return Err(format!("Scratch coast export refused: {error:?}"));
+    }
+    Ok(format!(
+        "Scratch region: {filename}\nLight must be rebuilt by the receiver.\n"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
