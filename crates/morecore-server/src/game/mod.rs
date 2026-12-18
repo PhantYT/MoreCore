@@ -1749,10 +1749,20 @@ impl Game {
         let Some(mut entity) = self.passive_chicken.take() else {
             return;
         };
-        let active = !entity.expired(self.tick);
-        let movement = entity
-            .due_wander_step(self.tick)
-            .and_then(|step| self.check_chicken_step(&entity, step).ok().map(|to| (to, step)));
+        // The lifetime cap belongs to a connection, not a username. Retire the
+        // fixture before considering movement if its owner disconnected.
+        let owner = entity.creator();
+        let active = !entity.expired(self.tick)
+            && self.index.contains_key(&owner)
+            && !self.player(owner).removed
+            && !self.player(owner).conn.is_closed();
+        let movement = if active {
+            entity
+                .due_wander_step(self.tick)
+                .and_then(|step| self.check_chicken_step(&entity, step).ok().map(|to| (to, step)))
+        } else {
+            None
+        };
         if let Some((to, step)) = movement {
             entity.commit_step(to, step, self.tick);
         }

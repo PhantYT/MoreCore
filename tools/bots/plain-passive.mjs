@@ -437,6 +437,27 @@ try {
   assert.ok(active.every((c, i) => count(c, 'remove', first.id) === removals[i] + 1))
   assert.equal(count(fresh, 'chicken', first.id), 1)
 
+  if (process.env.MC_PASSIVE_OWNER_DISCONNECT === '1') {
+    admin.client.chat('/morecore test-chicken spawn')
+    const viewers = [legacy, cross, fresh]
+    const spawned = c => c.events.find(e => e.event === 'chicken' && e.id !== first.id)
+    await until(() => viewers.every(spawned), 'Second fixture was not visible', viewers)
+    const second = spawned(legacy).id
+    assert.ok(viewers.every(c => spawned(c).id === second))
+    admin.client.end('owner disconnect fixture')
+    await until(() => lines.some(line => line.includes('PassiveOp left the game'))
+      && viewers.every(c => count(c, 'remove', second) === 1),
+      'Fixture survived its owner connection', viewers)
+    const replacement = enter('1.21.11', 'PassiveOp')
+    await until(() => ready(replacement), 'Replacement owner did not receive terrain', [replacement])
+    replacement.client.chat('/morecore test-chicken spawn')
+    const third = c => c.events.find(e => e.event === 'chicken' && e.id !== first.id && e.id !== second)
+    await until(() => viewers.every(third), 'New owner could not use the cleared fixture slot', viewers)
+    assert.equal(count(replacement, 'chicken', second), 0)
+    assert.ok(viewers.every(c => count(c, 'remove', second) === 1))
+    console.log('PASS passive owner disconnect: every version sees one removal and the slot can be reused.')
+  }
+
   proc.stdin.end('stop\n')
   assert.deepEqual(await exit, { code: 0, signal: null })
   console.log('PASS passive chicken: native spawn after chunk (three versions), isolation, cap, matched removal/re-entry/dimension/reconnect, explicit despawn.')

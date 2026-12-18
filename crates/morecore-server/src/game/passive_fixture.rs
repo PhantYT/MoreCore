@@ -124,6 +124,10 @@ impl Chicken {
         }
     }
 
+    pub fn creator(&self) -> PlayerId {
+        self.creator
+    }
+
     pub fn expired(&self, now: u64) -> bool {
         now >= self.end_tick
     }
