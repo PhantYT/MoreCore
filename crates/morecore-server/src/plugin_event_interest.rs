@@ -11,6 +11,18 @@ pub enum EventKind {
 }
 
 impl EventKind {
+    /// Exact handler signatures supported by the offline J0 interest adapter.
+    /// Class identity, listener eligibility, and dispatch thread are not inferred here.
+    fn from_java_handler_descriptor(descriptor: &str) -> Option<Self> {
+        match descriptor {
+            "(Lorg/bukkit/event/player/PlayerJoinEvent;)V" => Some(Self::Join),
+            "(Lorg/bukkit/event/player/PlayerQuitEvent;)V" => Some(Self::Quit),
+            "(Lorg/bukkit/event/player/AsyncPlayerChatEvent;)V" => Some(Self::Chat),
+            "(Lorg/bukkit/event/block/BlockPlaceEvent;)V" => Some(Self::BlockPlace),
+            _ => None,
+        }
+    }
+
     fn bit(self) -> u8 {
         match self {
             Self::Join => 1,
@@ -29,6 +41,16 @@ impl EventInterest {
     /// after enabled registrations are installed, at an agreed tick barrier.
     pub fn publish(&self, events: &[EventKind]) {
         let mask = events.iter().fold(0, |mask, event| mask | event.bit());
+        self.0.store(mask, Ordering::Release);
+    }
+
+    /// Rebuild the interest snapshot from enabled, validated Java handler signatures.
+    /// Unsupported signatures never arm an event. This adapter does not register listeners.
+    pub fn publish_java_listener_descriptors<'a>(&self, enabled: impl IntoIterator<Item = &'a str>) {
+        let mask = enabled
+            .into_iter()
+            .filter_map(EventKind::from_java_handler_descriptor)
+            .fold(0, |mask, event| mask | event.bit());
         self.0.store(mask, Ordering::Release);
     }
 
@@ -65,6 +87,40 @@ mod tests {
         assert!(mask.might_dispatch(BlockPlace));
         mask.publish(&[]);
         assert!(!mask.might_dispatch(BlockPlace));
+    }
+
+    #[test]
+    fn java_handler_descriptors_replace_and_revoke_exact_interest() {
+        let interest = EventInterest::default();
+        for (sample, expected) in [
+            ("(Lorg/bukkit/event/player/PlayerJoinEvent;)V", Join),
+            ("(Lorg/bukkit/event/player/PlayerQuitEvent;)V", Quit),
+            ("(Lorg/bukkit/event/player/AsyncPlayerChatEvent;)V", Chat),
+            ("(Lorg/bukkit/event/block/BlockPlaceEvent;)V", BlockPlace),
+        ] {
+            interest.publish_java_listener_descriptors([
+                "(Lorg/bukkit/event/Event;)V",
+                "(Lorg/bukkit/event/player/PlayerChatEvent;)V",
+                "(Lio/papermc/paper/event/player/AsyncChatEvent;)V",
+                "(Lfixture/BlockPlaceEvent;)V",
+                "(Lorg/bukkit/event/block/BlockPlaceEvent;)Z",
+                "([Lorg/bukkit/event/block/BlockPlaceEvent;)V",
+                "(Lorg/bukkit/event/player/PlayerJoinEvent;I)V",
+                sample,
+                sample,
+            ]);
+            for event in [Join, Quit, Chat, BlockPlace] {
+                assert_eq!(
+                    interest.if_interested(event, || event),
+                    (event == expected).then_some(expected),
+                );
+            }
+        }
+        interest.publish_java_listener_descriptors([]);
+        assert_eq!(
+            interest.if_interested(BlockPlace, || panic!("revoked")),
+            None::<()>
+        );
     }
 
     #[test]
