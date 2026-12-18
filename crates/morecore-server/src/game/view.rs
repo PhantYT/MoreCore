@@ -21,6 +21,28 @@ pub fn in_view(center: ChunkPos, radius: i32, pos: ChunkPos) -> bool {
         < i64::from(radius) * i64::from(radius)
 }
 
+/// Visit exactly the rounded view footprint. As |x| grows, the admitted
+/// half-row never grows, so the boundary walk only shrinks O(radius) times.
+fn visit_view_rows(center: ChunkPos, radius: i32, mut visit: impl FnMut(ChunkPos)) {
+    if radius <= 0 {
+        return;
+    }
+    let radius_square = i64::from(radius).pow(2);
+    let mut z_edge = radius + 1;
+    for x in 0..=radius + 1 {
+        let budget = radius_square - view_axis_square(x);
+        while view_axis_square(z_edge) >= budget {
+            z_edge -= 1;
+        }
+        for z in -z_edge..=z_edge {
+            visit(ChunkPos::new(center.x + x, center.z + z));
+            if x != 0 {
+                visit(ChunkPos::new(center.x - x, center.z + z));
+            }
+        }
+    }
+}
+
 /// Unacknowledged batches allowed before the client answered the first one.
 const INITIAL_MAX_UNACKED: u32 = 1;
 const MAX_UNACKED: u32 = 10;
@@ -64,16 +86,11 @@ impl ChunkView {
     fn refill(&mut self) {
         let (c, r) = (self.center, self.radius);
         self.pending.clear();
-        let radius_square = i64::from(r) * i64::from(r);
-        for x in c.x - r - 1..=c.x + r + 1 {
-            let z_budget = radius_square - view_axis_square(x - c.x);
-            for z in c.z - r - 1..=c.z + r + 1 {
-                let p = ChunkPos::new(x, z);
-                if view_axis_square(z - c.z) < z_budget && !self.sent.contains(&p) {
-                    self.pending.push(p);
-                }
+        visit_view_rows(c, r, |pos| {
+            if !self.sent.contains(&pos) {
+                self.pending.push(pos);
             }
-        }
+        });
         // Nearest last; ties broken by position so the order is deterministic.
         self.pending.sort_unstable_by_key(|p| {
             let (dx, dz) = (i64::from(p.x - c.x), i64::from(p.z - c.z));
@@ -230,6 +247,48 @@ mod tests {
         assert_eq!(out.as_slice(), &expected[9..11]);
         assert_eq!(out.capacity(), capacity);
         assert_eq!(out.as_ptr(), reused);
+    }
+
+    #[test]
+    fn rounded_row_walk_keeps_refill_order_without_visiting_square_corners() {
+        for center in [ChunkPos::new(0, 0), ChunkPos::new(-1008, 2057)] {
+            for radius in 0..=32 {
+                let mut view = ChunkView::new(center, radius);
+                let mut visits = 0;
+                visit_view_rows(center, radius, |p| {
+                    visits += 1;
+                    if (p.x + p.z).rem_euclid(5) == 1 {
+                        assert!(view.sent.insert(p));
+                    }
+                });
+                let mut expected = Vec::new();
+                let mut old_probes = 0;
+                let mut old_admitted = 0;
+                for x in center.x - radius - 1..=center.x + radius + 1 {
+                    for z in center.z - radius - 1..=center.z + radius + 1 {
+                        old_probes += 1;
+                        let p = ChunkPos::new(x, z);
+                        if in_view(center, radius, p) {
+                            old_admitted += 1;
+                            if !view.sent.contains(&p) {
+                                expected.push(p);
+                            }
+                        }
+                    }
+                }
+                expected.sort_unstable_by_key(|p| {
+                    let dx = i64::from(p.x - center.x);
+                    let dz = i64::from(p.z - center.z);
+                    (dx * dx + dz * dz, (p.x, p.z))
+                });
+                view.refill();
+                assert!(view.next_pending(usize::MAX).eq(expected));
+                assert_eq!(visits, old_admitted);
+                if radius >= 4 {
+                    assert!(visits < old_probes);
+                }
+            }
+        }
     }
 
     #[test]
