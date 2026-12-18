@@ -141,6 +141,7 @@ pub enum GameEvent {
     Left(PlayerId, String),
     /// A console command line.
     Console(String),
+    PinnedVaultInfo(commands::Source, Option<String>),
     Access(Box<crate::net::access::AccessResult>),
     Shutdown,
 }
@@ -906,6 +907,7 @@ pub struct Game {
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
     passive_chicken: Option<passive_fixture::Chicken>,
     owned_java_fixture: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pinned_vault: Option<PinnedVaultRoute>,
     passive_stand: Option<stand_fixture::Stand>,
     boss_bars: bossbar::BossBars,
     scoreboard: scoreboard::Scoreboard,
@@ -920,7 +922,26 @@ pub struct Game {
     advance_day_time: bool,
 }
 
+struct PinnedVaultRoute {
+    active: Arc<std::sync::atomic::AtomicBool>,
+    send: Box<dyn Fn(commands::Source) -> bool + Send + Sync>,
+}
+
 impl Game {
+    pub fn set_pinned_vault_info(
+        &mut self,
+        active: Arc<std::sync::atomic::AtomicBool>,
+        send: Box<dyn Fn(commands::Source) -> bool + Send + Sync>,
+    ) {
+        self.pinned_vault = Some(PinnedVaultRoute { active, send });
+    }
+
+    fn pinned_vault_active(&self) -> bool {
+        self.pinned_vault
+            .as_ref()
+            .is_some_and(|route| route.active.load(std::sync::atomic::Ordering::Acquire))
+    }
+
     pub fn set_owned_java_fixture(&mut self, state: Arc<std::sync::atomic::AtomicBool>) {
         self.owned_java_fixture = Some(state);
     }
@@ -1030,6 +1051,7 @@ impl Game {
             end_gateway_passages: FxHashMap::default(),
             passive_chicken: None,
             owned_java_fixture: None,
+            pinned_vault: None,
             passive_stand: None,
             boss_bars: bossbar::BossBars::default(),
             scoreboard: scoreboard::Scoreboard::default(),
@@ -2302,6 +2324,9 @@ impl Game {
                 }
                 GameEvent::Left(id, reason) => self.remove_player(id, &reason, None),
                 GameEvent::Console(line) => commands::run(self, commands::Source::Console, &line),
+                GameEvent::PinnedVaultInfo(source, response) => {
+                    commands::pinned_vault_reply(self, source, response)
+                }
                 GameEvent::Access(result) => self.access_changed(*result),
                 GameEvent::Shutdown => self.stopping = true,
             }

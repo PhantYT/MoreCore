@@ -42,7 +42,8 @@ public final class PaperPinnedVaultProbe {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 0 || !new File("/probe/plugins/Vault.jar").isFile() || new File("/proc/self").exists()
+        boolean worker = args.length == 1 && args[0].equals("--worker");
+        if ((!worker && args.length != 0) || !new File("/probe/plugins/Vault.jar").isFile() || new File("/proc/self").exists()
                 || new File("/workspace").exists() || new File("/home").exists() ||
                 !System.getenv().keySet().equals(java.util.Set.of("PATH", "HOME", "LANG", "LD_LIBRARY_PATH")))
             throw new IllegalStateException("Pinned Vault must run inside confined launcher");
@@ -51,6 +52,13 @@ public final class PaperPinnedVaultProbe {
         var main = PaperPinnedVaultLoader.OWNED_MAIN;
         var api = JavaPlugin.class.getClassLoader();
         var primary = Thread.currentThread();
+        var wire = System.out;
+        if (worker) System.setOut(System.err);
+        if (worker) {
+            requireFrame("HELLO J0-1");
+            wire.println("OK READY");
+            requireFrame("LOAD");
+        }
         var logger = Logger.getLogger("MoreCorePinnedVaultProbe");
         PluginDescriptionFile description;
         try (var zip = new java.util.zip.ZipFile(archive); var in = zip.getInputStream(zip.getEntry("plugin.yml"))) {
@@ -151,6 +159,10 @@ public final class PaperPinnedVaultProbe {
                         expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.UNKNOWN);
                         plugin.onLoad();
                         System.out.println("PASS: genuine Vault onLoad");
+                        if (worker) {
+                            wire.println("OK LOAD");
+                            requireFrame("ENABLE");
+                        }
                         plugin.setEnabled(true);
                         if (!plugin.isEnabled() || org.bukkit.event.HandlerList.getRegisteredListeners(plugin).size() != 2)
                             throw new AssertionError("Vault did not enable/register both events");
@@ -161,6 +173,31 @@ public final class PaperPinnedVaultProbe {
                             throw new AssertionError("Vault startup permission absent");
                         System.out.println("PASS: genuine Vault startup tick and exact permission");
                         commands.publish(plugin);
+                        if (worker) {
+                            wire.println("OK ENABLE");
+                            while (true) {
+                                var request = frame();
+                                if (request.equals("DISABLE")) break;
+                                if (request.equals("REGISTERED")) {
+                                    wire.println("OK REGISTERED vault-info");
+                                    continue;
+                                }
+                                if (!request.equals("COMMAND vault-info OP") && !request.equals("COMMAND vault-info GUEST"))
+                                    throw new IllegalStateException("Unadmitted Vault frame");
+                                var messages = new ArrayList<String>();
+                                var result = commands.dispatch(sender(api, request.endsWith(" OP"), messages),
+                                    "vault-info", empty);
+                                if (result == BukkitCommandsHost.Result.DENIED) {
+                                    wire.println("OK DENIED");
+                                } else {
+                                    expect(result, BukkitCommandsHost.Result.HANDLED);
+                                    byte[] payload = String.join("\n", messages).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                                    if (payload.length < 1 || payload.length > 512 || messages.size() > 8)
+                                        throw new IllegalStateException("Vault reply is not bounded");
+                                    wire.println("OK COMMAND " + java.util.HexFormat.of().formatHex(payload));
+                                }
+                            }
+                        } else {
                         expect(commands.dispatch(guest, "vault-info", empty), BukkitCommandsHost.Result.DENIED);
                         expect(commands.dispatch(op, "vault-convert", empty), BukkitCommandsHost.Result.UNKNOWN);
                         if (!output.isEmpty()) throw new AssertionError("denied/unexposed command invoked");
@@ -182,6 +219,7 @@ public final class PaperPinnedVaultProbe {
                         }
                         if (output.stream().noneMatch(line -> line.contains("1.7.3"))) throw new AssertionError(output);
                         System.out.println("PASS: /vault-info response: " + output);
+                        }
                     } finally {
                         commands.retire(plugin);
                         try {
@@ -210,6 +248,13 @@ public final class PaperPinnedVaultProbe {
                         throw new AssertionError("retired service view remained functional");
                     } catch (IllegalStateException expected) { }
 
+                    if (worker) {
+                        wire.println("OK DISABLE");
+                        requireFrame("REGISTERED");
+                        wire.println("OK REGISTERED");
+                        requireFrame("STOP");
+                        wire.println("OK STOP");
+                    }
                 } finally {
                     Thread.currentThread().setContextClassLoader(old);
                 }
@@ -217,6 +262,21 @@ public final class PaperPinnedVaultProbe {
         }
         System.out.println("PASS: pinned genuine Vault command and lifecycle");
     }
+    private static String frame() throws java.io.IOException {
+        var line = new StringBuilder();
+        for (int c; (c = System.in.read()) >= 0; ) {
+            if (c == '\n') return line.toString();
+            if (c < 32 || c > 126 || line.length() >= 96)
+                throw new java.io.IOException("Invalid Vault frame");
+            line.append((char) c);
+        }
+        throw new java.io.EOFException("Truncated Vault IPC");
+    }
+
+    private static void requireFrame(String expected) throws java.io.IOException {
+        if (!frame().equals(expected)) throw new java.io.IOException("Wrong Vault lifecycle frame");
+    }
+
     private static void expect(BukkitCommandsHost.Result actual, BukkitCommandsHost.Result expected) {
         if (actual != expected) throw new AssertionError(actual + " != " + expected);
     }

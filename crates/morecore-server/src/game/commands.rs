@@ -1777,6 +1777,29 @@ fn reply(g: &mut Game, src: Source, text: Text) {
     }
 }
 
+pub(super) fn pinned_vault_reply(g: &mut Game, src: Source, response: Option<String>) {
+    if g.stopping {
+        return;
+    }
+    if let Source::Player(i) = src {
+        if !g.index.contains_key(&i) {
+            return;
+        }
+        let player = g.player(i);
+        if player.version != morecore_types::ProtocolVersion::V1_21_11
+            || player.op_level < 2
+            || g.net.access.operator_level(player.profile.uuid) < 2
+        {
+            return;
+        }
+    }
+    if let Some(text) = response {
+        reply(g, src, Text::literal(text));
+    } else {
+        error(g, src, Text::literal("Pinned Vault did not answer."));
+    }
+}
+
 fn parse_tellraw(input: &str) -> Option<Text> {
     use serde_json::Value;
 
@@ -5501,6 +5524,24 @@ pub(super) fn run_measured(
     }
     let rest = parts.next().unwrap_or("").trim();
     let args: Vec<&str> = rest.split_whitespace().collect();
+    if label == "vault-info"
+        && g.pinned_vault_active()
+        && (src == Source::Console
+            || matches!(src, Source::Player(i) if g.player(i).version == morecore_types::ProtocolVersion::V1_21_11))
+    {
+        if level < 2 {
+            error(
+                g,
+                src,
+                Text::literal("You do not have permission for Vault info."),
+            );
+        } else if !args.is_empty() {
+            error(g, src, Text::literal("Usage: /vault-info"));
+        } else if !g.pinned_vault.as_ref().is_some_and(|route| (route.send)(src)) {
+            error(g, src, Text::literal("Pinned Vault is busy or unavailable."));
+        }
+        return;
+    }
     let Some(cmd) = COMMANDS.iter().find(|c| c.names.contains(&label)) else {
         error(g, src, tr("command.unknown.command", Vec::new()));
         return;
@@ -5595,7 +5636,9 @@ pub(super) fn run_measured(
         "plugins" if args.is_empty() => reply(
             g,
             src,
-            Text::literal(if g.owned_java_fixture_active() {
+            Text::literal(if g.pinned_vault_active() {
+                "Loaded plugins (1): Vault 1.7.3-b131 (pinned local profile only)."
+            } else if g.owned_java_fixture_active() {
                 "Loaded plugins (0). Owned Java lifecycle fixture active: OwnedLifecycle (not Bukkit)."
             } else {
                 "Loaded plugins (0). The Java/Paper plugin bridge is not implemented."
@@ -6631,11 +6674,12 @@ pub(super) fn run_measured(
                 Source::Player(player) => g.dimension_of(player),
             };
             match parse_pregen(&args) {
-                Some(PregenRequest::Start(radius, center)) => match g.pregen_start(dimension, radius, center)
-                {
-                    Ok(message) => reply(g, src, Text::literal(message)),
-                    Err(message) => error(g, src, Text::literal(message)),
-                },
+                Some(PregenRequest::Start(radius, center)) => {
+                    match g.pregen_start(dimension, radius, center) {
+                        Ok(message) => reply(g, src, Text::literal(message)),
+                        Err(message) => error(g, src, Text::literal(message)),
+                    }
+                }
                 Some(PregenRequest::Status) => {
                     let message = g.pregen_status(dimension);
                     reply(g, src, Text::literal(message));

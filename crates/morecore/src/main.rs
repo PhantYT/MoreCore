@@ -19,6 +19,7 @@ mod nether_fortress_plan;
 mod nether_preview;
 mod owned_java;
 mod paper_plan;
+mod pinned_vault;
 mod plugin_plan;
 mod world_import;
 mod world_inspect;
@@ -448,6 +449,25 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
         game.set_owned_java_fixture(java.active());
         tracing::info!("Owned Java archive enabled (experimental fixture; Bukkit not enabled)");
     }
+    let pinned_vault = std::env::var_os("MORECORE_PINNED_VAULT_DIR")
+        .map(|bundle| {
+            if !config.bind.ip().is_loopback()
+                || config.online_mode
+                || config.proxy != ProxyMode::None
+                || config.proxy_protocol.is_some()
+                || owned_java.is_some()
+            {
+                return Err(
+                    "Pinned Vault requires a direct offline loopback bind and no other Java fixture".into(),
+                );
+            }
+            pinned_vault::PinnedVault::start(Path::new(&bundle), events_tx.clone())
+        })
+        .transpose()?;
+    if let Some(vault) = &pinned_vault {
+        vault.install(&mut game);
+        tracing::info!("Pinned local Vault 1.7.3-b131 enabled");
+    }
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind(config.bind))
         .map_err(|e| format!("**** FAILED TO BIND TO PORT! {}: {e}", config.bind))?;
@@ -474,8 +494,13 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
         tracing::info!("Owned Java archive disabled");
         Ok(())
     });
+    let vault_stop = pinned_vault.map_or(Ok(()), |vault| {
+        vault.stop()?;
+        tracing::info!("Pinned local Vault disabled");
+        Ok(())
+    });
     tracing::info!("Stopped");
-    result.and(java_stop)
+    result.and(java_stop).and(vault_stop)
 }
 
 fn warn_about_settings(config: &ServerConfig) {

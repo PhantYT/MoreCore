@@ -45,12 +45,14 @@ impl OwnedJava {
             return Err("owned Java fixture needs an explicit absolute JDK java executable".into());
         }
         let dir = std::env::temp_dir().join(format!("morecore-owned-java-{}", std::process::id()));
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         builder
             .create(&dir)
             .map_err(|error| format!("cannot reserve owned Java scratch: {error}"))?;
