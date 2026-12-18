@@ -102,6 +102,25 @@ fn select_shallow_detour(
     })
 }
 
+/// Bounded retry delay for an admitted goal whose current path is exhausted.
+#[derive(Default)]
+struct GoalRetry {
+    blocked: u8,
+}
+
+impl GoalRetry {
+    fn observe(&mut self, now: u64, base: u64, blocked: bool) -> u64 {
+        // Establish a fresh deadline from the observation, not the old deadline.
+        // No catch-up probes and never more than eight ordinary intervals.
+        self.blocked = if blocked {
+            self.blocked.saturating_add(1).min(3)
+        } else {
+            0
+        };
+        now.saturating_add(base.saturating_mul(1 << self.blocked))
+    }
+}
+
 struct Wander {
     due: u64,
     heading: usize,
@@ -109,6 +128,7 @@ struct Wander {
     climb: bool,
     follow: bool,
     navigate: bool,
+    retry: GoalRetry,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -325,6 +345,7 @@ impl PassiveMob {
                 climb: false,
                 follow: false,
                 navigate: false,
+                retry: GoalRetry::default(),
             });
         } else {
             self.wander = None;
@@ -369,9 +390,20 @@ impl PassiveMob {
         self.wander.as_ref().is_some_and(|wander| wander.follow)
     }
 
-    pub fn set_wander_navigating(&mut self, navigate: bool) {
-        if let Some(wander) = &mut self.wander {
+    pub fn set_wander_navigating(&mut self, navigate: bool, now: u64) {
+        if let Some(wander) = &mut self.wander
+            && wander.navigate != navigate
+        {
             wander.navigate = navigate;
+            wander.due = wander.retry.observe(now, WANDER_INTERVAL, false);
+        }
+    }
+
+    pub fn observe_navigation_attempt(&mut self, now: u64, blocked: bool) {
+        if let Some(wander) = &mut self.wander
+            && wander.navigate
+        {
+            wander.due = wander.retry.observe(now, WANDER_INTERVAL, blocked);
         }
     }
 
@@ -788,6 +820,17 @@ mod tests {
         assert_eq!(chicken.pitch, contact_pitch);
         assert!(!chicken.poll_peck(250));
         assert_eq!(chicken.position(), center(start));
+    }
+
+    #[test]
+    fn blocked_goal_retry_caps_resets_and_never_replays_missed_deadlines() {
+        let mut retry = GoalRetry::default();
+        for (now, due) in [(0, 40), (40, 120), (120, 280), (2_000, 2_160)] {
+            assert_eq!(retry.observe(now, 20, true), due);
+        }
+        assert_eq!(retry.observe(2_161, 20, false), 2_181);
+        assert_eq!(retry.observe(2_190, 20, true), 2_230);
+        assert_eq!(retry.observe(u64::MAX - 1, 20, true), u64::MAX);
     }
 
     #[test]

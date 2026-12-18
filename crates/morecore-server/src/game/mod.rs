@@ -1683,7 +1683,7 @@ impl Game {
         entity.set_wander_avoidance(avoid);
         entity.set_wander_climbing(climb);
         entity.set_wander_following(follow);
-        entity.set_wander_navigating(navigate);
+        entity.set_wander_navigating(navigate, self.tick);
         Ok(())
     }
 
@@ -1954,23 +1954,26 @@ impl Game {
                         || player.game_mode == morecore_types::GameMode::Spectator
                         || !player.view.sent.contains(&entity.feet().chunk())
                     {
+                        entity.observe_navigation_attempt(self.tick, false);
                         return None;
                     }
-                    entity
-                        .follow_candidates(player.pos)
-                        .into_iter()
-                        .flatten()
-                        .find_map(step_to)
-                        .or_else(|| {
-                            let world = self.worlds[Dimension::Overworld as usize].as_ref()?;
-                            let region = world.regions.owner_of(SectionPos::of(entity.feet().chunk()))?;
-                            entity
-                                .follow_detour(player.pos, |pos| {
-                                    world.regions.owner_of(SectionPos::of(pos.chunk())) == Some(region)
-                                        && world.validate_spawn_landing(pos).is_ok()
-                                })
-                                .and_then(step_to)
-                        })
+                    let candidates = entity.follow_candidates(player.pos);
+                    if candidates.iter().all(Option::is_none) {
+                        entity.observe_navigation_attempt(self.tick, false);
+                        return None;
+                    }
+                    let next = candidates.into_iter().flatten().find_map(step_to).or_else(|| {
+                        let world = self.worlds[Dimension::Overworld as usize].as_ref()?;
+                        let region = world.regions.owner_of(SectionPos::of(entity.feet().chunk()))?;
+                        entity
+                            .follow_detour(player.pos, |pos| {
+                                world.regions.owner_of(SectionPos::of(pos.chunk())) == Some(region)
+                                    && world.validate_spawn_landing(pos).is_ok()
+                            })
+                            .and_then(step_to)
+                    });
+                    entity.observe_navigation_attempt(self.tick, next.is_none());
+                    next
                 } else {
                     entity.wander_candidates(preferred).find_map(step_to)
                 }
