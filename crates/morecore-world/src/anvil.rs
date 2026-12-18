@@ -201,6 +201,18 @@ impl RegionFile {
         Self::load(file, pos, OpenMode::Create)
     }
 
+    /// Exclusively create a new region; never open a pre-existing path even
+    /// if it is an empty ordinary file. The caller must own the parent directory.
+    pub fn create_new(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        require_unshared_file(&file)?;
+        Self::load(file, pos, OpenMode::Create)
+    }
+
     fn load(mut file: File, pos: RegionPos, mode: OpenMode) -> io::Result<Self> {
         let mut header = [0; HEADER];
         let mut len = file.metadata()?.len();
