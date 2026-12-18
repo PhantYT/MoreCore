@@ -195,6 +195,13 @@ impl PlayerIo {
     }
 
     fn complete(&mut self, done: Completion, retry_failed: bool) -> io::Result<Option<LoginReady>> {
+        // A returned failed snapshot must belong to this ticket before it can
+        // take a FIFO position or supersede any newer state for the owner.
+        if let (Some(Pending::Save(uuid)), Err(failure)) = (self.pending.get(&done.ticket), &done.result)
+            && !matches!(&failure.work, DiskWork::SavePlayer(data) if data.uuid() == *uuid)
+        {
+            return Err(io::Error::other("mismatched player save failure"));
+        }
         match self.pending.remove(&done.ticket) {
             Some(Pending::Load(request)) => {
                 self.joining.remove(&request.profile.uuid);
@@ -392,6 +399,53 @@ mod tests {
         assert!(ready.result.unwrap().is_none());
         assert!(io.may_queue(uuid));
         io.finish().unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn foreign_failed_snapshot_cannot_enter_the_player_save_fifo() {
+        use crate::game::storage_io::DiskFailure;
+
+        let path = std::env::temp_dir().join(format!(
+            "morecore-player-foreign-failure-{:016x}",
+            rand::random::<u64>()
+        ));
+        let mut io = PlayerIo::start(&path).unwrap();
+        let snapshot = |uuid| {
+            PlayerData::new(
+                uuid,
+                [3.0, 4.0, 0.0],
+                [0.0; 2],
+                GameMode::Creative,
+                "minecraft:overworld",
+            )
+        };
+        let failure = |uuid| Completion {
+            ticket: 17,
+            result: Err(DiskFailure {
+                error: WorldDiskError::Io(io::Error::other("injected save rejection")),
+                work: DiskWork::SavePlayer(Box::new(snapshot(uuid))),
+            }),
+        };
+        io.pending.insert(17, Pending::Save(42));
+        io.saving.insert(42);
+        assert!(io.complete(failure(43), true).is_err());
+        assert!(io.writes.is_empty());
+        assert!(io.pending.contains_key(&17));
+        assert!(!io.participant_is_drained(42));
+        assert!(io.participant_is_drained(43));
+
+        io.queue_save(snapshot(42));
+        assert!(io.final_saves.contains_key(&42));
+        assert!(io.complete(failure(43), true).is_err());
+        assert!(io.writes.is_empty());
+        assert!(io.final_saves.contains_key(&42));
+        assert!(io.complete(failure(42), true).unwrap().is_none());
+        assert_eq!(io.writes.front().unwrap().uuid(), 42);
+        io.finish().unwrap();
+        let disk = WorldDisk::open(&path).unwrap();
+        assert!(disk.load_player(42).unwrap().is_some());
+        assert!(disk.load_player(43).unwrap().is_none());
         let _ = std::fs::remove_dir_all(path);
     }
 
