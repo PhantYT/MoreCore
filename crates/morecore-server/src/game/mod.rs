@@ -2259,10 +2259,22 @@ impl Game {
             .start(center.unwrap_or_else(|| world.info.spawn.chunk()), radius)
     }
 
+    pub(super) fn pregen_audit(
+        &mut self,
+        dimension: Dimension,
+        radius: u32,
+        center: Option<morecore_types::ChunkPos>,
+    ) -> Result<String, String> {
+        let world = self.worlds[dimension as usize].as_mut().expect("enabled world");
+        let Some((chunks, _)) = &mut world.storage else {
+            return Err("Pregen audit requires world.persistent = true.".to_owned());
+        };
+        chunks
+            .pregen
+            .start_audit(center.unwrap_or_else(|| world.info.spawn.chunk()), radius)
+    }
+
     pub(super) fn pregen_status(&self, dimension: Dimension) -> String {
-        if self.config.pregen_only {
-            return "Pregen is disabled in pregen-only worlds; import more terrain offline.".to_owned();
-        }
         self.worlds[dimension as usize]
             .as_ref()
             .expect("enabled world")
@@ -2275,9 +2287,6 @@ impl Game {
     }
 
     pub(super) fn pregen_cancel(&mut self, dimension: Dimension) -> String {
-        if self.config.pregen_only {
-            return "Pregen is disabled in pregen-only worlds; import more terrain offline.".to_owned();
-        }
         self.worlds[dimension as usize]
             .as_mut()
             .expect("enabled world")

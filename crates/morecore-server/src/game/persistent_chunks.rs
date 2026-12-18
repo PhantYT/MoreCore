@@ -60,6 +60,7 @@ enum Pending {
     },
     Save(ChunkSaveToken),
     Pregen(ChunkPos),
+    PregenAudit(ChunkPos, Dimension),
     PregenSave(ChunkSaveToken),
 }
 
@@ -281,7 +282,7 @@ impl PersistentChunks {
                 Pending::PortalLoad(_) => portal += 1,
                 Pending::RestoreProbe { .. } => {}
                 Pending::Save(_) => save += 1,
-                Pending::Pregen(_) | Pending::PregenSave(_) => pregen += 1,
+                Pending::Pregen(_) | Pending::PregenAudit(_, _) | Pending::PregenSave(_) => pregen += 1,
             }
         }
         let chest = usize::from(self.chest_in_flight.is_some());
@@ -522,6 +523,23 @@ impl PersistentChunks {
                 break;
             }
             let Some(pos) = self.pregen.peek() else { break };
+            if self.pregen.is_audit() {
+                let ticket = self
+                    .io
+                    .submit(DiskWork::ProbeSavedTerrain {
+                        pos,
+                        dimension: world.dimension,
+                        default_biome: world.default_biome(),
+                    })
+                    .map_err(|e| {
+                        io::Error::other(format!("could not queue pregen audit {pos:?}: {:?}", e.why))
+                    })?;
+                self.pending
+                    .insert(ticket, Pending::PregenAudit(pos, world.dimension));
+                self.pregen.submit();
+                budget -= 1;
+                continue;
+            }
             if self.loading.contains(&pos) {
                 // A completion can be discarded if its viewer left the section. Keep this
                 // position at the cursor until the bounded, already-admitted read resolves;
@@ -828,6 +846,25 @@ impl PersistentChunks {
                     self.restore_done.insert(player, result);
                 }
             }
+            Pending::PregenAudit(pos, dimension) => {
+                let result = match work.result {
+                    Ok(DiskReply::SavedTerrain {
+                        pos: got,
+                        dimension: actual,
+                        present,
+                    }) if got == pos && actual == dimension => Ok(!present),
+                    Err(fail)
+                        if matches!(fail.work, DiskWork::ProbeSavedTerrain { pos: got, dimension: actual, .. }
+                        if got == pos && actual == dimension) =>
+                    {
+                        Err(format!("chunk ({}, {}): {}", pos.x, pos.z, fail.error))
+                    }
+                    _ => return Err(io::Error::other("wrong disk response for pregen audit")),
+                };
+                if let Some(message) = self.pregen.complete(result) {
+                    tracing::info!("{message}");
+                }
+            }
             Pending::Pregen(pos) => {
                 let result = match work.result {
                     Ok(DiskReply::Pregen { created }) => Ok(created),
@@ -934,6 +971,16 @@ impl PersistentChunks {
                     } if got == pos && got_dim == dimension) =>
                 {
                     // Read-only admission refusal cannot leave a durable write uncertain.
+                    continue;
+                }
+                (
+                    Some(Pending::PregenAudit(pos, dim)),
+                    Ok(DiskReply::SavedTerrain {
+                        pos: got, dimension, ..
+                    }),
+                ) if got == pos && dimension == dim => continue,
+                (Some(Pending::PregenAudit(pos, dim)), Err(fail)) if matches!(fail.work, DiskWork::ProbeSavedTerrain { pos: got, dimension, .. } if got == pos && dimension == dim) =>
+                {
                     continue;
                 }
                 (Some(Pending::Pregen(_)), Ok(DiskReply::Pregen { .. })) => continue,
@@ -1762,6 +1809,39 @@ mod tests {
         assert!(io.preload_portal(skipped, &world).unwrap());
         io.finish(&mut regions, &world, 2).unwrap();
         assert!(!regions.get(region).unwrap().chunks.is_loaded(skipped));
+    }
+
+    #[test]
+    fn pregen_audit_counts_missing_without_writing_managed_terrain() {
+        use super::super::world_disk::StoredChunk;
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let present = ChunkPos::new(0, 0);
+        let mut disk = WorldDisk::open(&f.0).unwrap();
+        disk.save_chunk(&mut StoredChunk::new(world.flat_generator().generate(present)))
+            .unwrap();
+        drop(disk);
+        let path = f.0.join("region/r.0.0.mca");
+        let before = std::fs::read(path).unwrap();
+        let mut io = PersistentChunks::start(&f.0, world.dimension, true).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        io.pregen.start_audit(present, 1).unwrap();
+        for tick in 1..=9 {
+            io.queue_pregen(&mut regions, &world).unwrap();
+            while io.pregen.pending() > 0 {
+                let completed = io.io.wait().unwrap();
+                io.apply_result(&mut regions, &world, tick, completed, false)
+                    .unwrap();
+            }
+        }
+        let status = io.pregen.status();
+        assert!(
+            status.contains("Pregen audit complete: missing 8, existing 1, pending 0, selected 9/9"),
+            "{status}"
+        );
+        io.finish(&mut regions, &world, 10).unwrap();
+        assert_eq!(std::fs::read(f.0.join("region/r.0.0.mca")).unwrap(), before);
+        assert_eq!(std::fs::read_dir(f.0.join("region")).unwrap().count(), 1);
     }
 
     #[test]

@@ -181,6 +181,20 @@ function blockFromRecord (chunk, x, y, z) {
   return states.palette[index].Name
 }
 
+async function verifyAudit () {
+  const cwd = await fixture('audit')
+  const s = await start(cwd)
+  await lineAfter(s, command(s, 'morecore pregen at -32 63 1'), /Pregen complete/i)
+  const before = await terrain(cwd)
+  assert.equal(before.positions.length, 9)
+  const line = await lineAfter(s, command(s, 'morecore pregen audit at -31 63 1'), /Pregen audit complete/i)
+  assert.match(line, /missing 3, existing 6, pending 0, selected 9\/9/)
+  await lineAfter(s, command(s, 'morecore pregen status'), /Pregen audit complete/i)
+  await stop(s)
+  assert.deepEqual(await terrain(cwd), before)
+  console.log('PASS pregen audit: exact saved and missing counts without writing terrain.')
+}
+
 async function verifyExplicitCenter () {
   const cwd = await fixture('explicit-center')
   let s = await start(cwd)
@@ -418,6 +432,7 @@ try {
   await stop(brokenServer)
   console.log('PASS corrupt region stops pregeneration without rewriting its bytes.')
   if (process.env.MC_PREGEN_EXPLICIT_CENTER === '1') await verifyExplicitCenter()
+  if (process.env.MC_PREGEN_AUDIT === '1') await verifyAudit()
   if (overlap) await verifyOverlap()
   if (process.env.MC_PREGEN_ALREADY_VIEWED === '1') await verifyAlreadyViewed()
   if (dimensionalCancel) await verifyDimensionCancellation()

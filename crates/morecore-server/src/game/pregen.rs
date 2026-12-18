@@ -14,6 +14,7 @@ pub struct Pregen {
 struct Job {
     first: ChunkPos,
     side: u32,
+    audit: bool,
     next: u32,
     pending: usize,
     created: u32,
@@ -49,6 +50,17 @@ impl Job {
             Some(Stop::Failed(error)) => format!(": {error}"),
             _ => String::new(),
         };
+        if self.audit {
+            let phase = phase.replace("Pregen", "Pregen audit");
+            return format!(
+                "{phase}: missing {}, existing {}, pending {}, selected {}/{}{details}",
+                self.created,
+                self.existing,
+                self.pending,
+                self.next,
+                self.total(),
+            );
+        }
         format!(
             "{phase}: created {}, existing {}, skipped {}, pending {}, selected {}/{}{details}",
             self.created,
@@ -73,6 +85,18 @@ impl Job {
 impl Pregen {
     /// An inclusive square: radius 1 selects 3×3 chunks.
     pub fn start(&mut self, center: ChunkPos, radius: u32) -> Result<String, String> {
+        self.start_impl(center, radius, false)
+    }
+
+    pub fn start_audit(&mut self, center: ChunkPos, radius: u32) -> Result<String, String> {
+        self.start_impl(center, radius, true)
+    }
+
+    pub fn is_audit(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.audit)
+    }
+
+    fn start_impl(&mut self, center: ChunkPos, radius: u32, audit: bool) -> Result<String, String> {
         if self.job.as_ref().is_some_and(|job| !job.finished()) {
             return Err("Pregen already running; wait for its pending work to finish".into());
         }
@@ -96,6 +120,7 @@ impl Pregen {
         self.job = Some(Job {
             first: ChunkPos::new(x, z),
             side: radius * 2 + 1,
+            audit,
             next: 0,
             pending: 0,
             created: 0,
@@ -103,7 +128,8 @@ impl Pregen {
             skipped: 0,
             stop: None,
         });
-        Ok(format!("Pregen started: {} chunks", (radius * 2 + 1).pow(2)))
+        let label = if audit { "Pregen audit" } else { "Pregen" };
+        Ok(format!("{label} started: {} chunks", (radius * 2 + 1).pow(2)))
     }
 
     pub fn status(&self) -> String {
