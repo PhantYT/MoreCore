@@ -292,7 +292,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|at <chunk-x> <chunk-z> <radius>|audit [at <chunk-x> <chunk-z>] <radius>|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|peck on|off|glow on|off|spar on|off> | /morecore test-stand <spawn|remove|arms on|off|baseplate on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
+        usage: "/morecore pregen <radius|at <chunk-x> <chunk-z> <radius>|audit [at <chunk-x> <chunk-z>] <radius>|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|peck on|off|glow on|off|spar on|off|flee> | /morecore test-stand <spawn|remove|arms on|off|baseplate on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
     },
     Command {
         names: &["op"],
@@ -1352,7 +1352,8 @@ fn options<'a>(
         ("morecore", ["test-stand"]) => &["spawn", "remove", "arms", "baseplate"],
         ("morecore", ["test-stand", "arms" | "baseplate"]) => &["on", "off"],
         ("morecore", ["test-chicken"]) => &["spawn", "remove", "step", "wander", "peck", "glow", "spar"],
-        ("morecore", ["test-chicken", "peck" | "glow" | "spar"]) => &["on", "off"],
+        ("morecore", ["test-chicken", "peck" | "glow"]) => &["on", "off"],
+        ("morecore", ["test-chicken", "spar"]) => &["on", "off", "flee"],
         ("morecore", ["test-chicken", "wander"]) => &["on", "off", "avoid", "climb", "follow"],
         ("morecore", ["test-chicken", "step"]) => super::passive_fixture::STEP_NAMES,
         ("morecore", ["stats"]) => &["queues"],
@@ -6541,8 +6542,8 @@ pub(super) fn run_measured(
                     Err(message) => error(g, src, Text::literal(message)),
                 }
             }
-            ["test-chicken", "spar", toggle @ ("on" | "off")] => {
-                match g.set_test_chicken_sparring(*toggle == "on") {
+            ["test-chicken", "spar", toggle @ ("on" | "off" | "flee")] => {
+                match g.set_test_chicken_sparring(*toggle != "off", *toggle == "flee") {
                     Ok(()) => reply(
                         g,
                         src,
@@ -6595,7 +6596,7 @@ pub(super) fn run_measured(
                 g,
                 src,
                 Text::literal(
-                    "Usage: /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|peck on|off|glow on|off|spar on|off>",
+                    "Usage: /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|peck on|off|glow on|off|spar on|off|flee>",
                 ),
             ),
         },

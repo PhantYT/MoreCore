@@ -1742,7 +1742,7 @@ impl Game {
         Ok(up)
     }
 
-    fn set_test_chicken_sparring(&mut self, enabled: bool) -> Result<(), &'static str> {
+    fn set_test_chicken_sparring(&mut self, enabled: bool, flee: bool) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken
             .as_mut()
@@ -1751,6 +1751,7 @@ impl Game {
             return Err("The passive chicken has expired.");
         }
         entity.set_sparring(enabled);
+        entity.set_flee_when_hurt(flee);
         Ok(())
     }
 
@@ -1831,6 +1832,7 @@ impl Game {
             let Some(exhausted) = entity.commit_spar_hit(actor, self.tick) else {
                 return;
             };
+            entity.schedule_spar_panic(eyes, self.tick);
             self.player_mut(actor).last_activity = Instant::now();
             let mut entity = self.passive_chicken.take().expect("validated passive target");
             self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Hurt);
@@ -1900,7 +1902,18 @@ impl Game {
             && self.index.contains_key(&owner)
             && !self.player(owner).removed
             && !self.player(owner).conn.is_closed();
-        let movement = if active {
+        let panicking = active && entity.has_panic();
+        let movement = if panicking {
+            entity
+                .due_panic_candidates(self.tick)
+                .into_iter()
+                .flatten()
+                .find_map(|step| {
+                    self.check_chicken_step(&entity, step, false)
+                        .ok()
+                        .map(|to| (to, step))
+                })
+        } else if active {
             entity.due_wander_step(self.tick).and_then(|preferred| {
                 let step_to = |step| {
                     self.check_chicken_step(&entity, step, true)
@@ -1935,7 +1948,7 @@ impl Game {
         }
         let update = if movement.is_some() {
             passive_fixture::ViewUpdate::Step
-        } else if active && entity.poll_peck(self.tick) {
+        } else if active && !panicking && entity.poll_peck(self.tick) {
             passive_fixture::ViewUpdate::Look
         } else {
             passive_fixture::ViewUpdate::Unchanged

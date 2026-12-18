@@ -21,7 +21,8 @@ const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const climbing = process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
-const sparring = process.env.MC_PASSIVE_SPAR === '1'
+const fleeing = process.env.MC_PASSIVE_FLEE === '1'
+const sparring = fleeing || process.env.MC_PASSIVE_SPAR === '1'
 const glowing = process.env.MC_PASSIVE_GLOW === '1'
 const pecking = process.env.MC_PASSIVE_PECK === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
@@ -541,13 +542,27 @@ try {
     hit(admin)
     await fence()
     assert.ok(active.every(c => count(c, 'hurt', second) === 0))
-    consoleCommand('morecore test-chicken spar on')
-    await until(() => lines.some(line => line.includes('Passive chicken sparring: on.')),
+    const mode = fleeing ? 'flee' : 'on'
+    consoleCommand(`morecore test-chicken spar ${mode}`)
+    await until(() => lines.some(line => line.includes(`Passive chicken sparring: ${mode}.`)),
       'Could not enable sparring', active)
     hit(legacy)
     await sleep(150)
     assert.ok(active.every(c => count(c, 'hurt', second) === 0), 'A non-owner hurt the fixture')
-    for (let i = 1; i <= 4; i++) {
+    if (fleeing) {
+      hit(admin)
+      await until(() => active.every(c => count(c, 'move', second) === 1), 'Spar fixture did not flee', active)
+      await sleep(650)
+      for (const watcher of active) {
+        const events = watcher.events.filter(e => e.id === second && ['hurt', 'move'].includes(e.event))
+        assert.deepEqual(events, [
+          { event: 'hurt', id: second },
+          { event: 'move', id: second, pos: [3.5, 4, 0.5], yaw: watcher === legacy ? -64 : -90, pitch: 0, ground: true }
+        ])
+      }
+      assert.equal(count(far, 'move', second), 0)
+      console.log('PASS passive flee: accepted hit precedes exactly one away step on all three versions.')
+    } else for (let i = 1; i <= 4; i++) {
       hit(admin)
       await until(() => active.every(c => count(c, 'hurt', second) === i), 'Expected one new hurt reaction', active)
       if (i < 4) {
@@ -557,9 +572,11 @@ try {
         await sleep(550)
       }
     }
-    await until(() => active.every(c => count(c, 'remove', second) === 1), 'Spar fixture did not retire', active)
+    if (!fleeing) {
+      await until(() => active.every(c => count(c, 'remove', second) === 1), 'Spar fixture did not retire', active)
+      console.log('PASS passive spar: owner-only bounded hits and one retire on all three versions.')
+    }
     assert.equal(count(far, 'hurt', second), 0)
-    console.log('PASS passive spar: owner-only bounded hits and one retire on all three versions.')
   }
 
   if (process.env.MC_PASSIVE_OWNER_DISCONNECT === '1') {

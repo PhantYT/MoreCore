@@ -99,6 +99,8 @@ pub(super) struct Chicken {
     glowing: bool,
     sparring: bool,
     spar_health: u8,
+    flee_when_hurt: bool,
+    panic: Option<(u64, [f64; 3])>,
     origin: BlockPos,
     feet: BlockPos,
     pos: [f64; 3],
@@ -126,6 +128,8 @@ impl Chicken {
             glowing: false,
             sparring: false,
             spar_health: 4,
+            flee_when_hurt: false,
+            panic: None,
             origin: feet,
             feet,
             pos: center(feet),
@@ -147,6 +151,40 @@ impl Chicken {
 
     pub fn set_sparring(&mut self, enabled: bool) {
         self.sparring = enabled;
+    }
+
+    pub fn set_flee_when_hurt(&mut self, flee: bool) {
+        self.flee_when_hurt = flee;
+        if !flee {
+            self.panic = None;
+        }
+    }
+
+    pub fn schedule_spar_panic(&mut self, source: [f64; 3], now: u64) {
+        if self.flee_when_hurt && self.spar_health > 0 && source.iter().all(|value| value.is_finite()) {
+            self.panic = Some((now.saturating_add(2).max(self.next_step), source));
+        }
+    }
+
+    /// One delayed attempt, up to two cardinal choices strictly away from
+    /// the accepted hit's position. Never retries or loads terrain.
+    pub fn due_panic_candidates(&mut self, now: u64) -> [Option<Step>; 2] {
+        let Some((due, source)) = self.panic else {
+            return [None, None];
+        };
+        if now < due || now < self.next_step {
+            return [None, None];
+        }
+        self.panic = None;
+        let dx = self.pos[0] - source[0];
+        let dz = self.pos[2] - source[2];
+        let x = (dx != 0.0).then_some(if dx > 0.0 { Step::East } else { Step::West });
+        let z = (dz != 0.0).then_some(if dz > 0.0 { Step::South } else { Step::North });
+        if dx.abs() >= dz.abs() { [x, z] } else { [z, x] }
+    }
+
+    pub fn has_panic(&self) -> bool {
+        self.panic.is_some()
     }
 
     pub fn may_take_spar_hit(&self, actor: PlayerId, now: u64) -> bool {
@@ -543,6 +581,29 @@ mod tests {
         assert!(!entity.may_feed(5));
         assert!(!entity.may_feed(99));
         assert_eq!(entity.next_contact, 30);
+    }
+
+    #[test]
+    fn spar_panic_is_opt_in_and_consumes_one_delayed_away_attempt() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let mut chicken = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
+        chicken.set_sparring(true);
+        assert_eq!(chicken.commit_spar_hit(21, 0), Some(false));
+        chicken.schedule_spar_panic([-1.0, 4.0, 1.0], 0);
+        assert!(!chicken.has_panic());
+        chicken.set_flee_when_hurt(true);
+        assert_eq!(chicken.commit_spar_hit(21, 10), Some(false));
+        chicken.schedule_spar_panic([-1.0, 4.0, 1.0], 10);
+        assert_eq!(chicken.due_panic_candidates(11), [None, None]);
+        assert_eq!(
+            chicken.due_panic_candidates(12),
+            [Some(Step::East), Some(Step::North)]
+        );
+        assert_eq!(chicken.due_panic_candidates(12), [None, None]);
+        assert!(!chicken.has_panic());
+        chicken.schedule_spar_panic([-1.0, 4.0, 1.0], 20);
+        chicken.set_flee_when_hurt(false);
+        assert!(!chicken.has_panic());
     }
 
     #[test]
