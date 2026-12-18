@@ -144,7 +144,66 @@ def check_parse_surface(disassemble):
            "Map.remove:", "ExpansionUnregisterEvent", "PluginManager.callEvent:")
 
 
-def check(archive, java, runtime):
+def check_paper_startup(disassemble, paper, scratch):
+    paper_size = 2811197
+    paper_digest = "c577b181c11a8674310e56c92a91e31c010b7f04c9bd10b91c3be18374401070"
+    require(paper.is_file() and not paper.is_symlink(), "expected a local regular Paper API JAR")
+    with paper.open("rb") as stream:
+        raw = stream.read(paper_size + 1)
+    require(len(raw) == paper_size and sha256(raw).hexdigest() == paper_digest, "Paper API pin mismatch")
+    staged_paper = Path(scratch) / "pinned-paper.jar"
+    staged_paper.write_bytes(raw)
+
+    sched = "io.papermc.paper.threadedregions.scheduler."
+    event = "org.bukkit.event.server.ServerLoadEvent"
+    with ZipFile(staged_paper) as jar:
+        entries = set(jar.namelist())
+    for name in (event, sched + "ScheduledTask"):
+        require(name.replace(".", "/") + ".class" in entries, f"missing Paper class {name}")
+    for name in ("io.papermc.paper.threadedregions.RegionizedServer", "io.canvasmc.canvas.server.ThreadedServer"):
+        require(name.replace(".", "/") + ".class" not in entries, f"unexpected scheduler marker {name}")
+
+    def includes(report, *markers):
+        for marker in markers:
+            require(marker in report, f"missing startup ABI witness {marker}")
+
+    prefix = "me.clip.placeholderapi.scheduler."
+    universal = disassemble(prefix + "UniversalScheduler")
+    includes(universal, "String io.papermc.paper.threadedregions.RegionizedServer",
+             "String io.canvasmc.canvas.server.ThreadedServer",
+             "String io.papermc.paper.threadedregions.scheduler.ScheduledTask",
+             "getstatic     #21", "26: ifeq", "29: new", "class me/clip/placeholderapi/scheduler/paper/PaperScheduler")
+    paper_scheduler = disassemble(prefix + "paper.PaperScheduler")
+    includes(paper_scheduler, "extends me.clip.placeholderapi.scheduler.folia.FoliaScheduler",
+             "FoliaScheduler.\"<init>\":(Lorg/bukkit/plugin/Plugin;)V")
+    adapter = disassemble(prefix + "folia.FoliaScheduler")
+    includes(adapter, "Server.getRegionScheduler:", "Server.getGlobalRegionScheduler:",
+             "Server.getAsyncScheduler:", "GlobalRegionScheduler.cancelTasks:(Lorg/bukkit/plugin/Plugin;)V",
+             "AsyncScheduler.cancelTasks:(Lorg/bukkit/plugin/Plugin;)V")
+
+    setup = disassemble(MAIN)
+    includes(setup, "PluginManager.registerEvents:(Lorg/bukkit/event/Listener;Lorg/bukkit/plugin/Plugin;)V",
+             "String org.bukkit.event.server.ServerLoadEvent", "Class.forName:", "ServerLoadEventListener.",
+             "TaskScheduler.runTaskLater:")
+    listener = disassemble("me.clip.placeholderapi.listeners.ServerLoadEventListener", verbose=True)
+    includes(listener, "PluginManager.registerEvents:(Lorg/bukkit/event/Listener;Lorg/bukkit/plugin/Plugin;)V",
+             "onServerLoad(org.bukkit.event.server.ServerLoadEvent);", "org.bukkit.event.EventHandler",
+             "HandlerList.unregisterAll:(Lorg/bukkit/event/Listener;)V",
+             "Bukkit.getConsoleSender:()Lorg/bukkit/command/ConsoleCommandSender;",
+             "LocalExpansionManager.load:(Lorg/bukkit/command/CommandSender;)V")
+
+    abi = disassemble("org.bukkit.Server", event, event + "$LoadType", sched + "GlobalRegionScheduler",
+                      sched + "AsyncScheduler", archive=staged_paper)
+    for kind in ("RegionScheduler", "GlobalRegionScheduler", "AsyncScheduler"):
+        includes(abi, f"{sched}{kind} get{kind}();",
+                 f"descriptor: ()L{sched.replace('.', '/')}{kind};")
+    includes(abi, "STARTUP;", "public static org.bukkit.event.HandlerList getHandlerList();",
+             "ServerLoadEvent$LoadType);", "ConsoleCommandSender getConsoleSender();")
+    require(abi.count("void cancelTasks(org.bukkit.plugin.Plugin);") == 2, "Paper owner cancellation ABI differs")
+    print("PASS: stock PlaceholderAPI selects Paper scheduler ABI and one-shot ServerLoadEvent; no classes loaded.")
+
+
+def check(archive, java, runtime, paper):
     require(archive.is_file() and not archive.is_symlink(), "expected a local regular JAR")
     size, pin = (RUNTIME_SIZE, RUNTIME_PIN) if runtime else (SIZE, PIN)
     with archive.open("rb") as stream:
@@ -171,9 +230,9 @@ def check(archive, java, runtime):
                     "bundled runtime class layout differs")
         classes = [MAIN, API, SAFETY, *([METRICS, METRICS_BASE] if runtime else [])]
         # Java runs the JDK disassembler module; the artifact is data for javap, not JVM classpath.
-        def disassemble(*selected, verbose=False):
+        def disassemble(*selected, verbose=False, archive=staged):
             return subprocess.run([java, "-m", "jdk.jdeps/com.sun.tools.javap.Main",
-                                   "-classpath", staged, "-p", "-s", "-c",
+                                   "-classpath", archive, "-p", "-s", "-c",
                                    *(["-v"] if verbose else []), *selected],
                                   cwd=tmp, env={"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"},
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -195,6 +254,8 @@ def check(archive, java, runtime):
         if runtime:
             check_startup_guards(report)
             check_parse_surface(disassemble)
+            if paper is not None:
+                check_paper_startup(disassemble, paper, tmp)
             print("PASS: shaded PlaceholderAPI 2.12.3 pin and four exact startup guards; not launched.")
             print("PASS: stock PlaceholderAPI percent parser and owned expansion lifecycle mapped statically.")
             return
@@ -207,9 +268,11 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("java", type=Path)
     parser.add_argument("--profile", type=Path, help="check the config-only plugins directory; requires --runtime")
+    parser.add_argument("--paper-api", type=Path, help="check the paired Paper startup ABI; requires --runtime")
     args = parser.parse_args()
-    if args.profile is not None and not args.runtime:
-        parser.error("--profile requires --runtime")
-    check(args.archive.absolute(), args.java.resolve(strict=True), args.runtime)
+    if not args.runtime and (args.profile is not None or args.paper_api is not None):
+        parser.error("--profile and --paper-api require --runtime")
+    check(args.archive.absolute(), args.java.resolve(strict=True), args.runtime,
+          args.paper_api.absolute() if args.paper_api is not None else None)
     if args.profile is not None:
         check_profile(args.profile.absolute())
