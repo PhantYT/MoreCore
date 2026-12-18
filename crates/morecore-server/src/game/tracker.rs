@@ -590,6 +590,28 @@ fn dense_visibility_changes(g: &Region) -> Vec<VisibilityChange> {
     changes
 }
 
+fn few_viewer_visibility_changes(g: &Region, mut visit: impl FnMut()) -> Vec<VisibilityChange> {
+    let mut changes = Vec::new();
+    for (v, viewer) in g.players.iter().enumerate() {
+        if viewer.removed || viewer.view.sent.is_empty() {
+            continue;
+        }
+        let r = f64::from(range_chunks(viewer) * 16);
+        let radius_squared = r * r;
+        for (t, target) in g.players.iter().enumerate().filter(|(t, _)| *t != v) {
+            visit();
+            if eligible_visible_target(viewer, target)
+                && within_visibility_radius(viewer, target, radius_squared)
+                && !target.viewers.contains(&viewer.id)
+            {
+                changes.push((v, t, true));
+            }
+        }
+    }
+    append_stale_visibility(g, &mut changes);
+    changes
+}
+
 fn incremental_visibility_changes(g: &Region) -> Vec<VisibilityChange> {
     let mut changes = Vec::new();
     let mut record = |v, t, viewer: &Player, target: &Player, show| {
@@ -632,6 +654,16 @@ fn full_visibility_changes(g: &Region) -> Vec<VisibilityChange> {
     let chunks = OccupiedChunks::new(&g.players);
     if chunks.is_sparse(n) {
         chunks.changes(g)
+    } else if g
+        .players
+        .iter()
+        .filter(|player| !player.removed && !player.view.sent.is_empty())
+        .nth(n / 4)
+        .is_none()
+    {
+        // The live targets may occupy one crowded chunk, but only viewers
+        // with delivered terrain can create edges. Retire old edges directly.
+        few_viewer_visibility_changes(g, || {})
     } else {
         dense_visibility_changes(g)
     }
@@ -1501,6 +1533,34 @@ mod tests {
         let chunks = OccupiedChunks::new(&region.players);
         assert_eq!(chunks.changes(region), dense);
         dense
+    }
+
+    #[test]
+    fn dense_chunk_with_few_ready_viewers_preserves_order_and_skips_pairs() {
+        for ready in [1, 4, 8, 16] {
+            let count = 64;
+            let mut region = Region::default();
+            for index in 0..count {
+                let mut p = player(index as u64 + 1, [0.5, 65.0, 0.5], 2);
+                if index < ready {
+                    let chunk = p.chunk();
+                    p.view.sent.insert(chunk);
+                }
+                region.add_player(p);
+            }
+            for target in region.players.iter_mut().skip(1) {
+                target.viewers.insert(1);
+                target.viewers.insert(count as u64);
+            }
+            let expected = dense_visibility_changes(&region);
+            assert_eq!(expected.iter().any(|change| change.2), ready > 1);
+            assert!(expected.iter().any(|change| !change.2));
+            let mut visits = 0;
+            assert_eq!(few_viewer_visibility_changes(&region, || visits += 1), expected);
+            assert_eq!(visits, ready * (count - 1));
+            assert!(visits < count * (count - 1));
+            assert_eq!(full_visibility_changes(&region), expected);
+        }
     }
 
     #[test]
