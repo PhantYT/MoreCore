@@ -16,7 +16,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-passive-'))
 const binary = process.env.MC_PASSIVE_BINARY
   ? resolve(process.env.MC_PASSIVE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const tethering = process.env.MC_PASSIVE_TETHER === '1'
+const tetherReacquire = process.env.MC_PASSIVE_TETHER_REACQUIRE === '1'
+const tethering = tetherReacquire || process.env.MC_PASSIVE_TETHER === '1'
 const stepping = process.env.MC_PASSIVE_STEP === '1'
 const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const descending = process.env.MC_PASSIVE_DESCEND === '1'
@@ -295,19 +296,40 @@ try {
     'Could not leave a blocked home while the owner went out of range', watchers)
     await waitGameTicks(25)
     assert.ok(near.every(c => count(c, 'move', first.id) === 1), 'Tether returned to an obstructed home')
-    consoleCommand('setblock 2 4 0 air')
-    await until(() => near.every(c => count(c, 'move', first.id) === 2),
-      'Tether did not use the safe route home after its owner became unavailable', near)
-    await waitGameTicks(45)
-    for (const watcher of near) {
-      const moves = watcher.events.filter(e => e.id === first.id && e.event === 'move')
-      assert.deepEqual(moves.map(move => move.pos), [[3.5, 4, 0.5], [2.5, 4, 0.5]])
-      assert.equal(count(watcher, 'remove', first.id), 0)
+    if (tetherReacquire) {
+      // Keep home physically blocked until the same owner is observed back
+      // in range. The first new step must be east toward the owner, not west.
+      const ownerReturn = admin.events.length
+      consoleCommand('tp PassiveOp 6.5 4 0.5')
+      await until(() => admin.x === 6.5 && ready(admin) && admin.events.slice(ownerReturn)
+        .some(e => e.event === 'chicken' && e.id === first.id), 'Owner did not reacquire the tethered mob', [admin])
+      await until(() => near.every(c => count(c, 'move', first.id) === 2),
+        'A valid owner did not supersede the pending return', near)
+      consoleCommand('setblock 2 4 0 air')
+      await waitGameTicks(45)
+      for (const watcher of near) {
+        const moves = watcher.events.filter(e => e.id === first.id && e.event === 'move')
+        assert.deepEqual(moves.map(move => move.pos), [[3.5, 4, 0.5], [4.5, 4, 0.5]])
+        assert.equal(count(watcher, 'remove', first.id), 0)
+      }
+      consoleCommand('morecore test-chicken wander off')
+      expectedPose = { ...first, pos: [4.5, 4, 0.5], yaw: -64, head: -64 }
+      console.log('PASS passive tether reacquisition: new owner tracking superseded pending return and clearing home did not revive it.')
+    } else {
+      consoleCommand('setblock 2 4 0 air')
+      await until(() => near.every(c => count(c, 'move', first.id) === 2),
+        'Tether did not use the safe route home after its owner became unavailable', near)
+      await waitGameTicks(45)
+      for (const watcher of near) {
+        const moves = watcher.events.filter(e => e.id === first.id && e.event === 'move')
+        assert.deepEqual(moves.map(move => move.pos), [[3.5, 4, 0.5], [2.5, 4, 0.5]])
+        assert.equal(count(watcher, 'remove', first.id), 0)
+      }
+      consoleCommand('morecore test-chicken wander off\ntp PassiveOp 0.5 4 0.5')
+      await until(() => admin.x === 0.5 && ready(admin), 'Owner did not return after tether test', [admin])
+      expectedPose = { ...first, pos: [2.5, 4, 0.5], yaw: 64, head: 64 }
+      console.log('PASS passive tether: prior follow armed return, blocked home was refused, then the fixture returned once and stopped.')
     }
-    consoleCommand('morecore test-chicken wander off\ntp PassiveOp 0.5 4 0.5')
-    await until(() => admin.x === 0.5 && ready(admin), 'Owner did not return after tether test', [admin])
-    expectedPose = { ...first, pos: [2.5, 4, 0.5], yaw: 64, head: 64 }
-    console.log('PASS passive tether: prior follow armed return, blocked home was refused, then the fixture returned once and stopped.')
   }
   if (stepping) {
     const watchers = [admin, ...near]
