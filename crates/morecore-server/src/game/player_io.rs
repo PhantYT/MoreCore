@@ -2,7 +2,9 @@
 //! save for its UUID completes. Network session IDs are separate from UUIDs: cancellation of an
 //! old connection never cancels a newer connection with the same profile.
 
-use std::{collections::VecDeque, io, path::Path};
+#[cfg(test)]
+use std::path::Path;
+use std::{collections::VecDeque, io};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -60,8 +62,13 @@ pub(super) struct PlayerIo {
 }
 
 impl PlayerIo {
+    #[cfg(test)]
     pub fn start(root: &Path) -> io::Result<Self> {
         Ok(Self::with_storage(StorageIo::start(root.to_owned(), CAPACITY)?))
+    }
+
+    pub(super) fn start_disk(disk: super::world_disk::WorldDisk) -> io::Result<Self> {
+        Ok(Self::with_storage(StorageIo::start_disk(disk, CAPACITY)?))
     }
 
     fn with_storage(io: StorageIo) -> Self {

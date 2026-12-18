@@ -5159,6 +5159,47 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn managed_profile_worker_inherits_the_terrain_root_instead_of_reopening() {
+        use super::super::{
+            player_io::PlayerIo,
+            storage_io::{DiskReply, DiskWork, StorageIo},
+        };
+
+        let f = Fixture::new();
+        let flat = FlatSettings::default();
+        let level = PersistentLevel::open(&f.0, &flat, "Owned profiles", GameMode::Survival).unwrap();
+        let root = level.world_root();
+        let parked = f.0.join("parked-profile-world");
+        let terrain = level.open_terrain_disk().unwrap();
+        let profiles = terrain.share_admitted().unwrap();
+        fs::rename(root, &parked).unwrap();
+        fs::create_dir(root).unwrap();
+        let error = PlayerIo::start_disk(profiles).err().unwrap();
+        assert!(error.to_string().contains("opened world root was replaced"));
+        assert!(!root.join("playerdata").exists());
+        fs::remove_dir(root).unwrap();
+        fs::rename(&parked, root).unwrap();
+
+        let mut worker = StorageIo::start_disk(terrain.share_admitted().unwrap(), 1).unwrap();
+        let ticket = worker
+            .submit(DiskWork::LoadPlayer(123))
+            .map_err(|error| error.why)
+            .unwrap();
+        let reply = worker.wait().unwrap();
+        assert_eq!(reply.ticket, ticket);
+        assert!(matches!(
+            reply.result,
+            Ok(DiskReply::PlayerLoaded {
+                uuid: 123,
+                player: None
+            })
+        ));
+        assert!(worker.finish().unwrap().is_empty());
+        assert!(!root.join("playerdata").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn managed_terrain_handoff_does_not_open_another_world_after_admission() {
         use super::super::storage_io::{DiskReply, DiskWork, StorageIo};
 
@@ -6716,8 +6757,9 @@ mod tests {
             config.persistent_world = true;
             config.multiworld = false;
             config.dimension = Dimension::Overworld;
-            let open_runtime =
-                || super::super::WorldRuntime::open(&config, Dimension::Overworld, Some(&override_out));
+            let open_runtime = || {
+                super::super::WorldRuntime::open(&config, Dimension::Overworld, Some(&override_out), false)
+            };
             drop(open_runtime().unwrap());
             let mut owned_disk = WorldDisk::open(&imported_root).unwrap();
             owned_disk
@@ -6865,7 +6907,8 @@ mod tests {
         .unwrap();
         assert!(config.pregen_only);
         let (opened, _) =
-            super::super::WorldRuntime::open(&config, Dimension::Overworld, Some(&variant_dest)).unwrap();
+            super::super::WorldRuntime::open(&config, Dimension::Overworld, Some(&variant_dest), false)
+                .unwrap();
         let desert = morecore_data::biome_by_name("desert").unwrap();
         assert_eq!(opened.info.default_biome(), desert);
         drop(opened);

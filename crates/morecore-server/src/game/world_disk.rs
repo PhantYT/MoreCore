@@ -525,7 +525,7 @@ pub struct WorldDisk {
     root: PathBuf,
     // Keep the opened directory alive so a new root cannot recycle its inode.
     #[cfg(unix)]
-    _root_handle: File,
+    root_handle: File,
     #[cfg(unix)]
     root_identity: (u64, u64),
     dimension: Dimension,
@@ -552,13 +552,27 @@ impl WorldDisk {
         let world = Self {
             root,
             #[cfg(unix)]
-            _root_handle: root_handle,
+            root_handle,
             #[cfg(unix)]
             root_identity,
             dimension,
         };
         world.verify_ready()?;
         Ok(world)
+    }
+
+    /// Give a second local worker the already admitted root identity.
+    /// Cloning the Unix handle cannot silently attach to a renamed replacement.
+    pub(super) fn share_admitted(&self) -> Result<Self, WorldDiskError> {
+        self.require_world_root()?;
+        Ok(Self {
+            root: self.root.clone(),
+            #[cfg(unix)]
+            root_handle: self.root_handle.try_clone()?,
+            #[cfg(unix)]
+            root_identity: self.root_identity,
+            dimension: self.dimension,
+        })
     }
 
     pub(super) fn verify_ready(&self) -> Result<(), WorldDiskError> {

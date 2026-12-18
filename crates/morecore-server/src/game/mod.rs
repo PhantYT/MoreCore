@@ -81,7 +81,9 @@ pub mod world_disk;
 
 use std::collections::VecDeque;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -519,10 +521,11 @@ impl WorldRuntime {
         config: &ServerConfig,
         dim: Dimension,
         save_dir: Option<&Path>,
-    ) -> Result<(Self, Option<PathBuf>), String> {
+        host_profiles: bool,
+    ) -> Result<(Self, Option<world_disk::WorldDisk>), String> {
         let flat = config.flat_for(dim);
         let mut info = WorldInfo::flat(dim, flat.clone());
-        let mut root = None;
+        let mut profiles = None;
         let storage = if let Some(dir) = save_dir {
             let level = if config.pregen_only {
                 PersistentLevel::open_pregen_in_dimension(dir, dim)
@@ -571,9 +574,14 @@ impl WorldRuntime {
             info.day_time = metadata.day_time;
             info.spawn = metadata.spawn;
             info.spawn_rotation = level.spawn_rotation();
+            if host_profiles {
+                profiles = Some(
+                    disk.share_admitted()
+                        .map_err(|e| format!("cannot share owned profile world: {e}"))?,
+                );
+            }
             let chunks = PersistentChunks::start_disk(disk, config.pregen_only)
                 .map_err(|e| format!("cannot start world storage for {}: {e}", dim.key()))?;
-            root = Some(level.world_root().to_owned());
             let writer = LevelIo::start(level)
                 .map_err(|e| format!("cannot start level storage for {}: {e}", dim.key()))?;
             Some((chunks, writer))
@@ -595,7 +603,7 @@ impl WorldRuntime {
                         )
                     }),
             },
-            root,
+            profiles,
         ))
     }
 
@@ -931,21 +939,20 @@ impl Game {
             config.dimension
         };
         let mut worlds = [None, None, None];
-        let mut profile_root = None;
+        let mut profile_disk = None;
         // A group always opens locks in Overworld, Nether, End order, independent of join dimension.
         for dim in Dimension::ALL
             .into_iter()
             .filter(|dim| config.multiworld || *dim == config.dimension)
         {
-            let (world, root) = WorldRuntime::open(&config, dim, save_dir)?;
+            let (world, disk) = WorldRuntime::open(&config, dim, save_dir, dim == profile_dim)?;
             if dim == profile_dim {
-                profile_root = root;
+                profile_disk = disk;
             }
             worlds[dim as usize] = Some(world);
         }
-        let player_io = profile_root
-            .as_deref()
-            .map(PlayerIo::start)
+        let player_io = profile_disk
+            .map(PlayerIo::start_disk)
             .transpose()
             .map_err(|e| format!("cannot start player storage: {e}"))?;
         if player_io.is_some() {
