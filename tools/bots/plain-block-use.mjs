@@ -75,7 +75,8 @@ const foliagePotFixture = process.env.MC_PLAIN_FOLIAGE_FLOWER_POTS === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const firstPlantsCompostFixture = process.env.MC_PLAIN_COMPOSTER_FIRST_PLANTS === '1'
 const firstCompostFixture = firstPlantsCompostFixture || process.env.MC_PLAIN_COMPOSTER_FIRST_SEEDS === '1'
-const heldCompostExtractFixture = process.env.MC_PLAIN_COMPOSTER_HELD_EXTRACT === '1'
+const blockCompostExtractFixture = process.env.MC_PLAIN_COMPOSTER_BLOCK_EXTRACT === '1'
+const heldCompostExtractFixture = blockCompostExtractFixture || process.env.MC_PLAIN_COMPOSTER_HELD_EXTRACT === '1'
 const composterFixture = heldCompostExtractFixture || firstCompostFixture || process.env.MC_PLAIN_COMPOSTERS === '1'
 const survivalSpongeFixture = process.env.MC_PLAIN_SURVIVAL_SPONGE_POCKET === '1'
 const spongePaneName = process.env.MC_PLAIN_SPONGE_PANE
@@ -3073,15 +3074,21 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(level(pot, 7) && states.every(state => rewards.get(state).items.length === 0), 'maturation or extraction was immediate')
     await wait(() => level(pot, 8), 'maturation did not publish level 8')
     if (heldCompostExtractFixture) {
-      hold('pumpkin_pie', 1, 7)
+      const held = blockCompostExtractFixture ? 'stone' : 'pumpkin_pie'
+      hold(held, 1, 7)
       await sendFence()
-      console.log(`CONTROL ${actor.version}: actual level-eight composter, ordinary pie held, no existing reward.`)
+      assert.ok(level(pot, 8) && states.every(state => rewards.get(state).items.length === 0))
+      console.log(`CONTROL ${actor.version}: actual level-eight composter, ${held} held, no existing reward.`)
     }
     clicks(pot)
     if (heldCompostExtractFixture) {
       await sendFence()
-      assert.ok(level(pot, 0),
-        'ready composter did not reset while holding pie')
+      assert.ok(level(pot, 0), 'ready composter did not reset with an item held')
+      assert.ok(have(pot.offset(0, 1, 0), 'air'),
+        'ready composter let an unrelated held block be placed instead of extracting')
+      if (blockCompostExtractFixture) {
+        console.log(`PASS ${actor.version}: ready composter takes precedence over unrelated stone placement.`)
+      }
     }
     await wait(() => level(pot, 0) && states.every(boneMeal),
       'ready composter did not reset and award bone meal')

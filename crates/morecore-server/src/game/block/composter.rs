@@ -37,6 +37,13 @@ pub fn plan(state: BlockState, item: Option<&str>) -> Option<Use> {
     }
     let level = state.get("level")?;
     let old = LEVELS.iter().position(|&n| n == level)?;
+    // A ready composter's default block interaction wins even when the
+    // held item is not compostable. The caller has already validated it.
+    if old == 8 {
+        return Some(Use::Extract {
+            replacement: state.with("level", "0")?,
+        });
+    }
     let first_only = matches!(
         item,
         Some(
@@ -49,11 +56,6 @@ pub fn plan(state: BlockState, item: Option<&str>) -> Option<Use> {
         )
     );
     let guaranteed = matches!(item, Some("cake" | "pumpkin_pie"));
-    if old == 8 && (item.is_none() || first_only || guaranteed) {
-        return Some(Use::Extract {
-            replacement: state.with("level", "0")?,
-        });
-    }
     if item.is_none() {
         return Some(Use::Unchanged);
     }
@@ -98,14 +100,33 @@ mod tests {
                 Some(Use::Extract { replacement: empty })
             );
         }
-        assert_eq!(plan(ready, Some("stick")), None);
         let pie = morecore_data::item_by_name("pumpkin_pie").unwrap();
-        let stick = morecore_data::item_by_name("stick").unwrap();
         assert!(needs_ground_id(ready, None));
         assert!(needs_ground_id(ready, Some(ItemStack::new(pie, 1))));
         assert!(!needs_ground_id(maturing, Some(ItemStack::new(pie, 1))));
         assert!(!needs_ground_id(ready, Some(ItemStack::new(pie, 0))));
-        assert!(!needs_ground_id(ready, Some(ItemStack::new(stick, 1))));
+    }
+
+    #[test]
+    fn ready_composter_extracts_before_an_unrelated_held_item_can_be_used() {
+        let empty = BlockState::default_of("composter").unwrap();
+        let ready = empty.with("level", "8").unwrap();
+        for name in ["stone", "stick", "iron_pickaxe"] {
+            let item = morecore_data::item_by_name(name).unwrap();
+            let held = ItemStack::new(item, 1);
+            assert_eq!(held_name(Some(held)), Some(Some(name)));
+            assert!(needs_ground_id(ready, Some(held)));
+            assert!(!needs_ground_id(ready, Some(ItemStack::new(item, 0))));
+            assert_eq!(plan(ready, Some(name)), Some(Use::Extract { replacement: empty }));
+            for level in &LEVELS[..8] {
+                let unready = empty.with("level", level).unwrap();
+                assert!(!needs_ground_id(unready, Some(held)));
+                assert_eq!(plan(unready, Some(name)), None);
+            }
+        }
+        let stone = morecore_data::item_by_name("stone").unwrap();
+        assert!(!needs_ground_id(ready, Some(ItemStack::new(stone, 65))));
+        assert!(!needs_ground_id(BlockState::AIR, Some(ItemStack::new(stone, 1))));
     }
 
     #[test]
