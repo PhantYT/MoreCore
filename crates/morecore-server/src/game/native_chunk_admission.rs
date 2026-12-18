@@ -315,9 +315,12 @@ impl NativeComputeLane {
 }
 
 /// Single operation owning its storage worker from the first probe through
-/// durable adoption. No completion or replacement worker enters via the API.
-pub(super) struct NativeLeaseJob {
+/// durable adoption, and borrowing the original volatile destination for the
+/// whole operation. Neither the worker nor the destination can be retargeted
+/// while a reply is outstanding.
+pub(super) struct NativeLeaseJob<'holder> {
     owner: NonZeroU64,
+    holder: &'holder mut super::world::Chunks,
     io: StorageIo,
     compute: NativeComputeLane,
     phase: NativeLeasePhase,
@@ -339,13 +342,14 @@ pub(super) enum NativeLeasePoll {
     Retired,
 }
 
-impl NativeLeaseJob {
+impl<'holder> NativeLeaseJob<'holder> {
     pub(super) fn start(
         root: std::path::PathBuf,
         owner: NonZeroU64,
         seed: i64,
         pos: ChunkPos,
         default_biome: u16,
+        holder: &'holder mut super::world::Chunks,
     ) -> std::io::Result<Self> {
         let compute = NativeComputeLane::new().map_err(std::io::Error::other)?;
         let mut io = StorageIo::start_in_dimension(root, 1, Dimension::Nether)?;
@@ -353,18 +357,14 @@ impl NativeLeaseJob {
             .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
         Ok(Self {
             owner,
+            holder,
             io,
             compute,
             phase: NativeLeasePhase::Probe(probe),
         })
     }
 
-    pub(super) fn poll(
-        &mut self,
-        owner: Option<NonZeroU64>,
-        chunks: &mut super::world::Chunks,
-        tick: u64,
-    ) -> NativeLeasePoll {
+    pub(super) fn poll(&mut self, owner: Option<NonZeroU64>, tick: u64) -> NativeLeasePoll {
         use NativeLeasePoll::*;
         use crossbeam_channel::TryRecvError;
         let phase = std::mem::replace(&mut self.phase, NativeLeasePhase::Retired);
@@ -402,7 +402,7 @@ impl NativeLeaseJob {
             },
             NativeLeasePhase::Save(mut save) => match self.io.poll() {
                 Ok(reply) => {
-                    return if matches!(save.publish(owner, reply, chunks, tick), Ok(true)) {
+                    return if matches!(save.publish(owner, reply, self.holder, tick), Ok(true)) {
                         Published
                     } else {
                         Refused
@@ -470,20 +470,18 @@ mod tests {
         let biome = morecore_data::biome_by_name("nether_wastes").unwrap();
         let mut chunks = super::super::world::Chunks::default();
         {
-            let mut job = NativeLeaseJob::start(root.0.clone(), owner, 0, CENTER, biome).unwrap();
-            assert_eq!(
-                job.poll(NonZeroU64::new(2), &mut chunks, 1),
-                NativeLeasePoll::Refused
-            );
-            assert_eq!(job.poll(Some(owner), &mut chunks, 1), NativeLeasePoll::Retired);
-            assert!(!chunks.is_loaded(CENTER));
+            let mut job =
+                NativeLeaseJob::start(root.0.clone(), owner, 0, CENTER, biome, &mut chunks).unwrap();
+            assert_eq!(job.poll(NonZeroU64::new(2), 1), NativeLeasePoll::Refused);
+            assert_eq!(job.poll(Some(owner), 1), NativeLeasePoll::Retired);
+            assert!(!job.holder.is_loaded(CENTER));
         }
-        let mut job = NativeLeaseJob::start(root.0.clone(), owner, 0, CENTER, biome).unwrap();
+        let mut job = NativeLeaseJob::start(root.0.clone(), owner, 0, CENTER, biome, &mut chunks).unwrap();
         let start = Instant::now();
         loop {
-            match job.poll(Some(owner), &mut chunks, 1) {
+            match job.poll(Some(owner), 1) {
                 NativeLeasePoll::Pending => {
-                    assert!(!chunks.is_loaded(CENTER));
+                    assert!(!job.holder.is_loaded(CENTER));
                     assert!(start.elapsed() < Duration::from_secs(10));
                     std::thread::sleep(Duration::from_millis(1));
                 }
@@ -491,9 +489,10 @@ mod tests {
                 other => panic!("unexpected lease result: {other:?}"),
             }
         }
-        assert!(chunks.is_loaded(CENTER));
-        assert_eq!(job.poll(Some(owner), &mut chunks, 1), NativeLeasePoll::Retired);
+        assert!(job.holder.is_loaded(CENTER));
+        assert_eq!(job.poll(Some(owner), 1), NativeLeasePoll::Retired);
         drop(job);
+        assert!(chunks.is_loaded(CENTER));
         let dim = Dimension::Nether;
         let mut disk = super::super::world_disk::WorldDisk::open_in_dimension(&root.0, dim).unwrap();
         assert!(
