@@ -215,6 +215,146 @@ mod tests {
     use morecore_types::BlockPos;
 
     #[test]
+    fn native_nether_disk_restart_relights_complete_window_and_matches_java_wire() {
+        use crate::game::{
+            tracker,
+            world_disk::{StoredChunk, WorldDisk},
+        };
+        use crate::net::outbound::{ConnState, Outbound, PlayerConn};
+        use morecore_data::packets::PlayS2C;
+        use morecore_protocol::{Reader, frame::FrameDecoder};
+        use morecore_types::Dimension;
+        use std::{
+            fs,
+            path::PathBuf,
+            time::{Duration, Instant},
+        };
+        use tokio::sync::mpsc;
+
+        const SEED: i64 = 0;
+        const LAYERS: usize = 18;
+        const CELLS: usize = 4096;
+        let center = ChunkPos::new(-1, -16);
+        let dim = Dimension::Nether;
+        let biome = morecore_data::biome_by_name("nether_wastes").unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "morecore-native-nether-relight-{:032x}",
+            rand::random::<u128>()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Cleanup(root);
+        let snapshots =
+            crate::offline_nether_batch::stage_selected_nether_relight_fixture(SEED, center).unwrap();
+        let mut disk = WorldDisk::open_in_dimension(&root.0, dim).unwrap();
+        for chunk in snapshots {
+            assert!(chunk.block_light().iter().all(|layer| layer.is_dark()));
+            disk.save_chunk(&mut StoredChunk::new(chunk)).unwrap();
+        }
+        drop(disk);
+
+        // A new disk owner, empty region and empty light engine cannot inherit
+        // lighting from generation. All nine complete donors are loaded anew.
+        let mut disk = WorldDisk::open_in_dimension(&root.0, dim).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        let region = regions.get_mut(id).unwrap();
+        let version = ProtocolVersion::V1_21_11;
+        let mut viewer = tracker::tests::player(1, [-11.5, 39.0, -244.5], 2);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        viewer.conn = PlayerConn::new(tx, Arc::new(ConnState::new()), version, 1 << 20);
+        viewer.view.sent.insert(center);
+        region.add_player(viewer);
+        for pos in neighborhood(center) {
+            let saved = disk
+                .load_chunk(pos, dim.min_y(), dim.height(), biome)
+                .unwrap()
+                .unwrap();
+            assert!(saved.chunk().block_light().iter().all(|layer| layer.is_dark()));
+            assert!(region.chunks.insert_stored(saved, 0));
+            region.sections.add_ref(SectionPos::of(pos));
+        }
+        drop(disk);
+        regions.resolve(1);
+
+        let mut engine = LightEngine::new().unwrap();
+        let encoder = FrameEncoder::new(None, 4);
+        let start = Instant::now();
+        let frame = loop {
+            engine.step(&mut regions, encoder);
+            if let Ok(Outbound::Frame(frame)) = rx.try_recv() {
+                break frame;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no restored light frame"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        };
+
+        // Decode the actual post-restart LightEngine frame, not a separately
+        // encoded offline preview. Verify every native block-light nibble.
+        let mut decoder = FrameDecoder::new();
+        decoder.feed(&frame);
+        let packet = decoder.next_packet().unwrap().unwrap();
+        assert!(decoder.next_packet().unwrap().is_none());
+        let mut r = Reader::new(&packet);
+        assert_eq!(r.varint().ok(), PlayS2C::UpdateLight.id(version));
+        assert_eq!(ChunkPos::new(r.varint().unwrap(), r.varint().unwrap()), center);
+        assert_eq!(r.len_prefix(1).unwrap(), 0); // sky mask
+        assert_eq!(r.len_prefix(1).unwrap(), 1);
+        let lit = r.u64().unwrap();
+        assert_eq!(r.len_prefix(1).unwrap(), 0); // empty sky mask
+        assert_eq!(r.len_prefix(1).unwrap(), 1);
+        let dark = r.u64().unwrap();
+        assert_eq!(lit & dark, 0);
+        assert_eq!(lit | dark, (1 << LAYERS) - 1);
+        assert_eq!(r.len_prefix(LAYERS).unwrap(), 0); // sky arrays
+        assert_eq!(r.len_prefix(LAYERS).unwrap(), lit.count_ones() as usize);
+        let mut actual = Vec::with_capacity(LAYERS * CELLS);
+        for layer in 0..LAYERS {
+            if lit & (1 << layer) == 0 {
+                actual.resize(actual.len() + CELLS, 0);
+            } else {
+                let bytes = r.byte_array(CELLS / 2).unwrap();
+                assert_eq!(bytes.len(), CELLS / 2);
+                for byte in bytes {
+                    actual.extend([byte & 15, byte >> 4]);
+                }
+            }
+        }
+        r.finish().unwrap();
+        let fixture = include_str!("../../../../tools/datagen/worldgen-nether-selected-stages-1.21.11.txt");
+        assert_eq!(fixture.lines().next(), Some("seed 0 -1 -16"));
+        let mut expected = Vec::with_capacity(LAYERS * CELLS);
+        for (index, line) in fixture
+            .lines()
+            .filter_map(|row| row.strip_prefix("light "))
+            .enumerate()
+        {
+            let (section, runs) = line.split_once(' ').unwrap();
+            assert_eq!(section.parse::<i32>().unwrap(), index as i32 - 1);
+            let start = expected.len();
+            for run in runs.split(',') {
+                let (count, value) = run.split_once(':').unwrap();
+                expected.extend(std::iter::repeat_n(
+                    u8::from_str_radix(value, 16).unwrap(),
+                    count.parse().unwrap(),
+                ));
+            }
+            assert_eq!(expected.len() - start, CELLS);
+        }
+        assert_eq!(expected.len(), LAYERS * CELLS);
+        assert_eq!(actual.iter().filter(|&&light| light != 0).count(), 9910);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn in_flight_old_light_cannot_replace_newer_terrain() {
         let mut regions = Regionizer::<Region>::new(false);
         let id = regions.create();

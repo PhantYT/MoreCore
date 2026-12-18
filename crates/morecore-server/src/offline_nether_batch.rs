@@ -132,6 +132,18 @@ pub fn finish_lit_seeded_nether_neighborhood(
     center: ChunkPos,
     chunks: [Chunk; 9],
 ) -> Result<Chunk, BatchError> {
+    let mut complete = expand_owned_nether_envelope(seed, center, chunks)?;
+    morecore_world::block_light::relight_complete_center(&mut complete)
+        .ok_or(BatchError::EnvelopeUnavailable(center))?;
+    let [_, _, _, _, center, ..] = complete;
+    Ok(center)
+}
+
+fn expand_owned_nether_envelope(
+    seed: i64,
+    center: ChunkPos,
+    chunks: [Chunk; 9],
+) -> Result<[Chunk; 9], BatchError> {
     let positions = neighborhood(center)?;
     for (chunk, expected) in chunks.iter().zip(positions) {
         if chunk.pos() != expected {
@@ -146,11 +158,9 @@ pub fn finish_lit_seeded_nether_neighborhood(
             .ok_or(BatchError::EnvelopeUnavailable(pos))?;
         envelopes.push(envelope);
     }
-    let invalid = BatchError::EnvelopeUnavailable(center);
-    let mut complete: [Chunk; 9] = envelopes.try_into().map_err(|_| invalid)?;
-    morecore_world::block_light::relight_complete_center(&mut complete).ok_or(invalid)?;
-    let [_, _, _, _, center, ..] = complete;
-    Ok(center)
+    envelopes
+        .try_into()
+        .map_err(|_| BatchError::EnvelopeUnavailable(center))
 }
 
 fn neighborhood(center: ChunkPos) -> Result<Vec<ChunkPos>, BatchError> {
@@ -816,8 +826,42 @@ fn carved_nether_batch_lights_multiple_native_reference_centers_in_caller_order(
 pub fn decorate_lit_nether_selected_from_carved(
     seed: i64,
     center: ChunkPos,
-    mut scratch: [Chunk; 9],
+    scratch: [Chunk; 9],
 ) -> Result<SelectedNetherStagesPreview, BatchError> {
+    let SelectedNetherTerrain { chunks, early, ores } =
+        decorate_nether_selected_from_carved(seed, center, scratch)?;
+    Ok(SelectedNetherStagesPreview {
+        center: finish_lit_seeded_nether_neighborhood(seed, center, chunks)?,
+        early,
+        ores,
+    })
+}
+
+struct SelectedNetherTerrain {
+    chunks: [Chunk; 9],
+    early: morecore_world::worldgen_nether_delta::NetherDeltaThenBlobsPreview,
+    ores: morecore_world::worldgen_features::NetherGoldQuartzOrePreview,
+}
+
+/// Test-only elevation of one complete native scratch window for the
+/// restart lighting fixture. None of its light layers is precomputed.
+#[cfg(test)]
+pub(crate) fn stage_selected_nether_relight_fixture(
+    seed: i64,
+    center: ChunkPos,
+) -> Result<[Chunk; 9], BatchError> {
+    let scratch = stage_nether_batch(seed, &neighborhood(center)?, 2, true)?
+        .try_into()
+        .map_err(|_| BatchError::SelectedStagesUnavailable(center))?;
+    let decorated = decorate_nether_selected_from_carved(seed, center, scratch)?;
+    expand_owned_nether_envelope(seed, center, decorated.chunks)
+}
+
+fn decorate_nether_selected_from_carved(
+    seed: i64,
+    center: ChunkPos,
+    mut scratch: [Chunk; 9],
+) -> Result<SelectedNetherTerrain, BatchError> {
     use morecore_data::BlockState;
     use morecore_world::{
         worldgen_density::validate_seeded_unlit_nether_snapshot,
@@ -868,8 +912,8 @@ pub fn decorate_lit_nether_selected_from_carved(
             }
         }
     }
-    Ok(SelectedNetherStagesPreview {
-        center: finish_lit_seeded_nether_neighborhood(seed, center, scratch)?,
+    Ok(SelectedNetherTerrain {
+        chunks: scratch,
         early,
         ores,
     })
