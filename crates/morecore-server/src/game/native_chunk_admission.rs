@@ -434,6 +434,93 @@ mod tests {
     }
 
     #[test]
+    fn native_owner_fixture_publishes_only_after_current_durable_ack() {
+        use super::super::world::Chunks;
+        use std::{
+            fs,
+            path::PathBuf,
+            time::{Duration, Instant},
+        };
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dim = Dimension::Nether;
+        let biome = morecore_data::biome_by_name("nether_wastes").unwrap();
+        let owner = NonZeroU64::new(1).unwrap();
+        for change_owner in [false, true] {
+            let path = std::env::temp_dir().join(format!(
+                "morecore-native-ack-publication-{:032x}",
+                rand::random::<u128>()
+            ));
+            fs::create_dir(&path).unwrap();
+            let root = Cleanup(path);
+            let mut io = StorageIo::start_in_dimension(root.0.clone(), 1, dim).unwrap();
+            let mut pending = NativeProbeFence::submit(&mut io, owner, 0, CENTER, biome).unwrap();
+            let observed = io.wait().unwrap();
+            let NativeProbeOutcome::Missing(request) = pending.observe(Some(owner), &observed) else {
+                panic!("expected exact durable absence");
+            };
+            let key = request.key();
+            let mut lane = NativeComputeLane::new().unwrap();
+            assert!(lane.submit(Some(owner), request).is_ok());
+            let start = Instant::now();
+            let receipt = loop {
+                match lane.poll(Some(owner)) {
+                    NativeComputePoll::Ready(receipt) => break receipt,
+                    NativeComputePoll::Pending => {
+                        assert!(start.elapsed() < Duration::from_secs(10));
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    NativeComputePoll::Failed(error) => panic!("fixture generation failed: {error:?}"),
+                    NativeComputePoll::Cancelled => panic!("unexpected cancellation"),
+                }
+            };
+            let mut save = receipt.submit_new(Some(owner), key, &mut io).unwrap().unwrap();
+            let mut volatile = Chunks::default();
+            assert!(!volatile.is_loaded(CENTER));
+            let complete = io.wait().unwrap();
+            let current = if change_owner {
+                NonZeroU64::new(2)
+            } else {
+                Some(owner)
+            };
+            let accepted = save.acknowledge(current, &complete);
+            assert_eq!(accepted, !change_owner);
+            assert!(
+                !save.acknowledge(Some(owner), &complete),
+                "ack cannot be replayed"
+            );
+            let Ok(DiskReply::ChunkSaved(stored)) = complete.result else {
+                panic!("both cases must observe a real durable commit");
+            };
+            if accepted {
+                assert!(volatile.insert_stored(*stored, 1));
+                assert_eq!(
+                    volatile
+                        .light_snapshot(CENTER)
+                        .unwrap()
+                        .block(-11, 38, -245)
+                        .block()
+                        .name,
+                    "magma_block"
+                );
+            }
+            assert_eq!(volatile.is_loaded(CENTER), !change_owner);
+            assert!(io.finish().unwrap().is_empty());
+            let mut disk = super::super::world_disk::WorldDisk::open_in_dimension(&root.0, dim).unwrap();
+            assert!(
+                disk.load_chunk(CENTER, dim.min_y(), dim.height(), biome)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
     fn native_admission_save_rechecks_absence_and_refuses_intervening_commit() {
         use std::{fs, path::PathBuf};
         struct Cleanup(PathBuf);
