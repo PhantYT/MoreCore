@@ -112,7 +112,11 @@ fn stage_lit_center(seed: i64, center: ChunkPos, workers: usize, carved: bool) -
                 .ok_or(BatchError::EnvelopeUnavailable(pos))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(light_center(chunks))
+    let invalid = BatchError::EnvelopeUnavailable(center);
+    let mut complete: [Chunk; 9] = chunks.try_into().map_err(|_| invalid)?;
+    morecore_world::block_light::relight_complete_center(&mut complete).ok_or(invalid)?;
+    let [_, _, _, _, center, ..] = complete;
+    Ok(center)
 }
 
 fn neighborhood(center: ChunkPos) -> Result<Vec<ChunkPos>, BatchError> {

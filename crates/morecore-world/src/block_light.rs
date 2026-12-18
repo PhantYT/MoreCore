@@ -165,6 +165,30 @@ pub fn calculate(center: &Chunk, neighbors: &[Option<Arc<Chunk>>; 9]) -> Vec<Lig
             })
         }
     });
+    calculate_from_chunks(center, chunks)
+}
+
+/// Atomically relight the center of a complete, owned 3×3 neighborhood.
+/// Unlike the live best-effort calculation, no malformed or missing neighbor
+/// is silently treated as dark terrain. Other chunks and sky light are untouched.
+/// Saved block light, even if stale, is never used as an input.
+pub fn relight_complete_center(chunks: &mut [Chunk; 9]) -> Option<()> {
+    let center = &chunks[4];
+    for (slot, chunk) in chunks.iter().enumerate() {
+        if Some(chunk.pos()) != position_for(center.pos(), slot)
+            || chunk.dimension() != center.dimension()
+            || chunk.min_y() != center.min_y()
+            || chunk.sections().len() != center.sections().len()
+        {
+            return None;
+        }
+    }
+    let light = calculate_from_chunks(center, std::array::from_fn(|slot| Some(&chunks[slot])));
+    chunks[4].replace_block_light(light);
+    Some(())
+}
+
+fn calculate_from_chunks(center: &Chunk, chunks: [Option<&Chunk>; 9]) -> Vec<LightLayer> {
     let layers = center.sections().len() + 2;
     let height = layers * CHUNK_SIDE;
     let mut grid = None;
@@ -350,8 +374,26 @@ mod tests {
         chunks[4]
             .set_block_deferred_light(1, 127, 8, state("blackstone"))
             .unwrap();
-        let neighbors = chunks.map(|chunk| Some(Arc::new(chunk.into_unlit_nether_envelope().unwrap())));
-        let layers = calculate(neighbors[4].as_deref().unwrap(), &neighbors);
+        let mut complete = chunks.map(|chunk| chunk.into_unlit_nether_envelope().unwrap());
+        // A dirty saved layer and an unavailable neighbor must not accidentally
+        // produce a partially admitted offline image.
+        let stale = vec![LightLayer::Uniform(15); 18];
+        complete[4].replace_block_light(stale.clone());
+        complete.swap(0, 3);
+        assert_eq!(relight_complete_center(&mut complete), None);
+        assert_eq!(complete[4].block_light(), stale);
+        complete.swap(0, 3);
+        let invalid = Chunk::new_in_dimension(complete[5].pos(), 0, 128, biome, Dimension::Nether);
+        let east = std::mem::replace(&mut complete[5], invalid);
+        assert_eq!(relight_complete_center(&mut complete), None);
+        assert_eq!(complete[4].block_light(), stale);
+        complete[5] = east;
+        let old_neighbor_light = complete[3].block_light().to_vec();
+        let old_sky = complete[4].sky_light().to_vec();
+        assert_eq!(relight_complete_center(&mut complete), Some(()));
+        assert_eq!(complete[3].block_light(), old_neighbor_light);
+        assert_eq!(complete[4].sky_light(), old_sky);
+        let layers = complete[4].block_light();
         assert_eq!(layers.len(), 18);
 
         let mut actual = String::new();
