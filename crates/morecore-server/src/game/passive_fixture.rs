@@ -147,7 +147,9 @@ impl Chicken {
             return None;
         }
         let wander = self.wander.as_mut()?;
-        if now < wander.due {
+        // Accepted player contact takes priority over autonomous movement.
+        // Leave the heading pending; after the hold, resume with one attempt.
+        if now < wander.due || now < self.next_contact {
             return None;
         }
         wander.due = now.saturating_add(WANDER_INTERVAL);
@@ -366,6 +368,25 @@ mod tests {
         assert!(!entity.may_feed(5));
         assert!(!entity.may_feed(99));
         assert_eq!(entity.next_contact, 30);
+    }
+
+    #[test]
+    fn accepted_contact_holds_wander_then_resumes_same_heading_once() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let start = BlockPos::new(0, 4, 0);
+        let mut chicken = Chicken::new(1, 21, start, 0, canonical);
+        chicken.set_wandering(true, 0);
+        assert!(chicken.face_actor([2.5, 5.62, 0.5], 19));
+        assert_eq!(chicken.position(), center(start));
+        assert_eq!(chicken.due_wander_step(20), None);
+        assert_eq!(chicken.due_wander_step(28), None);
+        assert_eq!(chicken.due_wander_step(29), Some(Step::East));
+        assert_eq!(chicken.due_wander_step(29), None);
+
+        // A non-finite target does not delay a scheduled attempt.
+        assert!(!chicken.face_actor([f64::NAN, 5.62, 0.5], 48));
+        assert_eq!(chicken.due_wander_step(49), Some(Step::South));
+        assert_eq!(chicken.due_wander_step(49), None);
     }
 
     #[test]
