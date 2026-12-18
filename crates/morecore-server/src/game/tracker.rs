@@ -1101,6 +1101,131 @@ mod tests {
     }
 
     #[test]
+    fn native_nether_fixture_accepts_owned_creative_break_and_publishes_block_change() {
+        use crate::{
+            config::{ServerConfig, core::CoreFile, properties::Properties},
+            game::{
+                Shared,
+                region::Region,
+                regions::{Regionizer, SectionPos},
+                world::WorldInfo,
+                world_disk::StoredChunk,
+            },
+            net::outbound::Outbound,
+            offline_nether_batch::stage_selected_nether_stages_preview,
+        };
+        use morecore_data::BlockState;
+        use morecore_protocol::{
+            frame::FrameEncoder,
+            packets::{
+                encode,
+                play::{BlockUpdate, PlayerActionKind},
+            },
+        };
+        use morecore_types::{BlockPos, Dimension, Direction};
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        // Only this test installs a generated diagnostic snapshot in a private
+        // region. No saved world or runtime generator is opened or changed.
+        let center = ChunkPos::new(-1, -16);
+        let fixture = stage_selected_nether_stages_preview(0, center, 2).unwrap().center;
+        let floor = BlockPos::new(-12, 38, -245);
+        let target = floor.relative(Direction::East);
+        let feet = floor.relative(Direction::Up);
+        let magma = BlockState::default_of("magma_block").unwrap();
+        let at = |pos: BlockPos| fixture.block(pos.x, pos.y, pos.z);
+        assert_eq!(floor.chunk(), center);
+        assert_eq!(at(floor).block().name, "blackstone");
+        assert!(at(feet).is_air() && at(feet.relative(Direction::Up)).is_air());
+        assert_eq!(at(target), magma);
+
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &CoreFile::default()).unwrap();
+        assert!(!config.persistent_world && !config.pregen_only);
+        let world = WorldInfo::flat(Dimension::Nether, FlatSettings::default());
+        let ctx = Shared {
+            config: &config,
+            world: &world,
+            tick: 2,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        for version in ProtocolVersion::ALL {
+            let mut regions = Regionizer::<Region>::new(false);
+            let id = regions.create();
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(center));
+            regions.resolve(0);
+            let region = regions.get_mut(id).unwrap();
+            assert!(region.chunks.insert_stored(StoredChunk::new(fixture.clone()), 1));
+            let original = region.chunks.light_snapshot(center).unwrap();
+            drop(region.chunks.take_light_changes());
+            assert!(region.may_use(center));
+
+            let mut actor = player(
+                1,
+                [
+                    f64::from(feet.x) + 0.5,
+                    f64::from(feet.y),
+                    f64::from(feet.z) + 0.5,
+                ],
+                2,
+            );
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            actor.conn = PlayerConn::new(tx, Arc::new(ConnState::new()), version, 1 << 20);
+            actor.version = version;
+            actor.view.sent.insert(center);
+            region.chunks.add_viewer(center);
+            actor.game_mode = GameMode::Adventure;
+            region.players.push(actor);
+
+            let start = PlayerActionKind::StartDestroyBlock;
+            region.handle_player_action(&ctx, 0, start, target, Direction::Up, 3);
+            assert_eq!(region.chunks.loaded_terrain_block(target), Some(magma));
+            while let Ok(message) = rx.try_recv() {
+                assert!(
+                    !matches!(message, Outbound::Frame(_)),
+                    "rejection cannot publish an edit"
+                );
+            }
+
+            region.players[0].game_mode = GameMode::Creative;
+            region.handle_player_action(&ctx, 0, start, target, Direction::Up, 4);
+            assert!(region.chunks.loaded_terrain_block(target).unwrap().is_air());
+            assert_eq!(region.chunks.loaded_terrain_block(floor), Some(at(floor)));
+            assert_eq!(original.block(target.x, target.y, target.z), magma);
+            assert!(
+                region
+                    .chunks
+                    .take_light_changes()
+                    .any(|(p, adjacent)| p == center && adjacent)
+            );
+
+            let mut expected = Vec::new();
+            let update = BlockUpdate {
+                pos: target,
+                state: BlockState::AIR.0,
+            };
+            ctx.encoder
+                .frame(&encode(&update, version).unwrap(), &mut expected);
+            let mut updates = 0;
+            while let Ok(message) = rx.try_recv() {
+                if let Outbound::Frame(frame) = message {
+                    assert_eq!(&*frame, expected.as_slice());
+                    updates += 1;
+                }
+            }
+            assert_eq!(updates, 1, "{version}");
+        }
+    }
+
+    #[test]
     fn falling_items_classify_exact_dry_slab_heights_but_not_contained_water() {
         use morecore_data::BlockState;
         for slab in [
