@@ -237,6 +237,16 @@ pub(super) struct PassiveMob {
     viewers: FxHashSet<PlayerId>,
 }
 
+impl super::actor_bindings::OwnedActor for PassiveMob {
+    fn wire_id(&self) -> i32 {
+        self.id
+    }
+
+    fn owner_session(&self) -> u64 {
+        self.creator()
+    }
+}
+
 impl PassiveMob {
     pub fn new(
         id: i32,

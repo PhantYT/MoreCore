@@ -911,8 +911,7 @@ pub struct Game {
     portal_build_available: bool,
     portal_tickets: FxHashMap<PlayerId, PortalTicket>,
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
-    passive_chicken: Option<passive_fixture::PassiveMob>,
-    passive_actor_bindings: actor_bindings::ActorBindings<1>,
+    passive_chicken: actor_bindings::ActorSlots<passive_fixture::PassiveMob, 1>,
     owned_java_fixture: Option<Arc<std::sync::atomic::AtomicBool>>,
     pinned_vault: Option<PinnedVaultRoute>,
     passive_stand: Option<stand_fixture::Stand>,
@@ -1056,8 +1055,7 @@ impl Game {
             portal_build_available: true,
             portal_tickets: FxHashMap::default(),
             end_gateway_passages: FxHashMap::default(),
-            passive_chicken: None,
-            passive_actor_bindings: actor_bindings::ActorBindings::default(),
+            passive_chicken: actor_bindings::ActorSlots::default(),
             owned_java_fixture: None,
             pinned_vault: None,
             passive_stand: None,
@@ -1617,7 +1615,7 @@ impl Game {
         if self.config.persistent_world || self.config.pregen_only {
             return Err("The passive fixture requires a volatile Overworld.");
         }
-        if let Some(current) = &self.passive_chicken {
+        if let Some(current) = self.passive_chicken.first() {
             return Err(match current.species {
                 passive_fixture::Species::Chicken => "One passive chicken already exists.",
                 passive_fixture::Species::Cow => "One passive cow already exists.",
@@ -1652,33 +1650,34 @@ impl Game {
         let canonical =
             morecore_data::entity_type_by_name(species.name()).ok_or("Passive mob registry unavailable.")?;
         let id = self.allocate_entity_id().ok_or("Entity id space is exhausted.")?;
-        if !self.passive_actor_bindings.admit(id, player) {
-            return Err("The passive actor binding could not be admitted.");
+        let entity = passive_fixture::PassiveMob::new(id, player, feet, self.tick, species, canonical);
+        if !self.passive_chicken.admit(entity) {
+            return Err("The passive actor slot could not be admitted.");
         }
-        self.passive_chicken = Some(passive_fixture::PassiveMob::new(
-            id, player, feet, self.tick, species, canonical,
-        ));
         self.net.set_passive_target(Some(id));
         Ok(id)
     }
 
     fn step_test_chicken(&mut self, step: passive_fixture::Step) -> Result<BlockPos, &'static str> {
-        let entity = self
-            .passive_chicken
-            .as_ref()
-            .ok_or("No passive chicken exists.")?;
+        let entity = self.passive_chicken.first().ok_or("No passive chicken exists.")?;
         let to = self.check_chicken_step(entity, step, false)?;
-        let mut entity = self.passive_chicken.take().expect("checked passive chicken");
+        let mut entity = self
+            .passive_chicken
+            .take_first()
+            .expect("checked passive chicken");
         entity.commit_step(to, step, self.tick);
         self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Step);
-        self.passive_chicken = Some(entity);
+        assert!(
+            self.passive_chicken.restore(entity).is_ok(),
+            "checked passive actor lease"
+        );
         Ok(to)
     }
 
     fn set_test_chicken_wandering(&mut self, mode: &str) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken
-            .as_mut()
+            .first_mut()
             .ok_or("No passive chicken exists.")?;
         if entity.expired(self.tick) {
             return Err("The passive chicken has expired.");
@@ -1694,7 +1693,10 @@ impl Game {
     }
 
     fn set_test_chicken_glowing(&mut self, glowing: bool) -> Result<(), &'static str> {
-        let mut entity = self.passive_chicken.take().ok_or("No passive chicken exists.")?;
+        let mut entity = self
+            .passive_chicken
+            .take_first()
+            .ok_or("No passive chicken exists.")?;
         let result = if entity.expired(self.tick) {
             Err("The passive chicken has expired.")
         } else {
@@ -1703,14 +1705,17 @@ impl Game {
             }
             Ok(())
         };
-        self.passive_chicken = Some(entity);
+        assert!(
+            self.passive_chicken.restore(entity).is_ok(),
+            "checked passive actor lease"
+        );
         result
     }
 
     fn set_test_chicken_pecking(&mut self, enabled: bool) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken
-            .as_mut()
+            .first_mut()
             .ok_or("No passive chicken exists.")?;
         if !entity.species.supports_chicken_interactions() {
             return Err("This action requires a chicken fixture.");
@@ -1769,7 +1774,7 @@ impl Game {
     fn set_test_chicken_sparring(&mut self, enabled: bool, flee: bool) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken
-            .as_mut()
+            .first_mut()
             .ok_or("No passive chicken exists.")?;
         if !entity.species.supports_chicken_interactions() {
             return Err("This action requires a chicken fixture.");
@@ -1786,11 +1791,11 @@ impl Game {
         let Some(&(Dimension::Overworld, owner)) = self.index.get(&actor) else {
             return;
         };
-        let Some(entity) = self.passive_chicken.as_mut().filter(|entity| {
-            entity.id == target
-                && self.passive_actor_bindings.matches(target, entity.creator())
-                && entity.species.supports_chicken_interactions()
-        }) else {
+        let Some(entity) = self
+            .passive_chicken
+            .get_mut(target)
+            .filter(|entity| entity.species.supports_chicken_interactions())
+        else {
             return;
         };
         let world = self.worlds[Dimension::Overworld as usize]
@@ -1865,13 +1870,19 @@ impl Game {
             };
             entity.schedule_spar_panic(eyes, self.tick);
             self.player_mut(actor).last_activity = Instant::now();
-            let mut entity = self.passive_chicken.take().expect("validated passive target");
+            let mut entity = self
+                .passive_chicken
+                .take_first()
+                .expect("validated passive target");
             self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Hurt);
             if exhausted {
                 self.retire_passive_binding(&entity);
                 self.sync_chicken(&mut entity, false, passive_fixture::ViewUpdate::Unchanged);
             } else {
-                self.passive_chicken = Some(entity);
+                assert!(
+                    self.passive_chicken.restore(entity).is_ok(),
+                    "checked passive actor lease"
+                );
             }
             return;
         }
@@ -1880,7 +1891,7 @@ impl Game {
                 return;
             }
             self.passive_chicken
-                .as_mut()
+                .first_mut()
                 .expect("validated passive target")
                 .mark_fed(eyes, self.tick)
         } else {
@@ -1890,13 +1901,19 @@ impl Game {
             passive_fixture::ViewUpdate::Look
         };
         self.player_mut(actor).last_activity = Instant::now();
-        let mut entity = self.passive_chicken.take().expect("validated passive target");
+        let mut entity = self
+            .passive_chicken
+            .take_first()
+            .expect("validated passive target");
         self.sync_chicken(&mut entity, true, update);
-        self.passive_chicken = Some(entity);
+        assert!(
+            self.passive_chicken.restore(entity).is_ok(),
+            "checked passive actor lease"
+        );
     }
 
     pub(super) fn remove_test_chicken(&mut self) -> bool {
-        let Some(mut entity) = self.passive_chicken.take() else {
+        let Some(mut entity) = self.passive_chicken.take_first() else {
             return false;
         };
         self.retire_passive_binding(&entity);
@@ -1905,7 +1922,7 @@ impl Game {
     }
 
     fn retire_passive_binding(&mut self, entity: &passive_fixture::PassiveMob) {
-        if self.passive_actor_bindings.retire(entity.id, entity.creator()) {
+        if self.passive_chicken.retire_taken(entity) {
             self.net.set_passive_target(None);
         }
     }
@@ -1929,7 +1946,7 @@ impl Game {
     }
 
     fn refresh_test_chicken(&mut self) {
-        let Some(mut entity) = self.passive_chicken.take() else {
+        let Some(mut entity) = self.passive_chicken.take_first() else {
             return;
         };
         // The lifetime cap belongs to a connection, not a username. Retire the
@@ -2055,7 +2072,10 @@ impl Game {
         }
         self.sync_chicken(&mut entity, active, update);
         if active {
-            self.passive_chicken = Some(entity);
+            assert!(
+                self.passive_chicken.restore(entity).is_ok(),
+                "checked passive actor lease"
+            );
         }
     }
 
@@ -2510,7 +2530,7 @@ impl Game {
             self.net.access.has_operators(),
         );
         let difficulty = self.difficulty;
-        let passive_target = self.passive_chicken.as_ref().map(|entity| entity.id);
+        let passive_target = self.passive_chicken.first().map(|entity| entity.id);
         #[cfg(test)]
         let inject_region_tick_fault = self.inject_region_tick_fault;
         let teams = &self.teams;
@@ -3270,7 +3290,7 @@ impl Game {
                     PlayPacket::AttackEntity { target }
                         if self
                             .passive_chicken
-                            .as_ref()
+                            .first()
                             .is_some_and(|entity| entity.id == target) =>
                     {
                         self.touch_test_chicken(id, target, true);
@@ -3629,7 +3649,7 @@ impl Game {
     pub fn remove_player(&mut self, id: PlayerId, reason: &str, kick: Option<Text>) {
         self.end_gateway_passages.remove(&id);
         self.boss_bars.forget_viewer(id);
-        if let Some(entity) = &mut self.passive_chicken {
+        if let Some(entity) = self.passive_chicken.first_mut() {
             entity.forget(id);
         }
         if self.passive_stand.as_ref().is_some_and(|stand| stand.owner == id) {
@@ -3986,7 +4006,7 @@ impl Game {
         if !source_entities.is_empty() {
             p.conn.send(&RemoveEntities { ids: source_entities });
         }
-        if let Some(entity) = &mut self.passive_chicken {
+        if let Some(entity) = self.passive_chicken.first_mut() {
             entity.leave(&mut p);
         }
 
