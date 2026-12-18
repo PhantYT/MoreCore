@@ -21,6 +21,7 @@ const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const descending = process.env.MC_PASSIVE_DESCEND === '1'
 const climbing = descending || process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
+const navigating = process.env.MC_PASSIVE_NAVIGATE === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
 const fleeing = process.env.MC_PASSIVE_FLEE === '1'
 const sparring = fleeing || process.env.MC_PASSIVE_SPAR === '1'
@@ -28,7 +29,7 @@ const glowing = process.env.MC_PASSIVE_GLOW === '1'
 const pecking = process.env.MC_PASSIVE_PECK === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
 const feeding = process.env.MC_PASSIVE_FEED === '1'
-assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(pecking) + Number(glowing) + Number(sparring) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
+assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(navigating) + Number(pecking) + Number(glowing) + Number(sparring) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
 let proc, serverError, exit, port
@@ -240,6 +241,27 @@ try {
     assert.equal(count(far, 'move', first.id), 0)
     expectedPose = descending ? { ...first, pos: [3.5, 4, 1.5], yaw: 0, head: 0 }
       : { ...first, pos: next, yaw, head: yaw }
+  }
+
+  if (navigating) {
+    const watchers = [admin, ...near]
+    consoleCommand('setblock 3 4 0 stone\ntp PassiveOp 6.5 4 0.5\nmorecore test-chicken wander follow')
+    await until(() => admin.x === 6.5
+      && lines.some(line => line.includes('Passive chicken wandering: follow.')),
+    'Could not start blocked follow control', watchers)
+    await sleep(1150)
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 0), 'Ordinary follow detoured without opt-in')
+    consoleCommand('morecore test-chicken wander navigate')
+    await until(() => watchers.every(c => count(c, 'move', first.id) === 1),
+      'Passive navigation did not step around the blocked cell', watchers)
+    consoleCommand('morecore test-chicken wander off')
+    for (const watcher of watchers) {
+      const move = watcher.events.find(e => e.id === first.id && e.event === 'move')
+      assert.deepEqual(move, { event: 'move', id: first.id, pos: [2.5, 4, 1.5], yaw: 0, pitch: 0, ground: true })
+    }
+    assert.equal(count(far, 'move', first.id), 0)
+    expectedPose = { ...first, pos: [2.5, 4, 1.5], yaw: 0, head: 0 }
+    console.log('PASS passive navigate: ordinary follow stops, explicit navigation avoids the wall on all three versions.')
   }
 
   if (following) {

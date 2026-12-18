@@ -292,7 +292,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|at <chunk-x> <chunk-z> <radius>|audit [at <chunk-x> <chunk-z>] <radius>|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|peck on|off|glow on|off|spar on|off|flee> | /morecore test-stand <spawn|remove|arms on|off|baseplate on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
+        usage: "/morecore pregen <radius|at <chunk-x> <chunk-z> <radius>|audit [at <chunk-x> <chunk-z>] <radius>|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|navigate|peck on|off|glow on|off|spar on|off|flee> | /morecore test-stand <spawn|remove|arms on|off|baseplate on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
     },
     Command {
         names: &["op"],
@@ -940,6 +940,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let wander = t.literal(passive, "wander", false);
                     t.literal(wander, "on", true);
                     t.literal(wander, "off", true);
+                    t.literal(wander, "navigate", true);
                     let step = t.literal(passive, "step", false);
                     for &direction in super::passive_fixture::STEP_NAMES {
                         t.literal(step, direction, true);
@@ -1354,7 +1355,7 @@ fn options<'a>(
         ("morecore", ["test-chicken"]) => &["spawn", "remove", "step", "wander", "peck", "glow", "spar"],
         ("morecore", ["test-chicken", "peck" | "glow"]) => &["on", "off"],
         ("morecore", ["test-chicken", "spar"]) => &["on", "off", "flee"],
-        ("morecore", ["test-chicken", "wander"]) => &["on", "off", "avoid", "climb", "follow"],
+        ("morecore", ["test-chicken", "wander"]) => &["on", "off", "avoid", "climb", "follow", "navigate"],
         ("morecore", ["test-chicken", "step"]) => super::passive_fixture::STEP_NAMES,
         ("morecore", ["stats"]) => &["queues"],
         ("morecore", ["test-pickaxe"]) => TEST_PICKAXES,
@@ -6540,13 +6541,14 @@ pub(super) fn run_measured(
             [
                 "test-chicken",
                 "wander",
-                toggle @ ("on" | "off" | "avoid" | "climb" | "follow"),
+                toggle @ ("on" | "off" | "avoid" | "climb" | "follow" | "navigate"),
             ] => {
                 match g.set_test_chicken_wandering(
                     *toggle != "off",
                     *toggle == "avoid",
                     *toggle == "climb",
-                    *toggle == "follow",
+                    matches!(*toggle, "follow" | "navigate"),
+                    *toggle == "navigate",
                 ) {
                     Ok(()) => reply(
                         g,
@@ -6610,7 +6612,7 @@ pub(super) fn run_measured(
                 g,
                 src,
                 Text::literal(
-                    "Usage: /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|peck on|off|glow on|off|spar on|off|flee>",
+                    "Usage: /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|navigate|peck on|off|glow on|off|spar on|off|flee>",
                 ),
             ),
         },
@@ -8873,7 +8875,7 @@ mod tests {
                 );
                 assert_eq!(
                     options_at(&["morecore", "test-chicken", "wander"]),
-                    ["on", "off", "avoid", "climb", "follow"]
+                    ["on", "off", "avoid", "climb", "follow", "navigate"]
                 );
                 assert_eq!(
                     options_at(&["morecore", "test-chicken", "step"]),

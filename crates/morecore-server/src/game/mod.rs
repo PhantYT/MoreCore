@@ -1663,6 +1663,7 @@ impl Game {
         avoid: bool,
         climb: bool,
         follow: bool,
+        navigate: bool,
     ) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken
@@ -1675,6 +1676,7 @@ impl Game {
         entity.set_wander_avoidance(avoid);
         entity.set_wander_climbing(climb);
         entity.set_wander_following(follow);
+        entity.set_wander_navigating(navigate);
         Ok(())
     }
 
@@ -1942,6 +1944,16 @@ impl Game {
                         .into_iter()
                         .flatten()
                         .find_map(step_to)
+                        .or_else(|| {
+                            let world = self.worlds[Dimension::Overworld as usize].as_ref()?;
+                            let region = world.regions.owner_of(SectionPos::of(entity.feet().chunk()))?;
+                            entity
+                                .follow_detour(player.pos, |pos| {
+                                    world.regions.owner_of(SectionPos::of(pos.chunk())) == Some(region)
+                                        && world.validate_spawn_landing(pos).is_ok()
+                                })
+                                .and_then(step_to)
+                        })
                 } else {
                     entity.wander_candidates(preferred).find_map(step_to)
                 }

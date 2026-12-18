@@ -74,12 +74,41 @@ fn center(feet: BlockPos) -> [f64; 3] {
     ]
 }
 
+/// Search two fixed three-cell paths around a blocked forward cell. No queue,
+/// world mutation, region loading, or retained path to stale terrain.
+fn select_shallow_detour(
+    from: BlockPos,
+    forward: Step,
+    owner: [f64; 3],
+    bounded: impl Fn(BlockPos) -> Option<BlockPos>,
+    mut permitted: impl FnMut(BlockPos) -> bool,
+) -> Option<Step> {
+    let sides = match forward {
+        Step::North | Step::South => [Step::East, Step::West],
+        Step::East | Step::West => [Step::South, Step::North],
+    };
+    let distance = |pos: BlockPos| {
+        let [x, _, z] = center(pos);
+        (owner[0] - x).powi(2) + (owner[2] - z).powi(2)
+    };
+    sides.into_iter().find(|&side| {
+        let left = side.destination(from);
+        let corner = forward.destination(left);
+        let end = forward.destination(corner);
+        distance(end) < distance(from)
+            && [left, corner, end]
+                .into_iter()
+                .all(|cell| bounded(cell).is_some_and(&mut permitted))
+    })
+}
+
 struct Wander {
     due: u64,
     heading: usize,
     avoid: bool,
     climb: bool,
     follow: bool,
+    navigate: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -267,6 +296,7 @@ impl Chicken {
                 avoid: false,
                 climb: false,
                 follow: false,
+                navigate: false,
             });
         } else {
             self.wander = None;
@@ -309,6 +339,29 @@ impl Chicken {
 
     pub fn follows_owner(&self) -> bool {
         self.wander.as_ref().is_some_and(|wander| wander.follow)
+    }
+
+    pub fn set_wander_navigating(&mut self, navigate: bool) {
+        if let Some(wander) = &mut self.wander {
+            wander.navigate = navigate;
+        }
+    }
+
+    pub fn follow_detour(&self, owner: [f64; 3], permitted: impl FnMut(BlockPos) -> bool) -> Option<Step> {
+        if !self.wander.as_ref().is_some_and(|wander| wander.navigate) {
+            return None;
+        }
+        let forward = self.follow_candidates(owner)[0]?;
+        select_shallow_detour(
+            self.feet,
+            forward,
+            owner,
+            |pos| {
+                (pos.x.abs_diff(self.origin.x) + pos.z.abs_diff(self.origin.z) <= MAX_STEP_DISTANCE)
+                    .then_some(pos)
+            },
+            permitted,
+        )
     }
 
     /// The caller checks source overhead and the full elevated landing column.
@@ -677,6 +730,45 @@ mod tests {
         assert_eq!(chicken.pitch, contact_pitch);
         assert!(!chicken.poll_peck(250));
         assert_eq!(chicken.position(), center(start));
+    }
+
+    #[test]
+    fn bounded_goal_detour_checks_all_cells_and_requires_net_progress() {
+        let start = BlockPos::new(0, 4, 0);
+        let mut probes = Vec::new();
+        let owner = [4.5, 4.0, 0.5];
+        let bounded = Some;
+        let selected = select_shallow_detour(start, Step::East, owner, bounded, |cell| {
+            probes.push(cell);
+            cell != BlockPos::new(1, 4, 1)
+        });
+        assert_eq!(selected, Some(Step::North));
+        assert_eq!(
+            probes,
+            [
+                BlockPos::new(0, 4, 1),
+                BlockPos::new(1, 4, 1),
+                BlockPos::new(0, 4, -1),
+                BlockPos::new(1, 4, -1),
+                BlockPos::new(2, 4, -1),
+            ]
+        );
+        assert_eq!(
+            select_shallow_detour(
+                start,
+                Step::East,
+                owner,
+                |pos| (pos.x < 2).then_some(pos),
+                |_| true
+            ),
+            None
+        );
+        assert_eq!(
+            select_shallow_detour(start, Step::East, [0.6, 4.0, 0.5], bounded, |_| panic!(
+                "no progress"
+            )),
+            None
+        );
     }
 
     #[test]
