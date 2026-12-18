@@ -10,8 +10,8 @@ use std::{
 
 use morecore_server::{
     plugin_coordination::{
-        BlockPlaceDecision, BlockPlaceDispatchError, NotificationNotAdmitted, PluginCoordination,
-        PluginNotification,
+        BlockPlaceDecision, BlockPlaceDispatchError, ChatDecision, ChatDispatchError,
+        NotificationNotAdmitted, PluginCoordination, PluginNotification,
     },
     plugin_event_interest::{EventInterest, EventKind},
     plugin_gate::{Actor, Admission},
@@ -65,6 +65,64 @@ fn guarded_owned_java_dispatch_observes_only_permitted_events() {
     assert_eq!(
         run_owned_worker(&frames),
         "OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\nOK EVENT chat\nOK DISABLE\nOK EVENTS 1 1 0\nOK TRACE 1 1 0 0 1\nOK STOP\n"
+    );
+}
+
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn guarded_owned_java_chat_uses_typed_decisions() {
+    let [owner, foreign] = [Actor(1), Actor(2)];
+    let [own, peer] = [RegionId(1), RegionId(2)];
+    let mut coordinator = PluginCoordination::default();
+    let interest = EventInterest::default();
+    assert_eq!(coordinator.enter(owner), Some(Admission::Acquired));
+    let ticket = coordinator.park(owner, own, &[(peer, false)]).unwrap();
+    let never = || -> Result<ChatDecision, &'static str> { panic!("no callback is admitted") };
+    assert_eq!(
+        coordinator.before_chat(owner, ticket, &interest, never),
+        Err(ChatDispatchError::NotAdmitted)
+    );
+    assert!(coordinator.parked(ticket, peer));
+    assert_eq!(
+        coordinator.before_chat(owner, ticket, &interest, never),
+        Ok(ChatDecision::Deliver)
+    );
+    interest.publish(&[EventKind::Chat]);
+    assert_eq!(
+        coordinator.before_chat(foreign, ticket, &interest, never),
+        Err(ChatDispatchError::NotAdmitted)
+    );
+    for (event, expected_frame, expected) in [
+        ("cancel", "OK SESSION CHAT 1 cancelled", ChatDecision::Cancelled),
+        ("allow", "OK SESSION CHAT 1 delivered", ChatDecision::Deliver),
+    ] {
+        let reply = coordinator.before_chat(owner, ticket, &interest, || {
+            let frames = format!(
+                "HELLO J0-1\nLOAD\nENABLE\nSESSION join 1\nSESSION decide-chat 1 {event}\nDISABLE\nSTOP\n"
+            );
+            let reply = run_owned_worker(&frames);
+            let expected_reply = format!(
+                "OK READY\nOK LOAD\nOK ENABLE\nOK SESSION join 1\n{expected_frame}\nOK DISABLE\nOK STOP\n"
+            );
+            if reply != expected_reply {
+                return Err("unavailable decision");
+            }
+            match reply.lines().nth(4) {
+                Some("OK SESSION CHAT 1 cancelled") => Ok(ChatDecision::Cancelled),
+                Some("OK SESSION CHAT 1 delivered") => Ok(ChatDecision::Deliver),
+                _ => Err("invalid or foreign decision"),
+            }
+        });
+        assert_eq!(reply, Ok(expected));
+    }
+    assert_eq!(
+        coordinator.before_chat(owner, ticket, &interest, || Err("transport")),
+        Err(ChatDispatchError::Listener("transport"))
+    );
+    assert_eq!(coordinator.release(owner, ticket), Some(vec![peer]));
+    assert_eq!(
+        coordinator.before_chat(owner, ticket, &interest, never),
+        Err(ChatDispatchError::NotAdmitted)
     );
 }
 

@@ -64,6 +64,18 @@ pub enum ScopedBlockPlaceError<E> {
     Listener(E),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChatDecision {
+    Deliver,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChatDispatchError<E> {
+    NotAdmitted,
+    Listener(E),
+}
+
 impl PluginCoordination {
     /// None means the current owner is releasing parked peers and cannot reenter.
     pub fn enter(&mut self, actor: Actor) -> Option<Admission> {
@@ -125,6 +137,22 @@ impl PluginCoordination {
             return Err(NotificationNotAdmitted);
         }
         Ok(interest.if_interested(notification.interest(), notify))
+    }
+
+    /// Decide whether to deliver an admitted chat without lending a world-read
+    /// lease. No listener preserves delivery, but a listener error must not be
+    /// mistaken for an allow result. The host still owns any actual delivery.
+    pub fn before_chat<E>(
+        &self,
+        actor: Actor,
+        ticket: Ticket,
+        interest: &EventInterest,
+        listener: impl FnOnce() -> Result<ChatDecision, E>,
+    ) -> Result<ChatDecision, ChatDispatchError<E>> {
+        self.dispatch_notification(actor, ticket, interest, PluginNotification::Chat, listener)
+            .map_err(|_| ChatDispatchError::NotAdmitted)?
+            .unwrap_or(Ok(ChatDecision::Deliver))
+            .map_err(ChatDispatchError::Listener)
     }
 
     /// Ask about a proposed placement only inside the actor's ready region scope.
