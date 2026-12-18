@@ -21,7 +21,7 @@ use super::{
     regions::{RegionId, Regionizer, SectionPos},
     storage_io::{Completion, DiskReply, DiskWork, Rejected, StorageIo, SubmitFailure, Ticket},
     world::{ChunkSaveToken, WorldInfo},
-    world_disk::WorldDisk,
+    world_disk::{WorldDisk, WorldDiskError},
 };
 
 const CAPACITY: usize = 96;
@@ -734,8 +734,16 @@ impl PersistentChunks {
                 if closing {
                     return Ok(());
                 }
-                let loaded = match work.result {
-                    Ok(DiskReply::Chunk { chunk, .. }) => chunk,
+                let (loaded, outside) = match work.result {
+                    Ok(DiskReply::Chunk { chunk, .. }) => (chunk, false),
+                    Err(fail)
+                        if !portal
+                            && matches!(fail.error, WorldDiskError::OutsidePlayableTerrain(got) if got == pos) =>
+                    {
+                        // View distance can include columns beyond the playable
+                        // edge. Serve air without creating editable terrain.
+                        (None, true)
+                    }
                     Err(fail) if portal => {
                         tracing::warn!("portal preload refused chunk {pos:?}: {}", fail.error);
                         let now = Instant::now();
@@ -767,7 +775,9 @@ impl PersistentChunks {
                     // carry a section reference and are reclaimed by the normal unload timer.
                     let added = match loaded {
                         Some(chunk) => region.chunks.insert_stored(*chunk, tick),
-                        None if self.pregen_only => region.chunks.insert_placeholder(pos, tick, world),
+                        None if self.pregen_only || outside => {
+                            region.chunks.insert_placeholder(pos, tick, world)
+                        }
                         None => region.chunks.load(pos, tick, world),
                     };
                     if added {
@@ -927,6 +937,12 @@ impl PersistentChunks {
                     continue;
                 }
                 (Some(Pending::Pregen(_)), Ok(DiskReply::Pregen { .. })) => continue,
+                (Some(Pending::Load(pos) | Pending::PortalLoad(pos)), Err(fail))
+                    if matches!(fail.error, WorldDiskError::OutsidePlayableTerrain(got) if got == pos)
+                        && matches!(fail.work, DiskWork::LoadChunk { pos: got, .. } if got == pos) =>
+                {
+                    continue;
+                }
                 (Some(Pending::Load(pos) | Pending::PortalLoad(pos)), Err(fail)) => {
                     io::Error::other(format!("admitted terrain read {pos:?} failed: {}", fail.error))
                 }
@@ -1995,6 +2011,45 @@ mod tests {
         };
         assert_eq!(load(present).unwrap().chunk().block(0, 5, 0), stone);
         assert!(load(absent).is_none());
+    }
+
+    #[test]
+    fn managed_view_at_playable_edge_serves_beyond_border_as_read_only_air() {
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        let inside = ChunkPos::new(1_874_999, 0);
+        let outside = ChunkPos::new(1_875_000, 0);
+        for pos in [inside, outside] {
+            regions.get_mut(id).unwrap().sections.add_ref(SectionPos::of(pos));
+        }
+        regions.resolve(1);
+        for pos in [inside, outside] {
+            let ticket = io
+                .io
+                .submit(DiskWork::LoadChunk {
+                    pos,
+                    dimension: world.dimension,
+                    default_biome: world.default_biome(),
+                })
+                .map_err(|e| e.why)
+                .unwrap();
+            io.loading.insert(pos);
+            io.pending.insert(ticket, Pending::Load(pos));
+            let done = io.io.wait().unwrap();
+            io.apply_result(&mut regions, &world, 1, done, false).unwrap();
+        }
+        let owner = regions.owner_of(SectionPos::of(inside)).unwrap();
+        assert!(regions.get_mut(owner).unwrap().chunks.is_writable(inside));
+        let owner = regions.owner_of(SectionPos::of(outside)).unwrap();
+        let chunks = &mut regions.get_mut(owner).unwrap().chunks;
+        assert!(chunks.is_loaded(outside));
+        assert!(chunks.frames(outside).is_some());
+        assert!(!chunks.is_writable(outside));
+        assert!(chunks.light_snapshot(outside).is_none());
+        assert!(!f.0.join("region").exists());
     }
 
     #[test]
