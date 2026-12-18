@@ -351,6 +351,78 @@ pub fn apply_owned_generation_block_plan(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DryPlainsSurfaceError {
+    WrongChunk,
+    CoordinateOverflow,
+    UnsupportedColumn { x: i32, z: i32 },
+    Apply(OwnedGenerationApplyError),
+}
+
+/// A deliberately bounded Overworld surface slice for owned noise terrain.
+/// Handles dry, exposed plains stone with a fixed three-block dirt cap only.
+/// Wet, obstructed, shallow or other-biome columns refuse the entire chunk;
+/// variable native depth, slope rules, real noise and lighting remain separate.
+pub fn stage_owned_dry_plains_surface(
+    chunk: &mut crate::Chunk,
+    observed: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<(), DryPlainsSurfaceError> {
+    use DryPlainsSurfaceError::*;
+    use morecore_data::{BlockState, biome_by_name};
+    use morecore_types::Dimension;
+
+    let dim = Dimension::Overworld;
+    let center = chunk.pos();
+    if chunk.dimension() != dim || chunk.min_y() != dim.min_y() || chunk.height() != dim.height() {
+        return Err(WrongChunk);
+    }
+    let base = |axis: i32| {
+        let start = axis.checked_mul(16)?;
+        start.checked_add(15)?;
+        Some(start)
+    };
+    let x0 = base(center.x).ok_or(CoordinateOverflow)?;
+    let z0 = base(center.z).ok_or(CoordinateOverflow)?;
+    let stone = BlockState::default_of("stone").ok_or(WrongChunk)?;
+    let grass = BlockState::default_of("grass_block").ok_or(WrongChunk)?;
+    let dirt = BlockState::default_of("dirt").ok_or(WrongChunk)?;
+    let plains = biome_by_name("plains").ok_or(WrongChunk)?;
+    let top = dim.min_y() + dim.height() as i32 - 1;
+    let mut edits = Vec::with_capacity(16 * 16 * 4);
+    for dz in 0..16 {
+        for dx in 0..16 {
+            let (x, z) = (x0 + dx, z0 + dz);
+            let error = UnsupportedColumn { x, z };
+            let y = (64..=top)
+                .rev()
+                .find(|&y| chunk.block(x, y, z) != BlockState::AIR)
+                .ok_or(error)?;
+            if y == top || chunk.biome(x, y, z) != plains {
+                return Err(error);
+            }
+            for depth in 0..4 {
+                if chunk.block(x, y - depth, z) != stone {
+                    return Err(error);
+                }
+                edits.push(OwnedGenerationBlockWrite {
+                    at: [x, y - depth, z],
+                    expected: stone,
+                    next: if depth == 0 { grass } else { dirt },
+                });
+            }
+        }
+    }
+    apply_owned_generation_block_plan(
+        GenerationStage::Surface,
+        center,
+        dim,
+        std::slice::from_mut(chunk),
+        &edits,
+        observed,
+    )
+    .map_err(Apply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,6 +466,53 @@ mod tests {
         apply_owned_generation_block_plan(Features, center, dim, &mut scratch, &edits, observed).unwrap();
         assert_eq!(scratch[0].block(-1, 0, -1), stone);
         assert_eq!(scratch[1].block(0, 0, -1), stone);
+    }
+
+    #[test]
+    fn dry_plains_surface_places_cap_and_preserves_owned_chunk_on_unsupported_column() {
+        use morecore_data::{BlockState, biome_by_name};
+
+        let dim = morecore_types::Dimension::Overworld;
+        let pos = ChunkPos::new(-1, -1);
+        let mut chunk = crate::Chunk::new_in_dimension(
+            pos,
+            dim.min_y(),
+            dim.height(),
+            biome_by_name("plains").unwrap(),
+            dim,
+        );
+        let stone = BlockState::default_of("stone").unwrap();
+        let water = BlockState::default_of("water").unwrap();
+        let grass = BlockState::default_of("grass_block").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        for z in -16..0 {
+            for x in -16..0 {
+                for y in 67..=71 {
+                    chunk.set_block_deferred_light(x, y, z, stone).unwrap();
+                }
+            }
+        }
+        let observed = |_| Some(Noise);
+        chunk.set_block_deferred_light(-1, 72, -1, water).unwrap();
+        assert_eq!(
+            stage_owned_dry_plains_surface(&mut chunk, observed),
+            Err(DryPlainsSurfaceError::UnsupportedColumn { x: -1, z: -1 })
+        );
+        assert_eq!(chunk.block(-16, 71, -16), stone);
+        chunk
+            .set_block_deferred_light(-1, 72, -1, BlockState::AIR)
+            .unwrap();
+        stage_owned_dry_plains_surface(&mut chunk, observed).unwrap();
+        for z in -16..0 {
+            for x in -16..0 {
+                assert_eq!(chunk.block(x, 71, z), grass);
+                for y in 68..=70 {
+                    assert_eq!(chunk.block(x, y, z), dirt);
+                }
+                assert_eq!(chunk.block(x, 67, z), stone);
+                assert_eq!(chunk.block(x, 72, z), BlockState::AIR);
+            }
+        }
     }
 
     #[test]
