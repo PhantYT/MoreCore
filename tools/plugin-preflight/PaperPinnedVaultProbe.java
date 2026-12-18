@@ -183,10 +183,10 @@ public final class PaperPinnedVaultProbe {
                                     wire.println("OK REGISTERED vault-info");
                                     continue;
                                 }
-                                if (!request.equals("COMMAND vault-info OP") && !request.equals("COMMAND vault-info GUEST"))
-                                    throw new IllegalStateException("Unadmitted Vault frame");
+                                final boolean operator = !request.equals("COMMAND vault-info GUEST");
+                                final int online = operator ? readHostOnline(request) : -1;
                                 var messages = new ArrayList<String>();
-                                var result = commands.dispatch(sender(api, request.endsWith(" OP"), messages),
+                                var result = commands.dispatch(sender(api, operator, messages),
                                     "vault-info", empty);
                                 if (result == BukkitCommandsHost.Result.DENIED) {
                                     wire.println("OK DENIED");
@@ -195,7 +195,8 @@ public final class PaperPinnedVaultProbe {
                                     byte[] payload = String.join("\n", messages).getBytes(java.nio.charset.StandardCharsets.UTF_8);
                                     if (payload.length < 1 || payload.length > 512 || messages.size() > 8)
                                         throw new IllegalStateException("Vault reply is not bounded");
-                                    wire.println("OK COMMAND " + java.util.HexFormat.of().formatHex(payload));
+                                    wire.println("OK SNAPSHOT " + online + " OK COMMAND " +
+                                        java.util.HexFormat.of().formatHex(payload));
                                 }
                             }
                         } else {
@@ -313,6 +314,17 @@ public final class PaperPinnedVaultProbe {
                     method.getParameterTypes()[0] == String.class && "owned-only".equals(values[0])) return balance;
             throw new UnsupportedOperationException("Economy fixture has no mutating or real-account operations");
         }));
+    }
+
+    private static int readHostOnline(String request) {
+        final String prefix = "COMMAND vault-info OP ";
+        if (!request.startsWith(prefix)) throw new IllegalStateException("Unadmitted Vault frame");
+        final var value = request.substring(prefix.length());
+        if (!value.matches("0|[1-9][0-9]{0,4}"))
+            throw new IllegalStateException("Non-canonical host online count");
+        final int count = Integer.parseInt(value);
+        if (count > 65535) throw new IllegalStateException("Out-of-range host online count");
+        return count;
     }
 
     private static String frame() throws java.io.IOException {

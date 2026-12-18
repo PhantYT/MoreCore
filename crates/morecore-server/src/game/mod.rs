@@ -924,14 +924,14 @@ pub struct Game {
 
 struct PinnedVaultRoute {
     active: Arc<std::sync::atomic::AtomicBool>,
-    send: Box<dyn Fn(commands::Source) -> bool + Send + Sync>,
+    send: Box<dyn Fn(commands::Source, u16) -> bool + Send + Sync>,
 }
 
 impl Game {
     pub fn set_pinned_vault_info(
         &mut self,
         active: Arc<std::sync::atomic::AtomicBool>,
-        send: Box<dyn Fn(commands::Source) -> bool + Send + Sync>,
+        send: Box<dyn Fn(commands::Source, u16) -> bool + Send + Sync>,
     ) {
         self.pinned_vault = Some(PinnedVaultRoute { active, send });
     }

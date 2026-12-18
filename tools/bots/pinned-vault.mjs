@@ -134,11 +134,17 @@ try {
         op.client.chat('/plugins')
         await until(() => opReplies.some(line => line.includes('Loaded plugins (1): Vault')))
         op.client.chat('/vault-info')
-        await until(() => opReplies.some(line => line.includes('Vault v1.7.3-b131 Information') && line.includes('SuperPerms')))
+        await until(() => opReplies.some(line => line.includes('Vault v1.7.3-b131 Information') &&
+          line.includes('SuperPerms') && line.includes('[MoreCore] Online at request: 1')))
         const [guest, guestReplies] = await attach(probe, probe.guest)
         guest.client.chat('/vault-info')
         await until(() => guestReplies.some(line => line.includes('do not have permission for Vault info')))
-        assert.ok(!guestReplies.some(line => line.includes('Vault v1.7.3-b131 Information')), probe.version)
+        assert.ok(!guestReplies.some(line => line.includes('Vault v1.7.3-b131 Information') ||
+          line.includes('[MoreCore] Online at request:')), probe.version)
+        const joined = opReplies.length
+        op.client.chat('/vault-info')
+        await until(() => opReplies.slice(joined).some(line =>
+          line.includes('Vault v1.7.3-b131 Information') && line.includes('[MoreCore] Online at request: 2')))
         if (!guest.ended) guest.client.end()
 
         child.stdin.write(`deop ${probe.name}\n`)
@@ -155,7 +161,14 @@ try {
         await until(() => opReplies.slice(cutoff).some(line => line.includes('do not have permission for Vault info')))
         assert.ok(!opReplies.slice(cutoff).some(line => line.includes('Vault v1.7.3-b131 Information')), probe.version)
         if (!op.ended) op.client.end()
-        console.log(`PASS ${probe.version}: pinned Vault /vault-info, guest denied, revoked operator denied`)
+        const listed = logs.length
+        const emptied = Date.now() + 5000
+        while (!logs.slice(listed).some(line => line.includes('commands.list.players 0 '))) {
+          assert.ok(!finished && Date.now() < emptied, `${probe.version}: prior players did not leave`)
+          child.stdin.write('list\n')
+          await sleep(50)
+        }
+        console.log(`PASS ${probe.version}: pinned Vault /vault-info, host count 1→2, guest denied, revoked operator denied`)
       }
     } else {
       const latest = cases.at(-1)

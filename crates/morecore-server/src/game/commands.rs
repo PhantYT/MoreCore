@@ -5584,8 +5584,16 @@ pub(super) fn run_measured(
             );
         } else if !args.is_empty() {
             error(g, src, Text::literal("Usage: /vault-info"));
-        } else if !g.pinned_vault.as_ref().is_some_and(|route| (route.send)(src)) {
-            error(g, src, Text::literal("Pinned Vault is busy or unavailable."));
+        } else {
+            // Fixed anonymous host metric. No identities or account data cross to Java.
+            let online = u16::try_from(g.index.len()).ok();
+            if !online.is_some_and(|online| {
+                g.pinned_vault
+                    .as_ref()
+                    .is_some_and(|route| (route.send)(src, online))
+            }) {
+                error(g, src, Text::literal("Pinned Vault is busy or unavailable."));
+            }
         }
         return;
     }

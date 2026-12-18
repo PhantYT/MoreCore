@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 const START: Duration = Duration::from_secs(12);
 const EXCHANGE: Duration = Duration::from_secs(2);
-const FRAME: u64 = 1050;
+const FRAME: u64 = 1080;
 
 macro_rules! embedded {
     ($name:literal) => {
@@ -35,7 +35,7 @@ const SOURCES: &[(&str, &str)] = &[
 ];
 
 pub(crate) struct PinnedVault {
-    queue: crossbeam_channel::Sender<Source>,
+    queue: crossbeam_channel::Sender<(Source, u16)>,
     stop: crossbeam_channel::Sender<()>,
     thread: Option<JoinHandle<Result<(), String>>>,
     active: Arc<AtomicBool>,
@@ -232,6 +232,15 @@ fn decode_info(frame: &str) -> Option<String> {
     (payload.lines().count() <= 8 && payload.chars().all(|c| !c.is_control() || c == '\n')).then_some(payload)
 }
 
+fn bind_host_snapshot(frame: &str, online: u16) -> Option<String> {
+    let (observed, reply) = frame.strip_prefix("OK SNAPSHOT ")?.split_once(' ')?;
+    if observed != online.to_string() {
+        return None;
+    }
+    let text = decode_info(reply)?;
+    Some(format!("{text}\n[MoreCore] Online at request: {online}"))
+}
+
 impl PinnedVault {
     pub(crate) fn start(
         artifacts: &Path,
@@ -251,11 +260,12 @@ impl PinnedVault {
                         recv(shutdown) -> _ => break,
                         recv(closed) -> _ => return Err("Pinned Vault worker exited".into()),
                         recv(receiver) -> request => {
-                            let Ok(source) = request else { break };
+                            let Ok((source, online)) = request else { break };
+                            let request = format!("COMMAND vault-info OP {online}");
                             let outcome = worker
-                                .exchange("COMMAND vault-info OP", EXCHANGE)
+                                .exchange(&request, EXCHANGE)
                                 .ok()
-                                .and_then(|frame| decode_info(&frame));
+                                .and_then(|frame| bind_host_snapshot(&frame, online));
                             let failed = outcome.is_none();
                             if state.load(Ordering::Acquire) {
                                 let _ = events.send(GameEvent::PinnedVaultInfo(source, outcome));
@@ -283,7 +293,7 @@ impl PinnedVault {
         let queue = self.queue.clone();
         game.set_pinned_vault_info(
             self.active.clone(),
-            Box::new(move |source| queue.try_send(source).is_ok()),
+            Box::new(move |source, online| queue.try_send((source, online)).is_ok()),
         );
     }
 
@@ -309,6 +319,22 @@ impl Drop for PinnedVault {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn host_snapshot_echo_must_match_exact_in_flight_count() {
+        assert_eq!(
+            super::bind_host_snapshot("OK SNAPSHOT 2 OK COMMAND 4869", 2).as_deref(),
+            Some("Hi\n[MoreCore] Online at request: 2")
+        );
+        for wrong in [
+            "OK SNAPSHOT 1 OK COMMAND 4869",
+            "OK SNAPSHOT 02 OK COMMAND 4869",
+            "OK SNAPSHOT 2 OK COMMAND 1b",
+            "OK COMMAND 4869",
+        ] {
+            assert!(super::bind_host_snapshot(wrong, 2).is_none());
+        }
+    }
+
     #[test]
     fn bounded_fixed_utf8_response() {
         assert_eq!(
