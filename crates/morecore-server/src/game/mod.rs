@@ -1604,7 +1604,7 @@ impl Game {
         Ok(to)
     }
 
-    fn set_test_chicken_wandering(&mut self, enabled: bool) -> Result<(), &'static str> {
+    fn set_test_chicken_wandering(&mut self, enabled: bool, avoid: bool) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken
             .as_mut()
@@ -1613,6 +1613,7 @@ impl Game {
             return Err("The passive chicken has expired.");
         }
         entity.set_wandering(enabled, self.tick);
+        entity.set_wander_avoidance(avoid);
         Ok(())
     }
 
@@ -1757,9 +1758,11 @@ impl Game {
             && !self.player(owner).removed
             && !self.player(owner).conn.is_closed();
         let movement = if active {
-            entity
-                .due_wander_step(self.tick)
-                .and_then(|step| self.check_chicken_step(&entity, step).ok().map(|to| (to, step)))
+            entity.due_wander_step(self.tick).and_then(|preferred| {
+                entity
+                    .wander_candidates(preferred)
+                    .find_map(|step| self.check_chicken_step(&entity, step).ok().map(|to| (to, step)))
+            })
         } else {
             None
         };

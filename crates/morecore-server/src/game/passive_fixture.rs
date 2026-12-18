@@ -73,6 +73,7 @@ fn center(feet: BlockPos) -> [f64; 3] {
 struct Wander {
     due: u64,
     heading: usize,
+    avoid: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,14 +139,21 @@ impl Chicken {
             self.wander.get_or_insert(Wander {
                 due: now.saturating_add(WANDER_INTERVAL),
                 heading: 0,
+                avoid: false,
             });
         } else {
             self.wander = None;
         }
     }
 
-    /// Take at most one scheduled direction per tick; a blocked cell never triggers a
-    /// second probe in the same interval. Missed intervals are never replayed in a burst.
+    pub fn set_wander_avoidance(&mut self, avoid: bool) {
+        if let Some(wander) = &mut self.wander {
+            wander.avoid = avoid;
+        }
+    }
+
+    /// Take at most one scheduled heading per tick. Missed intervals are never replayed.
+    /// The caller can probe the bounded alternatives in avoidance mode.
     pub fn due_wander_step(&mut self, now: u64) -> Option<Step> {
         if self.expired(now) {
             return None;
@@ -160,6 +168,19 @@ impl Chicken {
         let step = WANDER_ROUTE[wander.heading];
         wander.heading = (wander.heading + 1) % WANDER_ROUTE.len();
         Some(step)
+    }
+
+    pub fn wander_candidates(&self, preferred: Step) -> impl Iterator<Item = Step> + use<> {
+        let start = WANDER_ROUTE
+            .iter()
+            .position(|&step| step == preferred)
+            .unwrap_or(0);
+        let limit = if self.wander.as_ref().is_some_and(|wander| wander.avoid) {
+            4
+        } else {
+            1
+        };
+        (start..start + limit).map(|heading| WANDER_ROUTE[heading % WANDER_ROUTE.len()])
     }
 
     /// The caller checks both floor/air columns without loading either chunk.
@@ -372,6 +393,25 @@ mod tests {
         assert!(!entity.may_feed(5));
         assert!(!entity.may_feed(99));
         assert_eq!(entity.next_contact, 30);
+    }
+
+    #[test]
+    fn wander_avoidance_candidates_rotate_once_without_repetition() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let mut chicken = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
+        chicken.set_wandering(true, 0);
+        assert!(chicken.wander_candidates(Step::West).eq([Step::West]));
+        chicken.set_wander_avoidance(true);
+        assert!(
+            chicken
+                .wander_candidates(Step::West)
+                .eq([Step::West, Step::North, Step::East, Step::South])
+        );
+        assert_eq!(chicken.due_wander_step(20), Some(Step::East));
+        assert_eq!(chicken.due_wander_step(20), None);
+        chicken.set_wandering(false, 20);
+        chicken.set_wandering(true, 21);
+        assert!(chicken.wander_candidates(Step::East).eq([Step::East]));
     }
 
     #[test]

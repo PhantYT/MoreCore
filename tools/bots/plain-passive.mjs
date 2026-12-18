@@ -17,7 +17,8 @@ const binary = process.env.MC_PASSIVE_BINARY
   ? resolve(process.env.MC_PASSIVE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const stepping = process.env.MC_PASSIVE_STEP === '1'
-const wandering = process.env.MC_PASSIVE_WANDER === '1'
+const avoiding = process.env.MC_PASSIVE_AVOID === '1'
+const wandering = avoiding || process.env.MC_PASSIVE_WANDER === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
 const feeding = process.env.MC_PASSIVE_FEED === '1'
 assert.ok(Number(stepping) + Number(wandering) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
@@ -192,9 +193,13 @@ try {
     assert.ok(watchers.every(c => count(c, 'move', first.id) === 0),
       'A chicken moved without explicit wander enable')
     // First choice East is a wall; the next scheduled choice South is clear.
-    consoleCommand('setblock 3 4 0 stone\nmorecore test-chicken wander on')
+    const mode = avoiding ? 'avoid' : 'on'
+    const next = avoiding ? [1.5, 4, 0.5] : [2.5, 4, 1.5]
+    const yaw = avoiding ? 64 : 0
+    const southWall = avoiding ? 'setblock 2 4 1 stone\n' : ''
+    consoleCommand(`setblock 3 4 0 stone\n${southWall}morecore test-chicken wander ${mode}`)
     await until(() => lines.some(line => line.includes('commands.setblock.success 3 4 0'))
-      && lines.some(line => line.includes('Passive chicken wandering: on.')), 'Could not start blocked-path scenario', watchers)
+      && lines.some(line => line.includes(`Passive chicken wandering: ${mode}.`)), 'Could not start blocked-path scenario', watchers)
     await until(() => watchers.every(c => count(c, 'move', first.id) === 1 && count(c, 'head', first.id) === 1),
       'A scheduled unobstructed wander step did not appear on all versions', watchers)
     consoleCommand('morecore test-chicken wander off')
@@ -203,15 +208,17 @@ try {
       const moved = viewer.events.findIndex(e => e.event === 'move' && e.id === first.id)
       const head = viewer.events.findIndex(e => e.event === 'head' && e.id === first.id)
       assert.ok(moved > 0 && head > moved)
-      assert.deepEqual(viewer.events[moved], { event: 'move', id: first.id, pos: [2.5, 4, 1.5],
-        yaw: 0, pitch: 0, ground: true })
-      assert.equal(viewer.events[head].yaw, 0)
+      // Modern position sync carries degrees; legacy teleport and head yaw carry angle bytes.
+      const moveYaw = avoiding && viewer !== near[0] ? 90 : yaw
+      assert.deepEqual(viewer.events[moved], { event: 'move', id: first.id, pos: next,
+        yaw: moveYaw, pitch: 0, ground: true })
+      assert.equal(viewer.events[head].yaw, yaw)
     }
     await sleep(1150)
     assert.ok(watchers.every(c => count(c, 'move', first.id) === 1),
       'An extra step happened after disabling wandering')
     assert.equal(count(far, 'move', first.id), 0)
-    expectedPose = { ...first, pos: [2.5, 4, 1.5], yaw: 0, head: 0 }
+    expectedPose = { ...first, pos: next, yaw, head: yaw }
   }
 
   if (touching) {
@@ -462,7 +469,8 @@ try {
   assert.deepEqual(await exit, { code: 0, signal: null })
   console.log('PASS passive chicken: native spawn after chunk (three versions), isolation, cap, matched removal/re-entry/dimension/reconnect, explicit despawn.')
   if (stepping) console.log('PASS passive step: obstacle and missing floor reject; one valid step and east-facing angle observed across all three versions; re-entry keeps the new pose.')
-  if (wandering) console.log('PASS passive wander: starts disabled, skips blocked east, moves south with wire updates across three versions, stops when disabled, persists pose only in the current session.')
+  if (avoiding) console.log('PASS passive avoidance: east and south blocked, west selected in all three versions.')
+  if (wandering && !avoiding) console.log('PASS passive wander: starts disabled, skips blocked east, moves south with wire updates across three versions, stops when disabled, persists pose only in the current session.')
   if (feeding) console.log('PASS passive feed: one server-attested owner wheat seed spent, one gaze and animal feedback for each tracked client, no movement or repeat/offhand/far effects.')
   if (touching) {
     assert.equal(count(admin, 'look', first.id), 1)
