@@ -10,6 +10,8 @@ use rayon::prelude::*;
 const MAX_CHUNKS: usize = 16;
 const MAX_WORKERS: usize = 4;
 const MAX_CHUNK_COORD: i32 = 1_874_998;
+/// Largest center coordinate with room for its entire owned 3×3 window.
+pub(crate) const MAX_NETHER_PREVIEW_CENTER: i32 = MAX_CHUNK_COORD - 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BatchError {
@@ -1806,7 +1808,7 @@ pub fn read_selected_nether_diagnostic(
     };
 
     const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
-    const MAX_CENTER: i32 = MAX_CHUNK_COORD - 1;
+    const MAX_CENTER: i32 = MAX_NETHER_PREVIEW_CENTER;
     if bytes.len() > MAX_DIAGNOSTIC_BYTES
         || !(-MAX_CENTER..=MAX_CENTER).contains(&center.x)
         || !(-MAX_CENTER..=MAX_CENTER).contains(&center.z)

@@ -1,0 +1,321 @@
+//! An inactive, read-only barrier before possible off-tick Nether generation.
+//! No caller is wired to normal world opening, view requests, or the save lane.
+//! A missing observation is not a write permit: a future commit must recheck
+//! durable absence on the same admitted owner before publishing anything.
+
+use std::num::NonZeroU64;
+
+use morecore_types::{ChunkPos, Dimension};
+use morecore_world::Chunk;
+
+use super::storage_io::{Completion, DiskReply, DiskWork, StorageIo, SubmitFailure, Ticket};
+use crate::offline_nether_batch::{
+    BatchError, MAX_NETHER_PREVIEW_CENTER, stage_selected_nether_stages_preview,
+};
+
+/// Correlates a probe with its worker owner and exact proposed work. The
+/// coordinator supplies a fresh epoch per worker/lease, never a region id.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct NativeReadKey {
+    owner: NonZeroU64,
+    ticket: Ticket,
+    seed: i64,
+    pos: ChunkPos,
+}
+
+pub(super) struct NativeProbeFence {
+    live: Option<NativeReadKey>,
+    default_biome: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ProbeStartError {
+    OutsideOwnedWindow,
+    Worker(SubmitFailure),
+}
+
+pub(super) enum NativeProbeOutcome {
+    /// An alien reply cannot retire the reservation.
+    Unrelated,
+    Cancelled,
+    AlreadyRetired,
+    Present,
+    /// Failed/corrupt reads are never equivalent to confirmed absence.
+    ReadFailed,
+    Missing(NativeGenerationRequest),
+}
+
+impl NativeProbeFence {
+    pub(super) fn submit(
+        io: &mut StorageIo,
+        owner: NonZeroU64,
+        seed: i64,
+        pos: ChunkPos,
+        default_biome: u16,
+    ) -> Result<Self, ProbeStartError> {
+        let allowed = -MAX_NETHER_PREVIEW_CENTER..=MAX_NETHER_PREVIEW_CENTER;
+        if !allowed.contains(&pos.x) || !allowed.contains(&pos.z) {
+            return Err(ProbeStartError::OutsideOwnedWindow);
+        }
+        let ticket = io
+            .submit(DiskWork::ProbeSavedTerrain {
+                pos,
+                dimension: Dimension::Nether,
+                default_biome,
+            })
+            .map_err(|refused| ProbeStartError::Worker(refused.why))?;
+        Ok(Self {
+            live: Some(NativeReadKey {
+                owner,
+                ticket,
+                seed,
+                pos,
+            }),
+            default_biome,
+        })
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        owner: Option<NonZeroU64>,
+        completion: &Completion,
+    ) -> NativeProbeOutcome {
+        use NativeProbeOutcome::*;
+        let Some(key) = self.live else {
+            return AlreadyRetired;
+        };
+        if owner != Some(key.owner) {
+            self.live = None;
+            return Cancelled;
+        }
+        if completion.ticket != key.ticket {
+            return Unrelated;
+        }
+        let outcome = match &completion.result {
+            Ok(DiskReply::SavedTerrain {
+                pos,
+                dimension: Dimension::Nether,
+                present,
+            }) if *pos == key.pos => {
+                if *present {
+                    Present
+                } else {
+                    Missing(NativeGenerationRequest(key))
+                }
+            }
+            Err(failure)
+                if matches!(
+                    &failure.work,
+                    DiskWork::ProbeSavedTerrain { pos, dimension: Dimension::Nether, default_biome }
+                        if *pos == key.pos && *default_biome == self.default_biome
+                ) =>
+            {
+                ReadFailed
+            }
+            _ => return Unrelated,
+        };
+        self.live = None;
+        outcome
+    }
+}
+
+/// Single-use permission to compute one private candidate, not an instruction
+/// to write a world or publish a chunk to players.
+pub(super) struct NativeGenerationRequest(NativeReadKey);
+
+impl NativeGenerationRequest {
+    pub(super) fn key(&self) -> NativeReadKey {
+        self.0
+    }
+
+    pub(super) fn generate(
+        self,
+        owner: Option<NonZeroU64>,
+    ) -> Result<Option<NativeGenerationReceipt>, BatchError> {
+        let key = self.0;
+        if owner != Some(key.owner) {
+            return Ok(None);
+        }
+        let terrain = stage_selected_nether_stages_preview(key.seed, key.pos, 2)?.center;
+        Ok(Some(NativeGenerationReceipt { key, terrain }))
+    }
+}
+
+/// Volatile result only. Revalidate the caller's current lease and exact
+/// request even if a different region now holds the view ticket.
+pub(super) struct NativeGenerationReceipt {
+    key: NativeReadKey,
+    terrain: Chunk,
+}
+
+impl NativeGenerationReceipt {
+    pub(super) fn into_terrain(self, owner: Option<NonZeroU64>, expected: NativeReadKey) -> Option<Chunk> {
+        (owner == Some(expected.owner)
+            && self.key == expected
+            && self.terrain.pos() == expected.pos
+            && self.terrain.dimension() == Dimension::Nether
+            && self.terrain.min_y() == Dimension::Nether.min_y()
+            && self.terrain.height() == Dimension::Nether.height())
+        .then_some(self.terrain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{storage_io::DiskFailure, world_disk::WorldDiskError};
+    use super::*;
+
+    const CENTER: ChunkPos = ChunkPos::new(-1, -16);
+
+    fn key() -> NativeReadKey {
+        NativeReadKey {
+            owner: NonZeroU64::new(1).unwrap(),
+            ticket: 5,
+            seed: 0,
+            pos: CENTER,
+        }
+    }
+
+    fn fence(key: NativeReadKey) -> NativeProbeFence {
+        NativeProbeFence {
+            live: Some(key),
+            default_biome: 8,
+        }
+    }
+
+    fn probe(ticket: Ticket, pos: ChunkPos, dimension: Dimension, present: bool) -> Completion {
+        Completion {
+            ticket,
+            result: Ok(DiskReply::SavedTerrain {
+                pos,
+                dimension,
+                present,
+            }),
+        }
+    }
+
+    #[test]
+    fn native_probe_only_issues_generation_for_exact_live_confirmed_absence() {
+        use NativeProbeOutcome::*;
+        let key = key();
+        let ordinary = probe(key.ticket, key.pos, Dimension::Nether, false);
+        assert!(matches!(fence(key).observe(None, &ordinary), Cancelled));
+        let mut pending = fence(key);
+        for foreign in [
+            probe(key.ticket + 1, key.pos, Dimension::Nether, false),
+            probe(key.ticket, ChunkPos::new(0, -16), Dimension::Nether, false),
+            probe(key.ticket, key.pos, Dimension::Overworld, false),
+            Completion {
+                ticket: key.ticket,
+                result: Ok(DiskReply::Chunk {
+                    pos: key.pos,
+                    chunk: None,
+                }),
+            },
+        ] {
+            assert!(matches!(pending.observe(Some(key.owner), &foreign), Unrelated));
+        }
+        let Missing(request) = pending.observe(Some(key.owner), &ordinary) else {
+            panic!("exact negative read did not issue a generation request");
+        };
+        assert_eq!(request.key(), key);
+        assert!(matches!(
+            pending.observe(Some(key.owner), &ordinary),
+            AlreadyRetired
+        ));
+
+        let mut stale = fence(key);
+        assert!(matches!(stale.observe(NonZeroU64::new(2), &ordinary), Cancelled));
+        assert!(matches!(
+            stale.observe(Some(key.owner), &ordinary),
+            AlreadyRetired
+        ));
+
+        let failure = Completion {
+            ticket: key.ticket,
+            result: Err(DiskFailure {
+                error: WorldDiskError::Io(std::io::Error::other("invalid stored record")),
+                work: DiskWork::ProbeSavedTerrain {
+                    pos: key.pos,
+                    dimension: Dimension::Nether,
+                    default_biome: 8,
+                },
+            }),
+        };
+        let mut corrupt = fence(key);
+        assert!(matches!(corrupt.observe(Some(key.owner), &failure), ReadFailed));
+        assert!(matches!(
+            corrupt.observe(Some(key.owner), &ordinary),
+            AlreadyRetired
+        ));
+        assert!(matches!(
+            fence(key).observe(
+                Some(key.owner),
+                &probe(key.ticket, key.pos, Dimension::Nether, true)
+            ),
+            Present
+        ));
+    }
+
+    #[test]
+    fn native_probe_returns_typed_scratch_without_touching_a_saved_slot() {
+        use std::{fs, path::PathBuf};
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-native-admission-{:032x}",
+            rand::random::<u128>()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let dir = Cleanup(dir);
+        let mut io = StorageIo::start_in_dimension(dir.0.clone(), 1, Dimension::Nether).unwrap();
+        let owner = NonZeroU64::new(1).unwrap();
+        let biome = morecore_data::biome_by_name("nether_wastes").unwrap();
+        assert!(matches!(
+            NativeProbeFence::submit(&mut io, owner, 0, ChunkPos::new(i32::MIN, 0), biome),
+            Err(ProbeStartError::OutsideOwnedWindow)
+        ));
+        let mut fence = NativeProbeFence::submit(&mut io, owner, 0, CENTER, biome).unwrap();
+        let completion = io.wait().unwrap();
+        let NativeProbeOutcome::Missing(request) = fence.observe(Some(owner), &completion) else {
+            panic!("owned blank fixture must produce an exact missing result");
+        };
+        let expected = request.key();
+        assert!(
+            NativeGenerationRequest(expected)
+                .generate(None)
+                .unwrap()
+                .is_none()
+        );
+        let receipt = request.generate(Some(owner)).unwrap().unwrap();
+        let terrain = receipt.into_terrain(Some(owner), expected).unwrap();
+        assert_eq!(terrain.block(-11, 38, -245).block().name, "magma_block");
+        assert!(io.finish().unwrap().is_empty());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+
+        let other_seed = NativeReadKey {
+            seed: expected.seed + 1,
+            ..expected
+        };
+        let other_ticket = NativeReadKey {
+            ticket: expected.ticket + 1,
+            ..expected
+        };
+        for foreign in [other_seed, other_ticket] {
+            let receipt = NativeGenerationReceipt {
+                key: expected,
+                terrain: terrain.clone(),
+            };
+            assert!(receipt.into_terrain(Some(owner), foreign).is_none());
+        }
+        let cancelled = NativeGenerationReceipt {
+            key: expected,
+            terrain,
+        };
+        assert!(cancelled.into_terrain(None, expected).is_none());
+    }
+}

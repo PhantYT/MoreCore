@@ -42,6 +42,11 @@ mod level_io;
 mod light_engine;
 mod melee;
 pub mod mining;
+#[allow(
+    dead_code,
+    reason = "inactive native generation admission contract; no runtime caller"
+)]
+mod native_chunk_admission;
 pub(crate) mod ops;
 #[allow(dead_code)] // Private checkpoint recovery model, not yet wired to storage.
 mod pair_checkpoint_recovery;
