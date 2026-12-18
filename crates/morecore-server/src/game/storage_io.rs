@@ -64,7 +64,13 @@ pub enum DiskReply {
         created: bool,
     },
     Level(Option<Box<LevelData>>),
-    Player(Option<Box<PlayerData>>),
+    PlayerLoaded {
+        uuid: u128,
+        player: Option<Box<PlayerData>>,
+    },
+    PlayerSaved {
+        uuid: u128,
+    },
     /// A completed job can require recovery; only Applied is a committed transfer.
     ChestTransfer(FencedChestOutcome),
     ChestTransferLive(LiveChestOutcome),
@@ -336,20 +342,21 @@ fn perform(world: &mut WorldDisk, work: DiskWork) -> Result<DiskReply, DiskFailu
             }),
         DiskWork::LoadPlayer(uuid) => world
             .load_player(uuid)
-            .map(|r| DiskReply::Player(r.map(Box::new)))
+            .map(|r| DiskReply::PlayerLoaded {
+                uuid,
+                player: r.map(Box::new),
+            })
             .map_err(|error| DiskFailure {
                 error,
                 work: DiskWork::LoadPlayer(uuid),
             }),
-        DiskWork::SavePlayer(player) => {
-            world
-                .save_player(&player)
-                .map(|()| DiskReply::Saved)
-                .map_err(|error| DiskFailure {
-                    error,
-                    work: DiskWork::SavePlayer(player),
-                })
-        }
+        DiskWork::SavePlayer(player) => world
+            .save_player(&player)
+            .map(|()| DiskReply::PlayerSaved { uuid: player.uuid() })
+            .map_err(|error| DiskFailure {
+                error,
+                work: DiskWork::SavePlayer(player),
+            }),
         DiskWork::TransferChestLive(work) => Ok(DiskReply::ChestTransferLive(run_live_fenced_chest_job(
             world, *work,
         ))),
@@ -482,7 +489,13 @@ mod tests {
         assert_eq!(drained.len(), 1);
         let drained = drained.pop().unwrap();
         assert_eq!(drained.ticket, load);
-        assert!(matches!(drained.result, Ok(DiskReply::Player(None))));
+        assert!(matches!(
+            drained.result,
+            Ok(DiskReply::PlayerLoaded {
+                uuid: 123,
+                player: None
+            })
+        ));
     }
 
     #[test]
@@ -574,7 +587,13 @@ mod tests {
             )))
         ));
         assert_eq!(results[1].ticket, load);
-        assert!(matches!(results[1].result, Ok(DiskReply::Player(None))));
+        assert!(matches!(
+            results[1].result,
+            Ok(DiskReply::PlayerLoaded {
+                uuid: 123,
+                player: None
+            })
+        ));
         assert_eq!(
             read_pending(&f.0.canonicalize().unwrap()).unwrap().as_deref(),
             Some(prior.as_slice())
@@ -706,9 +725,14 @@ mod tests {
         let ticket = io.submit(DiskWork::LoadPlayer(uuid)).map_err(|e| e.why).unwrap();
         let got = io.wait().unwrap();
         assert_eq!(got.ticket, ticket);
-        let Ok(DiskReply::Player(Some(record))) = got.result else {
+        let Ok(DiskReply::PlayerLoaded {
+            uuid: loaded,
+            player: Some(record),
+        }) = got.result
+        else {
             panic!("saved player missing");
         };
+        assert_eq!(loaded, uuid);
         assert_eq!(record.position, position);
         assert_eq!(record.dimension, Dimension::Overworld.key());
         let target = ChunkPos::from_block_coords(record.position[0], record.position[2]);
@@ -852,7 +876,10 @@ mod tests {
                 events
                     .send(Completion {
                         ticket,
-                        result: Ok(DiskReply::Player(None)),
+                        result: Ok(DiskReply::PlayerLoaded {
+                            uuid: 123,
+                            player: None
+                        }),
                     })
                     .is_ok()
             );
@@ -950,7 +977,13 @@ mod tests {
             match io.poll() {
                 Ok(out) => {
                     assert_eq!(out.ticket, first);
-                    assert!(matches!(out.result, Ok(DiskReply::Player(None))));
+                    assert!(matches!(
+                        out.result,
+                        Ok(DiskReply::PlayerLoaded {
+                            uuid: 123,
+                            player: None
+                        })
+                    ));
                     break;
                 }
                 Err(TryRecvError::Empty) if Instant::now() < deadline => std::thread::yield_now(),
@@ -971,7 +1004,10 @@ mod tests {
         let replies = io.finish().unwrap();
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].ticket, ticket);
-        assert!(matches!(replies[0].result, Ok(DiskReply::Saved)));
+        assert!(matches!(
+            replies[0].result,
+            Ok(DiskReply::PlayerSaved { uuid: 123 })
+        ));
         assert_eq!(
             WorldDisk::open(&f.0)
                 .unwrap()

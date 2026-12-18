@@ -22,6 +22,25 @@ enum Pending {
     Save(u128),
 }
 
+impl Pending {
+    /// Ticket delivery and account identity are both required before releasing reservations.
+    fn matches_completion(&self, result: &Result<DiskReply, super::storage_io::DiskFailure>) -> bool {
+        match (self, result) {
+            (Self::Load(request), Ok(DiskReply::PlayerLoaded { uuid, player })) => {
+                request.profile.uuid == *uuid && player.as_ref().is_none_or(|data| data.uuid() == *uuid)
+            }
+            (Self::Load(request), Err(fail)) => {
+                matches!(&fail.work, DiskWork::LoadPlayer(uuid) if request.profile.uuid == *uuid)
+            }
+            (Self::Save(expected), Ok(DiskReply::PlayerSaved { uuid })) => expected == uuid,
+            (Self::Save(expected), Err(fail)) => {
+                matches!(&fail.work, DiskWork::SavePlayer(data) if *expected == data.uuid())
+            }
+            _ => false,
+        }
+    }
+}
+
 pub(super) struct LoginReady {
     #[cfg(test)]
     pub(super) worker_ticket: Ticket,
@@ -195,18 +214,18 @@ impl PlayerIo {
     }
 
     fn complete(&mut self, done: Completion, retry_failed: bool) -> io::Result<Option<LoginReady>> {
-        // A returned failed snapshot must belong to this ticket before it can
-        // take a FIFO position or supersede any newer state for the owner.
-        if let (Some(Pending::Save(uuid)), Err(failure)) = (self.pending.get(&done.ticket), &done.result)
-            && !matches!(&failure.work, DiskWork::SavePlayer(data) if data.uuid() == *uuid)
-        {
-            return Err(io::Error::other("mismatched player save failure"));
+        let pending = self
+            .pending
+            .get(&done.ticket)
+            .ok_or_else(|| io::Error::other("unknown player storage completion"))?;
+        if !pending.matches_completion(&done.result) {
+            return Err(io::Error::other("mismatched player storage completion"));
         }
         match self.pending.remove(&done.ticket) {
             Some(Pending::Load(request)) => {
                 self.joining.remove(&request.profile.uuid);
                 let result = match done.result {
-                    Ok(DiskReply::Player(player)) => Ok(player),
+                    Ok(DiskReply::PlayerLoaded { player, .. }) => Ok(player),
                     Err(fail) => Err(fail.error),
                     _ => return Err(io::Error::other("unexpected player load reply")),
                 };
@@ -218,7 +237,7 @@ impl PlayerIo {
                 }))
             }
             Some(Pending::Save(uuid)) => match done.result {
-                Ok(DiskReply::Saved) => {
+                Ok(DiskReply::PlayerSaved { .. }) => {
                     if let Some(final_save) = self.final_saves.remove(&uuid) {
                         self.writes.push_back(final_save);
                     } else {
@@ -255,9 +274,16 @@ impl PlayerIo {
         let Self { io, mut pending, .. } = self;
         let mut first_error = None;
         for completion in io.finish()? {
+            let expected = pending.get(&completion.ticket);
+            if !expected.is_some_and(|job| job.matches_completion(&completion.result)) {
+                let error = io::Error::other("mismatched admitted player storage reply");
+                tracing::error!(ticket = completion.ticket, %error, "Emergency player disk reply");
+                first_error.get_or_insert(error);
+                continue;
+            }
             let error = match (pending.remove(&completion.ticket), completion.result) {
-                (Some(Pending::Save(_)), Ok(DiskReply::Saved))
-                | (Some(Pending::Load(_)), Ok(DiskReply::Player(_))) => continue,
+                (Some(Pending::Save(_)), Ok(DiskReply::PlayerSaved { .. }))
+                | (Some(Pending::Load(_)), Ok(DiskReply::PlayerLoaded { .. })) => continue,
                 (Some(Pending::Save(uuid)), Err(fail)) => io::Error::other(format!(
                     "admitted player save {uuid:032x} was not confirmed: {}",
                     fail.error
@@ -447,6 +473,96 @@ mod tests {
         assert!(disk.load_player(42).unwrap().is_some());
         assert!(disk.load_player(43).unwrap().is_none());
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn player_worker_replies_cannot_release_another_accounts_reservation() {
+        use crate::game::storage_io::DiskFailure;
+
+        let path = std::env::temp_dir().join(format!(
+            "morecore-player-reply-identity-{:016x}",
+            rand::random::<u64>()
+        ));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        let mut io = PlayerIo::start(&path).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let req = join_requests(tx)(17);
+        let uuid = req.profile.uuid;
+        let other_uuid = uuid ^ 1;
+        let snapshot = |uuid| {
+            PlayerData::new(
+                uuid,
+                [3.0, 4.0, 0.0],
+                [0.0; 2],
+                GameMode::Creative,
+                "minecraft:overworld",
+            )
+        };
+
+        io.queue_save(snapshot(uuid));
+        io.queue_join(req);
+        assert!(io.advance().unwrap().is_empty());
+        let save_ticket = *io.pending.keys().next().unwrap();
+        for wrong in [DiskReply::PlayerSaved { uuid: other_uuid }, DiskReply::Saved] {
+            assert!(
+                io.complete(
+                    Completion {
+                        ticket: save_ticket,
+                        result: Ok(wrong)
+                    },
+                    true
+                )
+                .is_err()
+            );
+            assert!(io.pending.contains_key(&save_ticket));
+            assert!(!io.can_checkpoint(uuid));
+        }
+        assert_eq!(io.waiting.front().unwrap().id, 17);
+        let done = io.io.wait().unwrap();
+        assert!(io.complete(done, true).unwrap().is_none());
+        assert!(io.advance().unwrap().is_empty());
+        let load_ticket = io.fixture_pending_login_ticket(17).unwrap();
+        for wrong in [
+            Ok(DiskReply::PlayerLoaded {
+                uuid: other_uuid,
+                player: None,
+            }),
+            Ok(DiskReply::PlayerLoaded {
+                uuid,
+                player: Some(Box::new(snapshot(other_uuid))),
+            }),
+            Err(DiskFailure {
+                error: WorldDiskError::Io(io::Error::other("injected stale worker reply")),
+                work: DiskWork::LoadPlayer(other_uuid),
+            }),
+        ] {
+            assert!(
+                io.complete(
+                    Completion {
+                        ticket: load_ticket,
+                        result: wrong
+                    },
+                    true
+                )
+                .is_err()
+            );
+            assert_eq!(io.fixture_pending_login_ticket(17), Some(load_ticket));
+            assert!(!io.may_queue(uuid));
+        }
+        let done = io.io.wait().unwrap();
+        let ready = io.complete(done, true).unwrap().unwrap();
+        assert_eq!(ready.request.id, 17);
+        let loaded = ready.result.unwrap().unwrap();
+        assert_eq!(loaded.uuid(), uuid);
+        assert_eq!(loaded.position, [3.0, 4.0, 0.0]);
+        assert!(io.participant_is_drained(uuid));
+        io.finish().unwrap();
     }
 
     #[test]
