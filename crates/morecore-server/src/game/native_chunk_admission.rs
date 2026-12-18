@@ -193,6 +193,29 @@ impl NativeGenerationReceipt {
 }
 
 impl NativeSaveFence {
+    /// Adopt exactly the snapshot attached to the accepted durable reply.
+    /// Return unrelated completions unconsumed for the shared worker dispatcher.
+    pub(super) fn publish(
+        &mut self,
+        owner: Option<NonZeroU64>,
+        completed: Completion,
+        chunks: &mut super::world::Chunks,
+        tick: u64,
+    ) -> Result<bool, Completion> {
+        if completed.ticket != self.ticket {
+            // An ownership change still permanently invalidates the fence.
+            self.acknowledge(owner, &completed);
+            return Err(completed);
+        }
+        if !self.acknowledge(owner, &completed) {
+            return Ok(false);
+        }
+        let Ok(DiskReply::ChunkSaved(stored)) = completed.result else {
+            unreachable!("acknowledge requires a saved chunk");
+        };
+        Ok(chunks.insert_stored(*stored, tick))
+    }
+
     pub(super) fn acknowledge(&mut self, owner: Option<NonZeroU64>, completed: &Completion) -> bool {
         if self.consumed || owner != Some(self.key.owner) {
             self.consumed = true;
@@ -475,7 +498,9 @@ mod tests {
                         assert!(start.elapsed() < Duration::from_secs(10));
                         std::thread::sleep(Duration::from_millis(1));
                     }
-                    NativeComputePoll::Failed(error) => panic!("fixture generation failed: {error:?}"),
+                    NativeComputePoll::Failed(error) => {
+                        panic!("fixture generation failed: {error:?}")
+                    }
                     NativeComputePoll::Cancelled => panic!("unexpected cancellation"),
                 }
             };
@@ -488,17 +513,14 @@ mod tests {
             } else {
                 Some(owner)
             };
-            let accepted = save.acknowledge(current, &complete);
-            assert_eq!(accepted, !change_owner);
-            assert!(
-                !save.acknowledge(Some(owner), &complete),
-                "ack cannot be replayed"
-            );
-            let Ok(DiskReply::ChunkSaved(stored)) = complete.result else {
-                panic!("both cases must observe a real durable commit");
+            let unrelated = probe(complete.ticket.wrapping_add(1), CENTER, Dimension::Nether, false);
+            assert!(save.publish(Some(owner), unrelated, &mut volatile, 1).is_err());
+            assert!(!volatile.is_loaded(CENTER));
+            let Ok(accepted) = save.publish(current, complete, &mut volatile, 1) else {
+                panic!("exact durable reply was not consumed");
             };
+            assert_eq!(accepted, !change_owner);
             if accepted {
-                assert!(volatile.insert_stored(*stored, 1));
                 assert_eq!(
                     volatile
                         .light_snapshot(CENTER)
