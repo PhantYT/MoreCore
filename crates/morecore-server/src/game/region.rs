@@ -2952,6 +2952,8 @@ impl Region {
             visibility_dirty,
             ..
         } = self;
+        // One batch buffer for the region's delivery pass, not one allocation per player.
+        let mut positions = Vec::new();
         for p in players.iter_mut() {
             if !p.view.has_pending() || p.removed {
                 continue;
@@ -2961,13 +2963,13 @@ impl Region {
                 sections.owns(SectionPos::of(pos)) && (!ctx.config.persistent_world || chunks.is_loaded(pos))
             };
             let batching = p.version.has_configuration_state();
-            let positions = if batching {
-                p.view.next_batch(owned)
+            if batching {
+                p.view.next_batch_into(&mut positions, owned);
             } else if p.conn.queued() < LEGACY_QUEUE_LIMIT {
-                p.view.next_legacy(legacy_limit, owned)
+                p.view.next_legacy_into(&mut positions, legacy_limit, owned);
             } else {
-                Vec::new()
-            };
+                continue;
+            }
             if positions.is_empty() {
                 continue;
             }

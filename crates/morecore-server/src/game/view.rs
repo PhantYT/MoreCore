@@ -119,24 +119,31 @@ impl ChunkView {
     }
 
     /// Next chunks for a 1.21.x client, or nothing while the client is behind.
-    pub fn next_batch(&mut self, owned: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
+    pub(super) fn next_batch_into(&mut self, out: &mut Vec<ChunkPos>, owned: impl Fn(ChunkPos) -> bool) {
+        out.clear();
         if self.unacked >= self.max_unacked || self.pending.is_empty() {
-            return Vec::new();
+            return;
         }
         // Keep the fractional credit between ticks. Cap the burst at the next
         // whole chunk so a blocked view does not accumulate a backlog of credits.
         let cap = self.desired_per_tick.ceil();
         self.batch_quota = (self.batch_quota + self.desired_per_tick).min(cap);
         if self.batch_quota < 1.0 {
-            return Vec::new();
+            return;
         }
         let n = (self.batch_quota as usize).min(self.pending.len());
-        let batch = self.take(n, owned);
-        if !batch.is_empty() {
+        self.take_into(out, n, owned);
+        if !out.is_empty() {
             self.unacked += 1;
-            self.batch_quota -= batch.len() as f32;
+            self.batch_quota -= out.len() as f32;
         }
-        batch
+    }
+
+    #[cfg(test)]
+    fn next_batch(&mut self, owned: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
+        let mut out = Vec::new();
+        self.next_batch_into(&mut out, owned);
+        out
     }
 
     /// The client acknowledged a batch and asks for `chunks_per_tick`.
@@ -156,13 +163,25 @@ impl ChunkView {
     }
 
     /// Next chunks for a 1.16.5 client: at most `max`.
-    pub fn next_legacy(&mut self, max: usize, owned: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
+    pub(super) fn next_legacy_into(
+        &mut self,
+        out: &mut Vec<ChunkPos>,
+        max: usize,
+        owned: impl Fn(ChunkPos) -> bool,
+    ) {
+        out.clear();
         let n = max.min(self.pending.len());
-        self.take(n, owned)
+        self.take_into(out, n, owned);
     }
 
-    fn take(&mut self, n: usize, owned: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
+    #[cfg(test)]
+    fn next_legacy(&mut self, max: usize, owned: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
         let mut out = Vec::new();
+        self.next_legacy_into(&mut out, max, owned);
+        out
+    }
+
+    fn take_into(&mut self, out: &mut Vec<ChunkPos>, n: usize, owned: impl Fn(ChunkPos) -> bool) {
         // Keep the unowned head pending and in its original order. Topology resolves before
         // the next tick; a batch never advertises chunks that we could not hand to the client.
         while out.len() < n && self.pending.last().copied().is_some_and(&owned) {
@@ -175,13 +194,43 @@ impl ChunkView {
             self.sent.insert(pos);
             out.push(pos);
         }
-        out
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunk_delivery_reuses_one_buffer_without_leaking_previous_player_entries() {
+        let center = ChunkPos::new(-8, 9);
+        let mut modern = ChunkView::new(center, 3);
+        let mut legacy = ChunkView::new(center, 3);
+        let expected = modern.next_pending(12).collect::<Vec<_>>();
+        let mut out = Vec::new();
+        modern.next_batch_into(&mut out, |_| true);
+        assert_eq!(out.as_slice(), &expected[..9]);
+        let capacity = out.capacity();
+        let legacy_pending = legacy.pending.len();
+        let reused = out.as_ptr();
+
+        legacy.next_legacy_into(&mut out, 4, |_| false);
+        assert!(out.is_empty());
+        assert_eq!(legacy.queue_depth(), (legacy_pending, 0));
+        legacy.next_legacy_into(&mut out, 4, |pos| pos != expected[2]);
+        assert_eq!(out.as_slice(), &expected[..2]);
+        assert_eq!(legacy.pending.last(), Some(&expected[2]));
+
+        modern.next_batch_into(&mut out, |_| panic!("unacked batch must wait"));
+        assert!(out.is_empty());
+        legacy.next_legacy_into(&mut out, 3, |_| true);
+        assert_eq!(out.as_slice(), &expected[2..5]);
+        modern.batch_received(2.0);
+        modern.next_batch_into(&mut out, |_| true);
+        assert_eq!(out.as_slice(), &expected[9..11]);
+        assert_eq!(out.capacity(), capacity);
+        assert_eq!(out.as_ptr(), reused);
+    }
 
     #[test]
     fn view_shape() {
