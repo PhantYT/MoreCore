@@ -280,6 +280,74 @@ public final class OwnedDependencyLifecycle {
         }
     }
 
+    private static void verifyReloadRevokesCachedListener(URL provider, URL consumer) throws Exception {
+        ClassLoader platform = ClassLoader.getPlatformClassLoader();
+        Class<?> oldType;
+        Object oldEvent;
+        java.lang.reflect.Method cached;
+        try (URLClassLoader parent = new URLClassLoader(new URL[] {provider}, platform);
+             URLClassLoader child = new URLClassLoader(new URL[] {consumer}, parent)) {
+            oldType = Class.forName("owned.Provider", false, parent);
+            var oldListener = Class.forName("owned.Consumer", false, child);
+            cached = oldListener.getMethod("onFixtureEvent", oldType);
+            require(System.getProperty(INIT) == null && System.getProperty(TRACE) == null);
+            require(startProvider(oldType.getMethod("onEnable", boolean.class), false));
+            try {
+                oldListener.getMethod("onEnable", boolean.class).invoke(null, false);
+                try {
+                    oldEvent = oldType.getMethod("newFixtureEvent").invoke(null);
+                    require(cached.invoke(null, oldEvent).equals(true));
+                } finally {
+                    oldListener.getMethod("onDisable").invoke(null);
+                }
+            } finally {
+                oldType.getMethod("onDisable").invoke(null);
+            }
+        } finally {
+            System.clearProperty(INIT);
+            System.clearProperty(TRACE);
+        }
+
+        // Reopening identical archive bytes does not revive an old callback or its event type.
+        try (URLClassLoader parent = new URLClassLoader(new URL[] {provider}, platform);
+             URLClassLoader child = new URLClassLoader(new URL[] {consumer}, parent)) {
+            var freshType = Class.forName("owned.Provider", false, parent);
+            var listener = Class.forName("owned.Consumer", false, child);
+            var callback = listener.getMethod("onFixtureEvent", freshType);
+            require(freshType.getName().equals(oldType.getName()) && freshType != oldType);
+            require(listener != cached.getDeclaringClass());
+            require(System.getProperty(INIT) == null && System.getProperty(TRACE) == null);
+            require(startProvider(freshType.getMethod("onEnable", boolean.class), false));
+            try {
+                listener.getMethod("onEnable", boolean.class).invoke(null, false);
+                try {
+                    var freshEvent = freshType.getMethod("newFixtureEvent").invoke(null);
+                    try {
+                        callback.invoke(null, oldEvent);
+                        throw new AssertionError("fresh listener accepted an event from a closed loader");
+                    } catch (IllegalArgumentException expected) {
+                        require(!freshType.isInstance(oldEvent));
+                    }
+                    try {
+                        cached.invoke(null, oldEvent);
+                        throw new AssertionError("cached callback revived after reload");
+                    } catch (InvocationTargetException expected) {
+                        require(expected.getCause() instanceof IllegalStateException
+                                && "listener inactive".equals(expected.getCause().getMessage()));
+                    }
+                    require(callback.invoke(null, freshEvent).equals(true));
+                } finally {
+                    listener.getMethod("onDisable").invoke(null);
+                }
+            } finally {
+                freshType.getMethod("onDisable").invoke(null);
+            }
+        } finally {
+            System.clearProperty(INIT);
+            System.clearProperty(TRACE);
+        }
+    }
+
     private static void verify(Path directory) throws Exception {
         var provider = directory.resolve("provider.jar").toUri().toURL();
         var consumer = directory.resolve("consumer.jar").toUri().toURL();
@@ -294,6 +362,7 @@ public final class OwnedDependencyLifecycle {
         verifyExceptionalShutdown(provider, consumer, false);
         verifyExceptionalShutdown(provider, consumer, true);
         verifyListenerIdentity(provider, consumer);
+        verifyReloadRevokesCachedListener(provider, consumer);
         require(cycle(provider, consumer, false, false, false, true).equals(sequence));
     }
 
