@@ -696,15 +696,41 @@ pub fn stage_selected_nether_stages_preview(
     center: ChunkPos,
     workers: usize,
 ) -> Result<SelectedNetherStagesPreview, BatchError> {
+    let snapshots = stage_nether_batch(seed, &neighborhood(center)?, workers, true)?;
+    let scratch = snapshots
+        .try_into()
+        .map_err(|_| BatchError::SelectedStagesUnavailable(center))?;
+    decorate_lit_nether_selected_from_carved(seed, center, scratch)
+}
+
+/// Run the selected feature sequence on a caller-owned row-major 3×3
+/// post-carver neighborhood. Check every slot and the complete unlit biome
+/// palette before placement. Terrain and the prior carving stage are a
+/// caller precondition, not authenticated by biome admission. This consumes
+/// scratch and never writes an input chunk back to its source.
+pub fn decorate_lit_nether_selected_from_carved(
+    seed: i64,
+    center: ChunkPos,
+    mut scratch: [Chunk; 9],
+) -> Result<SelectedNetherStagesPreview, BatchError> {
     use morecore_data::BlockState;
     use morecore_world::{
+        worldgen_density::validate_seeded_unlit_nether_snapshot,
         worldgen_features::preview_carved_nether_selected_ores_with_gold,
         worldgen_magma::NetherSelectedBandedOre,
         worldgen_nether_delta::place_seeded_offline_nether_delta_then_blobs,
     };
+    for (chunk, expected) in scratch.iter().zip(neighborhood(center)?) {
+        if !(-MAX_CHUNK_COORD..=MAX_CHUNK_COORD).contains(&expected.x)
+            || !(-MAX_CHUNK_COORD..=MAX_CHUNK_COORD).contains(&expected.z)
+        {
+            return Err(BatchError::OutOfBounds(expected));
+        }
+        if chunk.pos() != expected || validate_seeded_unlit_nether_snapshot(seed, chunk).is_none() {
+            return Err(BatchError::EnvelopeUnavailable(expected));
+        }
+    }
     let err = BatchError::SelectedStagesUnavailable(center);
-    let snapshots = stage_nether_batch(seed, &neighborhood(center)?, workers, true)?;
-    let mut scratch: [Chunk; 9] = snapshots.try_into().map_err(|_| err)?;
     let early = place_seeded_offline_nether_delta_then_blobs(&mut scratch, seed).ok_or(err)?;
     let apply =
         |scratch: &mut [Chunk; 9], [x, y, z]: [i32; 3], state: BlockState| -> Result<(), BatchError> {
@@ -809,6 +835,40 @@ mod selected_stages_tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn selected_nether_decoration_checks_every_prepared_donor_before_placement() {
+        let center = ChunkPos::new(-1, -16);
+        let positions = neighborhood(center).unwrap();
+        let snapshots = stage_nether_batch(0, &positions, 2, true).unwrap();
+        let scratch: [Chunk; 9] = snapshots.try_into().unwrap();
+
+        let mut shifted = scratch.clone();
+        shifted.swap(1, 8);
+        assert!(matches!(
+            decorate_lit_nether_selected_from_carved(0, center, shifted),
+            Err(BatchError::EnvelopeUnavailable(pos)) if pos == positions[1]
+        ));
+
+        let mut donor = scratch.clone();
+        let wrong = ["nether_wastes", "basalt_deltas"]
+            .map(|name| morecore_data::biome_by_name(name).unwrap())
+            .into_iter()
+            .find(|&id| id != donor[8].biome(12, 124, 12))
+            .unwrap();
+        // Keep the bottom quart canonical: an invalid upper donor quart must
+        // still fail admission, including in the last slot of the batch.
+        donor[8].set_biome(12, 124, 12, wrong);
+        assert!(matches!(
+            decorate_lit_nether_selected_from_carved(0, center, donor),
+            Err(BatchError::EnvelopeUnavailable(pos)) if pos == positions[8]
+        ));
+
+        let out = decorate_lit_nether_selected_from_carved(0, center, scratch).unwrap();
+        assert_eq!(out.center.pos(), center);
+        assert_eq!(out.center.height(), 256);
+        assert_eq!(out.center.block_light().len(), 18);
     }
 
     #[test]

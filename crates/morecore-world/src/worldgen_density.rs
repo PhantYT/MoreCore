@@ -657,6 +657,13 @@ pub fn stage_bedrock_nether_chunk(seed: i64, pos: morecore_types::ChunkPos) -> O
 /// This refuses climate ties or an inconsistent donor palette; matching biomes
 /// alone do not authenticate the snapshot's terrain or generation stage.
 pub fn expand_seeded_nether_envelope(seed: i64, chunk: crate::Chunk) -> Option<crate::Chunk> {
+    validate_seeded_unlit_nether_snapshot(seed, &chunk)?;
+    chunk.into_unlit_nether_envelope()
+}
+
+/// Validate the complete logical biome palette and unlit geometry without
+/// consuming or modifying the donor. This is not a terrain provenance check.
+pub fn validate_seeded_unlit_nether_snapshot(seed: i64, chunk: &crate::Chunk) -> Option<()> {
     use crate::worldgen_climate::{LegacyNetherClimate, nether_biome};
     use morecore_data::biome_by_name;
     use morecore_types::Dimension;
@@ -679,13 +686,14 @@ pub fn expand_seeded_nether_envelope(seed: i64, chunk: crate::Chunk) -> Option<c
         for dx in 0..4 {
             // The native legacy Nether climate ignores quart Y.
             let expected = biome_by_name(nether_biome(climate.sample([x + dx, 0, z + dz])?)?)?;
-            if chunk.biome(dx * 4, 0, dz * 4) != expected {
-                return None;
+            for y in (0..dim.logical_height() as i32).step_by(4) {
+                if chunk.biome(dx * 4, y, dz * 4) != expected {
+                    return None;
+                }
             }
         }
     }
-    // This also checks every existing quart in each vertical column.
-    chunk.into_unlit_nether_envelope()
+    Some(())
 }
 
 fn stage_nether_chunk_preview(
