@@ -651,6 +651,43 @@ pub fn stage_bedrock_nether_chunk(seed: i64, pos: morecore_types::ChunkPos) -> O
     stage_nether_chunk_preview(seed, pos, true)
 }
 
+/// Promote a prepared Nether surface or carved snapshot without regenerating
+/// its blocks. Before copying any vertical biome column to the empty upper
+/// sections, check it against the default seed's canonical quart biomes.
+/// This refuses climate ties or an inconsistent donor palette; matching biomes
+/// alone do not authenticate the snapshot's terrain or generation stage.
+pub fn expand_seeded_nether_envelope(seed: i64, chunk: crate::Chunk) -> Option<crate::Chunk> {
+    use crate::worldgen_climate::{LegacyNetherClimate, nether_biome};
+    use morecore_data::biome_by_name;
+    use morecore_types::Dimension;
+
+    let dim = Dimension::Nether;
+    if chunk.dimension() != dim
+        || chunk.min_y() != dim.min_y()
+        || chunk.height() != dim.logical_height()
+        || chunk.block_light().iter().any(|layer| !layer.is_dark())
+    {
+        return None;
+    }
+    let pos = chunk.pos();
+    let x = pos.x.checked_mul(4)?;
+    let z = pos.z.checked_mul(4)?;
+    x.checked_add(3)?;
+    z.checked_add(3)?;
+    let climate = LegacyNetherClimate::from_seed(seed)?;
+    for dz in 0..4 {
+        for dx in 0..4 {
+            // The native legacy Nether climate ignores quart Y.
+            let expected = biome_by_name(nether_biome(climate.sample([x + dx, 0, z + dz])?)?)?;
+            if chunk.biome(dx * 4, 0, dz * 4) != expected {
+                return None;
+            }
+        }
+    }
+    // This also checks every existing quart in each vertical column.
+    chunk.into_unlit_nether_envelope()
+}
+
 fn stage_nether_chunk_preview(
     seed: i64,
     pos: morecore_types::ChunkPos,
@@ -3225,6 +3262,23 @@ mod tests {
         let vectors = include_str!("../../../tools/datagen/worldgen-nether-height-envelope-1.21.11.txt");
         assert_eq!(vectors.lines().count(), 20);
         assert_seeded_surface_vectors(vectors.lines(), true);
+        use morecore_data::biome_by_name;
+        use morecore_types::ChunkPos;
+        let mut donor = SeededDryNether::from_seed(0)
+            .unwrap()
+            .stage_mixed_supported_surface(ChunkPos::new(0, 0))
+            .unwrap();
+        let other = ["nether_wastes", "basalt_deltas"]
+            .map(|name| biome_by_name(name).unwrap())
+            .into_iter()
+            .find(|&id| id != donor.biome(0, 0, 0))
+            .unwrap();
+        for y in (0..128).step_by(4) {
+            donor.set_biome(0, y, 0, other);
+        }
+        // Its quart column is internally uniform, but does not belong to this seed.
+        assert!(donor.clone().into_unlit_nether_envelope().is_some());
+        assert!(expand_seeded_nether_envelope(0, donor).is_none());
     }
 
     fn assert_seeded_surface_vectors<'a>(vectors: impl Iterator<Item = &'a str>, full_height: bool) {
@@ -3248,7 +3302,7 @@ mod tests {
                 .stage_mixed_supported_surface(pos)
                 .unwrap();
             let chunk = if full_height {
-                chunk.into_unlit_nether_envelope().unwrap()
+                expand_seeded_nether_envelope(seed, chunk).unwrap()
             } else {
                 chunk
             };
