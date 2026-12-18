@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-services-") as director
             public interface ServicesManager {
                 <T> void register(Class<T> type, T provider, Plugin plugin, ServicePriority priority);
                 void unregisterAll(Plugin plugin);
+                void unregister(Class<?> type, Object provider);
                 <T> RegisteredServiceProvider<T> getRegistration(Class<T> type);
                 <T> java.util.Collection<RegisteredServiceProvider<T>> getRegistrations(Class<T> type);
                 <T> T load(Class<T> type);
@@ -59,6 +60,16 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-services-") as director
                 catch (IllegalArgumentException expected) {}
                 try { second.getKnownServices(); throw new AssertionError(); }
                 catch (UnsupportedOperationException expected) {}
+                first.unregister(String.class, "winner");
+                requires(first.load(String.class).equals("winner"));
+                second.unregister(String.class, new String("winner")); // equals() is insufficient.
+                requires(first.load(String.class).equals("winner"));
+                second.unregister(Object.class, "winner");
+                requires(first.load(String.class).equals("winner"));
+                second.unregister(String.class, "winner");
+                second.unregister(String.class, "winner");
+                requires(first.load(String.class).equals("fallback"));
+                second.register(String.class, "winner", b, ServicePriority.Highest);
                 host.retire(b);
                 requires(first.load(String.class).equals("fallback"));
                 try { second.load(String.class); throw new AssertionError(); }

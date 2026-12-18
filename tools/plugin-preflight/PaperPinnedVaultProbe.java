@@ -301,6 +301,19 @@ public final class PaperPinnedVaultProbe {
                 line.contains("Economy: OwnedReadOnlyEconomy") && line.contains("OwnedReadOnlyFallback")))
             throw new AssertionError("Genuine /vault-info did not discover selected provider: " + output);
         System.out.println("PASS: genuine Vault discovered two scoped Economy providers; selected immutable owned balance 17.5");
+        view.unregister(economy, selected);
+        view.unregister(economy, selected);
+        var remaining = List.copyOf(view.getRegistrations(economy));
+        if (remaining.size() != 1 || remaining.get(0).getProvider() != fallback ||
+                view.load(economy) != fallback ||
+                !Double.valueOf(3.25).equals(balance.invoke(fallback, "owned-only")))
+            throw new AssertionError("Removing the selected provider must preserve and promote only its fallback");
+        output.clear();
+        expect(commands.dispatch(op, "vault-info", new String[0]), BukkitCommandsHost.Result.HANDLED);
+        if (output.stream().noneMatch(line -> line.contains("Economy: OwnedReadOnlyFallback")) ||
+                output.stream().anyMatch(line -> line.contains("OwnedReadOnlyEconomy")))
+            throw new AssertionError("Genuine /vault-info did not discover provider withdrawal: " + output);
+        System.out.println("PASS: genuine Vault reports only the immutable fallback after exact provider withdrawal");
         return economy;
     }
 

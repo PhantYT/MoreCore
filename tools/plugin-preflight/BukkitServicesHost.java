@@ -21,6 +21,7 @@ public final class BukkitServicesHost {
     private final Constructor<?> witness;
     private final Method register;
     private final Method unregisterAll;
+    private final Method unregisterProvider;
     private final Method getRegistration;
     private final Method getRegistrations;
     private final Method load;
@@ -40,6 +41,7 @@ public final class BukkitServicesHost {
         witness = registration.getConstructor(Class.class, Object.class, priority, plugin);
         register = exact("register", void.class, Class.class, Object.class, plugin, priority);
         unregisterAll = exact("unregisterAll", void.class, plugin);
+        unregisterProvider = exact("unregister", void.class, Class.class, Object.class);
         getRegistration = exact("getRegistration", registration, Class.class);
         getRegistrations = exact("getRegistrations", Collection.class, Class.class);
         load = exact("load", Object.class, Class.class);
@@ -94,6 +96,13 @@ public final class BukkitServicesHost {
         if (method.equals(unregisterAll)) {
             if (args[0] != owner) throw new IllegalArgumentException("foreign Bukkit service removal");
             entries.removeIf(entry -> entry.owner == owner);
+            return null;
+        }
+        if (method.equals(unregisterProvider)) {
+            var service = (Class<?>) Objects.requireNonNull(args[0]);
+            var provider = Objects.requireNonNull(args[1]);
+            // Narrow Bukkit ABI: removing an absent/foreign registration is a no-op.
+            entries.removeIf(entry -> entry.owner == owner && entry.type == service && entry.provider == provider);
             return null;
         }
         if (method.equals(getRegistration) || method.equals(getRegistrations) || method.equals(load)) {
