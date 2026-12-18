@@ -1,0 +1,76 @@
+"""Check the clean-room service subset using owned API-shaped classes, no Bukkit JAR."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+jdk = Path(sys.argv[1]).resolve(strict=True)
+suffix = ".exe" if os.name == "nt" else ""
+here = Path(__file__).resolve().parent
+env = {key: os.environ[key] for key in ("SystemRoot",) if key in os.environ}
+with tempfile.TemporaryDirectory(prefix="morecore-bukkit-services-") as directory:
+    root = Path(directory)
+    package = root / "org/bukkit/plugin"
+    package.mkdir(parents=True)
+    for name, body in {
+        "Plugin": "public interface Plugin {}",
+        "ServicePriority": "public enum ServicePriority { Lowest, Low, Normal, High, Highest }",
+        "RegisteredServiceProvider": """
+            public record RegisteredServiceProvider<T>(Class<T> service, T provider,
+                ServicePriority priority, Plugin plugin) {
+                public T getProvider() { return provider; }
+            }
+        """,
+        "ServicesManager": """
+            public interface ServicesManager {
+                <T> void register(Class<T> type, T provider, Plugin plugin, ServicePriority priority);
+                void unregisterAll(Plugin plugin);
+                <T> RegisteredServiceProvider<T> getRegistration(Class<T> type);
+                <T> java.util.Collection<RegisteredServiceProvider<T>> getRegistrations(Class<T> type);
+                <T> T load(Class<T> type);
+                java.util.Collection<Class<?>> getKnownServices();
+            }
+        """,
+    }.items():
+        (package / f"{name}.java").write_text("package org.bukkit.plugin; " + body, encoding="utf-8")
+    probe = root / "Probe.java"
+    probe.write_text("""
+        import org.bukkit.plugin.*;
+        public final class Probe {
+            private static void requires(boolean value) {
+                if (!value) throw new AssertionError();
+            }
+            public static void main(String[] args) throws Exception {
+                var host = new BukkitServicesHost(Probe.class.getClassLoader());
+                Plugin a = new Plugin() {}, b = new Plugin() {};
+                var first = (ServicesManager) host.admit(a);
+                var second = (ServicesManager) host.admit(b);
+                requires(first.getRegistrations(String.class).isEmpty());
+                first.register(String.class, "fallback", a, ServicePriority.Low);
+                second.register(String.class, "winner", b, ServicePriority.Highest);
+                requires(first.load(String.class).equals("winner"));
+                requires(first.getRegistration(String.class).getProvider().equals("winner"));
+                requires(first.getRegistrations(String.class).stream().map(r -> r.getProvider()).toList()
+                    .equals(java.util.List.of("winner", "fallback")));
+                try { first.unregisterAll(b); throw new AssertionError(); }
+                catch (IllegalArgumentException expected) {}
+                try { first.register(String.class, "foreign", b, ServicePriority.High); throw new AssertionError(); }
+                catch (IllegalArgumentException expected) {}
+                try { second.getKnownServices(); throw new AssertionError(); }
+                catch (UnsupportedOperationException expected) {}
+                host.retire(b);
+                requires(first.load(String.class).equals("fallback"));
+                try { second.load(String.class); throw new AssertionError(); }
+                catch (IllegalStateException expected) {}
+                first.unregisterAll(a);
+                requires(first.getRegistration(String.class) == null);
+            }
+        }
+        """, encoding="utf-8")
+    subprocess.run([jdk / "bin" / ("javac" + suffix), "-proc:none", "-d", root,
+                    here / "BukkitServicesHost.java", probe, *sorted(package.glob("*.java"))],
+                   check=True, env=env, timeout=30)
+    subprocess.run([jdk / "bin" / ("java" + suffix), "-cp", root, "Probe"],
+                   check=True, env=env, timeout=15)
+print("PASS Bukkit service ABI subset on owned API-shaped types: register, query, priority and owner revocation.")
