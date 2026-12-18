@@ -72,6 +72,12 @@ public final class PaperPinnedVaultProbe {
             ServicesManager view;
             PaperOwnedTickScheduler ticks;
             PaperOwnedPluginManager plugins;
+            boolean permissionFixture; // Enabled only during the one-shot read-only probe.
+            void requirePermissionFixture() {
+                serviceView();
+                if (worker || !permissionFixture || Thread.currentThread() != primary)
+                    throw new IllegalStateException("No owned permission snapshot");
+            }
             ServicesManager serviceView() {
                 if (owner == null || view == null ||
                         Thread.currentThread().getContextClassLoader() != owner.getClass().getClassLoader())
@@ -97,6 +103,12 @@ public final class PaperPinnedVaultProbe {
                     }
                     case "getPluginCommand" -> scope.owner == null ? null :
                         (PluginCommand) commands.forOwner(scope.owner, (String) values[0]);
+                    case "getPlayer" -> {
+                        scope.requirePermissionFixture();
+                        if (!java.util.Arrays.equals(method.getParameterTypes(), new Class<?>[] {String.class}))
+                            throw new UnsupportedOperationException("Only a string snapshot lookup is admitted");
+                        yield permissionFixturePlayer(api, (String) values[0], scope::requirePermissionFixture);
+                    }
                     case "getName" -> "MoreCorePinnedVaultProbe";
                     case "getVersion" -> "MoreCore local API probe";
                     case "getBukkitVersion" -> "1.21.11-R0.1-SNAPSHOT";
@@ -221,6 +233,21 @@ public final class PaperPinnedVaultProbe {
                         }
                         if (output.stream().noneMatch(line -> line.contains("1.7.3"))) throw new AssertionError(output);
                         System.out.println("PASS: /vault-info response: " + output);
+                        scope.permissionFixture = true;
+                        org.bukkit.entity.Player retainedPlayer;
+                        try {
+                            retainedPlayer = readOnlyPermissionProbe(loader, plugin, retainedView, server);
+                        } finally {
+                            scope.permissionFixture = false;
+                        }
+                        try {
+                            retainedPlayer.hasPermission("fixture.mine");
+                            throw new AssertionError("Retained player kept reading after snapshot closed");
+                        } catch (IllegalStateException expected) { }
+                        try {
+                            server.getPlayer("fixture-miner");
+                            throw new AssertionError("Snapshot lookup after closure admitted");
+                        } catch (IllegalStateException expected) { }
                         probeEconomy = readOnlyEconomyProbe(loader, plugin, retainedView, commands, op, output);
                         }
                     } finally {
@@ -267,6 +294,61 @@ public final class PaperPinnedVaultProbe {
         }
         System.out.println("PASS: pinned genuine Vault command and lifecycle");
     }
+    /** Immutable, temporary probe records, never live players or an operator-rights route. */
+    private static org.bukkit.entity.Player permissionFixturePlayer(ClassLoader api, String name, Runnable gate) {
+        final var permission = "fixture-miner".equals(name) ? java.util.Set.of("fixture.mine") :
+            "fixture-guest".equals(name) ? java.util.Set.<String>of() : null;
+        if (permission == null) return null;
+        var player = org.bukkit.entity.Player.class;
+        return player.cast(Proxy.newProxyInstance(api, new Class<?>[] {player}, (self, method, values) -> {
+            gate.run();
+            if (method.equals(player.getMethod("hasPermission", String.class)))
+                return values[0] instanceof String node && permission.contains(node);
+            throw new UnsupportedOperationException("Not a read-only permission snapshot method: " + method.getName());
+        }));
+    }
+
+    private static org.bukkit.entity.Player readOnlyPermissionProbe(ClassLoader loader, JavaPlugin plugin,
+            ServicesManager view, Server server) throws ReflectiveOperationException {
+        var permission = Class.forName("net.milkbowl.vault.permission.Permission", false, loader);
+        var provider = view.getRegistration(permission);
+        if (permission.getClassLoader() != loader || provider == null || provider.getPlugin() != plugin ||
+                provider.getProvider().getClass().getClassLoader() != loader ||
+                !provider.getProvider().getClass().getName().equals(
+                    "net.milkbowl.vault.permission.plugins.Permission_SuperPerms"))
+            throw new AssertionError("Expected genuine registered Vault SuperPerms");
+        var selected = provider.getProvider();
+        var has = permission.getMethod("playerHas", String.class, String.class, String.class);
+        if (!Boolean.TRUE.equals(has.invoke(selected, "fixture-world", "fixture-miner", "fixture.mine")) ||
+                !Boolean.FALSE.equals(has.invoke(selected, "fixture-world", "fixture-miner", "fixture.admin")) ||
+                !Boolean.FALSE.equals(has.invoke(selected, "fixture-world", "fixture-guest", "fixture.mine")) ||
+                !Boolean.FALSE.equals(has.invoke(selected, "fixture-world", "fixture-missing", "fixture.mine")))
+            throw new AssertionError("SuperPerms decision differed from the immutable snapshot");
+        var add = permission.getMethod("playerAdd", String.class, String.class, String.class);
+        var remove = permission.getMethod("playerRemove", String.class, String.class, String.class);
+        if (!Boolean.FALSE.equals(add.invoke(selected, "fixture-world", "fixture-guest", "fixture.mine")) ||
+                !Boolean.FALSE.equals(remove.invoke(selected, "fixture-world", "fixture-miner", "fixture.mine")) ||
+                !Boolean.FALSE.equals(has.invoke(selected, "fixture-world", "fixture-guest", "fixture.mine")) ||
+                !Boolean.TRUE.equals(has.invoke(selected, "fixture-world", "fixture-miner", "fixture.mine")))
+            throw new AssertionError("Unexpected permission mutation");
+        var retained = server.getPlayer("fixture-miner");
+        try {
+            retained.setOp(true);
+            throw new AssertionError("Snapshot admitted a mutable player operation");
+        } catch (UnsupportedOperationException expected) { }
+        Thread.currentThread().setContextClassLoader(PaperPinnedVaultProbe.class.getClassLoader());
+        try {
+            try {
+                retained.hasPermission("fixture.mine");
+                throw new AssertionError("Ambient loader consumed the owned snapshot");
+            } catch (IllegalStateException expected) { }
+        } finally {
+            Thread.currentThread().setContextClassLoader(loader);
+        }
+        System.out.println("PASS: genuine Vault SuperPerms reads an immutable snapshot and refuses permission changes");
+        return retained;
+    }
+
     /** One-shot witness only; not available in the MoreCore worker or player economy. */
     private static <T> Class<T> readOnlyEconomyProbe(ClassLoader loader, JavaPlugin plugin,
             ServicesManager view, BukkitCommandsHost commands, CommandSender op, List<String> output)
