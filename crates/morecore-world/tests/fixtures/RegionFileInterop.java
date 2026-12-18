@@ -86,7 +86,7 @@ class RegionFileInterop {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         boolean persistedFixture = args[0].equals("write-lz4") || args[0].equals("write-gzip")
-            || args[0].equals("verify-nbt") || args[0].equals("unpack-nbt")
+            || args[0].equals("write-none") || args[0].equals("verify-nbt") || args[0].equals("unpack-nbt")
             || args[0].equals("write-chests") || args[0].equals("verify-chests")
             || args[0].equals("write-scheduled-ticks") || args[0].equals("verify-scheduled-ticks");
         var target = persistedFixture
@@ -97,7 +97,7 @@ class RegionFileInterop {
         var compression = switch (args[0]) {
             case "write-lz4" -> RegionFileVersion.VERSION_LZ4;
             case "write-gzip" -> RegionFileVersion.VERSION_GZIP;
-            case "rewrite-multisector" -> RegionFileVersion.VERSION_NONE;
+            case "rewrite-multisector", "write-none" -> RegionFileVersion.VERSION_NONE;
             default -> RegionFileVersion.VERSION_DEFLATE;
         };
         try (RegionFile region = new RegionFile(info, path, path.getParent(), compression, true)) {
@@ -169,7 +169,7 @@ class RegionFileInterop {
                         }
                     }
                 }
-                case "write-lz4", "write-gzip" -> {
+                case "write-lz4", "write-gzip", "write-none" -> {
                     var bytes = readOwnedChunkFixture(args[4]);
                     try (var output = region.getChunkDataOutputStream(target)) {
                         output.write(bytes);

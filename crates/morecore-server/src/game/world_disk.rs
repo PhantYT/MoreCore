@@ -3281,6 +3281,54 @@ mod tests {
         vanilla_chunk_recompression("write-gzip", Compression::Gzip);
     }
 
+    #[test]
+    #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
+    fn vanilla_uncompressed_chunk_loads_and_reopens_as_modified_zlib() {
+        vanilla_chunk_recompression("write-none", Compression::Uncompressed);
+    }
+
+    #[test]
+    fn uncompressed_checkpoint_retains_original_sectors_until_modified() {
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        let mut original = fresh();
+        let target = BlockPos::new(POS.x * 16, -63, POS.z * 16 + 1);
+        assert!(original.edit_block(target, stone()).is_some());
+        let image = original.document.encode().unwrap();
+        let neighbor = ChunkPos::new(POS.x - 1, POS.z);
+        let mut handle = RegionFile::open_or_create(&path, region).unwrap();
+        handle
+            .write_chunk(POS, Compression::Uncompressed, 42, &image)
+            .unwrap();
+        handle
+            .write_chunk(neighbor, Compression::Uncompressed, 17, &image)
+            .unwrap();
+        let neighbor_before = handle.read_chunk(neighbor).unwrap().unwrap();
+        drop(handle);
+
+        let file_before = fs::read(&path).unwrap();
+        let mut disk = f.open();
+        let mut current = load(&mut disk).unwrap().unwrap();
+        assert_eq!(current.chunk().block(0, -63, 1), stone());
+        disk.save_chunk(&mut current).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), file_before);
+
+        assert_eq!(current.edit_block(target, BlockState::AIR), Some(stone()));
+        disk.save_chunk(&mut current).unwrap();
+        drop(disk);
+        let mut reopened = f.open();
+        assert_eq!(
+            load(&mut reopened).unwrap().unwrap().chunk().block(0, -63, 1),
+            BlockState::AIR
+        );
+        let mut handle = RegionFile::open(&path, region).unwrap();
+        assert_eq!(
+            handle.read_chunk(POS).unwrap().unwrap().compression,
+            Compression::Zlib
+        );
+        assert_eq!(handle.read_chunk(neighbor).unwrap(), Some(neighbor_before));
+    }
+
     fn vanilla_chunk_recompression(write: &str, old_compression: Compression) {
         let f = Fixture::new();
         let (region, path) = f.region(POS);
