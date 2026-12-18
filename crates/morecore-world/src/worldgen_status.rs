@@ -497,6 +497,102 @@ pub fn stage_owned_shallow_ocean_fill(
     .map_err(Apply)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedCoastError {
+    WrongChunk,
+    CoordinateOverflow,
+    UnsupportedColumn { x: i32, z: i32 },
+    Apply(GenerationStage, OwnedGenerationApplyError),
+}
+
+/// Join a restricted ocean Noise finish and dry-plains Surface finish on one
+/// owned Overworld chunk. Classify a column by the actual terrain and its
+/// supplied biomes, never by a guessed shoreline. Both explicit observation
+/// sets are checked and the caller's chunk is replaced only after both passes.
+/// This does not compute noise, aquifers, biome boundaries, native surface
+/// depth, light, or a generation status promotion.
+pub fn stage_owned_plains_ocean_coast(
+    chunk: &mut crate::Chunk,
+    observe_noise: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+    observe_surface: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<(), OwnedCoastError> {
+    use OwnedCoastError::*;
+    use morecore_data::{BlockState, biome_by_name};
+    use morecore_types::Dimension;
+
+    const SEA: i32 = 63;
+    let dim = Dimension::Overworld;
+    let center = chunk.pos();
+    if chunk.dimension() != dim || chunk.min_y() != dim.min_y() || chunk.height() != dim.height() {
+        return Err(WrongChunk);
+    }
+    let base = |axis: i32| {
+        let start = axis.checked_mul(16)?;
+        start.checked_add(15)?;
+        Some(start)
+    };
+    let x0 = base(center.x).ok_or(CoordinateOverflow)?;
+    let z0 = base(center.z).ok_or(CoordinateOverflow)?;
+    let stone = BlockState::default_of("stone").ok_or(WrongChunk)?;
+    let grass = BlockState::default_of("grass_block").ok_or(WrongChunk)?;
+    let dirt = BlockState::default_of("dirt").ok_or(WrongChunk)?;
+    let water = BlockState::parse("water[level=0]").ok_or(WrongChunk)?;
+    let plains = biome_by_name("plains").ok_or(WrongChunk)?;
+    let ocean = biome_by_name("ocean").ok_or(WrongChunk)?;
+    let top = dim.min_y() + dim.height() as i32 - 1;
+    let mut surface = Vec::new();
+    let mut noise = Vec::new();
+    for dz in 0..16 {
+        for dx in 0..16 {
+            let (x, z) = (x0 + dx, z0 + dz);
+            let error = UnsupportedColumn { x, z };
+            let y = ((SEA - 17)..=top)
+                .rev()
+                .find(|&y| chunk.block(x, y, z) != BlockState::AIR)
+                .ok_or(error)?;
+            if chunk.block(x, y, z) != stone {
+                return Err(error);
+            }
+            if (SEA + 1..top).contains(&y) && chunk.biome(x, y, z) == plains {
+                for depth in 0..4 {
+                    if chunk.block(x, y - depth, z) != stone {
+                        return Err(error);
+                    }
+                    surface.push(OwnedGenerationBlockWrite {
+                        at: [x, y - depth, z],
+                        expected: stone,
+                        next: if depth == 0 { grass } else { dirt },
+                    });
+                }
+            } else if y < SEA - 1 {
+                for wy in (y + 1)..SEA {
+                    if chunk.biome(x, wy, z) != ocean {
+                        return Err(error);
+                    }
+                    noise.push(OwnedGenerationBlockWrite {
+                        at: [x, wy, z],
+                        expected: BlockState::AIR,
+                        next: water,
+                    });
+                }
+            } else {
+                return Err(error);
+            }
+        }
+    }
+
+    let mut scratch = [chunk.clone()];
+    let stage = GenerationStage::Noise;
+    apply_owned_generation_block_plan(stage, center, dim, &mut scratch, &noise, observe_noise)
+        .map_err(|error| Apply(stage, error))?;
+    let stage = GenerationStage::Surface;
+    apply_owned_generation_block_plan(stage, center, dim, &mut scratch, &surface, observe_surface)
+        .map_err(|error| Apply(stage, error))?;
+    let [resolved] = scratch;
+    *chunk = resolved;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,6 +723,53 @@ mod tests {
                 }
                 assert_eq!(chunk.block(x, 63, z), BlockState::AIR);
             }
+        }
+    }
+
+    #[test]
+    fn owned_coast_runs_both_passes_or_keeps_original_chunk() {
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::Dimension;
+
+        let dim = Dimension::Overworld;
+        let pos = ChunkPos::new(-1, -1);
+        let plains = biome_by_name("plains").unwrap();
+        let ocean = biome_by_name("ocean").unwrap();
+        let mut chunk = crate::Chunk::new_in_dimension(pos, dim.min_y(), dim.height(), plains, dim);
+        let stone = BlockState::default_of("stone").unwrap();
+        for z in -16..0 {
+            for x in -16..0 {
+                if x < -8 {
+                    for y in 67..=71 {
+                        chunk.set_block_deferred_light(x, y, z, stone).unwrap();
+                    }
+                } else {
+                    chunk.set_block_deferred_light(x, 59, z, stone).unwrap();
+                    chunk.set_biome(x, 60, z, ocean);
+                }
+            }
+        }
+        let noise = |_| Some(Biomes);
+        assert!(matches!(
+            stage_owned_plains_ocean_coast(&mut chunk, noise, |_| Some(Biomes)),
+            Err(OwnedCoastError::Apply(
+                Surface,
+                OwnedGenerationApplyError::Dependencies(_)
+            ))
+        ));
+        assert_eq!(chunk.block(-16, 71, -16), stone);
+        assert_eq!(chunk.block(-8, 62, -16), BlockState::AIR);
+        stage_owned_plains_ocean_coast(&mut chunk, noise, |_| Some(Noise)).unwrap();
+        let grass = BlockState::default_of("grass_block").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        let water = BlockState::parse("water[level=0]").unwrap();
+        for z in -16..0 {
+            assert_eq!(chunk.block(-9, 71, z), grass);
+            assert_eq!(chunk.block(-9, 68, z), dirt);
+            assert_eq!(chunk.block(-9, 67, z), stone);
+            assert_eq!(chunk.block(-8, 59, z), stone);
+            assert_eq!(chunk.block(-8, 62, z), water);
+            assert_eq!(chunk.block(-8, 63, z), BlockState::AIR);
         }
     }
 
