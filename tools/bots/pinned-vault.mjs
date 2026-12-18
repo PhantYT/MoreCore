@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -18,6 +18,27 @@ await mkdir(world)
 await symlink(resolve(vault), join(artifacts, 'Vault.jar'))
 await symlink(resolve(paper), join(artifacts, 'paper.jar'))
 await symlink(resolve(lib), join(artifacts, 'lib'))
+const wrongVault = join(scratch, 'wrong-vault')
+const wrongPaper = join(scratch, 'wrong-paper')
+const wrongDependency = join(scratch, 'wrong-dependency')
+for (const [dir, correctVault, correctPaper] of [
+  [wrongVault, false, true], [wrongPaper, true, false], [wrongDependency, true, true]
+]) {
+  await mkdir(dir)
+  for (const [name, source, correct] of [['Vault.jar', vault, correctVault], ['paper.jar', paper, correctPaper]]) {
+    if (correct) await symlink(resolve(source), join(dir, name))
+    else await writeFile(join(dir, name), 'deliberately wrong pin\n')
+  }
+  if (dir !== wrongDependency) {
+    await symlink(resolve(lib), join(dir, 'lib'))
+  } else {
+    await mkdir(join(dir, 'lib'))
+    for (const name of await readdir(resolve(lib))) {
+      if (name === 'gson-2.11.0.jar') await writeFile(join(dir, 'lib', name), 'deliberately wrong dependency pin\n')
+      else await symlink(join(resolve(lib), name), join(dir, 'lib', name))
+    }
+  }
+}
 
 const name = 'VaultWireOp'
 const id = createHash('md5').update('OfflinePlayer:' + name).digest()
@@ -29,12 +50,34 @@ await writeFile(join(world, 'ops.json'), JSON.stringify([{ name, uuid, level: 3 
 const clients = []
 let child, done, finished
 try {
-  for (const phase of ['default', 'non-loopback', 'enabled']) {
-    await writeFile(join(world, 'server.properties'), `online-mode=false\nserver-ip=${phase === 'non-loopback' ? '0.0.0.0' : '127.0.0.1'}\nserver-port=0\nview-distance=2\n`)
+  const refusals = new Map([
+    ['non-loopback', 'direct offline loopback bind'],
+    ['online', 'direct offline loopback bind'],
+    ['proxy-forwarding', 'direct offline loopback bind'],
+    ['proxy-protocol', 'direct offline loopback bind'],
+    ['wrong-vault', 'Vault IPC failed at HELLO J0-1'],
+    ['wrong-paper', 'Vault IPC failed at HELLO J0-1'],
+    ['wrong-dependency', 'Vault IPC failed at HELLO J0-1']
+  ])
+  const noResidualScratch = async (pid, phase) => {
+    assert.ok(pid, `${phase}: no observed server pid`)
+    const prefix = `morecore-pinned-vault-${pid}-`
+    assert.ok(!(await readdir('/dev/shm')).some(name => name.startsWith(prefix)), `${phase}: residual worker scratch`)
+  }
+  for (const phase of ['default', ...refusals.keys(), 'enabled']) {
+    await writeFile(join(world, 'server.properties'), `online-mode=${phase === 'online'}\nserver-ip=${phase === 'non-loopback' ? '0.0.0.0' : '127.0.0.1'}\nserver-port=0\nview-distance=2\n`)
+    const proxy = phase === 'proxy-forwarding'
+      ? '[proxy]\nmode = "bungeecord"\n'
+      : phase === 'proxy-protocol'
+        ? '[network]\nproxy-protocol = true\nproxy-protocol-trusted-ips = ["127.0.0.1"]\n'
+        : ''
+    await writeFile(join(world, 'morecore.toml'), proxy)
     const env = { ...process.env }
     delete env.MORECORE_OWNED_JAVA_FIXTURE
     delete env.MORECORE_PINNED_VAULT_DIR
-    if (phase !== 'default') env.MORECORE_PINNED_VAULT_DIR = artifacts
+    if (phase !== 'default') env.MORECORE_PINNED_VAULT_DIR =
+      phase === 'wrong-vault' ? wrongVault : phase === 'wrong-paper' ? wrongPaper :
+        phase === 'wrong-dependency' ? wrongDependency : artifacts
     let port
     finished = false
     const logs = []
@@ -58,10 +101,12 @@ try {
         await sleep(20)
       }
     }
-    if (phase === 'non-loopback') {
+    if (refusals.has(phase)) {
       await until(() => finished)
       assert.deepEqual(await done, { code: 1, signal: null })
-      assert.ok(logs.some(l => l.includes('direct offline loopback bind')))
+      assert.ok(logs.some(l => l.includes(refusals.get(phase))), phase + ': ' + logs.join(' | '))
+      assert.ok(logs.every(l => !l.includes('Starting Minecraft server on') && !l.includes('Pinned local Vault enabled')))
+      await noResidualScratch(child.pid, phase)
       continue
     }
     await until(() => port && logs.some(line => line.includes('Done (')))
@@ -92,9 +137,10 @@ try {
     await until(() => finished)
     assert.deepEqual(await done, { code: 0, signal: null })
     assert.equal(logs.some(line => line.includes('Pinned local Vault disabled')), phase === 'enabled')
+    await noResidualScratch(child.pid, phase)
     for (const c of clients) if (!c.ended) c.client.end()
   }
-  console.log('PASS: default off, guarded bind, real 1.21.11 /vault-info, guest denied, clean stop')
+  console.log('PASS: default off, network guard refusals, three wrong pins, real 1.21.11 /vault-info, guest denied, no owned scratch remains')
 } finally {
   for (const c of clients) if (!c.ended) c.client.end()
   if (child && !finished) {
