@@ -274,6 +274,22 @@ fn main() {
     transcript(
         &java,
         &classes,
+        b"HELLO J0-1\nTICK batch 2\nLOAD\nENABLE\nSCHEDULE task 32\nSCHEDULE task 31\nTICK batch 4\nTICK batch 8\nTICK batch 2\nTRACE\nDISABLE\nSTOP\n",
+        true,
+        "OK READY\nERR STATE\nOK LOAD\nOK ENABLE\nOK SCHEDULE 32\nOK SCHEDULE 31\nOK BATCH idle|32 31|idle|idle\nERR OPCODE\nOK BATCH 31|idle\nOK TRACE 1 1 0 3 0\nOK DISABLE\nOK STOP\n",
+    );
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nSCHEDULE task 33\nSCHEDULE task 32\nTICK batch 4\nTICK batch 2\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nOK ENABLE\nOK SCHEDULE 33\nOK SCHEDULE 32\nERR CALLBACK\nERR STATE\nOK TRACE 1 1 0 1 1\nOK STOP\n",
+    );
+    println!("J0 owned tick batch: per-tick ordering preserved and failure stops the batch");
+
+    transcript(
+        &java,
+        &classes,
         b"HELLO J0-1\nLOAD fail\nENABLE\nCOMMAND ping\nSCHEDULE 2\nLOAD\nDISABLE\nTRACE\nSTOP\n",
         true,
         "OK READY\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nOK TRACE 1 0 0 0 0\nOK STOP\n",

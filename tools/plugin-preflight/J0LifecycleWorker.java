@@ -280,6 +280,10 @@ public final class J0LifecycleWorker {
                 if (state != State.ENABLED) yield "ERR STATE";
                 yield runScheduled();
             }
+            case "TICK batch 2", "TICK batch 4" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                yield runScheduledBatch(command.endsWith("2") ? 2 : 4);
+            }
             case "DISABLE", "DISABLE fail" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
                 disable(command.equals("DISABLE fail"));
@@ -319,7 +323,20 @@ public final class J0LifecycleWorker {
         return id == LEGACY_TASK ? "OK CANCEL" : "OK CANCEL " + id;
     }
 
+    // Owned, fixed-size scheduler exchange. Preserve every individual tick's
+    // outcome, including idle ticks. A thrown callback stops the loop and the
+    // existing failure path revokes all remaining tasks.
+    private String runScheduledBatch(int count) {
+        var ticks = new StringJoiner("|", "OK BATCH ", "");
+        for (int tick = 0; tick < count; ++tick) ticks.add(scheduledTickOutcome());
+        return ticks.toString();
+    }
+
     private String runScheduled() {
+        return "OK TICK " + scheduledTickOutcome();
+    }
+
+    private String scheduledTickOutcome() {
         var completed = new StringJoiner(" ");
         var it = tasks.entrySet().iterator();
         while (it.hasNext()) {
@@ -332,7 +349,7 @@ public final class J0LifecycleWorker {
             if (task.period == 0) it.remove();
             else task.remaining = task.period;
         }
-        return completed.length() == 0 ? "OK TICK idle" : "OK TICK " + completed;
+        return completed.length() == 0 ? "idle" : completed.toString();
     }
 
     private void disable(boolean fail) {
