@@ -47,7 +47,17 @@ fn stage_nether_batch(
     workers: usize,
     carved: bool,
 ) -> Result<Vec<Chunk>, BatchError> {
-    if !(1..=MAX_CHUNKS).contains(&positions.len()) || !(1..=MAX_WORKERS).contains(&workers) {
+    stage_bounded_nether_batch(seed, positions, workers, carved, MAX_CHUNKS)
+}
+
+fn stage_bounded_nether_batch(
+    seed: i64,
+    positions: &[ChunkPos],
+    workers: usize,
+    carved: bool,
+    max_chunks: usize,
+) -> Result<Vec<Chunk>, BatchError> {
+    if !(1..=max_chunks).contains(&positions.len()) || !(1..=MAX_WORKERS).contains(&workers) {
         return Err(BatchError::Limits);
     }
     let mut seen = BTreeSet::new();
@@ -702,6 +712,80 @@ pub fn stage_selected_nether_stages_preview(
         .try_into()
         .map_err(|_| BatchError::SelectedStagesUnavailable(center))?;
     decorate_lit_nether_selected_from_carved(seed, center, scratch)
+}
+
+/// Prepare and light up to four carved Nether centers in caller order. Overlapping
+/// neighborhoods share original staged terrain, not a mutable light result. Admission
+/// is all-or-nothing; first failed donor follows center and row-major order.
+/// This is an offline batch and does not enqueue or persist any chunks.
+pub fn stage_lit_carved_nether_centers(
+    seed: i64,
+    centers: &[ChunkPos],
+    workers: usize,
+) -> Result<Vec<Chunk>, BatchError> {
+    use std::collections::BTreeMap;
+
+    const MAX_CENTERS: usize = 4;
+    if !(1..=MAX_CENTERS).contains(&centers.len()) || !(1..=MAX_WORKERS).contains(&workers) {
+        return Err(BatchError::Limits);
+    }
+    let mut keys = BTreeSet::new();
+    let mut indices = BTreeMap::new();
+    let mut requested = Vec::new();
+    let mut windows = Vec::with_capacity(centers.len());
+    for &center in centers {
+        if !keys.insert((center.x, center.z)) {
+            return Err(BatchError::Duplicate(center));
+        }
+        let positions = neighborhood(center)?;
+        let mut window = [0; 9];
+        for (slot, pos) in positions.into_iter().enumerate() {
+            if !(-MAX_CHUNK_COORD..=MAX_CHUNK_COORD).contains(&pos.x)
+                || !(-MAX_CHUNK_COORD..=MAX_CHUNK_COORD).contains(&pos.z)
+            {
+                return Err(BatchError::OutOfBounds(pos));
+            }
+            window[slot] = *indices.entry((pos.x, pos.z)).or_insert_with(|| {
+                let index = requested.len();
+                requested.push(pos);
+                index
+            });
+        }
+        windows.push(window);
+    }
+    let scratch = stage_bounded_nether_batch(seed, &requested, workers, true, MAX_CENTERS * 9)?;
+    centers
+        .iter()
+        .zip(windows)
+        .map(|(&center, window)| {
+            finish_lit_seeded_nether_neighborhood(seed, center, window.map(|index| scratch[index].clone()))
+        })
+        .collect()
+}
+
+#[test]
+fn carved_nether_batch_lights_multiple_native_reference_centers_in_caller_order() {
+    // Both positions have an independent native light integration fixture.
+    let centers = [ChunkPos::new(4, -16), ChunkPos::new(-4, -18)];
+    let actual = stage_lit_carved_nether_centers(0, &centers, 2).unwrap();
+    let reversed = [centers[1], centers[0]];
+    let serial = stage_lit_carved_nether_centers(0, &reversed, 1).unwrap();
+    assert_eq!(actual.len(), 2);
+    for ((&center, got), permuted) in centers.iter().zip(&actual).zip(serial.iter().rev()) {
+        let expected = stage_lit_carved_nether_center(0, center, 1).unwrap();
+        assert_eq!(got.pos(), center);
+        assert_eq!(permuted.pos(), center);
+        assert_eq!(got.block_light(), expected.block_light());
+        assert_eq!(got.block_light(), permuted.block_light());
+    }
+    assert!(matches!(
+        stage_lit_carved_nether_centers(0, &[centers[0]; 2], 2),
+        Err(BatchError::Duplicate(pos)) if pos == centers[0]
+    ));
+    assert!(matches!(
+        stage_lit_carved_nether_centers(0, &[centers[0], ChunkPos::new(i32::MAX, 0)], 2),
+        Err(BatchError::OutOfBounds(_))
+    ));
 }
 
 /// Run the selected feature sequence on a caller-owned row-major 3×3
