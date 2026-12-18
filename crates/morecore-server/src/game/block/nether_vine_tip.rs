@@ -77,6 +77,32 @@ pub fn short_chain_falls(
     })
 }
 
+/// A short chain comprises one or two consecutive bodies, the tip, and
+/// a proven air cell beyond it. Return only the number of cells to detach.
+pub fn short_chain_len(
+    root: BlockState,
+    out: Direction,
+    mut read: impl FnMut(i32) -> Option<BlockState>,
+) -> Option<i32> {
+    let first = read(1);
+    let second = read(2);
+    let third = read(3);
+    if short_chain_falls(root, first, second, third, out) {
+        return Some(2);
+    }
+    let body = match out {
+        Direction::Down => "weeping_vines_plant",
+        Direction::Up => "twisting_vines_plant",
+        _ => return None,
+    };
+    if !first.is_some_and(|s| s.is_valid() && s.block().name == body)
+        || !second.is_some_and(|s| s.is_valid() && s.block().name == body)
+    {
+        return None;
+    }
+    short_chain_falls(root, second, third, read(4), out).then_some(3)
+}
+
 pub fn falls(
     support: BlockState,
     tip: Option<BlockState>,
@@ -98,6 +124,39 @@ pub fn falls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_nether_vine_root_loss_admits_only_complete_two_or_three_cell_chains() {
+        let root = BlockState::parse("netherrack").unwrap();
+        let air = Some(BlockState::AIR);
+        for (dir, body, tip, wrong) in [
+            (
+                Direction::Up,
+                "twisting_vines_plant",
+                "twisting_vines",
+                "weeping_vines_plant",
+            ),
+            (
+                Direction::Down,
+                "weeping_vines_plant",
+                "weeping_vines",
+                "twisting_vines_plant",
+            ),
+        ] {
+            let body = BlockState::parse(body);
+            let tip = BlockState::parse(tip);
+            let wrong = BlockState::parse(wrong);
+            let check =
+                |cells: [Option<BlockState>; 4]| short_chain_len(root, dir, |i| cells[(i - 1) as usize]);
+            assert_eq!(check([body, tip, air, None]), Some(2));
+            assert_eq!(check([body, body, tip, air]), Some(3));
+            assert_eq!(check([body, body, tip, None]), None);
+            assert_eq!(check([body, body, tip, body]), None);
+            assert_eq!(check([body, body, body, tip]), None);
+            assert_eq!(check([wrong, body, tip, air]), None);
+            assert_eq!(check([body, None, tip, air]), None);
+        }
+    }
+
     #[test]
     fn exact_nether_basalt_support_applies_to_both_vine_directions() {
         let air = Some(BlockState::AIR);

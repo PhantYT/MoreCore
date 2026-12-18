@@ -1568,24 +1568,24 @@ impl Region {
             let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
             for out in [Direction::Up, Direction::Down] {
                 let [_, dy, _] = out.normal();
-                let Some(end) = pos.y.checked_add(3 * dy).filter(|y| (min_y..=max_y).contains(y)) else {
+                let cell = |offset| {
+                    let y = pos.y.checked_add(offset * dy)?;
+                    (min_y..=max_y)
+                        .contains(&y)
+                        .then_some(BlockPos::new(pos.x, y, pos.z))
+                };
+                let Some(len) = block::nether_vine_tip::short_chain_len(state, out, |offset| {
+                    self.chunks.loaded_terrain_block(cell(offset)?)
+                }) else {
                     continue;
                 };
-                let body = BlockPos::new(pos.x, end - 2 * dy, pos.z);
-                let tip = BlockPos::new(pos.x, end - dy, pos.z);
-                let beyond = BlockPos::new(pos.x, end, pos.z);
-                if [body, tip]
-                    .into_iter()
-                    .all(|cell| self.may_build_at(ctx, i, cell) && !changes.iter().any(|&(p, _)| p == cell))
-                    && block::nether_vine_tip::short_chain_falls(
-                        state,
-                        self.chunks.loaded_terrain_block(body),
-                        self.chunks.loaded_terrain_block(tip),
-                        self.chunks.loaded_terrain_block(beyond),
-                        out,
-                    )
+                let cells = (1..=len).filter_map(cell);
+                if cells.clone().count() == len as usize
+                    && cells.clone().all(|cell| {
+                        self.may_build_at(ctx, i, cell) && !changes.iter().any(|&(p, _)| p == cell)
+                    })
                 {
-                    changes.extend([(body, BlockState::AIR), (tip, BlockState::AIR)]);
+                    changes.extend(cells.map(|cell| (cell, BlockState::AIR)));
                 }
             }
         }
