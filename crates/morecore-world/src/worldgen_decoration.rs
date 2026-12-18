@@ -58,8 +58,63 @@ pub fn seeded_nether_decoration_schedule(
     world_seed: i64,
     pos: ChunkPos,
 ) -> Option<impl Iterator<Item = (NetherDecorationSlot, DecorationRandom)> + use<>> {
+    seed_slots(admitted_slots(neighbor_biomes), world_seed, pos)
+}
+
+/// Dispatch from the actual quart-biome cells of nine prepared Nether chunks,
+/// in row-major order. Both terrain-height snapshots and full Nether envelopes
+/// are accepted, but all neighbors must use the same height and origin.
+/// This API is read-only and does not apply the per-position feature filter.
+pub fn seeded_nether_decoration_for_chunks(
+    chunks: &[crate::Chunk; 9],
+    world_seed: i64,
+) -> Option<impl Iterator<Item = (NetherDecorationSlot, DecorationRandom)> + use<>> {
+    use morecore_types::Dimension;
+
+    let center = chunks[4].pos();
+    let height = chunks[4].height();
+    if height != 128 && height != Dimension::Nether.height() {
+        return None;
+    }
+    for (i, chunk) in chunks.iter().enumerate() {
+        if chunk.pos().x != center.x.checked_add((i % 3) as i32 - 1)?
+            || chunk.pos().z != center.z.checked_add((i / 3) as i32 - 1)?
+            || chunk.dimension() != Dimension::Nether
+            || chunk.min_y() != Dimension::Nether.min_y()
+            || chunk.height() != height
+        {
+            return None;
+        }
+    }
+
+    let mut mask = 0;
+    for chunk in chunks {
+        for section in chunk.sections() {
+            let palette = section.biomes();
+            let mut add = |id| {
+                if let Some(name) = morecore_data::BIOMES.get(usize::from(id)) {
+                    mask |= biome_mask(name);
+                }
+            };
+            if let Some(id) = palette.single() {
+                add(id);
+            } else {
+                for i in 0..crate::section::SECTION_BIOMES {
+                    add(palette.get(i));
+                }
+            }
+        }
+    }
+    seed_slots(slots_for_mask(mask), world_seed, center)
+}
+
+fn seed_slots(
+    slots: impl Iterator<Item = NetherDecorationSlot>,
+    world_seed: i64,
+    pos: ChunkPos,
+) -> Option<impl Iterator<Item = (NetherDecorationSlot, DecorationRandom)>> {
     let seed = DecorationRandom::decoration_seed(world_seed, pos.x.checked_mul(16)?, pos.z.checked_mul(16)?);
-    Some(admitted_slots(neighbor_biomes).map(move |slot| {
+    Some(slots.map(move |slot| {
         (
             slot,
             DecorationRandom::from_decoration_seed(seed, slot.index, slot.step),
@@ -68,10 +123,15 @@ pub fn seeded_nether_decoration_schedule(
 }
 
 fn admitted_slots(neighbor_biomes: [&[&str]; 9]) -> impl Iterator<Item = NetherDecorationSlot> + use<> {
-    let mask = neighbor_biomes
-        .into_iter()
-        .flatten()
-        .fold(0, |mask, name| mask | biome_mask(name));
+    slots_for_mask(
+        neighbor_biomes
+            .into_iter()
+            .flatten()
+            .fold(0, |mask, name| mask | biome_mask(name)),
+    )
+}
+
+fn slots_for_mask(mask: u8) -> impl Iterator<Item = NetherDecorationSlot> {
     CATALOG
         .iter()
         .copied()
@@ -156,6 +216,61 @@ mod tests {
             );
         }
         assert!(lines.next().is_none());
+    }
+
+    #[test]
+    fn native_nether_dispatch_from_actual_quart_biomes() {
+        use morecore_data::biome_by_name;
+        use morecore_types::Dimension;
+
+        let center = ChunkPos::new(-3, 4);
+        let waste = biome_by_name("nether_wastes").unwrap();
+        let delta = biome_by_name("basalt_deltas").unwrap();
+        let mut chunks = std::array::from_fn(|i| {
+            crate::Chunk::new_in_dimension(
+                ChunkPos::new(center.x + (i % 3) as i32 - 1, center.z + (i / 3) as i32 - 1),
+                0,
+                128,
+                waste,
+                Dimension::Nether,
+            )
+        });
+        // A single quart at the upper outer corner must admit basalt features.
+        chunks[8].set_biome(12, 124, 12, delta);
+        let actual: Vec<_> = seeded_nether_decoration_for_chunks(&chunks, -815)
+            .unwrap()
+            .map(|(slot, mut rng)| {
+                format!(
+                    "feature {} {} {} -48,0,64 {:016x}",
+                    slot.step,
+                    slot.index,
+                    slot.placed,
+                    rng.next_u64()
+                )
+            })
+            .collect();
+        let expected: Vec<_> =
+            include_str!("../../../tools/datagen/worldgen-nether-decoration-dispatch-1.21.11.txt")
+                .lines()
+                .skip_while(|line| *line != "case 1")
+                .skip(1)
+                .take_while(|line| !line.starts_with("case "))
+                .collect();
+        assert!(!expected.is_empty());
+        assert_eq!(actual, expected);
+
+        // A removed biome must not remain admitted via an unused palette entry.
+        chunks[8].set_biome(12, 124, 12, waste);
+        let observed: Vec<_> = seeded_nether_decoration_for_chunks(&chunks, -815)
+            .unwrap()
+            .map(|(slot, _)| slot)
+            .collect();
+        assert_eq!(
+            observed,
+            default_nether_decoration_schedule([&["nether_wastes"]; 9])
+        );
+        chunks.swap(0, 1);
+        assert!(seeded_nether_decoration_for_chunks(&chunks, -815).is_none());
     }
 
     #[test]
