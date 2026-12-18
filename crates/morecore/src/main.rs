@@ -234,6 +234,36 @@ fn main() {
                 Some(world_import::check_spawn(Path::new(&source), &dimension, spawn))
             }
         }
+        Some("world-check-managed-spawn") => {
+            fn usage() -> ! {
+                eprintln!(
+                    "Usage: morecore world-check-managed-spawn [--group] <overworld|nether|end> <server-instance>"
+                );
+                std::process::exit(2)
+            }
+            let first = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .unwrap_or_else(|| usage());
+            let grouped = first == "--group";
+            let dimension = if grouped {
+                args.next()
+                    .and_then(|s| s.into_string().ok())
+                    .unwrap_or_else(|| usage())
+            } else {
+                first
+            };
+            let (Some(instance), None) = (args.next(), args.next()) else {
+                usage();
+            };
+            Some(
+                morecore_server::game::persistent_level::check_managed_pregen_spawn(
+                    Path::new(&instance),
+                    &dimension,
+                    grouped,
+                ),
+            )
+        }
         Some("world-check-edit") => {
             fn usage() -> ! {
                 eprintln!(

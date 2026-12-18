@@ -2335,7 +2335,22 @@ impl PersistentLevel {
         require_dir(&root)?;
         require_file(&root.join(OWNER_FILE))?;
         let session = WorldSession::acquire(&root)?;
-        let terrain = dimension_terrain_root(&root, dimension);
+        let (level, metadata) = Self::read_pregen_metadata(&root, dimension)?;
+        Ok(Self {
+            root,
+            level,
+            dimension,
+            metadata,
+            directory_sync_pending: false,
+            _session: session,
+        })
+    }
+
+    fn read_pregen_metadata(
+        root: &Path,
+        dimension: Dimension,
+    ) -> Result<(LevelData, WorldMetadata), PersistentLevelError> {
+        let terrain = dimension_terrain_root(root, dimension);
         require_dir(&terrain)?;
         require_dir(&terrain.join("region"))?;
         check_optional_dir(&root.join("playerdata"))?;
@@ -2346,15 +2361,8 @@ impl PersistentLevel {
         let marker = owned_marker(&level, &uid)?;
         validate_pregen(&level, marker, dimension)?;
         let metadata = extract(&level, dimension)?;
-        reject_pending_chest_journal(&root)?;
-        Ok(Self {
-            root,
-            level,
-            dimension,
-            metadata,
-            directory_sync_pending: false,
-            _session: session,
-        })
+        reject_pending_chest_journal(root)?;
+        Ok((level, metadata))
     }
 
     pub fn world_root(&self) -> &Path {
@@ -3402,6 +3410,62 @@ fn read_pregen_spawn_source(source: &Path) -> Result<(PathBuf, WorldMetadata, u1
         source,
         metadata,
         fixed_pregen_overworld_biome(worldgen).unwrap_or(FlatSettings::default().biome),
+    ))
+}
+
+/// Check the exact saved startup spawn of an already imported, stopped instance.
+pub fn check_managed_pregen_spawn(
+    server_dir: &Path,
+    selected: &str,
+    grouped: bool,
+) -> Result<String, String> {
+    use super::world_disk::WorldDisk;
+    let dimension = selected.parse::<Dimension>().map_err(|error| error.to_string())?;
+    let instance = if grouped {
+        open_pregen_group(server_dir).map_err(|error| error.to_string())?
+    } else {
+        server_dir.canonicalize().map_err(|error| error.to_string())?
+    };
+    let root = instance.join(managed_directory(dimension));
+    require_dir(&root).map_err(|error| error.to_string())?;
+    require_file(&root.join(OWNER_FILE)).map_err(|error| error.to_string())?;
+    let check_stopped = || match root.join(SESSION_FILE).symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+        Ok(_) => Err("Managed world has a session lock; stop it before checking its saved spawn.".into()),
+    };
+    check_stopped()?;
+    let (level, metadata) =
+        PersistentLevel::read_pregen_metadata(&root, dimension).map_err(|error| error.to_string())?;
+    let biome = level
+        .data()
+        .get_compound("WorldGenSettings")
+        .and_then(fixed_pregen_overworld_biome)
+        .unwrap_or(FlatSettings::default().biome);
+    let mut disk =
+        WorldDisk::open_existing_root(root.clone(), dimension).map_err(|error| error.to_string())?;
+    let spawn = metadata.spawn;
+    let pos = spawn.chunk();
+    let chunk = disk
+        .load_chunk(
+            pos,
+            dimension.min_y(),
+            dimension.height(),
+            import_default_biome(dimension, biome),
+        )
+        .map_err(|error| format!("cannot read managed spawn chunk {pos:?}: {error}"))?
+        .ok_or_else(|| format!("managed spawn chunk {pos:?} is missing for {}", dimension.key()))?;
+    check_stopped()?;
+    let landing = match validate_import_spawn(chunk.chunk(), spawn) {
+        Ok(()) => "landing passed the import safety check".into(),
+        Err(reason) => format!("landing would fail the import safety check: {reason}"),
+    };
+    Ok(format!(
+        "Managed spawn {} {} {} ({}): saved terrain present; {landing}. Other chunks not checked. No files written.\n",
+        spawn.x,
+        spawn.y,
+        spawn.z,
+        dimension.key()
     ))
 }
 
@@ -7018,7 +7082,18 @@ mod tests {
         };
         assert_eq!(override_opened.level.spawn(), Some(expected));
         let imported_root = override_opened.world_root().to_owned();
+        assert!(
+            check_managed_pregen_spawn(&override_out, "overworld", false)
+                .unwrap_err()
+                .contains("session lock")
+        );
         drop(override_opened);
+        let preflight = check_managed_pregen_spawn(&override_out, "overworld", false).unwrap();
+        assert!(
+            preflight.contains("3 70 3") && preflight.contains("landing passed"),
+            "{preflight}"
+        );
+        assert!(!imported_root.join(SESSION_FILE).exists());
         {
             use crate::config::{core::CoreFile, properties::Properties};
             let mut config = crate::config::ServerConfig::from_parts(
@@ -7050,6 +7125,12 @@ mod tests {
             let other_before = fs::read(&other_file).unwrap();
             let parked = imported_root.join("parked-spawn.mca");
             fs::rename(&spawn_file, &parked).unwrap();
+            assert!(
+                check_managed_pregen_spawn(&override_out, "overworld", false)
+                    .unwrap_err()
+                    .contains("managed spawn chunk")
+            );
+            assert!(!imported_root.join(SESSION_FILE).exists());
             let error = match open_runtime() {
                 Ok(_) => panic!("missing pregen-only Overworld spawn accepted"),
                 Err(error) => error,
@@ -7307,6 +7388,11 @@ mod tests {
         let root = open_pregen_group(&grouped).unwrap();
         assert!(multiworld_root(&grouped).is_err());
         for dim in Dimension::ALL {
+            let report = check_managed_pregen_spawn(&grouped, dim.key(), true).unwrap();
+            assert!(
+                report.contains(dim.key()) && report.contains("saved terrain present"),
+                "{report}"
+            );
             let member = PersistentLevel::open_pregen_in_dimension(&root, dim).unwrap();
             assert_eq!(member.level.spawn().unwrap().dimension.as_str(), dim.key());
             let member_root = member.world_root().to_owned();
