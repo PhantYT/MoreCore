@@ -542,13 +542,14 @@ impl WorldRuntime {
                     },
                 );
             }
+            let mut disk = level
+                .open_terrain_disk()
+                .map_err(|e| format!("cannot open owned terrain storage for {}: {e}", dim.key()))?;
             if config.pregen_only {
                 // Refuse to join into a placeholder if copied terrain was moved or damaged
                 // after import. Only validate the spawn record here; players may legitimately
                 // change the original floor/ceiling once the world is running.
                 let spawn_chunk = metadata.spawn.chunk();
-                let mut disk = world_disk::WorldDisk::open_in_dimension(level.world_root(), dim)
-                    .map_err(|e| format!("cannot inspect imported spawn for {}: {e}", dim.key()))?;
                 if disk
                     .load_chunk(spawn_chunk, dim.min_y(), dim.height(), info.default_biome())
                     .map_err(|e| {
@@ -570,7 +571,7 @@ impl WorldRuntime {
             info.day_time = metadata.day_time;
             info.spawn = metadata.spawn;
             info.spawn_rotation = level.spawn_rotation();
-            let chunks = PersistentChunks::start(level.world_root(), dim, config.pregen_only)
+            let chunks = PersistentChunks::start_disk(disk, config.pregen_only)
                 .map_err(|e| format!("cannot start world storage for {}: {e}", dim.key()))?;
             root = Some(level.world_root().to_owned());
             let writer = LevelIo::start(level)

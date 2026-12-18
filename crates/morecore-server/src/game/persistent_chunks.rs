@@ -4,9 +4,11 @@
 use std::{
     collections::VecDeque,
     io,
-    path::Path,
     time::{Duration, Instant},
 };
+
+#[cfg(test)]
+use std::path::Path;
 
 use morecore_types::{ChunkPos, Dimension};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -19,6 +21,7 @@ use super::{
     regions::{RegionId, Regionizer, SectionPos},
     storage_io::{Completion, DiskReply, DiskWork, Rejected, StorageIo, SubmitFailure, Ticket},
     world::{ChunkSaveToken, WorldInfo},
+    world_disk::WorldDisk,
 };
 
 const CAPACITY: usize = 96;
@@ -131,9 +134,24 @@ pub(super) struct PersistentChunks {
 }
 
 impl PersistentChunks {
+    #[cfg(test)]
     pub fn start(root: &Path, dimension: Dimension, pregen_only: bool) -> io::Result<Self> {
-        Ok(Self {
-            io: StorageIo::start_in_dimension(root.to_owned(), CAPACITY, dimension)?,
+        Ok(Self::with_storage(
+            StorageIo::start_in_dimension(root.to_owned(), CAPACITY, dimension)?,
+            pregen_only,
+        ))
+    }
+
+    pub(super) fn start_disk(disk: WorldDisk, pregen_only: bool) -> io::Result<Self> {
+        Ok(Self::with_storage(
+            StorageIo::start_disk(disk, CAPACITY)?,
+            pregen_only,
+        ))
+    }
+
+    fn with_storage(io: StorageIo, pregen_only: bool) -> Self {
+        Self {
+            io,
             pregen_only,
             pending: FxHashMap::default(),
             chest_in_flight: None,
@@ -150,7 +168,7 @@ impl PersistentChunks {
             fixture_probe_ack: None,
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
-        })
+        }
     }
 
     /// Queue a chest job only after this owner's earlier disk work has been

@@ -2361,6 +2361,16 @@ impl PersistentLevel {
         &self.root
     }
 
+    /// Hand off a disk rooted in the admitted session, not a path for the
+    /// worker to reopen independently after checking the imported spawn.
+    pub(super) fn open_terrain_disk(&self) -> Result<super::world_disk::WorldDisk, String> {
+        self._session.verify().map_err(|error| error.to_string())?;
+        let disk = super::world_disk::WorldDisk::open_existing_root(self.root.clone(), self.dimension)
+            .map_err(|error| error.to_string())?;
+        self._session.verify().map_err(|error| error.to_string())?;
+        Ok(disk)
+    }
+
     /// Fallback for absent biome palettes only, not a terrain-generation setting.
     pub(super) fn fixed_pregen_biome(&self) -> Option<u16> {
         if self.dimension != Dimension::Overworld {
@@ -5145,6 +5155,40 @@ mod tests {
             drop(world);
             assert!(!root.join(SESSION_FILE).exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_terrain_handoff_does_not_open_another_world_after_admission() {
+        use super::super::storage_io::{DiskReply, DiskWork, StorageIo};
+
+        let f = Fixture::new();
+        let world = f.open().unwrap();
+        let root = world.world_root();
+        let retired = f.0.join("retired");
+        let disk = world.open_terrain_disk().unwrap();
+        fs::rename(root, &retired).unwrap();
+        assert!(world.open_terrain_disk().is_err());
+        assert!(!root.exists());
+        fs::create_dir(root).unwrap();
+
+        let error = StorageIo::start_disk(disk, 1)
+            .err()
+            .expect("worker must not admit a different root");
+        assert!(error.to_string().contains("opened world root was replaced"));
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+        fs::remove_dir(root).unwrap();
+        fs::rename(retired, root).unwrap();
+
+        let mut io = StorageIo::start_disk(world.open_terrain_disk().unwrap(), 1).unwrap();
+        let ticket = io.submit(DiskWork::LoadLevel).map_err(|error| error.why).unwrap();
+        let reply = io.wait().unwrap();
+        assert_eq!(reply.ticket, ticket);
+        let Ok(DiskReply::Level(Some(level))) = reply.result else {
+            panic!("owned level not returned");
+        };
+        assert_eq!(level.level_name(), Some("Test world"));
+        assert!(io.finish().unwrap().is_empty());
     }
 
     #[test]

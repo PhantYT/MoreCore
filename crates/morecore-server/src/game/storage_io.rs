@@ -119,6 +119,20 @@ impl StorageIo {
     }
 
     pub fn start_in_dimension(root: PathBuf, capacity: usize, dimension: Dimension) -> io::Result<Self> {
+        Self::start_with(capacity, move || WorldDisk::open_in_dimension(root, dimension))
+    }
+
+    pub(super) fn start_disk(world: WorldDisk, capacity: usize) -> io::Result<Self> {
+        Self::start_with(capacity, move || {
+            world.verify_ready()?;
+            Ok(world)
+        })
+    }
+
+    fn start_with(
+        capacity: usize,
+        open_world: impl FnOnce() -> Result<WorldDisk, WorldDiskError> + Send + 'static,
+    ) -> io::Result<Self> {
         if capacity == 0 || capacity > 4096 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -132,26 +146,20 @@ impl StorageIo {
         let (open, ready) = crossbeam_channel::bounded(1);
         let join = std::thread::Builder::new()
             .name("morecore-world-io".into())
-            .spawn(move || {
-                let world = match dimension {
-                    Dimension::Overworld => WorldDisk::open(root),
-                    _ => WorldDisk::open_in_dimension(root, dimension),
-                };
-                match world {
-                    Ok(mut world) => {
-                        if open.send(Ok(())).is_err() {
-                            return;
-                        }
-                        while let Ok((ticket, work)) = rx.recv() {
-                            let result = perform(&mut world, work);
-                            if events.send(Completion { ticket, result }).is_err() {
-                                break;
-                            }
+            .spawn(move || match open_world() {
+                Ok(mut world) => {
+                    if open.send(Ok(())).is_err() {
+                        return;
+                    }
+                    while let Ok((ticket, work)) = rx.recv() {
+                        let result = perform(&mut world, work);
+                        if events.send(Completion { ticket, result }).is_err() {
+                            break;
                         }
                     }
-                    Err(error) => {
-                        let _ = open.send(Err(io::Error::other(error)));
-                    }
+                }
+                Err(error) => {
+                    let _ = open.send(Err(io::Error::other(error)));
                 }
             })?;
         match ready.recv() {

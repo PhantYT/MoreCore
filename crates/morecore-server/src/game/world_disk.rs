@@ -530,7 +530,12 @@ impl WorldDisk {
 
     pub fn open_in_dimension(root: impl AsRef<Path>, dimension: Dimension) -> Result<Self, WorldDiskError> {
         fs::create_dir_all(root.as_ref())?;
-        let root = root.as_ref().canonicalize()?;
+        Self::open_existing_root(root.as_ref().canonicalize()?, dimension)
+    }
+
+    /// The caller already validated this exact managed path. Do not follow a
+    /// new final symlink or recreate a root which disappeared after admission.
+    pub(super) fn open_existing_root(root: PathBuf, dimension: Dimension) -> Result<Self, WorldDiskError> {
         #[cfg(unix)]
         let root_handle = File::open(&root)?;
         #[cfg(unix)]
@@ -543,8 +548,12 @@ impl WorldDisk {
             root_identity,
             dimension,
         };
-        world.region_dir(false)?;
+        world.verify_ready()?;
         Ok(world)
+    }
+
+    pub(super) fn verify_ready(&self) -> Result<(), WorldDiskError> {
+        self.region_dir(false).map(drop)
     }
 
     pub fn dimension(&self) -> Dimension {
