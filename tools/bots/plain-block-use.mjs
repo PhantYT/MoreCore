@@ -248,7 +248,8 @@ const lanternDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_LANTERN === '1'
 const candleDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_CANDLE === '1'
 const seededContainedDrain = signDrainFixture || lanternDrainFixture || pickleDrainFixture
 const wetCandleFloorFixture = process.env.MC_PLAIN_WET_CANDLE_FLOOR === '1'
-const candleBucketFixture = wetCandleFloorFixture || process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
+const survivalCandleSnuff = process.env.MC_PLAIN_SURVIVAL_CANDLE_SNUFF === '1'
+const candleBucketFixture = survivalCandleSnuff || wetCandleFloorFixture || process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
 const cakeFixture = cakeHeldFixture || process.env.MC_PLAIN_CAKE_USE === '1'
 const daylightLampFixture = process.env.MC_PLAIN_DAYLIGHT_DETECTOR_LAMPS === '1'
 const periodicDaylightFixture = daylightLampFixture || process.env.MC_PLAIN_DAYLIGHT_DETECTOR_PERIODIC === '1'
@@ -6715,6 +6716,23 @@ async function check (server, actor, viewer, enabled) {
       select(7)
       use(pos, 1)
       await wait(() => exact(false, useEnabled), 'flint control did not match expected candle lit state')
+      if (survivalCandleSnuff) {
+        actor.bot.chat('/gamemode survival')
+        await wait(() => actor.bot.game.gameMode === 'survival', 'candle snuffer did not enter Survival')
+        use(pos, 1)
+        await sendFence()
+        assert.ok(exact(false, useEnabled), 'held Survival ignition tool changed the established control')
+        select(8)
+        use(pos, 1, [0.5, 0.6, 0.5])
+        await sendFence()
+        await wait(() => exact(false, false), 'empty Survival hands did not snuff the exact dry stack')
+        actor.bot.chat('/gamemode creative')
+        await wait(() => actor.bot.game.gameMode === 'creative', 'candle snuffer did not return to Creative')
+        select(7)
+        use(pos, 1)
+        await wait(() => exact(false, useEnabled), 'could not restore the creative ignition control')
+        console.log(`PASS ${actor.version}: Survival empty-hand snuff preserves candle count and dry state (flag ${useEnabled}).`)
+      }
       select(6)
       use(pos, 1)
       await sendFence()

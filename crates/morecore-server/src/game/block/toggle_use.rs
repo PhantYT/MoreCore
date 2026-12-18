@@ -862,6 +862,21 @@ pub(in crate::game) enum CandleUse {
     Extinguish { upper_hit: bool },
 }
 
+/// A live, empty-handed Survival or Creative player may snuff a candle.
+/// Held tools are handled separately so this action never spends durability.
+pub(in crate::game) fn empty_hand_candle_use(
+    mode: morecore_types::GameMode,
+    off_hand_empty: bool,
+    cursor_y: f32,
+) -> Option<CandleUse> {
+    use morecore_types::GameMode;
+    (matches!(mode, GameMode::Creative | GameMode::Survival) && off_hand_empty).then_some(
+        CandleUse::Extinguish {
+            upper_hit: cursor_y > 0.5,
+        },
+    )
+}
+
 /// Local candle transitions: no fire placement, creative tool wear or particles.
 pub(in crate::game) fn use_candle(state: BlockState, action: CandleUse) -> Option<BlockState> {
     if !state.is_valid() {
@@ -970,6 +985,24 @@ mod tests {
         repeaters: true,
         ..HOPPER_BASIC
     };
+
+    #[test]
+    fn survival_empty_hands_snuff_candles_but_not_the_lower_cake() {
+        use morecore_types::GameMode;
+        let ordinary = BlockState::parse("red_candle[candles=2,lit=true,waterlogged=false]").unwrap();
+        let cake = BlockState::parse("red_candle_cake[lit=true]").unwrap();
+        for mode in [GameMode::Creative, GameMode::Survival] {
+            let below = empty_hand_candle_use(mode, true, 0.5).unwrap();
+            let above = empty_hand_candle_use(mode, true, 0.75).unwrap();
+            assert_eq!(use_candle(ordinary, below), ordinary.with("lit", "false"));
+            assert_eq!(use_candle(cake, below), None);
+            assert_eq!(use_candle(cake, above), cake.with("lit", "false"));
+            assert!(empty_hand_candle_use(mode, false, 0.75).is_none());
+        }
+        for mode in [GameMode::Spectator, GameMode::Adventure] {
+            assert!(empty_hand_candle_use(mode, true, 0.75).is_none());
+        }
+    }
 
     #[test]
     fn fence_gate_known_comparator_power_changes_only_on_edges() {

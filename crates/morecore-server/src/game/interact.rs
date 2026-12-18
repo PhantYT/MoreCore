@@ -6379,15 +6379,23 @@ impl Region {
     ) -> bool {
         use block::toggle_use::CandleUse;
         let p = &self.players[player];
-        if p.game_mode != GameMode::Creative || !self.vetted_terrain_item_target(ctx, player, pos) {
+        if !p.vitals.is_alive() || !self.vetted_terrain_item_target(ctx, player, pos) {
             return false;
         }
         let action = match p.inventory.main_hand() {
-            None if p.inventory.off_hand().is_none() => CandleUse::Extinguish {
-                upper_hit: cursor_y > 0.5,
-            },
+            None => {
+                let Some(action) = block::toggle_use::empty_hand_candle_use(
+                    p.game_mode,
+                    p.inventory.off_hand().is_none(),
+                    cursor_y,
+                ) else {
+                    return false;
+                };
+                action
+            }
             Some(held)
-                if held.count == 1
+                if p.game_mode == GameMode::Creative
+                    && held.count == 1
                     && morecore_data::ITEMS
                         .get(usize::from(held.item))
                         .is_some_and(|item| item.name == "flint_and_steel") =>
