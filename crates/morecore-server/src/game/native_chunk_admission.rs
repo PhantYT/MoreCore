@@ -209,6 +209,88 @@ impl NativeSaveFence {
     }
 }
 
+/// At most one selected generation may run or wait to be collected. The
+/// coordinator cannot queue a second full window behind an uncollected result.
+pub(super) struct NativeComputeLane {
+    pool: rayon::ThreadPool,
+    send: crossbeam_channel::Sender<NativeComputeReply>,
+    recv: crossbeam_channel::Receiver<NativeComputeReply>,
+    active: Option<NativeReadKey>,
+    cancelled: bool,
+}
+
+struct NativeComputeReply {
+    key: NativeReadKey,
+    outcome: Result<Option<NativeGenerationReceipt>, BatchError>,
+}
+
+pub(super) enum NativeComputePoll {
+    Pending,
+    Cancelled,
+    Failed(BatchError),
+    Ready(NativeGenerationReceipt),
+}
+
+impl NativeComputeLane {
+    pub(super) fn new() -> Result<Self, rayon::ThreadPoolBuildError> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .thread_name(|_| "morecore-native-preview-dispatch".into())
+            .build()?;
+        let (send, recv) = crossbeam_channel::bounded(1);
+        Ok(Self {
+            pool,
+            send,
+            recv,
+            active: None,
+            cancelled: false,
+        })
+    }
+
+    /// The caller retains ownership of a request refused for capacity or epoch.
+    pub(super) fn submit(
+        &mut self,
+        owner: Option<NonZeroU64>,
+        request: NativeGenerationRequest,
+    ) -> Result<(), NativeGenerationRequest> {
+        let key = request.key();
+        if self.active.is_some() || owner != Some(key.owner) {
+            return Err(request);
+        }
+        self.active = Some(key);
+        self.cancelled = false;
+        let send = self.send.clone();
+        self.pool.spawn(move || {
+            let outcome = request.generate(owner);
+            // Capacity is one and no second task can be admitted before
+            // collection, so the compute thread never waits for the caller.
+            let _ = send.try_send(NativeComputeReply { key, outcome });
+        });
+        Ok(())
+    }
+
+    pub(super) fn poll(&mut self, owner: Option<NonZeroU64>) -> NativeComputePoll {
+        if self.active.is_some_and(|key| owner != Some(key.owner)) {
+            self.cancelled = true;
+        }
+        let Ok(reply) = self.recv.try_recv() else {
+            return NativeComputePoll::Pending;
+        };
+        if self.active != Some(reply.key) {
+            return NativeComputePoll::Pending;
+        }
+        self.active = None;
+        if self.cancelled {
+            return NativeComputePoll::Cancelled;
+        }
+        match reply.outcome {
+            Ok(Some(receipt)) => NativeComputePoll::Ready(receipt),
+            Ok(None) => NativeComputePoll::Cancelled,
+            Err(error) => NativeComputePoll::Failed(error),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{storage_io::DiskFailure, world_disk::WorldDiskError};
@@ -241,6 +323,51 @@ mod tests {
                 present,
             }),
         }
+    }
+
+    #[test]
+    fn native_compute_lane_bounds_outstanding_work_and_discards_old_owner_receipt() {
+        use std::time::{Duration, Instant};
+        let key = key();
+        let other_owner = NonZeroU64::new(2).unwrap();
+        let mut lane = NativeComputeLane::new().unwrap();
+        assert!(
+            lane.submit(Some(other_owner), NativeGenerationRequest(key))
+                .is_err()
+        );
+        assert!(lane.submit(Some(key.owner), NativeGenerationRequest(key)).is_ok());
+        let next = NativeReadKey {
+            owner: other_owner,
+            ticket: key.ticket + 1,
+            ..key
+        };
+        let request = lane
+            .submit(Some(other_owner), NativeGenerationRequest(next))
+            .err()
+            .unwrap();
+        assert_eq!(request.key(), next);
+        let wait = |lane: &mut NativeComputeLane| {
+            let start = Instant::now();
+            loop {
+                match lane.poll(Some(other_owner)) {
+                    NativeComputePoll::Pending => {
+                        assert!(start.elapsed() < Duration::from_secs(10));
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    result => break result,
+                }
+            }
+        };
+        assert!(matches!(wait(&mut lane), NativeComputePoll::Cancelled));
+        assert!(lane.submit(Some(other_owner), request).is_ok());
+        let receipt = match wait(&mut lane) {
+            NativeComputePoll::Ready(receipt) => receipt,
+            NativeComputePoll::Failed(error) => panic!("native compute failed: {error:?}"),
+            _ => panic!("expected the new owner's receipt"),
+        };
+        let terrain = receipt.into_terrain(Some(other_owner), next).unwrap();
+        assert_eq!(terrain.block(-11, 38, -245).block().name, "magma_block");
+        assert!(matches!(lane.poll(Some(other_owner)), NativeComputePoll::Pending));
     }
 
     #[test]
