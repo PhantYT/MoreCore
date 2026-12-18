@@ -3469,6 +3469,53 @@ pub fn check_managed_pregen_spawn(
     ))
 }
 
+/// Reposition the managed spawn while exclusively holding its existing session.
+pub fn relocate_managed_pregen_spawn(
+    server_dir: &Path,
+    selected: &str,
+    coords: [i32; 3],
+    grouped: bool,
+) -> Result<String, String> {
+    let dimension = selected.parse::<Dimension>().map_err(|error| error.to_string())?;
+    let instance = if grouped {
+        open_pregen_group(server_dir).map_err(|error| error.to_string())?
+    } else {
+        server_dir.canonicalize().map_err(|error| error.to_string())?
+    };
+    let mut level =
+        PersistentLevel::open_pregen_in_dimension(&instance, dimension).map_err(|error| error.to_string())?;
+    let [x, y, z] = coords;
+    let spawn = BlockPos::new(x, y, z);
+    let next = checked_import_spawn_metadata(level.metadata(), spawn, dimension)?;
+    let biome = level
+        .fixed_pregen_biome()
+        .unwrap_or(FlatSettings::default().biome);
+    let mut terrain = level.open_terrain_disk()?;
+    let pos = spawn.chunk();
+    let chunk = terrain
+        .load_chunk(
+            pos,
+            dimension.min_y(),
+            dimension.height(),
+            import_default_biome(dimension, biome),
+        )
+        .map_err(|error| format!("cannot read requested spawn chunk {pos:?}: {error}"))?
+        .ok_or_else(|| format!("requested spawn chunk {pos:?} is missing for {}", dimension.key()))?;
+    validate_import_spawn(chunk.chunk(), spawn)
+        .map_err(|reason| format!("unsafe managed spawn: {reason}"))?;
+    if next == level.metadata() {
+        return Ok(format!(
+            "Managed spawn already at {x} {y} {z} ({}). No terrain or metadata changed.\n",
+            dimension.key()
+        ));
+    }
+    level.save(next).map_err(|error| error.to_string())?;
+    Ok(format!(
+        "Managed spawn updated to {x} {y} {z} ({}). Only level.dat changed.\n",
+        dimension.key()
+    ))
+}
+
 /// Check whether the saved Overworld spawn has a complete terrain record, as in implicit import.
 pub fn check_pregen_saved_spawn(source: &Path) -> Result<String, String> {
     let (source, metadata, overworld_biome) = read_pregen_spawn_source(source)?;
@@ -7080,14 +7127,42 @@ mod tests {
             position: BlockPos::new(3, 70, 3),
             ..source_spawn.clone()
         };
+        let expected_angles = (expected.yaw, expected.pitch);
         assert_eq!(override_opened.level.spawn(), Some(expected));
         let imported_root = override_opened.world_root().to_owned();
+        assert!(relocate_managed_pregen_spawn(&override_out, "overworld", [1, 5, 2], false).is_err());
         assert!(
             check_managed_pregen_spawn(&override_out, "overworld", false)
                 .unwrap_err()
                 .contains("session lock")
         );
         drop(override_opened);
+        let level_file = imported_root.join(LEVEL_FILE);
+        let spawn_file = imported_root.join("region/r.0.0.mca");
+        let before_level = fs::read(&level_file).unwrap();
+        let before_terrain = fs::read(&spawn_file).unwrap();
+        for rejected in [[4, 70, 3], [32, 70, 3]] {
+            assert!(relocate_managed_pregen_spawn(&override_out, "overworld", rejected, false).is_err());
+            assert_eq!(fs::read(&level_file).unwrap(), before_level);
+            assert!(!imported_root.join(SESSION_FILE).exists());
+        }
+        let relocated = relocate_managed_pregen_spawn(&override_out, "overworld", [1, 5, 2], false).unwrap();
+        assert!(relocated.contains("updated to 1 5 2"), "{relocated}");
+        let after = LevelData::read(&level_file).unwrap();
+        let relocated_spawn = after.spawn().unwrap();
+        assert_eq!(relocated_spawn.position, BlockPos::new(1, 5, 2));
+        assert_eq!((relocated_spawn.yaw, relocated_spawn.pitch), expected_angles);
+        assert_eq!(after.generation_seed(), Some(-42));
+        let unchanged = fs::read(&level_file).unwrap();
+        assert!(
+            relocate_managed_pregen_spawn(&override_out, "overworld", [1, 5, 2], false)
+                .unwrap()
+                .contains("No terrain or metadata changed")
+        );
+        assert_eq!(fs::read(&level_file).unwrap(), unchanged);
+        assert!(relocate_managed_pregen_spawn(&override_out, "overworld", [3, 70, 3], false).is_ok());
+        assert_eq!(fs::read(&spawn_file).unwrap(), before_terrain);
+        assert!(!imported_root.join(SESSION_FILE).exists());
         let preflight = check_managed_pregen_spawn(&override_out, "overworld", false).unwrap();
         assert!(
             preflight.contains("3 70 3") && preflight.contains("landing passed"),

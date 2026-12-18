@@ -235,6 +235,45 @@ fn main() {
                 Some(world_import::check_spawn(Path::new(&source), &dimension, spawn))
             }
         }
+        Some("world-relocate-managed-spawn") => {
+            fn usage() -> ! {
+                eprintln!(
+                    "Usage: morecore world-relocate-managed-spawn --write [--group] <overworld|nether|end> <X> <Y> <Z> <server-instance>"
+                );
+                std::process::exit(2)
+            }
+            if args.next().as_deref() != Some(std::ffi::OsStr::new("--write")) {
+                usage();
+            }
+            let first = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .unwrap_or_else(|| usage());
+            let grouped = first == "--group";
+            let dimension = if grouped {
+                args.next()
+                    .and_then(|s| s.into_string().ok())
+                    .unwrap_or_else(|| usage())
+            } else {
+                first
+            };
+            let pos = std::array::from_fn(|_| {
+                args.next()
+                    .and_then(|s| s.to_str()?.parse::<i32>().ok())
+                    .unwrap_or_else(|| usage())
+            });
+            let (Some(instance), None) = (args.next(), args.next()) else {
+                usage();
+            };
+            Some(
+                morecore_server::game::persistent_level::relocate_managed_pregen_spawn(
+                    Path::new(&instance),
+                    &dimension,
+                    pos,
+                    grouped,
+                ),
+            )
+        }
         Some("world-check-managed-spawn") => {
             fn usage() -> ! {
                 eprintln!(
