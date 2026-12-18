@@ -683,7 +683,17 @@ impl PersistentChunks {
                     return Ok(());
                 }
                 let loaded = match work.result {
-                    Ok(DiskReply::Chunk(chunk)) => chunk,
+                    Ok(DiskReply::Chunk(chunk)) => {
+                        if chunk
+                            .as_ref()
+                            .is_some_and(|snapshot| snapshot.chunk().pos() != pos)
+                        {
+                            return Err(io::Error::other(format!(
+                                "world IO returned a different chunk for {pos:?}"
+                            )));
+                        }
+                        chunk
+                    }
                     Err(fail) if portal => {
                         tracing::warn!("portal preload refused chunk {pos:?}: {}", fail.error);
                         let now = Instant::now();
@@ -1197,6 +1207,50 @@ mod tests {
         let error = io.finish(&mut regions, &world, 2).unwrap_err();
         assert!(error.to_string().contains("requires recovery"));
         assert_eq!(read_pending(&root).unwrap().as_deref(), Some(prior.as_slice()));
+    }
+
+    #[test]
+    fn foreign_chunk_load_cannot_cross_the_ticket_ownership_boundary() {
+        use super::super::world_disk::StoredChunk;
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let requested = ChunkPos::new(0, 0);
+        let foreign = ChunkPos::new(64, 0);
+        let id = regions.create();
+        regions
+            .get_mut(id)
+            .unwrap()
+            .sections
+            .add_ref(SectionPos::of(requested));
+        regions.resolve(1);
+        let owner = regions.owner_of(SectionPos::of(requested)).unwrap();
+        assert_ne!(regions.owner_of(SectionPos::of(foreign)), Some(owner));
+
+        for (ticket, pos) in [(0, foreign), (1, requested)] {
+            io.pending.insert(ticket, Pending::Load(requested));
+            io.loading.insert(requested);
+            let work = Completion {
+                ticket,
+                result: Ok(DiskReply::Chunk(Some(Box::new(StoredChunk::new(
+                    world.flat_generator().generate(pos),
+                ))))),
+            };
+            let result = io.apply_result(&mut regions, &world, 1, work, false);
+            let chunks = &regions.get_mut(owner).unwrap().chunks;
+            assert!(!chunks.is_loaded(foreign));
+            assert!(!io.loading.contains(&requested));
+            assert!(!io.pending.contains_key(&ticket));
+            if pos == foreign {
+                assert!(result.unwrap_err().to_string().contains("different chunk"));
+                assert!(!chunks.is_loaded(requested));
+            } else {
+                result.unwrap();
+                assert!(chunks.is_loaded(requested));
+            }
+        }
     }
 
     #[test]
