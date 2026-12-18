@@ -92,7 +92,7 @@ def check_owned_phase_archives(root, java, javac, plan, java_release):
     positive = subprocess.run(callbacks + ["success"] + plan, cwd=root, capture_output=True, timeout=10)
     assert positive.returncode == 0 and not positive.stderr, positive.stderr
     assert positive.stdout.decode().splitlines() == plan + [
-        "commands-dispatched", "command-denial-usage-and-failure-contained", "commands-revoked",
+        "commands-dispatched", "nested-archive-scope-restored", "command-denial-usage-and-failure-contained", "commands-revoked",
         "disable:Provider", "disable:Consumer", "archives-closed"]
     negative = subprocess.run(callbacks + ["consumer-fails"] + plan, cwd=root, capture_output=True, timeout=10)
     assert negative.returncode == 0 and not negative.stderr, negative.stderr
@@ -113,6 +113,7 @@ def check_owned_phase_archives(root, java, javac, plan, java_release):
         "disable:Consumer:failed", "archives-closed"]
     print("Owned phase commands: dispatched after both enables, withheld on failure, revoked before disable")
     print("Owned host dispatch: authorized sender and argument passed; denial, usage and callback failure isolated")
+    print("Owned nested archive scope: both directions restore outer and host loaders after success and failure")
     print("Owned phase rollback: both cleanup failures suppressed in order; both archives closed")
     malformed = subprocess.run(callbacks + ["success"] + plan[:-1], cwd=root, capture_output=True, timeout=10)
     assert malformed.returncode != 0 and not malformed.stdout

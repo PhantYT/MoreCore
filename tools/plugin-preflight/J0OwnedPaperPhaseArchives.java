@@ -66,6 +66,30 @@ public final class J0OwnedPaperPhaseArchives {
         }
     }
 
+    // A nested dependency callback may switch loaders but must leave the
+    // outer callback's context intact, including on an inner callback failure.
+    private static void verifyNestedArchiveScope(Archive outer, Archive inner)
+            throws ReflectiveOperationException {
+        var thread = Thread.currentThread();
+        var host = thread.getContextClassLoader();
+        scoped(outer.loader, () -> {
+            var service = outer.entry.getMethod("contextService");
+            require(service.invoke(null).equals(outer.name));
+            require(inner.statusCommand("operator", "summary").equals(inner.name + ":status:operator:summary"));
+            require(thread.getContextClassLoader() == outer.loader && service.invoke(null).equals(outer.name));
+            try {
+                inner.statusCommand("operator", "fail");
+                throw new AssertionError("nested callback did not fail");
+            } catch (InvocationTargetException error) {
+                require(error.getCause() instanceof IllegalStateException
+                    && "owned command failed".equals(error.getCause().getMessage()));
+                require(thread.getContextClassLoader() == outer.loader && service.invoke(null).equals(outer.name));
+            }
+            return null;
+        });
+        require(thread.getContextClassLoader() == host);
+    }
+
     // The host publishes the fixed, scoped command set only after both enable phases succeed.
     // The map stays private so admission cannot escape to an older or partially enabled archive.
     private enum Sender {
@@ -236,6 +260,9 @@ public final class J0OwnedPaperPhaseArchives {
                     .equals("Consumer:status:operator:detail"));
                 require(thread.getContextClassLoader() == host);
                 trace.add("commands-dispatched");
+                verifyNestedArchiveScope(provider, consumer);
+                verifyNestedArchiveScope(consumer, provider);
+                trace.add("nested-archive-scope-restored");
                 trace.add("command-denial-usage-and-failure-contained");
                 commands.revoke();
                 commands.requireHidden();
