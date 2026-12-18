@@ -1,6 +1,6 @@
 //! One short-lived passive chicken in the volatile Overworld. Manually requested steps and
 //! explicitly enabled wandering use the same validated, bounded movement; ownership is global
-//! so it cannot be duplicated by region changes. No pathfinding or player interaction.
+//! so it cannot be duplicated by region changes. Interactions are bounded; no pathfinding or breeding.
 
 use morecore_protocol::codec::angle_byte;
 use morecore_protocol::packets::play::{
@@ -80,7 +80,7 @@ pub(super) enum ViewUpdate {
     Unchanged,
     Step,
     Look,
-    Fed,
+    Fed { turned: bool },
 }
 
 pub(super) struct Chicken {
@@ -208,9 +208,13 @@ impl Chicken {
         self.creator == actor && !self.fed
     }
 
-    pub fn mark_fed(&mut self, now: u64) {
+    /// Only call after committing the attested seed. Facing never moves the fixture.
+    pub fn mark_fed(&mut self, eyes: [f64; 3], now: u64) -> ViewUpdate {
         self.fed = true;
         self.next_contact = now.saturating_add(10);
+        ViewUpdate::Fed {
+            turned: self.face_actor(eyes, now),
+        }
     }
 
     pub fn face_actor(&mut self, [x, y, z]: [f64; 3], now: u64) -> bool {
@@ -277,8 +281,12 @@ impl Chicken {
         } else if self.viewers.contains(&player.id) {
             match update {
                 ViewUpdate::Unchanged => return,
-                ViewUpdate::Fed => {
-                    // Vanilla animal feedback only; no love timer or reproduction exists.
+                ViewUpdate::Fed { turned } => {
+                    if turned {
+                        self.send_look(player);
+                        self.send_head(player);
+                    }
+                    // Present feedback once; no love timer or reproduction exists.
                     player.conn.send(&EntityEvent {
                         entity_id: self.id,
                         event: 18,
@@ -293,17 +301,9 @@ impl Chicken {
                     pitch: self.pitch,
                     on_ground: true,
                 }),
-                ViewUpdate::Look => player.conn.send(&MoveEntity {
-                    entity_id: self.id,
-                    delta: None,
-                    rotation: Some((self.yaw, self.pitch)),
-                    on_ground: true,
-                }),
+                ViewUpdate::Look => self.send_look(player),
             }
-            player.conn.send(&RotateHead {
-                entity_id: self.id,
-                head_yaw: self.yaw,
-            });
+            self.send_head(player);
         } else {
             if self.viewers.len() >= VIEWERS {
                 return;
@@ -313,6 +313,21 @@ impl Chicken {
                 player.conn.send(&spawn);
             }
         }
+    }
+    fn send_look(&self, player: &mut Player) {
+        player.conn.send(&MoveEntity {
+            entity_id: self.id,
+            delta: None,
+            rotation: Some((self.yaw, self.pitch)),
+            on_ground: true,
+        });
+    }
+
+    fn send_head(&self, player: &mut Player) {
+        player.conn.send(&RotateHead {
+            entity_id: self.id,
+            head_yaw: self.yaw,
+        });
     }
 }
 
@@ -326,9 +341,30 @@ mod tests {
         let mut entity = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, chicken);
         assert!(entity.may_feed(21));
         assert!(!entity.may_feed(22));
-        entity.mark_fed(20);
+        assert!(matches!(
+            entity.mark_fed([0.5, 4.0 + EYE_HEIGHT, 0.5], 20),
+            ViewUpdate::Fed { turned: false }
+        ));
         assert!(!entity.may_feed(21));
         assert!(!entity.may_feed(22));
+        assert_eq!(entity.next_contact, 30);
+    }
+
+    #[test]
+    fn committed_feed_rotates_to_feeder_without_moving_and_keeps_lifetime_cap() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let start = BlockPos::new(2, 4, 0);
+        let mut entity = Chicken::new(41, 5, start, 0, canonical);
+        assert!(entity.may_feed(5));
+        assert!(matches!(
+            entity.mark_fed([0.5, 5.62, 0.5], 20),
+            ViewUpdate::Fed { turned: true }
+        ));
+        assert_eq!(entity.position(), center(start));
+        assert_eq!(entity.feet(), start);
+        assert_eq!((angle_byte(entity.yaw), angle_byte(entity.pitch)), (64, 237));
+        assert!(!entity.may_feed(5));
+        assert!(!entity.may_feed(99));
         assert_eq!(entity.next_contact, 30);
     }
 

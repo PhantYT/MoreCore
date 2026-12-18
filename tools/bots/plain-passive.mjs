@@ -347,14 +347,25 @@ try {
     feed(0)
     await until(() => seedsIn(36) === 1 && watchers.every(c => count(c, 'fed', first.id) === 1),
       'A valid owner feed did not commit one seed and emit one event to all clients', watchers)
+    for (const watcher of watchers) {
+      const events = watcher.events
+      const look = events.findIndex(e => e.id === first.id && e.event === 'look')
+      const head = events.findIndex(e => e.id === first.id && e.event === 'head')
+      const fed = events.findIndex(e => e.id === first.id && e.event === 'fed')
+      assert.ok(look > 0 && head > look && fed > head)
+      assert.deepEqual(events[look], { event: 'look', id: first.id, yaw: 64, pitch: 237, ground: true })
+      assert.equal(events[head].yaw, 64)
+    }
+    expectedPose = { ...first, yaw: 64, pitch: 237, head: 64 }
     // Wait beyond the contact cooldown to prove the lifetime feed cap, not
     // just rejection in the same tick.
     await sleep(600)
     feed(0)
     await fence()
     assert.equal(seedsIn(36), 1)
-    assert.ok(watchers.every(c => count(c, 'fed', first.id) === 1 && count(c, 'move', first.id) === 0))
+    assert.ok(watchers.every(c => count(c, 'fed', first.id) === 1 && count(c, 'look', first.id) === 1 && count(c, 'move', first.id) === 0))
     assert.equal(count(far, 'fed', first.id), 0)
+    assert.equal(count(far, 'look', first.id), 0)
   }
 
   const legacy = near[0]
@@ -431,7 +442,7 @@ try {
   console.log('PASS passive chicken: native spawn after chunk (three versions), isolation, cap, matched removal/re-entry/dimension/reconnect, explicit despawn.')
   if (stepping) console.log('PASS passive step: obstacle and missing floor reject; one valid step and east-facing angle observed across all three versions; re-entry keeps the new pose.')
   if (wandering) console.log('PASS passive wander: starts disabled, skips blocked east, moves south with wire updates across three versions, stops when disabled, persists pose only in the current session.')
-  if (feeding) console.log('PASS passive feed: one server-attested owner wheat seed spent, one native animal feedback for each tracked client, no repeat/offhand/far effects.')
+  if (feeding) console.log('PASS passive feed: one server-attested owner wheat seed spent, one gaze and animal feedback for each tracked client, no movement or repeat/offhand/far effects.')
   if (touching) {
     assert.equal(count(admin, 'look', first.id), 1)
     assert.equal(count(admin, 'head', first.id), 1)

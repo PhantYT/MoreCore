@@ -1704,8 +1704,7 @@ impl Game {
             self.passive_chicken
                 .as_mut()
                 .expect("validated passive target")
-                .mark_fed(self.tick);
-            passive_fixture::ViewUpdate::Fed
+                .mark_fed(eyes, self.tick)
         } else {
             if !entity.face_actor(eyes, self.tick) {
                 return;
