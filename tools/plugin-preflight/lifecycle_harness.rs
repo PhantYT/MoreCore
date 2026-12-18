@@ -252,6 +252,26 @@ fn main() {
     );
     println!("J0 owned scheduler: repeated at ticks 2 and 5, cancelled, one-shot resumed");
     transcript(
+        &java, &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nSCHEDULE task 32\nSCHEDULE task 31\nSCHEDULE task 32\nSCHEDULE task 33\nCANCEL task 33\nTICK\nTICK\nSCHEDULE task 32\nCANCEL task 31\nTICK\nTICK\nTICK\nTRACE\nDISABLE\nSTOP\n",
+        true,
+        concat!(
+            "OK READY\nOK LOAD\nOK ENABLE\nOK SCHEDULE 32\nOK SCHEDULE 31\nERR PENDING\nERR CAPACITY\n",
+            "ERR EMPTY\nOK TICK idle\nOK TICK 32 31\nOK SCHEDULE 32\nOK CANCEL 31\nOK TICK idle\n",
+            "OK TICK 32\nOK TICK idle\nOK TRACE 1 1 0 3 0\nOK DISABLE\nOK STOP\n"
+        ),
+    );
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nSCHEDULE task 33\nSCHEDULE task 32\nTICK\nTICK\nTICK\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nOK ENABLE\nOK SCHEDULE 33\nOK SCHEDULE 32\nOK TICK idle\nERR CALLBACK\nERR STATE\nOK TRACE 1 1 0 1 1\nOK STOP\n",
+    );
+    println!(
+        "J0 owned scheduler: concurrent IDs bounded and ordered; selective cancellation and failure revoke safely"
+    );
+    transcript(
         &java,
         &classes,
         b"HELLO J0-1\nLOAD fail\nENABLE\nCOMMAND ping\nSCHEDULE 2\nLOAD\nDISABLE\nTRACE\nSTOP\n",

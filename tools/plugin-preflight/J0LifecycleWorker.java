@@ -4,6 +4,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.TreeSet;
+import java.util.LinkedHashMap;
+import java.util.StringJoiner;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -16,9 +18,20 @@ public final class J0LifecycleWorker {
     private enum State { NEW, READY, LOADED, ENABLING, ENABLED, DISABLED, FAILED_LOAD, STOPPED }
     private enum TransportFixture { NORMAL, HANG_AFTER_READY, OVERSIZED_READY, OVERSIZED_READY_THEN_HANG, STDERR_THEN_HANG, INVALID_ENABLE_WITNESS, EXTRA_AFTER_STOP }
     private State state = State.NEW;
-    private int due;
-    private int period;
-    private boolean failScheduled;
+    private static final int LEGACY_TASK = 0;
+    private static final int MAX_SCHEDULED = 2;
+    private final LinkedHashMap<Integer, ScheduledTask> tasks = new LinkedHashMap<>();
+
+    private static final class ScheduledTask {
+        int remaining = 2;
+        final int period;
+        final boolean fail;
+
+        ScheduledTask(int period, boolean fail) {
+            this.period = period;
+            this.fail = fail;
+        }
+    }
     private boolean fixturePresent;
     private int newestSession;
     private int activeSession;
@@ -247,26 +260,25 @@ public final class J0LifecycleWorker {
             }
             case "SCHEDULE 2", "SCHEDULE repeat", "SCHEDULE repeat-fail" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
-                if (due != 0) yield "ERR PENDING";
-                due = 2;
-                period = command.equals("SCHEDULE 2") ? 0 : 3;
-                failScheduled = command.equals("SCHEDULE repeat-fail");
-                yield "OK SCHEDULE";
+                yield schedule(LEGACY_TASK, command.equals("SCHEDULE 2") ? 0 : 3,
+                    command.equals("SCHEDULE repeat-fail"));
+            }
+            case "SCHEDULE task 31", "SCHEDULE task 32", "SCHEDULE task 33" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                int id = taskId(command);
+                yield schedule(id, id == 31 ? 3 : 0, id == 33);
             }
             case "CANCEL" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
-                if (due == 0) yield "ERR EMPTY";
-                clearSchedule();
-                yield "OK CANCEL";
+                yield cancel(LEGACY_TASK);
+            }
+            case "CANCEL task 31", "CANCEL task 32", "CANCEL task 33" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                yield cancel(taskId(command));
             }
             case "TICK" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
-                if (due > 0 && --due == 0) {
-                    hooks.onScheduledCallback(failScheduled);
-                    due = period;
-                    yield "OK TICK callback";
-                }
-                yield "OK TICK idle";
+                yield runScheduled();
             }
             case "DISABLE", "DISABLE fail" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
@@ -290,14 +302,41 @@ public final class J0LifecycleWorker {
         };
     }
 
-    private void clearSchedule() {
-        due = 0;
-        period = 0;
-        failScheduled = false;
+    private static int taskId(String command) {
+        // Only the three fixed fixture commands above can reach this parser.
+        return 30 + command.charAt(command.length() - 1) - '0';
+    }
+
+    private String schedule(int id, int period, boolean fail) {
+        if (tasks.containsKey(id)) return "ERR PENDING";
+        if (tasks.size() == MAX_SCHEDULED) return "ERR CAPACITY";
+        tasks.put(id, new ScheduledTask(period, fail));
+        return id == LEGACY_TASK ? "OK SCHEDULE" : "OK SCHEDULE " + id;
+    }
+
+    private String cancel(int id) {
+        if (tasks.remove(id) == null) return "ERR EMPTY";
+        return id == LEGACY_TASK ? "OK CANCEL" : "OK CANCEL " + id;
+    }
+
+    private String runScheduled() {
+        var completed = new StringJoiner(" ");
+        var it = tasks.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            var task = entry.getValue();
+            if (--task.remaining != 0) continue;
+            hooks.onScheduledCallback(task.fail);
+            int id = entry.getKey();
+            completed.add(id == LEGACY_TASK ? "callback" : Integer.toString(id));
+            if (task.period == 0) it.remove();
+            else task.remaining = task.period;
+        }
+        return completed.length() == 0 ? "OK TICK idle" : "OK TICK " + completed;
     }
 
     private void disable(boolean fail) {
-        clearSchedule();
+        tasks.clear();
         fixturePresent = false;
         activeSession = 0;
         // Revoke callback admission before teardown; even a failing teardown
