@@ -14,7 +14,8 @@ pub(super) struct Stand {
     pub feet: BlockPos,
     pub visible: bool,
     pub arms: bool,
-    sent_arms: bool,
+    pub base_plate: bool,
+    sent_flags: u8,
     uuid: u128,
     yaw: f32,
     end_tick: u64,
@@ -29,7 +30,8 @@ impl Stand {
             feet,
             visible: false,
             arms: false,
-            sent_arms: false,
+            base_plate: true,
+            sent_flags: 0,
             uuid: rand::random::<u128>().max(1),
             yaw: 90.0,
             end_tick: start.saturating_add(TIME_TO_LIVE),
@@ -59,20 +61,18 @@ impl Stand {
     }
 
     /// On re-tracking the client has a fresh entity with the default flags.
-    pub fn arms_update(&mut self, version: ProtocolVersion, fresh_spawn: bool) -> Option<SetEntityData> {
+    pub fn flags_update(&mut self, version: ProtocolVersion, fresh_spawn: bool) -> Option<SetEntityData> {
         if fresh_spawn {
-            self.sent_arms = false;
+            self.sent_flags = 0;
         }
-        if self.sent_arms == self.arms {
+        let flags = (u8::from(self.arms) << 2) | (u8::from(!self.base_plate) << 3);
+        if self.sent_flags == flags {
             return None;
         }
-        self.sent_arms = self.arms;
+        self.sent_flags = flags;
         Some(SetEntityData {
             entity_id: self.id,
-            entries: vec![(
-                entity_data::armor_stand_flags(version),
-                MetaValue::Byte(if self.arms { 0x04 } else { 0 }),
-            )],
+            entries: vec![(entity_data::armor_stand_flags(version), MetaValue::Byte(flags))],
         })
     }
 
@@ -106,22 +106,51 @@ mod tests {
             (ProtocolVersion::V1_21_11, 0x61, 15),
         ] {
             let mut stand = Stand::new(73, 1, BlockPos::new(0, 4, 0), 30, 0);
-            assert!(stand.arms_update(version, true).is_none());
+            assert!(stand.flags_update(version, true).is_none());
             stand.arms = true;
             for fresh in [false, true] {
-                let state = stand.arms_update(version, fresh).unwrap();
+                let state = stand.flags_update(version, fresh).unwrap();
                 assert_eq!(state.id(version), Some(packet_id));
                 let mut wire = Vec::new();
                 state.encode_body(&mut wire, version).unwrap();
                 assert_eq!(wire, [73, index, 0, 4, 0xff]);
-                assert!(stand.arms_update(version, false).is_none());
+                assert!(stand.flags_update(version, false).is_none());
             }
             stand.arms = false;
-            let state = stand.arms_update(version, false).unwrap();
+            let state = stand.flags_update(version, false).unwrap();
             let mut wire = Vec::new();
             state.encode_body(&mut wire, version).unwrap();
             assert_eq!(wire, [73, index, 0, 0, 0xff]);
-            assert!(stand.arms_update(version, true).is_none());
+            assert!(stand.flags_update(version, true).is_none());
+        }
+    }
+
+    #[test]
+    fn armor_stand_base_plate_is_independent_and_survives_retracking() {
+        for version in [
+            ProtocolVersion::V1_16_5,
+            ProtocolVersion::V1_21_4,
+            ProtocolVersion::V1_21_11,
+        ] {
+            let mut stand = Stand::new(73, 1, BlockPos::new(0, 4, 0), 30, 0);
+            let flags = |stand: &mut Stand, fresh| {
+                let packet = stand.flags_update(version, fresh)?;
+                let mut wire = Vec::new();
+                packet.encode_body(&mut wire, version).unwrap();
+                wire.get(3).copied()
+            };
+            assert_eq!(flags(&mut stand, true), None);
+            stand.base_plate = false;
+            assert_eq!(flags(&mut stand, false), Some(8));
+            stand.arms = true;
+            assert_eq!(flags(&mut stand, false), Some(12));
+            assert_eq!(flags(&mut stand, true), Some(12));
+            assert_eq!(flags(&mut stand, false), None);
+            stand.arms = false;
+            assert_eq!(flags(&mut stand, false), Some(8));
+            stand.base_plate = true;
+            assert_eq!(flags(&mut stand, false), Some(0));
+            assert_eq!(flags(&mut stand, true), None);
         }
     }
 

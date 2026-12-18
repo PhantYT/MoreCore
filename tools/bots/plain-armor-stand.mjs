@@ -11,7 +11,8 @@ import mcData from 'minecraft-data'
 import { openClient, versions } from './local-client.mjs'
 
 const binary = resolve(process.env.MC_ARMOR_STAND_BINARY ?? 'target/debug/morecore')
-const testArms = process.env.MC_ARMOR_STAND_ARMS === '1'
+const testBasePlate = process.env.MC_ARMOR_STAND_BASEPLATE === '1'
+const testArms = testBasePlate || process.env.MC_ARMOR_STAND_ARMS === '1'
 const testLifecycle = process.env.MC_ARMOR_STAND_LIFECYCLE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-armor-stand-'))
 const ops = versions.map((_, i) => {
@@ -137,10 +138,19 @@ async function run (enabled) {
         say(owner, 'arms on')
         await until(() => owner.responses.filter(s => s.includes('now shows its arms')).length > repeated, 'Repeated arms command was not recognized')
       }
+      if (testBasePlate) {
+        const denied = another.responses.filter(s => s.includes('No static armor stand belongs to you.')).length
+        say(another, 'baseplate off')
+        await until(() => another.responses.filter(s => s.includes('No static armor stand belongs to you.')).length > denied, 'Non-owner base plate command was not refused')
+        assert.deepEqual(arms(owner), [4])
+        say(owner, 'baseplate off')
+        await until(() => arms(owner).length === 2, 'Visible stand did not hide base plate')
+        assert.deepEqual(arms(owner), [4, 12])
+      }
       await sleep(150)
       assert.equal(owner.stands.length, 1)
       assert.equal(owner.destroyed.filter(id => id === first.id).length, 0)
-      if (testArms) assert.deepEqual(arms(owner), [4])
+      if (testArms) assert.deepEqual(arms(owner), testBasePlate ? [4, 12] : [4])
       for (const p of clients) if (p !== owner) assert.ok(p.stands.every(s => s.id !== first.id))
       // Relocation within the same world is a native untrack/retrack; the entity identity survives.
       proc.stdin.write(`tp ${owner.username} 256.5 4 0.5\n`)
@@ -148,7 +158,18 @@ async function run (enabled) {
       proc.stdin.write(`tp ${owner.username} 0.5 4 0.5\n`)
       await until(() => owner.x === 0.5 && owner.stands.length === 2, 'Returning owner did not retrack the stand')
       assert.deepEqual(owner.stands[1], first)
-      if (testArms) {
+      if (testBasePlate) {
+        await until(() => arms(owner).length === 3, 'Returning stand did not recover its combined flags')
+        assert.deepEqual(arms(owner), [4, 12, 12])
+        say(owner, 'arms off')
+        await until(() => arms(owner).length === 4, 'Removing arms unexpectedly retained flags')
+        assert.deepEqual(arms(owner), [4, 12, 12, 8])
+        say(owner, 'baseplate on')
+        await until(() => arms(owner).length === 5, 'Visible stand did not restore base plate')
+        assert.deepEqual(arms(owner), [4, 12, 12, 8, 0])
+        assert.ok(clients.filter(c => c !== owner).every(c => armPackets(c).length === 0))
+        console.log(`PASS ${owner.version}: base plate and arms update independently and survive retracking.`)
+      } else if (testArms) {
         await until(() => arms(owner).length === 2, 'Returning stand did not recover its arms')
         assert.deepEqual(arms(owner), [4, 4])
         assert.deepEqual(owner.lifecycle.filter(([, id]) => id === first.id).map(([kind]) => kind),
