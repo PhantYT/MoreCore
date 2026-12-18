@@ -23,6 +23,28 @@ struct Resume {
     pending: BTreeSet<RegionId>,
 }
 
+/// Notifications that need a ready parking generation but never grant a host
+/// read lease. A mutable world event must use its dedicated placement path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PluginNotification {
+    Join,
+    Quit,
+    Chat,
+}
+
+impl PluginNotification {
+    fn interest(self) -> EventKind {
+        match self {
+            Self::Join => EventKind::Join,
+            Self::Quit => EventKind::Quit,
+            Self::Chat => EventKind::Chat,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NotificationNotAdmitted;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BlockPlaceDecision {
     Proceed,
@@ -87,6 +109,22 @@ impl PluginCoordination {
 
     pub fn may_read_region(&self, actor: Actor, ticket: Ticket, region: RegionId) -> bool {
         self.parking.allows_region(&self.gate, actor, ticket, region)
+    }
+
+    /// Invoke an interested notification only under this actor's ready ticket.
+    /// No interest is a successful skip, distinct from failed admission.
+    pub fn dispatch_notification<T>(
+        &self,
+        actor: Actor,
+        ticket: Ticket,
+        interest: &EventInterest,
+        notification: PluginNotification,
+        notify: impl FnOnce() -> T,
+    ) -> Result<Option<T>, NotificationNotAdmitted> {
+        if !self.may_call(actor, ticket) {
+            return Err(NotificationNotAdmitted);
+        }
+        Ok(interest.if_interested(notification.interest(), notify))
     }
 
     /// Ask about a proposed placement only inside the actor's ready region scope.
@@ -188,6 +226,41 @@ impl PluginCoordination {
 mod tests {
     use super::*;
     use crate::plugin_gate::Admission::{Acquired, Queued};
+
+    #[test]
+    fn notification_preserves_pending_foreign_uninterested_and_revoked_outcomes() {
+        let mut coordinator = PluginCoordination::default();
+        let [owner, foreign] = [Actor(5), Actor(6)];
+        let [own, peer] = [RegionId(7), RegionId(8)];
+        let interest = EventInterest::default();
+        assert_eq!(coordinator.enter(owner), Some(Acquired));
+        let ticket = coordinator.park(owner, own, &[(peer, false)]).unwrap();
+        let dispatch = |coordinator: &PluginCoordination, actor, notification| {
+            coordinator.dispatch_notification(actor, ticket, &interest, notification, || "notified")
+        };
+        use PluginNotification::{Chat, Join, Quit};
+        assert_eq!(dispatch(&coordinator, owner, Join), Err(NotificationNotAdmitted));
+        interest.publish(&[EventKind::Join, EventKind::Quit, EventKind::BlockPlace]);
+        assert_eq!(dispatch(&coordinator, owner, Join), Err(NotificationNotAdmitted));
+        assert!(coordinator.parked(ticket, peer));
+        assert_eq!(
+            dispatch(&coordinator, foreign, Join),
+            Err(NotificationNotAdmitted)
+        );
+        assert_eq!(dispatch(&coordinator, owner, Join), Ok(Some("notified")));
+        assert_eq!(dispatch(&coordinator, owner, Quit), Ok(Some("notified")));
+        assert_eq!(
+            coordinator.dispatch_notification(owner, ticket, &interest, Chat, || panic!("uninterested")),
+            Ok(None::<()>)
+        );
+        assert_eq!(coordinator.release(owner, ticket), Some(vec![peer]));
+        assert_eq!(
+            coordinator.dispatch_notification(owner, ticket, &interest, Quit, || panic!("released")),
+            Err(NotificationNotAdmitted)
+        );
+        assert!(coordinator.resumed(ticket, peer));
+        assert!(coordinator.finish_release(owner, ticket));
+    }
 
     #[test]
     fn scoped_placement_revokes_host_calls_on_error_and_unwind() {

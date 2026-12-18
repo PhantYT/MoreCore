@@ -9,7 +9,10 @@ use std::{
 };
 
 use morecore_server::{
-    plugin_coordination::{BlockPlaceDecision, BlockPlaceDispatchError, PluginCoordination},
+    plugin_coordination::{
+        BlockPlaceDecision, BlockPlaceDispatchError, NotificationNotAdmitted, PluginCoordination,
+        PluginNotification,
+    },
     plugin_event_interest::{EventInterest, EventKind},
     plugin_gate::{Actor, Admission},
     plugin_parking::RegionId,
@@ -25,20 +28,32 @@ fn guarded_owned_java_dispatch_observes_only_permitted_events() {
     let mut frames = String::from("HELLO J0-1\nLOAD\nENABLE\n");
     assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
     let ticket = coordinator.park(actor, own, &[(remote, false)]).unwrap();
-    let mut append = |coordinator: &PluginCoordination, actor, event, frame: &str| {
-        if interest.if_interested(event, || coordinator.may_call(actor, ticket)) == Some(true) {
-            frames.push_str(frame);
-        }
+    let mut append = |coordinator: &PluginCoordination, actor, notification, frame: &str| {
+        coordinator.dispatch_notification(actor, ticket, &interest, notification, || frames.push_str(frame))
     };
-    append(&coordinator, actor, EventKind::Join, "EVENT join\n");
+    use PluginNotification::{Chat, Join, Quit};
+    assert_eq!(
+        append(&coordinator, actor, Join, "EVENT join\n"),
+        Err(NotificationNotAdmitted)
+    );
     interest.publish(&[EventKind::Join, EventKind::Chat]);
-    append(&coordinator, actor, EventKind::Join, "EVENT join\n");
+    assert_eq!(
+        append(&coordinator, actor, Join, "EVENT join\n"),
+        Err(NotificationNotAdmitted)
+    );
     assert!(coordinator.parked(ticket, remote));
-    append(&coordinator, other, EventKind::Join, "EVENT join\n");
-    append(&coordinator, actor, EventKind::Join, "EVENT join\n");
-    append(&coordinator, actor, EventKind::Chat, "EVENT chat\n");
+    assert_eq!(
+        append(&coordinator, other, Join, "EVENT join\n"),
+        Err(NotificationNotAdmitted)
+    );
+    assert_eq!(append(&coordinator, actor, Quit, "EVENT quit\n"), Ok(None));
+    assert_eq!(append(&coordinator, actor, Join, "EVENT join\n"), Ok(Some(())));
+    assert_eq!(append(&coordinator, actor, Chat, "EVENT chat\n"), Ok(Some(())));
     assert_eq!(coordinator.release(actor, ticket), Some(vec![remote]));
-    append(&coordinator, actor, EventKind::Chat, "EVENT chat\n");
+    assert_eq!(
+        append(&coordinator, actor, Chat, "EVENT chat\n"),
+        Err(NotificationNotAdmitted)
+    );
     assert!(coordinator.resumed(ticket, remote));
     assert!(coordinator.finish_release(actor, ticket));
     frames.push_str("DISABLE\nEVENTS\nTRACE\nSTOP\n");
