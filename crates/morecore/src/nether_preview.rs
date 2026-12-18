@@ -8,12 +8,17 @@ use morecore_world::worldgen_density::{
 
 pub(crate) const USAGE: &str = "Usage: morecore nether-preview [--bedrock | --coverage | --surface | --lit | --carved-lit | --carved-lit-tsv | --glowstone-tsv | --glowstone-lit-tsv | --fire-tsv | --soul-fire-tsv | --closed-spring-tsv | --magma-ore-tsv | --quartz-ore-tsv | --basalt-pillar-tsv] <seed> <chunk-x> <chunk-z>";
 
+const SELECTED_BATCH_USAGE: &str = "Usage: morecore nether-preview --selected-batch-tsv <seed> <chunk-x> <chunk-z> [<chunk-x> <chunk-z> ...] (1–4 centers)";
+
 pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let first = args.next().ok_or(USAGE)?;
     if first == "--help" && args.next().is_none() {
         return Ok(format!(
-            "{USAGE}\nOffline diagnostic only; no world is read or written.\n"
+            "{USAGE}\n{SELECTED_BATCH_USAGE}\nOffline diagnostic only; no world is read or written.\n"
         ));
+    }
+    if first == "--selected-batch-tsv" {
+        return selected_batch_report(args);
     }
     let bedrock = first == "--bedrock";
     let coverage = first == "--coverage";
@@ -434,6 +439,66 @@ fn glowstone_report(seed: i64, center: ChunkPos, lit: bool) -> Result<String, St
             xyz(max)
         )
         .expect("String formatting never fails");
+    }
+    Ok(report)
+}
+
+fn selected_batch_report(mut args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    use morecore_server::offline_nether_batch::stage_selected_nether_stages_batch;
+    const MAX_CENTERS: usize = 4;
+    let seed: i64 = args
+        .next()
+        .and_then(|value| value.to_str()?.parse().ok())
+        .ok_or(SELECTED_BATCH_USAGE)?;
+    let positions = args.take(MAX_CENTERS * 2 + 1).collect::<Vec<_>>();
+    let pairs = positions.chunks_exact(2);
+    if positions.is_empty() || !pairs.remainder().is_empty() {
+        return Err(SELECTED_BATCH_USAGE.into());
+    }
+    let coord = |value: &OsString| value.to_str().and_then(|s| s.parse::<i32>().ok());
+    let centers = pairs
+        .map(|pair| Some(ChunkPos::new(coord(&pair[0])?, coord(&pair[1])?)))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(SELECTED_BATCH_USAGE)?;
+    let batch = stage_selected_nether_stages_batch(seed, &centers, 2)
+        .map_err(|error| format!("Selected Nether batch preview unavailable: {error:?}"))?;
+
+    let mut report = format!(
+        "schema\tmorecore.nether-selected-batch.v1\nstage\tselected_stages_lit_offline\nseed\t{seed}\ncenters\t{}\n",
+        batch.len()
+    );
+    report.push_str("columns\trow\tchunk_x\tchunk_z\tmagma_blocks\tnether_gold_ore\tnether_quartz_ore");
+    for level in 0..16 {
+        write!(report, "\tlight_{level}").unwrap();
+    }
+    report.push('\n');
+    for preview in batch {
+        let chunk = preview.center;
+        let mut blocks = [0usize; 3];
+        let mut levels = [0usize; 16];
+        for y in 0..128 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    match chunk.block(x, y, z).block().name {
+                        "magma_block" => blocks[0] += 1,
+                        "nether_gold_ore" => blocks[1] += 1,
+                        "nether_quartz_ore" => blocks[2] += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for layer in chunk.block_light() {
+            for i in 0..4096 {
+                levels[usize::from(layer.get(i))] += 1;
+            }
+        }
+        let pos = chunk.pos();
+        write!(report, "center\t{}\t{}", pos.x, pos.z).unwrap();
+        for count in blocks.into_iter().chain(levels) {
+            write!(report, "\t{count}").unwrap();
+        }
+        report.push('\n');
     }
     Ok(report)
 }

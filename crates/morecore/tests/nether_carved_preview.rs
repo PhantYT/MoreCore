@@ -443,3 +443,96 @@ fn cli_coast_scratch_export_creates_expected_region_and_refuses_existing_or_inva
     assert!(String::from_utf8_lossy(&refused.stderr).contains("NoncanonicalTerrain"));
     assert!(!invalid.exists());
 }
+
+#[test]
+fn selected_nether_batch_cli_matches_single_previews_without_world_io() {
+    use morecore_server::offline_nether_batch::read_selected_nether_diagnostic;
+    use morecore_types::ChunkPos;
+
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = EmptyWorkdir(
+        std::env::temp_dir().join(format!("morecore-selected-batch-{}-{nonce}", std::process::id())),
+    );
+    fs::create_dir(&scratch.0).unwrap();
+    let launch = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&scratch.0)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let report = launch(&[
+        "nether-preview",
+        "--selected-batch-tsv",
+        "0",
+        "0",
+        "-16",
+        "-1",
+        "-16",
+    ]);
+    assert!(
+        report.status.success() && report.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let report = String::from_utf8(report.stdout).unwrap();
+    let mut rows = report.lines();
+    for expected in [
+        "schema\tmorecore.nether-selected-batch.v1",
+        "stage\tselected_stages_lit_offline",
+        "seed\t0",
+        "centers\t2",
+    ] {
+        assert_eq!(rows.next(), Some(expected));
+    }
+    let columns = rows.next().unwrap();
+    assert!(
+        columns
+            .starts_with("columns\trow\tchunk_x\tchunk_z\tmagma_blocks\tnether_gold_ore\tnether_quartz_ore")
+    );
+    assert!(columns.ends_with("\tlight_15"));
+    for (x, x_str) in [(0, "0"), (-1, "-1")] {
+        let mut row = rows.next().unwrap().split('\t');
+        assert_eq!(row.next(), Some("center"));
+        assert_eq!(row.next(), Some(x_str));
+        assert_eq!(row.next(), Some("-16"));
+        let one = launch(&["nether-preview-nbt", "--selected-stages-lit", "0", x_str, "-16"]);
+        assert!(one.status.success() && one.stderr.is_empty());
+        let one = read_selected_nether_diagnostic(&one.stdout, 0, ChunkPos::new(x, -16)).unwrap();
+        for block in ["magma_block", "nether_gold_ore", "nether_quartz_ore"] {
+            let count = (0..128)
+                .flat_map(|y| (0..16).flat_map(move |z| (0..16).map(move |x| (x, y, z))))
+                .filter(|&(x, y, z)| one.terrain.block(x, y, z).block().name == block)
+                .count();
+            assert_eq!(row.next().unwrap().parse::<usize>().unwrap(), count);
+        }
+        let mut levels = [0usize; 16];
+        for packed in one.recorded_block_light {
+            levels[(packed & 15) as usize] += 1;
+            levels[(packed >> 4) as usize] += 1;
+        }
+        assert!(levels.iter().skip(1).any(|&count| count > 0));
+        assert_eq!(
+            row.map(|cell| cell.parse::<usize>().unwrap()).collect::<Vec<_>>(),
+            levels
+        );
+    }
+    assert!(rows.next().is_none());
+
+    for args in [
+        &["0"][..],
+        &["0", "-1", "-16", "0"],
+        &["0", "-1", "-16", "-1", "-16"],
+        &["0", "-1", "-16", "1874998", "-16"],
+        &["0", "-1", "-16", "0", "-16", "1", "-16", "2", "-16", "3", "-16"],
+    ] {
+        let mut command = vec!["nether-preview", "--selected-batch-tsv"];
+        command.extend_from_slice(args);
+        let invalid = launch(&command);
+        assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    }
+    assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
+}
