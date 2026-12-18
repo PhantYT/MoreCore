@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{
     JoinRequest, PlayerId,
     playerdata::PlayerData,
-    storage_io::{Completion, DiskReply, DiskWork, StorageIo, Ticket},
+    storage_io::{Completion, DiskReply, DiskWork, StorageIo, SubmitFailure, Ticket},
     world_disk::WorldDiskError,
 };
 
@@ -42,15 +42,19 @@ pub(super) struct PlayerIo {
 
 impl PlayerIo {
     pub fn start(root: &Path) -> io::Result<Self> {
-        Ok(Self {
-            io: StorageIo::start(root.to_owned(), CAPACITY)?,
+        Ok(Self::with_storage(StorageIo::start(root.to_owned(), CAPACITY)?))
+    }
+
+    fn with_storage(io: StorageIo) -> Self {
+        Self {
+            io,
             pending: FxHashMap::default(),
             waiting: VecDeque::new(),
             writes: VecDeque::new(),
             joining: FxHashSet::default(),
             saving: FxHashSet::default(),
             final_saves: FxHashMap::default(),
-        })
+        }
     }
 
     pub fn may_queue(&self, uuid: u128) -> bool {
@@ -128,7 +132,11 @@ impl PlayerIo {
             }
         }
         self.submit_writes(CAPACITY.saturating_sub(self.pending.len()).min(BUDGET))?;
-        let mut budget = CAPACITY.saturating_sub(self.pending.len()).min(BUDGET);
+        self.submit_loads(CAPACITY.saturating_sub(self.pending.len()).min(BUDGET))?;
+        Ok(ready)
+    }
+
+    fn submit_loads(&mut self, mut budget: usize) -> io::Result<()> {
         for _ in 0..self.waiting.len() {
             if budget == 0 {
                 break;
@@ -140,15 +148,26 @@ impl PlayerIo {
             } else if self.saving.contains(&uuid) {
                 self.waiting.push_back(req);
             } else {
-                let ticket = self
-                    .io
-                    .submit(DiskWork::LoadPlayer(uuid))
-                    .map_err(|e| io::Error::other(format!("could not queue player load: {:?}", e.why)))?;
-                self.pending.insert(ticket, Pending::Load(req));
-                budget -= 1;
+                match self.io.submit(DiskWork::LoadPlayer(uuid)) {
+                    Ok(ticket) => {
+                        self.pending.insert(ticket, Pending::Load(req));
+                        budget -= 1;
+                    }
+                    Err(reject) => {
+                        // This request still owns its UUID reservation. Restore it
+                        // at the front rather than stranding the reservation.
+                        self.waiting.push_front(req);
+                        match reject.why {
+                            SubmitFailure::Busy => break,
+                            SubmitFailure::Closed => {
+                                return Err(io::Error::other("player storage worker closed"));
+                            }
+                        }
+                    }
+                }
             }
         }
-        Ok(ready)
+        Ok(())
     }
 
     fn submit_writes(&mut self, budget: usize) -> io::Result<()> {
@@ -279,8 +298,9 @@ mod tests {
     use crate::game::world_disk::WorldDisk;
     use morecore_types::GameMode;
 
-    #[test]
-    fn participant_drain_proof_includes_waiting_and_inflight_loads() {
+    fn join_requests(
+        tx: tokio::sync::mpsc::UnboundedSender<crate::net::outbound::Outbound>,
+    ) -> impl Fn(PlayerId) -> Box<JoinRequest> {
         use crate::{
             net::outbound::{ConnState, PlayerConn},
             profile::GameProfile,
@@ -289,11 +309,7 @@ mod tests {
         use morecore_types::ProtocolVersion;
         use std::{net::Ipv4Addr, sync::Arc};
 
-        let path =
-            std::env::temp_dir().join(format!("morecore-player-drained-{:016x}", rand::random::<u64>()));
-        let mut io = PlayerIo::start(&path).unwrap();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let request = |id| {
+        move |id| {
             let version = ProtocolVersion::CANONICAL;
             Box::new(JoinRequest {
                 id,
@@ -314,7 +330,16 @@ mod tests {
                 },
                 brand: None,
             })
-        };
+        }
+    }
+
+    #[test]
+    fn participant_drain_proof_includes_waiting_and_inflight_loads() {
+        let path =
+            std::env::temp_dir().join(format!("morecore-player-drained-{:016x}", rand::random::<u64>()));
+        let mut io = PlayerIo::start(&path).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let request = join_requests(tx);
         let request1 = request(1);
         let uuid = request1.profile.uuid;
         assert!(io.participant_is_drained(uuid));
@@ -330,6 +355,42 @@ mod tests {
         let done = io.io.wait().unwrap();
         assert_eq!(io.complete(done, true).unwrap().unwrap().request.id, 2);
         assert!(io.participant_is_drained(uuid));
+        io.finish().unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn busy_player_load_keeps_reserved_login_at_front_until_read_is_admitted() {
+        let path = std::env::temp_dir().join(format!(
+            "morecore-player-load-busy-{:016x}",
+            rand::random::<u64>()
+        ));
+        let worker = StorageIo::start(path.clone(), 1).unwrap();
+        let mut io = PlayerIo::with_storage(worker);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let req = join_requests(tx)(17);
+        let uuid = req.profile.uuid;
+        let blocker = io
+            .io
+            .submit(DiskWork::LoadPlayer(uuid))
+            .map_err(|e| e.why)
+            .unwrap();
+        io.queue_join(req);
+
+        // A completed but unconsumed result also holds worker capacity.
+        io.submit_loads(1).unwrap();
+        assert_eq!(io.waiting.front().unwrap().id, 17);
+        assert!(io.pending.is_empty());
+        assert!(!io.may_queue(uuid));
+        assert_eq!(io.io.wait().unwrap().ticket, blocker);
+
+        assert!(io.advance().unwrap().is_empty());
+        assert!(io.waiting.is_empty());
+        let reply = io.io.wait().unwrap();
+        let ready = io.complete(reply, true).unwrap().unwrap();
+        assert_eq!(ready.request.id, 17);
+        assert!(ready.result.unwrap().is_none());
+        assert!(io.may_queue(uuid));
         io.finish().unwrap();
         let _ = std::fs::remove_dir_all(path);
     }
