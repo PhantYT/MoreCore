@@ -25,7 +25,9 @@ const spawnCommand = '/morecore test-chicken spawn' + (cow ? ' cow' : '')
 const climbing = descending || process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
 const navigateExit = process.env.MC_PASSIVE_NAVIGATE_EXIT === '1'
-const navigating = navigateExit || process.env.MC_PASSIVE_NAVIGATE === '1'
+const navigateRepair = process.env.MC_PASSIVE_NAVIGATE_REPAIR === '1'
+assert.ok(!navigateExit || !navigateRepair, 'Run navigation departure and repair separately')
+const navigating = navigateExit || navigateRepair || process.env.MC_PASSIVE_NAVIGATE === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
 const fleeing = process.env.MC_PASSIVE_FLEE === '1'
 const sparring = fleeing || process.env.MC_PASSIVE_SPAR === '1'
@@ -36,6 +38,7 @@ const feeding = process.env.MC_PASSIVE_FEED === '1'
 assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(navigating) + Number(pecking) + Number(glowing) + Number(sparring) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
+const gameTimeSamples = []
 let proc, serverError, exit, port
 
 function operator (name) {
@@ -114,6 +117,26 @@ function count (viewer, event, id = undefined) {
 function ready (viewer) { return viewer.joined && viewer.centerChunkReady }
 function consoleCommand (command) { proc.stdin.write(`${command}\n`) }
 
+async function queryAge () {
+  const previous = gameTimeSamples.length
+  consoleCommand('time query gametime')
+  let text
+  await until(() => {
+    text = gameTimeSamples[previous]
+    return text !== undefined
+  }, 'Could not query local fixture age')
+  return Number(text.match(/commands\.time\.query (\d+)/)[1])
+}
+
+async function waitGameTicks (ticks) {
+  const start = await queryAge()
+  for (let i = 0; i < 50; i++) {
+    await sleep(100)
+    if (await queryAge() >= start + ticks) return
+  }
+  assert.fail(`Local server did not advance ${ticks} ticks`)
+}
+
 function checkSpawnInChunk (viewer, id) {
   const spawnAt = viewer.events.findIndex(e => e.event === 'chicken' && e.id === id)
   assert.ok(spawnAt > 0)
@@ -139,6 +162,7 @@ try {
   }))
   for (const stream of [proc.stdout, proc.stderr]) {
     createInterface({ input: stream }).on('line', line => {
+      if (/commands\.time\.query \d+/.test(line)) gameTimeSamples.push(line)
       lines.push(line)
       if (lines.length > 200) lines.shift()
       const listener = line.match(/Starting Minecraft server on 127\.0\.0\.1:(\d+)/)
@@ -269,7 +293,24 @@ try {
     'Could not start blocked follow control', watchers)
     await sleep(1150)
     assert.ok(watchers.every(c => count(c, 'move', first.id) === 0), 'Ordinary follow detoured without opt-in')
+    if (navigateRepair) {
+      // Both side entrance cells are physically blocked before enabling the goal.
+      consoleCommand('setblock 2 4 1 stone\nsetblock 2 4 -1 stone')
+      await until(() => lines.some(line => line.includes('commands.setblock.success 2 4 1'))
+        && lines.some(line => line.includes('commands.setblock.success 2 4 -1')),
+      'Could not close both detour entrances', watchers)
+    }
     consoleCommand('morecore test-chicken wander navigate')
+    if (navigateRepair) {
+      await until(() => lines.some(line => line.includes('Passive chicken wandering: navigate.')),
+        'Could not enable blocked navigation goal', watchers)
+      await waitGameTicks(45)
+      assert.ok(watchers.every(c => count(c, 'move', first.id) === 0), 'Navigation used the obstructed route')
+      // Reopen only the south entrance while keeping the goal and original wall.
+      consoleCommand('setblock 2 4 1 air')
+      await until(() => lines.filter(line => line.includes('commands.setblock.success 2 4 1')).length === 2,
+        'Could not reopen the south entrance', watchers)
+    }
     await until(() => watchers.every(c => count(c, 'move', first.id) === 1),
       'Passive navigation did not step around the blocked cell', watchers)
     if (!navigateExit) consoleCommand('morecore test-chicken wander off')
@@ -288,25 +329,7 @@ try {
         && admin.events.slice(ownerCut).some(e => e.event === 'remove' && e.id === first.id)
         && admin.events.slice(ownerCut).some(e => e.event === 'forget' && e.x === 0 && e.z === 0),
       'Owner did not exit the fixture view', [admin])
-      const queryAge = async () => {
-        const previous = lines.filter(line => line.includes('commands.time.query ')).length
-        consoleCommand('time query gametime')
-        let text
-        await until(() => {
-          const queries = lines.filter(line => line.includes('commands.time.query '))
-          if (queries.length <= previous) return false
-          text = queries.at(-1)
-          return /commands\.time\.query \d+/.test(text)
-        }, 'Could not query local fixture age')
-        return Number(text.match(/commands\.time\.query (\d+)/)[1])
-      }
-      const startAge = await queryAge()
-      let passed = false
-      for (let i = 0; i < 50 && !passed; i++) {
-        await sleep(100)
-        passed = await queryAge() >= startAge + 45
-      }
-      assert.ok(passed, 'Did not observe two complete navigation intervals outside the view')
+      await waitGameTicks(45)
       assert.ok(near.every(c => count(c, 'move', first.id) === 1), 'Navigation used the stale target')
       assert.ok(near.every(c => count(c, 'remove', first.id) === 0), 'Fixture vanished instead of pausing')
       const returnCut = admin.events.length
@@ -323,6 +346,7 @@ try {
       expectedPose = { ...first, pos: [3.5, 4, 1.5], yaw: -64, head: -64 }
       console.log('PASS passive navigation departure: stale target did not move the fixture; the same entity resumed after reacquisition.')
     }
+    if (navigateRepair) console.log('PASS passive navigation repair: blocked goal stayed put, then rechecked changed terrain and used the newly clear route.')
     console.log('PASS passive navigate: ordinary follow stops, explicit navigation avoids the wall on all three versions.')
   }
 
