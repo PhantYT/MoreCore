@@ -314,6 +314,109 @@ impl NativeComputeLane {
     }
 }
 
+/// Single operation owning its storage worker from the first probe through
+/// durable adoption. No completion or replacement worker enters via the API.
+pub(super) struct NativeLeaseJob {
+    owner: NonZeroU64,
+    io: StorageIo,
+    compute: NativeComputeLane,
+    phase: NativeLeasePhase,
+}
+
+enum NativeLeasePhase {
+    Probe(NativeProbeFence),
+    Compute(NativeReadKey),
+    Save(NativeSaveFence),
+    Retired,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum NativeLeasePoll {
+    Pending,
+    Present,
+    Published,
+    Refused,
+    Retired,
+}
+
+impl NativeLeaseJob {
+    pub(super) fn start(
+        root: std::path::PathBuf,
+        owner: NonZeroU64,
+        seed: i64,
+        pos: ChunkPos,
+        default_biome: u16,
+    ) -> std::io::Result<Self> {
+        let compute = NativeComputeLane::new().map_err(std::io::Error::other)?;
+        let mut io = StorageIo::start_in_dimension(root, 1, Dimension::Nether)?;
+        let probe = NativeProbeFence::submit(&mut io, owner, seed, pos, default_biome)
+            .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+        Ok(Self {
+            owner,
+            io,
+            compute,
+            phase: NativeLeasePhase::Probe(probe),
+        })
+    }
+
+    pub(super) fn poll(
+        &mut self,
+        owner: Option<NonZeroU64>,
+        chunks: &mut super::world::Chunks,
+        tick: u64,
+    ) -> NativeLeasePoll {
+        use NativeLeasePoll::*;
+        use crossbeam_channel::TryRecvError;
+        let phase = std::mem::replace(&mut self.phase, NativeLeasePhase::Retired);
+        if matches!(phase, NativeLeasePhase::Retired) {
+            return Retired;
+        }
+        if owner != Some(self.owner) {
+            return Refused;
+        }
+        self.phase = match phase {
+            NativeLeasePhase::Probe(mut probe) => match self.io.poll() {
+                Ok(reply) => match probe.observe(owner, &reply) {
+                    NativeProbeOutcome::Present => return Present,
+                    NativeProbeOutcome::Missing(request) => {
+                        let key = request.key();
+                        if self.compute.submit(owner, request).is_err() {
+                            return Refused;
+                        }
+                        NativeLeasePhase::Compute(key)
+                    }
+                    _ => return Refused,
+                },
+                Err(TryRecvError::Empty) => NativeLeasePhase::Probe(probe),
+                Err(TryRecvError::Disconnected) => return Refused,
+            },
+            NativeLeasePhase::Compute(key) => match self.compute.poll(owner) {
+                NativeComputePoll::Pending => NativeLeasePhase::Compute(key),
+                NativeComputePoll::Ready(receipt) => {
+                    let Ok(Some(save)) = receipt.submit_new(owner, key, &mut self.io) else {
+                        return Refused;
+                    };
+                    NativeLeasePhase::Save(save)
+                }
+                _ => return Refused,
+            },
+            NativeLeasePhase::Save(mut save) => match self.io.poll() {
+                Ok(reply) => {
+                    return if matches!(save.publish(owner, reply, chunks, tick), Ok(true)) {
+                        Published
+                    } else {
+                        Refused
+                    };
+                }
+                Err(TryRecvError::Empty) => NativeLeasePhase::Save(save),
+                Err(TryRecvError::Disconnected) => return Refused,
+            },
+            NativeLeasePhase::Retired => return Retired,
+        };
+        Pending
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{storage_io::DiskFailure, world_disk::WorldDiskError};
@@ -346,6 +449,58 @@ mod tests {
                 present,
             }),
         }
+    }
+
+    #[test]
+    fn native_lease_owned_worker_revokes_permanently_and_only_publishes_durable_nether() {
+        use std::{
+            fs,
+            time::{Duration, Instant},
+        };
+        let dir = std::env::temp_dir().join(format!("morecore-native-lease-{:032x}", rand::random::<u128>()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        fs::create_dir(&dir).unwrap();
+        let root = Cleanup(dir);
+        let owner = NonZeroU64::new(1).unwrap();
+        let biome = morecore_data::biome_by_name("nether_wastes").unwrap();
+        let mut chunks = super::super::world::Chunks::default();
+        {
+            let mut job = NativeLeaseJob::start(root.0.clone(), owner, 0, CENTER, biome).unwrap();
+            assert_eq!(
+                job.poll(NonZeroU64::new(2), &mut chunks, 1),
+                NativeLeasePoll::Refused
+            );
+            assert_eq!(job.poll(Some(owner), &mut chunks, 1), NativeLeasePoll::Retired);
+            assert!(!chunks.is_loaded(CENTER));
+        }
+        let mut job = NativeLeaseJob::start(root.0.clone(), owner, 0, CENTER, biome).unwrap();
+        let start = Instant::now();
+        loop {
+            match job.poll(Some(owner), &mut chunks, 1) {
+                NativeLeasePoll::Pending => {
+                    assert!(!chunks.is_loaded(CENTER));
+                    assert!(start.elapsed() < Duration::from_secs(10));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                NativeLeasePoll::Published => break,
+                other => panic!("unexpected lease result: {other:?}"),
+            }
+        }
+        assert!(chunks.is_loaded(CENTER));
+        assert_eq!(job.poll(Some(owner), &mut chunks, 1), NativeLeasePoll::Retired);
+        drop(job);
+        let dim = Dimension::Nether;
+        let mut disk = super::super::world_disk::WorldDisk::open_in_dimension(&root.0, dim).unwrap();
+        assert!(
+            disk.load_chunk(CENTER, dim.min_y(), dim.height(), biome)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

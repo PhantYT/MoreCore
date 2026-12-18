@@ -171,12 +171,14 @@ impl StorageIo {
             "morecore-native-nether-lane-{:032x}",
             rand::random::<u128>()
         ));
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         builder.create(&root)?;
         let owner = Arc::new(NativeNetherFixtureRoot { root });
         let disk = WorldDisk::open_existing_root(owner.path().to_owned(), Dimension::Nether)
