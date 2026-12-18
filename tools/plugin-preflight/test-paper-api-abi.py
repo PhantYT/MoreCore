@@ -1,5 +1,7 @@
 """Offline MoreCore bootstrap ABI gate. No JVM classloading or plugin execution."""
 import argparse
+import ast
+from contextlib import ExitStack
 import hashlib
 import io
 import re
@@ -19,7 +21,7 @@ PLUGIN = "org/bukkit/plugin/Plugin"
 MANAGER = "io/papermc/paper/plugin/lifecycle/event/LifecycleEventManager"
 
 
-def methods(data):
+def methods(data, *, linkage=False):
     src = io.BytesIO(data)
 
     def read(n):
@@ -31,15 +33,19 @@ def methods(data):
     def u2():
         return int.from_bytes(read(2), "big")
 
-    if read(4) != b"\xca\xfe\xba\xbe" or (u2(), u2()) != (0, 65):
+    magic, minor, major = read(4), u2(), u2()
+    if magic != b"\xca\xfe\xba\xbe" or minor != 0 or not (45 <= major <= 65 if linkage else major == 65):
         raise ValueError("not a non-preview Java 21 classfile")
     count = u2()
     cp = {}
+    classes = {}
     i = 1
     while i < count:
         tag = read(1)[0]
         if tag == 1:
             cp[i] = read(u2())
+        elif tag == 7:
+            classes[i] = u2()
         elif tag in (5, 6):
             read(8)
             i += 1
@@ -47,8 +53,10 @@ def methods(data):
             read({3: 4, 4: 4, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4,
                   15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}[tag])
         i += 1
-    read(6)
-    read(2 * u2())
+    _, own, parent = u2(), u2(), u2()
+    bases = ([parent] if parent else []) + [u2() for _ in range(u2())]
+    if linkage:
+        ancestry = tuple(cp[classes[index]].decode("ascii") for index in bases)
     result = {}
     for members_are_methods in (False, True):
         for _ in range(u2()):
@@ -58,6 +66,8 @@ def methods(data):
             for _ in range(u2()):
                 _, length = struct.unpack(">HI", read(6))
                 read(length)
+    if linkage:
+        return cp[classes[own]].decode("ascii"), ancestry, result
     return result
 
 
@@ -188,10 +198,86 @@ def prove_constructor_order(raw, java):
 
 
 
+def proxy_ancestry_inventory(raw, libraries):
+    """Pinned structural lower bound; no exceptions, verifier or Code closure."""
+    profile = Path(__file__).with_name("test-paper-owned-bootstrap.py")
+    pins, = [ast.literal_eval(node.value) for node in ast.parse(profile.read_text()).body
+             if isinstance(node, ast.Assign)
+             and any(isinstance(target, ast.Name) and target.id == "DEPENDENCIES"
+                     for target in node.targets)]
+    roots = ("org/bukkit/Server", "org/bukkit/UnsafeValues")
+    with ExitStack() as stack:
+        indexes = {}
+        jars = {"paper": stack.enter_context(zipfile.ZipFile(io.BytesIO(raw)))}
+        for name, digest in sorted(pins.items()):
+            with (libraries / name).open("rb") as file:
+                data = file.read(32 * 1024 * 1024 + 1)
+            if len(data) > 32 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError(f"unverified dependency: {name}")
+            jars[name] = stack.enter_context(zipfile.ZipFile(io.BytesIO(data)))
+        for module, jar in jars.items():
+            for item in jar.namelist():
+                if item.endswith(".class") and not item.startswith("META-INF/"):
+                    indexes.setdefault(item[:-6], []).append(module)
+
+        def resolve(name):
+            owners = indexes.get(name, [])
+            if len(owners) != 1:
+                return None, None, ",".join(owners) if owners else "-"
+            module, = owners
+            actual, ancestry, members = methods(jars[module].read(name + ".class"), linkage=True)
+            if actual != name:
+                raise ValueError(f"wrong class identity: {name}")
+            return ancestry, members, module
+
+        interfaces = list(roots)
+        interface_seen = set()
+        targets = set(roots)
+        while interfaces:
+            name = interfaces.pop()
+            if name in interface_seen or name.startswith("java/"):
+                continue
+            interface_seen.add(name)
+            parents, members, _ = resolve(name)
+            if parents is None:
+                raise ValueError(f"unresolved proxy superinterface: {name}")
+            interfaces.extend(parents)
+            targets.update(parents)
+            for (_, desc), flags in members.items():
+                if flags & PUBLIC and not flags & STATIC:
+                    targets.update(part.decode("ascii") for part in re.findall(rb"L([^;]+);", desc))
+
+        seen = {}
+        todo = sorted(targets)
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            if len(seen) >= 512:
+                raise ValueError("proxy ancestry inventory exceeds scope")
+            if name.startswith("java/"):
+                seen[name] = "jdk"
+                continue
+            parents, _, module = resolve(name)
+            seen[name] = module
+            if parents is not None:
+                todo.extend(parents)
+        unresolved = sorted(name for name, value in seen.items() if value == "-" or "," in value)
+        canonical = "".join(f"{name} {module}\n" for name, module in sorted(seen.items()))
+        digest = hashlib.sha256(canonical.encode("ascii")).hexdigest()
+        if unresolved or (len(seen), digest) != (200,
+                "17e8c1a3926c3bfc6831b08c1511edb77b859109ba9c9219eb8ba8abfaa864be"):
+            raise ValueError(f"unexpected proxy ancestry inventory: {digest}; unresolved={unresolved}")
+        print(f"Paper proxy ancestry inventory: {len(seen)} names, SHA256 {digest}.")
+        print("Unresolved proxy ancestry: " + (", ".join(unresolved) or "none"))
+        print("PASS: bounded proxy ancestry inspected offline; not a runtime admission list.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paper_api", type=argparse.FileType("rb"))
     parser.add_argument("--constructor-java", help="absolute JDK java path for offline disassembly")
+    parser.add_argument("--proxy-ancestry-lib", type=Path, help="directory with the pinned owned Paper dependencies")
     args = parser.parse_args()
     if args.constructor_java and not Path(args.constructor_java).is_absolute():
         parser.error("--constructor-java must be an absolute path")
@@ -212,6 +298,8 @@ def main():
 
     if args.constructor_java:
         prove_constructor_order(raw, args.constructor_java)
+    if args.proxy_ancestry_lib:
+        proxy_ancestry_inventory(raw, args.proxy_ancestry_lib)
 
 
 if __name__ == "__main__":
