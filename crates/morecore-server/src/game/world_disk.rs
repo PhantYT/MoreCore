@@ -28,6 +28,7 @@ pub use morecore_world::chunk_nbt::terrain_edit_blocker;
 
 use super::{
     level_data::{LevelData, LevelDataError},
+    persistent_level::terrain_import_chunk_in_bounds,
     playerdata::{Error as PlayerDataError, PlayerData},
 };
 
@@ -61,6 +62,8 @@ pub enum WorldDiskError {
     ExternalWrite(ChunkPos),
     #[error("chunk {0:?} changed on disk; reload it instead of overwriting")]
     StaleChunk(ChunkPos),
+    #[error("chunk {0:?} is outside the playable Anvil coordinate range")]
+    OutsidePlayableTerrain(ChunkPos),
     #[error("no supported retained inline single chest at {0:?}")]
     MissingRetainedChest(BlockPos),
     #[error("post-image is not an exact chest-only update at {0:?}")]
@@ -892,6 +895,7 @@ impl WorldDisk {
         pos: ChunkPos,
         allow_external: bool,
     ) -> Result<Option<(Vec<u8>, RecordRevision)>, WorldDiskError> {
+        require_playable_terrain(pos)?;
         let region_dir = self.region_dir(false)?;
         let region_pos = RegionPos::from_chunk(pos);
         let path = region_dir.join(region_pos.file_name());
@@ -1076,6 +1080,7 @@ impl WorldDisk {
             });
         }
         let pos = chunk.pos();
+        require_playable_terrain(pos)?;
         let region_pos = RegionPos::from_chunk(pos);
         let region_dir = self.region_dir(false)?;
         let path = region_dir.join(region_pos.file_name());
@@ -1167,6 +1172,14 @@ impl WorldDisk {
         region.write_chunk(pos, Compression::Zlib, timestamp, &encoded)?;
         stored.revision = Some(RecordRevision::new(Compression::Zlib, timestamp, &encoded, false));
         Ok(())
+    }
+}
+
+fn require_playable_terrain(pos: ChunkPos) -> Result<(), WorldDiskError> {
+    if terrain_import_chunk_in_bounds(i64::from(pos.x), i64::from(pos.z)) {
+        Ok(())
+    } else {
+        Err(WorldDiskError::OutsidePlayableTerrain(pos))
     }
 }
 
@@ -2441,6 +2454,33 @@ mod tests {
             .unwrap();
         assert_eq!(saved.chunk().block(0, y, 0), stone());
         assert!(!saved.chunk().has_skylight());
+    }
+
+    #[test]
+    fn managed_disk_matches_vanilla_import_bounds_without_creating_outside_regions() {
+        let f = Fixture::new();
+        let mut disk = f.open();
+        for pos in [
+            ChunkPos::new(1_875_000, 0),
+            ChunkPos::new(0, -1_875_001),
+            ChunkPos::new(i32::MIN, i32::MAX),
+        ] {
+            assert!(matches!(disk.load_chunk(pos, MIN_Y, HEIGHT, biome()),
+                Err(WorldDiskError::OutsidePlayableTerrain(got)) if got == pos));
+            let mut chunk = StoredChunk::new(Chunk::new(pos, MIN_Y, HEIGHT, biome()));
+            assert!(matches!(disk.save_chunk(&mut chunk),
+                Err(WorldDiskError::OutsidePlayableTerrain(got)) if got == pos));
+            assert!(chunk.revision.is_none());
+            assert!(!f.0.join("region").exists());
+        }
+
+        let edge = ChunkPos::new(-1_875_000, 1_874_999);
+        let mut chunk = StoredChunk::new(Chunk::new(edge, MIN_Y, HEIGHT, biome()));
+        disk.save_chunk(&mut chunk).unwrap();
+        drop(disk);
+        let mut disk = f.open();
+        let saved = disk.load_chunk(edge, MIN_Y, HEIGHT, biome()).unwrap().unwrap();
+        assert_eq!(saved.chunk().pos(), edge);
     }
 
     #[test]
