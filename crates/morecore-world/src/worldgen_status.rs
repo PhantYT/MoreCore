@@ -173,6 +173,30 @@ pub enum GenerationDependencyError {
 
 pub type DirectDependencyError = GenerationDependencyError;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GenerationWriteError {
+    StageCannotWriteBlocks,
+    OutsideWriteRadius { pos: ChunkPos, radius: u8 },
+}
+
+/// Validate staged block-write destinations in input order against the Java
+/// stage's footprint. This is separate from checking the surrounding read
+/// dependencies: a chunk visible to a stage may still not be writable.
+pub fn check_block_write_destinations(
+    stage: GenerationStage,
+    center: ChunkPos,
+    destinations: impl IntoIterator<Item = ChunkPos>,
+) -> Result<(), GenerationWriteError> {
+    let radius = stage.block_write_radius();
+    for pos in destinations {
+        let radius = radius.ok_or(GenerationWriteError::StageCannotWriteBlocks)?;
+        if center.x.abs_diff(pos.x).max(center.z.abs_diff(pos.z)) > u32::from(radius) {
+            return Err(GenerationWriteError::OutsideWriteRadius { pos, radius });
+        }
+    }
+    Ok(())
+}
+
 pub fn check_direct_dependencies(
     target: GenerationStage,
     center: ChunkPos,
@@ -232,6 +256,48 @@ fn check_observed_rings(
 mod tests {
     use super::*;
     use GenerationStage::*;
+
+    #[test]
+    fn native_stage_read_footprint_never_grants_block_writes() {
+        let native = include_str!("../../../tools/datagen/chunk-status-dependencies-1.21.11.txt");
+        let center = ChunkPos::new(-8, -9);
+        let diagonal = ChunkPos::new(-9, -10);
+        let read_only = ChunkPos::new(-8, -11);
+        for line in native.lines() {
+            let mut fields = line.split(' ');
+            let stage = GenerationStage::from_name(fields.next().unwrap()).unwrap();
+            let radius = fields.next().unwrap().parse::<i8>().unwrap();
+            for x in -2_i32..=2 {
+                for z in -2_i32..=2 {
+                    let pos = ChunkPos::new(center.x + x, center.z + z);
+                    let expected = if radius < 0 {
+                        Err(GenerationWriteError::StageCannotWriteBlocks)
+                    } else if x.abs().max(z.abs()) > i32::from(radius) {
+                        Err(GenerationWriteError::OutsideWriteRadius {
+                            pos,
+                            radius: radius as u8,
+                        })
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(check_block_write_destinations(stage, center, [pos]), expected);
+                }
+            }
+        }
+        check_direct_dependencies(Features, center, |_| Some(Carvers)).unwrap();
+        assert_eq!(
+            check_block_write_destinations(Features, center, [center, diagonal, read_only]),
+            Err(GenerationWriteError::OutsideWriteRadius {
+                pos: read_only,
+                radius: 1
+            }),
+        );
+        let far = ChunkPos::new(i32::MAX, i32::MIN);
+        assert_eq!(
+            check_block_write_destinations(Features, center, [far, read_only]),
+            Err(GenerationWriteError::OutsideWriteRadius { pos: far, radius: 1 }),
+        );
+    }
 
     #[test]
     fn accumulated_generation_dependencies_match_java_and_refuse_missing_outer_starts() {
