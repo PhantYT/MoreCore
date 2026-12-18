@@ -42,6 +42,9 @@ public final class J0OwnedPaperPhaseArchives {
         void construct() throws ReflectiveOperationException {
             entry = Class.forName("owned.PhasePlugin", false, loader);
             require(entry.getClassLoader() == loader);
+            var service = entry.getMethod("contextService");
+            require(service.invoke(null).equals("unavailable"));
+            require(scoped(loader, () -> service.invoke(null)).equals(name));
             fixture = scoped(loader, () -> entry.getConstructor().newInstance());
         }
 
@@ -88,6 +91,16 @@ public final class J0OwnedPaperPhaseArchives {
                 } else if (phase.equals("load")) {
                     require(provider.fixture != null && consumer.fixture != null);
                     require(provider.entry != consumer.entry);
+                    var other = archive == provider ? consumer : provider;
+                    // Identical binary names in another plugin's private loader do
+                    // not satisfy this plugin's service interface identity.
+                    try {
+                        scoped(other.loader, () -> archive.entry.getMethod("contextService").invoke(null));
+                        throw new AssertionError("foreign service was accepted");
+                    } catch (InvocationTargetException error) {
+                        require(error.getCause() instanceof java.util.ServiceConfigurationError);
+                    }
+                    require(thread.getContextClassLoader() == host);
                     archive.callback("load", false);
                     require(loaded.add(archive.name));
                 } else {

@@ -10,6 +10,101 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 
 
+def check_owned_phase_archives(root, java, javac, plan, java_release):
+    for owner in ("Provider", "Consumer"):
+        phase_class = root / "PhasePlugin.java"
+        phase_classes = root / (owner + "-owned-classes")
+        phase_classes.mkdir()
+        phase_class.write_text(
+            "package owned; import java.nio.charset.StandardCharsets; public final class PhasePlugin {"
+            + f'private static final String OWNER = "{owner}";'
+            + """private boolean loaded, enabled, failed, finished;
+            public interface Contract { String owner(); }
+            public static final class Service implements Contract {
+              public Service() {}
+              public String owner() { return OWNER; }
+            }
+            public static String contextService() {
+              var services = java.util.ServiceLoader.load(Contract.class).iterator();
+              if (!services.hasNext()) return "unavailable";
+              var service = services.next();
+              if (services.hasNext() || service.getClass().getClassLoader() != PhasePlugin.class.getClassLoader())
+                throw new AssertionError("foreign or duplicate fixture provider");
+              return service.owner();
+            }
+            public PhasePlugin() throws Exception { scoped(); }
+            private void scoped() throws Exception {
+              var own = getClass().getClassLoader();
+              if (Thread.currentThread().getContextClassLoader() != own)
+                  throw new AssertionError("wrong fixture context");
+              if (!OWNER.equals(contextService())) throw new AssertionError("service not discovered");
+              try (var in = own.getResourceAsStream("owned/phase.txt")) {
+                if (in == null || !OWNER.equals(new String(in.readAllBytes(), StandardCharsets.UTF_8)))
+                    throw new AssertionError("wrong private resource");
+              }
+            }
+            public String load(boolean f) throws Exception {
+              scoped(); if (loaded) throw new AssertionError("loaded twice");
+              loaded = true; return OWNER + ":load";
+            }
+            public String enable(boolean f) throws Exception {
+              scoped(); if (!loaded || enabled || finished) throw new AssertionError("bad enable");
+              if (f) {
+                failed = true;
+                throw new IllegalStateException("owned "
+                    + ("Provider".equals(OWNER) ? "postworld" : "startup") + " failure");
+              }
+              enabled = true; return OWNER + ":enable";
+            }
+            public String abort(boolean f) throws Exception {
+              scoped(); if (!failed || enabled || finished) throw new AssertionError("bad abort");
+              finished = true;
+              if (f) throw new IllegalStateException("owned abort failure");
+              return OWNER + ":abort";
+            }
+            public String disable(boolean f) throws Exception {
+              scoped(); if (!enabled || finished) throw new AssertionError("bad disable");
+              finished = true;
+              if (f) throw new IllegalStateException("owned disable failure");
+              return OWNER + ":disable";
+            }
+            }""")
+        subprocess.run([javac, "--release", java_release, "-proc:none", "-d", str(phase_classes), str(phase_class)],
+                       check=True, timeout=10)
+        with zipfile.ZipFile(root / (owner.lower() + "-owned.jar"), "w") as archive_file:
+            archive_file.write(phase_classes / "owned/PhasePlugin.class", "owned/PhasePlugin.class")
+            for nested in ("Contract", "Service"):
+                name = f"owned/PhasePlugin${nested}.class"
+                archive_file.write(phase_classes / name, name)
+            archive_file.writestr("META-INF/services/owned.PhasePlugin$Contract",
+                                  "owned.PhasePlugin$Service\n")
+            archive_file.writestr("owned/phase.txt", owner)
+    callbacks = [java, str(HERE / "J0OwnedPaperPhaseArchives.java")]
+    positive = subprocess.run(callbacks + ["success"] + plan, cwd=root, capture_output=True, timeout=10)
+    assert positive.returncode == 0 and not positive.stderr, positive.stderr
+    assert positive.stdout.decode().splitlines() == plan + ["disable:Provider", "disable:Consumer", "archives-closed"]
+    negative = subprocess.run(callbacks + ["consumer-fails"] + plan, cwd=root, capture_output=True, timeout=10)
+    assert negative.returncode == 0 and not negative.stderr, negative.stderr
+    assert negative.stdout.decode().splitlines() == plan[:4] + [
+        "startup:Consumer:failed", "abort:Consumer", "archives-closed"]
+    for mode, abort in [("provider-fails", "abort:Provider"),
+                        ("provider-abort-fails", "abort:Provider:failed")]:
+        postworld_failure = subprocess.run(callbacks + [mode] + plan, cwd=root,
+                                           capture_output=True, timeout=10)
+        assert postworld_failure.returncode == 0 and not postworld_failure.stderr, postworld_failure.stderr
+        assert postworld_failure.stdout.decode().splitlines() == plan[:-1] + [
+            "postworld:Provider:failed", abort, "disable:Consumer", "archives-closed"]
+    double_cleanup = subprocess.run(callbacks + ["both-cleanups-fail"] + plan, cwd=root,
+                                    capture_output=True, timeout=10)
+    assert double_cleanup.returncode == 0 and not double_cleanup.stderr, double_cleanup.stderr
+    assert double_cleanup.stdout.decode().splitlines() == plan[:-1] + [
+        "postworld:Provider:failed", "abort:Provider:failed", "disable:Consumer:failed", "archives-closed"]
+    print("Owned phase rollback: both cleanup failures suppressed in order; both archives closed")
+    malformed = subprocess.run(callbacks + ["success"] + plan[:-1], cwd=root, capture_output=True, timeout=10)
+    assert malformed.returncode != 0 and not malformed.stdout
+    assert b"before opening either archive" in malformed.stderr
+
+
 def run(binary, yaml, jdk):
     suffix = ".exe" if os.name == "nt" else ""
     tools = jdk / "bin" if jdk else None
@@ -246,79 +341,7 @@ def run(binary, yaml, jdk):
                 assert refused.returncode != 0 and not refused.stdout
                 assert b"before any callback" in refused.stderr
 
-            for owner in ("Provider", "Consumer"):
-                phase_class = root / "PhasePlugin.java"
-                phase_classes = root / (owner + "-owned-classes")
-                phase_classes.mkdir()
-                phase_class.write_text(
-                    "package owned; import java.nio.charset.StandardCharsets; public final class PhasePlugin {"
-                    + f'private static final String OWNER = "{owner}";'
-                    + """private boolean loaded, enabled, failed, finished;
-                    public PhasePlugin() throws Exception { scoped(); }
-                    private void scoped() throws Exception {
-                      var own = getClass().getClassLoader();
-                      if (Thread.currentThread().getContextClassLoader() != own)
-                          throw new AssertionError("wrong fixture context");
-                      try (var in = own.getResourceAsStream("owned/phase.txt")) {
-                        if (in == null || !OWNER.equals(new String(in.readAllBytes(), StandardCharsets.UTF_8)))
-                            throw new AssertionError("wrong private resource");
-                      }
-                    }
-                    public String load(boolean f) throws Exception {
-                      scoped(); if (loaded) throw new AssertionError("loaded twice");
-                      loaded = true; return OWNER + ":load";
-                    }
-                    public String enable(boolean f) throws Exception {
-                      scoped(); if (!loaded || enabled || finished) throw new AssertionError("bad enable");
-                      if (f) {
-                        failed = true;
-                        throw new IllegalStateException("owned "
-                            + ("Provider".equals(OWNER) ? "postworld" : "startup") + " failure");
-                      }
-                      enabled = true; return OWNER + ":enable";
-                    }
-                    public String abort(boolean f) throws Exception {
-                      scoped(); if (!failed || enabled || finished) throw new AssertionError("bad abort");
-                      finished = true;
-                      if (f) throw new IllegalStateException("owned abort failure");
-                      return OWNER + ":abort";
-                    }
-                    public String disable(boolean f) throws Exception {
-                      scoped(); if (!enabled || finished) throw new AssertionError("bad disable");
-                      finished = true;
-                      if (f) throw new IllegalStateException("owned disable failure");
-                      return OWNER + ":disable";
-                    }
-                    }""")
-                subprocess.run([javac, "--release", "25", "-proc:none", "-d", str(phase_classes), str(phase_class)],
-                               check=True, timeout=10)
-                with zipfile.ZipFile(root / (owner.lower() + "-owned.jar"), "w") as archive_file:
-                    archive_file.write(phase_classes / "owned/PhasePlugin.class", "owned/PhasePlugin.class")
-                    archive_file.writestr("owned/phase.txt", owner)
-            callbacks = [java, str(HERE / "J0OwnedPaperPhaseArchives.java")]
-            positive = subprocess.run(callbacks + ["success"] + plan, cwd=root, capture_output=True, timeout=10)
-            assert positive.returncode == 0 and not positive.stderr, positive.stderr
-            assert positive.stdout.decode().splitlines() == plan + ["disable:Provider", "disable:Consumer", "archives-closed"]
-            negative = subprocess.run(callbacks + ["consumer-fails"] + plan, cwd=root, capture_output=True, timeout=10)
-            assert negative.returncode == 0 and not negative.stderr, negative.stderr
-            assert negative.stdout.decode().splitlines() == plan[:4] + [
-                "startup:Consumer:failed", "abort:Consumer", "archives-closed"]
-            for mode, abort in [("provider-fails", "abort:Provider"),
-                                ("provider-abort-fails", "abort:Provider:failed")]:
-                postworld_failure = subprocess.run(callbacks + [mode] + plan, cwd=root,
-                                                   capture_output=True, timeout=10)
-                assert postworld_failure.returncode == 0 and not postworld_failure.stderr, postworld_failure.stderr
-                assert postworld_failure.stdout.decode().splitlines() == plan[:-1] + [
-                    "postworld:Provider:failed", abort, "disable:Consumer", "archives-closed"]
-            double_cleanup = subprocess.run(callbacks + ["both-cleanups-fail"] + plan, cwd=root,
-                                            capture_output=True, timeout=10)
-            assert double_cleanup.returncode == 0 and not double_cleanup.stderr, double_cleanup.stderr
-            assert double_cleanup.stdout.decode().splitlines() == plan[:-1] + [
-                "postworld:Provider:failed", "abort:Provider:failed", "disable:Consumer:failed", "archives-closed"]
-            print("Owned phase rollback: both cleanup failures suppressed in order; both archives closed")
-            malformed = subprocess.run(callbacks + ["success"] + plan[:-1], cwd=root, capture_output=True, timeout=10)
-            assert malformed.returncode != 0 and not malformed.stdout
-            assert b"before opening either archive" in malformed.stderr
+            check_owned_phase_archives(root, java, javac, plan, "25")
             wrong_load = lifecycle_report("WrongLoad", "load: EARLY\n")
             assert wrong_load.returncode != 0 and not wrong_load.stdout
             lifecycle_paths[0].write_bytes(provider.stdout.replace(b"enable-phase=POSTWORLD\n", b""))
@@ -476,6 +499,16 @@ def run(binary, yaml, jdk):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--owned-phase-contract-only":
+        tools = Path(sys.argv[2]).resolve() / "bin"
+        suffix = ".exe" if os.name == "nt" else ""
+        with tempfile.TemporaryDirectory(prefix="morecore-owned-phase-") as directory:
+            check_owned_phase_archives(
+                Path(directory), str(tools / ("java" + suffix)), str(tools / ("javac" + suffix)),
+                ["construct:Provider", "construct:Consumer", "load:Provider", "load:Consumer",
+                 "startup:Consumer", "postworld:Provider"], "17",
+            )
+        raise SystemExit(0)
     if len(sys.argv) not in (3, 4):
         raise SystemExit("usage: test-paper-plan.py <morecore> <trusted-snakeyaml-2.6.jar> [JDK-home]")
     run(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(),
