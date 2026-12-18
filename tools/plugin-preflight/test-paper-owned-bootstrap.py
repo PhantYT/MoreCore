@@ -35,7 +35,7 @@ DEPENDENCIES = {
 }
 WITNESS = """
 package morecore.paperfixture;
-public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin implements org.bukkit.event.Listener {
+public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin implements org.bukkit.event.Listener, Runnable {
     private int stage;
     private int taskRuns;
     private int enableEvents;
@@ -50,6 +50,7 @@ public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin im
         throw new AssertionError("unexpected synthetic player event");
     }
     private org.bukkit.scheduler.BukkitTask teardownTask;
+    @Override public void run() { throw new AssertionError("disabled updater executed"); }
     public int taskRuns() { return taskRuns; }
     public int stage() { return stage; }
     @Override public void onLoad() {
@@ -74,6 +75,13 @@ public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin im
             var named = new org.bukkit.permissions.Permission("vault.update");
             named.setDefault(org.bukkit.permissions.PermissionDefault.OP);
             manager.addPermission(named);
+            var disabled = scheduler.runTaskTimerAsynchronously(this, this, 0, 432000);
+            if (disabled.isSync() || !disabled.isCancelled() || disabled.getOwner() != this)
+                throw new AssertionError("timer scheduled rather than neutralized");
+            try {
+                scheduler.runTaskTimerAsynchronously(this, this, 0, 432000);
+                throw new AssertionError("second inactive timer admitted");
+            } catch (UnsupportedOperationException expected) { }
             if (manager.getPermission("vault.update") != named) throw new AssertionError("permission identity");
             try {
                 manager.addPermission(named);
@@ -159,6 +167,11 @@ def main():
         for iface, provider in (("org.bukkit.plugin.PluginLoader", "InertPluginLoader"),
                                 ("io.papermc.paper.ServerBuildInfo", "BuildInfo")):
             (services / iface).write_text(f"PaperOwnedBootstrapProbe${provider}\n", encoding="utf-8")
+        (scratch / "data").mkdir()
+        (scratch / "bStats").mkdir()
+        (scratch / "data" / "config.yml").write_text("update-check: false\n", encoding="utf-8")
+        (scratch / "bStats" / "config.yml").write_text(
+            "enabled: false\nserverUuid: '00000000-0000-4000-8000-000000000001'\n", encoding="utf-8")
         run(java, "-cp", os.pathsep.join([str(out), cp]), "PaperOwnedBootstrapProbe",
             witness, scratch / "owned-placeholder.jar", scratch / "data")
 

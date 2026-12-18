@@ -124,6 +124,15 @@ public final class PaperOwnedBootstrapProbe {
                     scope.owner = plugin;
                     scope.view = (ServicesManager) services.admit(plugin);
                     scope.ticks = new PaperOwnedTickScheduler(plugin);
+                    var updates = org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(
+                        new File(args[2], "config.yml"));
+                    var metrics = org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(
+                        new File(new File(args[2]).getParentFile(), "bStats/config.yml"));
+                    if (!updates.isBoolean("update-check") || updates.getBoolean("update-check", true) ||
+                            !metrics.isBoolean("enabled") || metrics.getBoolean("enabled", true) ||
+                            !"00000000-0000-4000-8000-000000000001".equals(metrics.getString("serverUuid")))
+                        throw new IllegalStateException("Disabled updater and metrics configs are mandatory");
+                    scope.ticks.permitOneInactiveTimer(main);
                     scope.plugins = new PaperOwnedPluginManager(plugin);
                     var retainedManager = scope.plugins.view();
                     var retainedView = scope.view;

@@ -16,6 +16,16 @@ final class PaperOwnedTickScheduler {
     private boolean closed;
     private boolean ticking;
     private int sequence;
+    private String disabledTimerClass;
+    private Task inactiveTimer;
+
+    // Set only by the local harness after independently validating the disabled config.
+    void permitOneInactiveTimer(String exactClass) {
+        requireHost();
+        if (closed || disabledTimerClass != null || owner.isEnabled())
+            throw new IllegalStateException("Inactive timer policy can be armed only once before enable");
+        disabledTimerClass = java.util.Objects.requireNonNull(exactClass);
+    }
 
     PaperOwnedTickScheduler(JavaPlugin owner) {
         this.owner = owner;
@@ -31,9 +41,21 @@ final class PaperOwnedTickScheduler {
                             callback.getClass().getClassLoader() != ownerLoader || pending.size() >= CAP ||
                             sequence == Integer.MAX_VALUE)
                         throw new IllegalStateException("Unadmitted Bukkit task");
-                    var task = new Task(++sequence, callback);
+                    var task = new Task(++sequence, callback, true);
                     pending.add(task);
                     return task;
+                }
+                if (method.getName().equals("runTaskTimerAsynchronously") && types.length == 4 &&
+                        types[1] == Runnable.class && disabledTimerClass != null) {
+                    if (args[0] != owner || !owner.isEnabled() || inactiveTimer != null ||
+                            !(args[1] instanceof Runnable callback) || callback.getClass().getClassLoader() != ownerLoader ||
+                            !callback.getClass().getName().equals(disabledTimerClass) || (Long) args[2] != 0L ||
+                            (Long) args[3] != 432000L || sequence == Integer.MAX_VALUE)
+                        throw new UnsupportedOperationException("Unadmitted async timer");
+                    // No callback reference, no pending task, no thread. Report cancelled even before teardown.
+                    inactiveTimer = new Task(++sequence, null, false);
+                    inactiveTimer.cancelled = true;
+                    return inactiveTimer;
                 }
                 if (method.getName().equals("cancelTasks") && types.length == 1) {
                     if (args[0] != owner) throw new IllegalArgumentException("Foreign task owner");
@@ -92,10 +114,11 @@ final class PaperOwnedTickScheduler {
         private final int id;
         private Runnable callback;
         private boolean cancelled;
-        Task(int id, Runnable callback) { this.id = id; this.callback = callback; }
+        private final boolean sync;
+        Task(int id, Runnable callback, boolean sync) { this.id = id; this.callback = callback; this.sync = sync; }
         @Override public int getTaskId() { return id; }
         @Override public JavaPlugin getOwner() { return owner; }
-        @Override public boolean isSync() { return true; }
+        @Override public boolean isSync() { return sync; }
         @Override public boolean isCancelled() { return cancelled; }
         @Override public void cancel() {
             requireHost();
