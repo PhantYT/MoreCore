@@ -655,6 +655,36 @@ impl Region {
         true
     }
 
+    /// Recheck caller-supplied creator identity and loaded terrain before moving.
+    #[allow(dead_code)] // Not wired to the global diagnostic actor.
+    fn apply_checked_regional_passive_step(
+        &mut self,
+        id: i32,
+        creator: PlayerId,
+        expected: (BlockPos, BlockPos),
+        step: super::passive_fixture::Step,
+        tick: u64,
+    ) -> bool {
+        if !self
+            .passive_actors
+            .iter()
+            .any(|actor| actor.id == id && actor.creator() == creator)
+        {
+            return false;
+        }
+        let clear = |pos: BlockPos| {
+            let (Some(below), Some(above)) = (pos.y.checked_sub(1), pos.y.checked_add(1)) else {
+                return false;
+            };
+            let block = |y| self.chunks.loaded_terrain_block(BlockPos::new(pos.x, y, pos.z));
+            block(below).is_some_and(|floor| {
+                matches!(floor.block().name, "stone" | "dirt" | "grass_block" | "bedrock")
+            }) && block(pos.y) == Some(BlockState::AIR)
+                && block(above) == Some(BlockState::AIR)
+        };
+        clear(expected.0) && clear(expected.1) && self.apply_regional_passive_step(id, expected, step, tick)
+    }
+
     /// Withdraw this exact actor and return it for visibility revocation by the caller.
     #[allow(dead_code)] // Not wired to the global diagnostic actor.
     fn withdraw_passive_actor(&mut self, id: i32) -> Option<PassiveMob> {
@@ -4295,6 +4325,51 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 2]
         );
+    }
+
+    #[test]
+    fn regional_passive_checked_step_and_retirement_use_real_terrain() {
+        use super::super::{
+            passive_fixture::{Species, Step},
+            regions::Regionizer,
+            world::WorldInfo,
+        };
+        use morecore_world::FlatSettings;
+
+        let from = BlockPos::new(-1, 4, 0);
+        let to = BlockPos::new(0, 4, 0);
+        let source = SectionPos::of(from.chunk());
+        let target = SectionPos::of(to.chunk());
+        let mut world = Regionizer::<Region>::new(false);
+        let initial = world.create();
+        let region = world.get_mut(initial).unwrap();
+        region.sections.add_ref(source);
+        region.sections.add_ref(target);
+        world.resolve(1);
+        let owner = world.owner_of(source).unwrap();
+        assert_eq!(world.owner_of(target), Some(owner));
+        let region = world.get_mut(owner).unwrap();
+        let flat = WorldInfo::flat_overworld(FlatSettings::default());
+        assert!(region.chunks.load(from.chunk(), 2, &flat));
+        assert!(
+            region
+                .admit_passive_actor(PassiveMob::new(42, 7, from, 100, Species::Chicken, 1))
+                .is_ok()
+        );
+        assert!(!region.apply_checked_regional_passive_step(42, 7, (from, to), Step::East, 200));
+        assert!(region.chunks.load(to.chunk(), 2, &flat));
+        assert!(!region.apply_checked_regional_passive_step(42, 8, (from, to), Step::East, 200));
+        let stone = BlockState::parse("stone").unwrap();
+        assert_eq!(region.chunks.set_block(to, stone), Some(BlockState::AIR));
+        assert!(!region.apply_checked_regional_passive_step(42, 7, (from, to), Step::East, 200));
+        assert_eq!(region.passive_actors[0].feet(), from);
+        assert_eq!(region.chunks.set_block(to, BlockState::AIR), Some(stone));
+        assert!(region.apply_checked_regional_passive_step(42, 7, (from, to), Step::East, 200));
+        assert_eq!(region.passive_actors[0].feet(), to);
+        let mut retired = Vec::new();
+        region.sweep_regional_passive_actors(201, |creator| creator != 7, &mut retired);
+        assert_eq!(retired, [42]);
+        assert!(!region.apply_checked_regional_passive_step(42, 7, (to, from), Step::West, 202));
     }
 
     #[test]
