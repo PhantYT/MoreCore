@@ -14,6 +14,9 @@ pub struct LevelIo {
     results: Receiver<io::Result<()>>,
     worker: Option<JoinHandle<()>>,
     in_flight: Option<Checkpoint>,
+    // A prior error may already have reached the tick loop. Emergency
+    // shutdown still cannot claim the last admitted checkpoint is durable.
+    last_failure: Option<(io::ErrorKind, String)>,
     pending: Option<Checkpoint>,
 }
 
@@ -60,6 +63,7 @@ impl LevelIo {
             results,
             worker: Some(worker),
             in_flight: None,
+            last_failure: None,
             pending: None,
         })
     }
@@ -79,6 +83,10 @@ impl LevelIo {
             match self.results.try_recv() {
                 Ok(result) => {
                     let checkpoint = self.in_flight.take().expect("checked in-flight checkpoint");
+                    self.last_failure = result
+                        .as_ref()
+                        .err()
+                        .map(|error| (error.kind(), error.to_string()));
                     if result.is_err() && self.pending.is_none() && !checkpoint.retried {
                         self.pending = Some(Checkpoint {
                             retried: true,
@@ -140,6 +148,8 @@ impl LevelIo {
         self.join()?;
         if self.in_flight.take().is_some() {
             self.results.try_recv().map_err(|_| disconnected())?
+        } else if let Some((kind, message)) = self.last_failure.take() {
+            Err(io::Error::new(kind, message))
         } else {
             Ok(())
         }
@@ -324,6 +334,53 @@ mod tests {
         }
         writer.join().unwrap();
         assert!(seen.try_recv().is_err());
+    }
+
+    #[test]
+    fn emergency_drain_keeps_consumed_level_failure_until_a_durable_success() {
+        for recover in [false, true] {
+            let (attempted, seen) = mpsc::channel();
+            let mut attempts = 0;
+            let mut writer = LevelIo::spawn(move |metadata| {
+                attempts += 1;
+                attempted.send(metadata.age).unwrap();
+                if recover && attempts == 2 {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "fixture checkpoint failed",
+                    ))
+                }
+            })
+            .unwrap();
+            writer.offer(snapshot(1)).unwrap();
+            assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Err(failure) = writer.poll() {
+                    assert_eq!(failure.kind(), io::ErrorKind::PermissionDenied);
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                thread::yield_now();
+            }
+            assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+            while writer.has_pending_write() {
+                let _ = writer.poll();
+                assert!(std::time::Instant::now() < deadline);
+                thread::yield_now();
+            }
+            let drained = writer.finish_admitted();
+            if recover {
+                drained.unwrap();
+            } else {
+                let failure = drained.unwrap_err();
+                assert_eq!(failure.kind(), io::ErrorKind::PermissionDenied);
+                assert_eq!(failure.to_string(), "fixture checkpoint failed");
+            }
+            assert!(matches!(seen.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        }
     }
 
     #[test]
