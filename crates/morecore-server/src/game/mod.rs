@@ -4078,6 +4078,209 @@ fn info_entry(p: &Player) -> PlayerInfoEntry {
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_fixture_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+        use morecore_data::{
+            BlockState, biome_by_name,
+            packets::{LoginS2C, PlayS2C},
+        };
+        use morecore_protocol::{Reader, Write, frame::FrameDecoder};
+        use morecore_world::{
+            Chunk,
+            anvil::{RegionFile, RegionPos},
+            net::chunk_packets,
+        };
+        use std::{io, net::SocketAddr};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::{TcpListener, TcpStream},
+            task,
+            time::timeout,
+        };
+
+        const VERSION: ProtocolVersion = ProtocolVersion::V1_16_5;
+        const DIM: Dimension = Dimension::Nether;
+        const DEADLINE: Duration = Duration::from_secs(15);
+        const TARGET: ChunkPos = storage_io::NativeNetherFixtureRoot::TARGET;
+
+        async fn receive_target(addr: SocketAddr, name: &str) -> io::Result<Vec<u8>> {
+            let mut socket = TcpStream::connect(addr).await?;
+            let encoder = FrameEncoder::new(None, 4);
+            let mut handshake = vec![0];
+            handshake.write_varint(VERSION.protocol());
+            handshake
+                .write_string_checked("127.0.0.1", 255)
+                .map_err(io::Error::other)?;
+            Write::write_u16(&mut handshake, addr.port());
+            handshake.write_varint(2);
+            socket.write_all(&encoder.frame_to_vec(&handshake)).await?;
+            let mut login = vec![0];
+            login.write_string_checked(name, 16).map_err(io::Error::other)?;
+            socket.write_all(&encoder.frame_to_vec(&login)).await?;
+
+            let mut decoder = FrameDecoder::new();
+            let mut scratch = [0; 8192];
+            let mut in_play = false;
+            let mut joined = false;
+            loop {
+                while let Some(packet) = decoder.next_packet().map_err(io::Error::other)? {
+                    let mut r = Reader::new(&packet);
+                    let id = r.varint().map_err(io::Error::other)?;
+                    if !in_play {
+                        if Some(id) != LoginS2C::Success.id(VERSION) {
+                            return Err(io::Error::other("local fixture login refused"));
+                        }
+                        in_play = true;
+                        continue;
+                    }
+                    if Some(id) == PlayS2C::Login.id(VERSION) {
+                        joined = true;
+                    }
+                    if joined && Some(id) == PlayS2C::MapChunk.id(VERSION) {
+                        let x = r.i32().map_err(io::Error::other)?;
+                        let z = r.i32().map_err(io::Error::other)?;
+                        if ChunkPos::new(x, z) == TARGET {
+                            return Ok(packet);
+                        }
+                    }
+                }
+                let n = socket.read(&mut scratch).await?;
+                if n == 0 {
+                    return Err(io::Error::other("local client closed before requested chunk"));
+                }
+                decoder.feed(&scratch[..n]);
+            }
+        }
+
+        async fn play_fixture(dir: &Path, storage: PersistentChunks, name: &str) -> Vec<u8> {
+            let mut props = Properties::default();
+            props.fill_defaults();
+            let mut config = ServerConfig::from_parts(dir, &props, &CoreFile::default()).unwrap();
+            config.online_mode = false;
+            config.compression_threshold = None;
+            config.multiworld = false;
+            config.persistent_world = true;
+            config.dimension = DIM;
+            config.view_distance = 2;
+            config.tick_threads = 1;
+            let config = Arc::new(config);
+            let (events_tx, events_rx) = crossbeam_channel::unbounded();
+            let access = AccessControl::start(dir, false, events_tx.clone()).unwrap();
+            let net = Arc::new(
+                NetShared::new(
+                    config.clone(),
+                    events_tx.clone(),
+                    StatusStatic {
+                        motd: Text::literal("Native Nether test"),
+                        max_players: 1,
+                        hide_online_players: true,
+                        favicon: None,
+                    },
+                    access,
+                )
+                .unwrap(),
+            );
+            let (shutdown, shutdown_rx) = watch::channel(false);
+            let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), dir).unwrap();
+            let world = game.worlds[DIM as usize].as_mut().unwrap();
+            world.info.spawn = BlockPos::new(-17, 41, -245);
+            let (chunks, _) = world.storage.as_mut().unwrap();
+            *chunks = storage;
+
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let network = task::spawn(crate::net::listen(listener, net, shutdown_rx));
+            let running = task::spawn_blocking(move || game.run());
+            let packet = timeout(DEADLINE, receive_target(addr, name)).await;
+            let _ = events_tx.send(GameEvent::Shutdown);
+            let _ = shutdown.send(true);
+            timeout(DEADLINE, network).await.unwrap().unwrap();
+            timeout(DEADLINE, running).await.unwrap().unwrap().unwrap();
+            packet
+                .expect("local client did not receive target on time")
+                .unwrap()
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-native-nether-loopback-{:032x}",
+            rand::random::<u128>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Cleanup(dir);
+        // A joined player's read-ahead can fill the normal bounded storage budget.
+        let (mut worker, root) = storage_io::StorageIo::start_native_nether_fixture(96).unwrap();
+        let biome = biome_by_name("nether_wastes").unwrap();
+        let neighbor = ChunkPos::new(-2, -16);
+        let region = RegionPos::from_chunk(neighbor);
+        assert_eq!(region, RegionPos::from_chunk(TARGET));
+        let path = root.path().join("DIM-1/region").join(region.file_name());
+        let mut existing = Chunk::new_in_dimension(neighbor, DIM.min_y(), DIM.height(), biome, DIM);
+        let blackstone = BlockState::default_of("blackstone").unwrap();
+        assert_eq!(existing.set_block(15, 40, 11, blackstone), Some(BlockState::AIR));
+        let ticket = worker
+            .submit(storage_io::DiskWork::SaveChunk(Box::new(
+                world_disk::StoredChunk::new(existing),
+            )))
+            .map_err(|error| error.why)
+            .unwrap();
+        let saved = worker.wait().unwrap();
+        assert_eq!(saved.ticket, ticket);
+        assert!(matches!(saved.result, Ok(storage_io::DiskReply::ChunkSaved(_))));
+
+        let read_neighbor = || {
+            RegionFile::open(&path, region)
+                .unwrap()
+                .read_chunk(neighbor)
+                .unwrap()
+                .unwrap()
+        };
+        let before = read_neighbor();
+        assert!(
+            RegionFile::open(&path, region)
+                .unwrap()
+                .read_chunk(TARGET)
+                .unwrap()
+                .is_none()
+        );
+        let first = play_fixture(
+            &dir.0,
+            PersistentChunks::from_native_fixture_storage(worker),
+            "NativeFirst",
+        )
+        .await;
+        assert_eq!(read_neighbor(), before);
+        let mut disk = world_disk::WorldDisk::open_in_dimension(root.path(), DIM).unwrap();
+        let chunk = disk
+            .load_chunk(TARGET, DIM.min_y(), DIM.height(), biome)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chunk.chunk().block(-11, 38, -245).block().name, "magma_block");
+        let body = chunk_packets(chunk.chunk(), VERSION)
+            .into_iter()
+            .find_map(|(kind, bytes)| (kind == PlayS2C::MapChunk).then_some(bytes))
+            .unwrap();
+        let mut expected = Vec::new();
+        expected.write_varint(PlayS2C::MapChunk.id(VERSION).unwrap());
+        expected.extend_from_slice(&body);
+        assert_eq!(first, expected);
+        drop(disk);
+
+        let persisted = std::fs::read(&path).unwrap();
+        let ordinary = PersistentChunks::start(root.path(), DIM, true).unwrap();
+        let second = play_fixture(&dir.0, ordinary, "NativeSecond").await;
+        assert_eq!(second, first);
+        assert_eq!(read_neighbor(), before);
+        assert_eq!(std::fs::read(&path).unwrap(), persisted);
+    }
+
     #[test]
     fn region_tick_fault_shuts_down_without_persisting_partially_edited_region() {
         for tick_threads in [1, 2] {

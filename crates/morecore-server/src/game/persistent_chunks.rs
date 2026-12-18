@@ -150,6 +150,11 @@ impl PersistentChunks {
         ))
     }
 
+    #[cfg(test)]
+    pub(super) fn from_native_fixture_storage(io: StorageIo) -> Self {
+        Self::with_storage(io, true)
+    }
+
     fn with_storage(io: StorageIo, pregen_only: bool) -> Self {
         Self {
             io,
