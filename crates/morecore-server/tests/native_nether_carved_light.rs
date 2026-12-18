@@ -1,5 +1,8 @@
 //! Exact offline Java 1.21.11 block-light comparison for a seeded Nether surface neighborhood.
-use morecore_server::offline_nether_batch::{stage_lit_carved_nether_center, stage_lit_nether_center};
+use morecore_server::offline_nether_batch::{
+    BatchError, finish_lit_seeded_nether_neighborhood, stage_lit_carved_nether_center,
+    stage_lit_nether_center,
+};
 use morecore_types::ChunkPos;
 use morecore_world::worldgen_carver::stage_carved_nether_chunk;
 use morecore_world::{section::SECTION_BLOCKS, state::StateInfo};
@@ -30,7 +33,29 @@ fn seeded_post_carver_nether_light_matches_every_native_java_cell() {
         assert!(count > 0);
     }
 
-    let lighted = stage_lit_carved_nether_center(0, pos, 2).unwrap();
+    let mut wrong_slot = chunks.clone();
+    wrong_slot.swap(0, 1);
+    assert_eq!(
+        finish_lit_seeded_nether_neighborhood(0, pos, wrong_slot).unwrap_err(),
+        BatchError::EnvelopeUnavailable(positions[0]),
+    );
+    let mut wrong_biome = chunks.clone();
+    let biome = ["basalt_deltas", "nether_wastes"]
+        .map(|name| morecore_data::biome_by_name(name).unwrap())
+        .into_iter()
+        .find(|&id| id != wrong_biome[8].biome(0, 0, 0))
+        .unwrap();
+    // An internally uniform quart column still fails seed admission.
+    for y in (0..128).step_by(4) {
+        wrong_biome[8].set_biome(0, y, 0, biome);
+    }
+    assert_eq!(
+        finish_lit_seeded_nether_neighborhood(0, pos, wrong_biome).unwrap_err(),
+        BatchError::EnvelopeUnavailable(positions[8]),
+    );
+    let lighted = finish_lit_seeded_nether_neighborhood(0, pos, chunks).unwrap();
+    let direct = stage_lit_carved_nether_center(0, pos, 2).unwrap();
+    assert_eq!(lighted.block_light(), direct.block_light());
     let uncarved = stage_lit_nether_center(0, pos, 2).unwrap();
     assert_ne!(lighted.block_light(), uncarved.block_light());
     assert_eq!(lighted.height(), 256);
