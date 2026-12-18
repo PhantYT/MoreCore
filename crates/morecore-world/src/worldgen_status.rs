@@ -608,13 +608,26 @@ pub fn relight_owned_overworld_center(
     chunks: &mut [crate::Chunk; 9],
     observed: impl FnMut(ChunkPos) -> Option<GenerationStage>,
 ) -> Result<(), OwnedOverworldLightError> {
+    let mut resolved = chunks[4].clone();
+    finish_overworld_light(center, &mut resolved, chunks, observed)?;
+    chunks[4] = resolved;
+    Ok(())
+}
+
+fn finish_overworld_light(
+    center: ChunkPos,
+    target: &mut crate::Chunk,
+    donors: &[crate::Chunk; 9],
+    observed: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<(), OwnedOverworldLightError> {
     use OwnedOverworldLightError::*;
     use morecore_types::Dimension;
 
     check_direct_dependencies(GenerationStage::Light, center, observed).map_err(Dependencies)?;
     let dim = Dimension::Overworld;
-    for (index, chunk) in chunks.iter().enumerate() {
-        // The direct dependency check refused overflow for the entire 3×3.
+    let sources: [&crate::Chunk; 9] =
+        std::array::from_fn(|slot| if slot == 4 { &*target } else { &donors[slot] });
+    for (index, chunk) in sources.iter().enumerate() {
         let expected = ChunkPos::new(
             center.x + (index as i32 % 3 - 1),
             center.z + (index as i32 / 3 - 1),
@@ -627,11 +640,41 @@ pub fn relight_owned_overworld_center(
             return Err(InvalidSlot(expected));
         }
     }
-    let sky =
-        crate::sky_light::calculate_from_chunks(&chunks[4], std::array::from_fn(|slot| Some(&chunks[slot])));
-    crate::block_light::relight_complete_center(chunks).ok_or(InvalidSlot(center))?;
-    chunks[4].replace_sky_light(sky);
+    let sky = crate::sky_light::calculate_from_chunks(target, sources.map(Some));
+    let block = crate::block_light::calculate_from_chunks(target, sources.map(Some));
+    target.replace_sky_light(sky);
+    target.replace_block_light(block);
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedLitCoastError {
+    Terrain(OwnedCoastError),
+    Light(OwnedOverworldLightError),
+}
+
+/// Finish the supported mixed coast and both light channels in one detached
+/// center. Neighbors are borrowed, not cloned or edited. The original snapshots
+/// remain intact if any terrain or light admission fails. No live status or
+/// native coast generation is implied.
+pub fn prepare_owned_lit_overworld_coast(
+    center: ChunkPos,
+    snapshots: &[crate::Chunk; 9],
+    observe_noise: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+    observe_surface: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+    observe_light: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<crate::Chunk, OwnedLitCoastError> {
+    let mut resolved = snapshots[4].clone();
+    if resolved.pos() != center {
+        return Err(OwnedLitCoastError::Light(OwnedOverworldLightError::InvalidSlot(
+            center,
+        )));
+    }
+    stage_owned_plains_ocean_coast(&mut resolved, observe_noise, observe_surface)
+        .map_err(OwnedLitCoastError::Terrain)?;
+    finish_overworld_light(center, &mut resolved, snapshots, observe_light)
+        .map_err(OwnedLitCoastError::Light)?;
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -848,6 +891,63 @@ mod tests {
         assert_eq!(chunks[4].sky_light_at(-8, 63, -8), 14);
         assert_eq!(chunks[4].block_light_at(-1, 64, -8), 14);
         assert_eq!(chunks[5].block_light(), untouched);
+    }
+
+    #[test]
+    fn owned_lit_coast_returns_new_terrain_and_light_without_changing_originals() {
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::Dimension;
+
+        let dim = Dimension::Overworld;
+        let pos = ChunkPos::new(-1, -1);
+        let plains = biome_by_name("plains").unwrap();
+        let ocean = biome_by_name("ocean").unwrap();
+        let mut chunks = std::array::from_fn(|i| {
+            let at = ChunkPos::new(pos.x + i as i32 % 3 - 1, pos.z + i as i32 / 3 - 1);
+            crate::Chunk::new_in_dimension(at, dim.min_y(), dim.height(), plains, dim)
+        });
+        let stone = BlockState::default_of("stone").unwrap();
+        for z in -16..0 {
+            for x in -16..0 {
+                if x < -8 {
+                    for y in 67..=71 {
+                        chunks[4].set_block_deferred_light(x, y, z, stone).unwrap();
+                    }
+                } else {
+                    chunks[4].set_block_deferred_light(x, 59, z, stone).unwrap();
+                    chunks[4].set_biome(x, 60, z, ocean);
+                }
+            }
+        }
+        let source = BlockState::default_of("glowstone").unwrap();
+        chunks[5].set_block_deferred_light(0, 64, -8, source).unwrap();
+        assert!(matches!(
+            prepare_owned_lit_overworld_coast(pos, &chunks, |_| Some(Biomes), |_| Some(Noise), |_| None),
+            Err(OwnedLitCoastError::Light(OwnedOverworldLightError::Dependencies(
+                _
+            )))
+        ));
+        let outcome = prepare_owned_lit_overworld_coast(
+            pos,
+            &chunks,
+            |_| Some(Biomes),
+            |_| Some(Noise),
+            |_| Some(InitializeLight),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.block(-9, 71, -8),
+            BlockState::default_of("grass_block").unwrap()
+        );
+        assert_eq!(
+            outcome.block(-8, 62, -8),
+            BlockState::parse("water[level=0]").unwrap()
+        );
+        assert_eq!(outcome.block_light_at(-1, 64, -8), 14);
+        assert!(outcome.sky_light_at(-16, 68, -8) < 15);
+        assert_eq!(chunks[4].block(-9, 71, -8), stone);
+        assert_eq!(chunks[4].block(-8, 62, -8), BlockState::AIR);
+        assert_eq!(chunks[4].block_light_at(-1, 64, -8), 0);
     }
 
     #[test]

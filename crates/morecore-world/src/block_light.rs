@@ -188,7 +188,7 @@ pub fn relight_complete_center(chunks: &mut [Chunk; 9]) -> Option<()> {
     Some(())
 }
 
-fn calculate_from_chunks(center: &Chunk, chunks: [Option<&Chunk>; 9]) -> Vec<LightLayer> {
+pub(crate) fn calculate_from_chunks(center: &Chunk, chunks: [Option<&Chunk>; 9]) -> Vec<LightLayer> {
     let layers = center.sections().len() + 2;
     let height = layers * CHUNK_SIDE;
     let mut grid = None;
