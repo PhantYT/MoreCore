@@ -38,6 +38,58 @@ pub struct NetherComplexReferences {
 pub enum ReferenceAdmissionError {
     CoordinateOverflow,
     MissingStartsObservation(ChunkPos),
+    SelectedStartUnavailable(ChunkPos),
+}
+
+/// A selection made by the starts stage, independent of reference collection.
+/// Fortress bounds may be derived from its native piece plan; unsupported
+/// Bastion geometry must be provided as finalized bounds by the caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectedNetherComplexStart {
+    Fortress,
+    ObservedBastion(NetherComplexStartBounds),
+}
+
+/// Generate the bounds of already selected Fortress starts when they are
+/// encountered in the native reference window. Does not select a winner or
+/// use a biome gate as evidence that a Bastion was actually generated.
+/// A malformed selection rejects the entire reference result.
+pub fn collect_selected_nether_complex_references(
+    seed: i64,
+    target: ChunkPos,
+    mut observe: impl FnMut(ChunkPos) -> Option<Option<SelectedNetherComplexStart>>,
+) -> Result<NetherComplexReferences, ReferenceAdmissionError> {
+    use crate::worldgen_structure_candidates::nether_fortress_height_plan;
+    let mut invalid = None;
+    let references = collect_nether_complex_references(target, |source| {
+        let Some(selection) = observe(source)? else {
+            return Some(None);
+        };
+        let bounds = match selection {
+            SelectedNetherComplexStart::Fortress => {
+                nether_fortress_height_plan(seed, source).and_then(|plan| {
+                    NetherComplexStartBounds::new(
+                        NetherComplexStructure::Fortress,
+                        plan.min[0],
+                        plan.min[2],
+                        plan.max[0],
+                        plan.max[2],
+                    )
+                })
+            }
+            SelectedNetherComplexStart::ObservedBastion(bounds) => {
+                (bounds.kind == NetherComplexStructure::BastionRemnant).then_some(bounds)
+            }
+        };
+        if bounds.is_none() {
+            invalid = Some(source);
+        }
+        bounds.map(Some)
+    });
+    if let Some(source) = invalid {
+        return Err(ReferenceAdmissionError::SelectedStartUnavailable(source));
+    }
+    references
 }
 
 pub fn signed_reference_key(pos: ChunkPos) -> i64 {
@@ -172,8 +224,36 @@ mod tests {
                 assert_eq!(refs.fortress, [fields[4].parse::<i64>().unwrap()]);
             }
             assert!(refs.bastion.is_empty());
+            let selected = collect_selected_nether_complex_references(0, target, |pos| {
+                Some((pos == source).then_some(SelectedNetherComplexStart::Fortress))
+            })
+            .unwrap();
+            assert_eq!(selected, refs);
         }
 
+        let observed_bastion = NetherComplexStartBounds {
+            kind: NetherComplexStructure::BastionRemnant,
+            ..bounds
+        };
+        let bastion = collect_selected_nether_complex_references(0, source, |pos| {
+            Some((pos == source).then_some(SelectedNetherComplexStart::ObservedBastion(observed_bastion)))
+        })
+        .unwrap();
+        assert_eq!(bastion.bastion, [key]);
+        assert!(bastion.fortress.is_empty());
+        let wrong_start = ChunkPos::new(source.x + 1, source.z);
+        assert_eq!(
+            collect_selected_nether_complex_references(0, source, |pos| {
+                Some((pos == wrong_start).then_some(SelectedNetherComplexStart::Fortress))
+            }),
+            Err(ReferenceAdmissionError::SelectedStartUnavailable(wrong_start))
+        );
+        assert_eq!(
+            collect_selected_nether_complex_references(0, source, |pos| {
+                Some((pos == source).then_some(SelectedNetherComplexStart::ObservedBastion(bounds)))
+            }),
+            Err(ReferenceAdmissionError::SelectedStartUnavailable(source))
+        );
         let missing = ChunkPos::new(source.x + 8, source.z + 8);
         assert_eq!(
             collect_nether_complex_references(source, |pos| {
