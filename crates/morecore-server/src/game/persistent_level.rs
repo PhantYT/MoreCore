@@ -3590,6 +3590,75 @@ pub fn find_pregen_spawn_nearby(source: &Path, selected: &str, coords: [i32; 3])
     ))
 }
 
+/// Report the native terrain guard for one coordinate without importing a world.
+pub fn inspect_pregen_terrain_edit(
+    source: &Path,
+    selected: &str,
+    coords: [i32; 3],
+) -> Result<String, String> {
+    use super::world_disk::WorldDisk;
+    use morecore_types::ChunkPos;
+
+    let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
+    let (source, _, biome) = read_pregen_spawn_source(source)?;
+    let [x, y, z] = coords;
+    let pos = BlockPos::new(x, y, z);
+    let home = pos.chunk();
+    if !terrain_import_chunk_in_bounds(i64::from(home.x), i64::from(home.z))
+        || !(dimension.min_y()..dimension.min_y() + dimension.height() as i32).contains(&y)
+    {
+        return Err("Terrain edit position is outside the native dimension envelope.".into());
+    }
+    let mut disk = WorldDisk::open_existing_root(source, dimension).map_err(|e| e.to_string())?;
+    let mut read = |chunk| {
+        disk.load_chunk(
+            chunk,
+            dimension.min_y(),
+            dimension.height(),
+            import_default_biome(dimension, biome),
+        )
+        .map_err(|error| error.to_string())
+    };
+    let classify = || format!("Terrain edit {x} {y} {z} ({}): ", dimension.key());
+    let Some(chunk) = read(home)? else {
+        return Ok(format!(
+            "{}read-only (no saved terrain). No files written.\n",
+            classify()
+        ));
+    };
+    if !chunk.can_edit_block(pos) {
+        return Ok(format!(
+            "{}read-only (retained terrain guard). No files written.\n",
+            classify()
+        ));
+    }
+    let edge = |coord: i32| match coord.rem_euclid(16) {
+        0 => Some(-1),
+        15 => Some(1),
+        _ => None,
+    };
+    for neighbor in [
+        edge(x).map(|dx| ChunkPos::new(home.x + dx, home.z)),
+        edge(z).map(|dz| ChunkPos::new(home.x, home.z + dz)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if terrain_import_chunk_in_bounds(i64::from(neighbor.x), i64::from(neighbor.z))
+            && read(neighbor)?.is_some_and(|chunk| chunk.blocks_neighbor_edits(pos))
+        {
+            return Ok(format!(
+                "{}read-only (neighbor retained tick). No files written.\n",
+                classify()
+            ));
+        }
+    }
+    Ok(format!(
+        "{}terrain guard allows this cell. No permissions, proposed block, full import, or writes checked.\n",
+        classify()
+    ))
+}
+
 fn read_source_spawn_record(
     source: &Path,
     dimension: Dimension,
@@ -6928,6 +6997,14 @@ mod tests {
         disk.save_chunk(&mut StoredChunk::new(chunk)).unwrap();
         let source_region = vanilla.0.join("region/r.0.0.mca");
         let source_bytes = fs::read(&source_region).unwrap();
+        let editable = inspect_pregen_terrain_edit(&vanilla.0, "overworld", [1, 4, 2]).unwrap();
+        assert!(editable.contains("terrain guard allows this cell"), "{editable}");
+        let edge = inspect_pregen_terrain_edit(&vanilla.0, "overworld", [15, 4, 2]).unwrap();
+        assert!(edge.contains("terrain guard allows this cell"), "{edge}");
+        let absent = inspect_pregen_terrain_edit(&vanilla.0, "overworld", [16, 4, 2]).unwrap();
+        assert!(absent.contains("read-only (no saved terrain)"), "{absent}");
+        assert!(inspect_pregen_terrain_edit(&vanilla.0, "overworld", [16, -65, 2]).is_err());
+        assert_eq!(fs::read(&source_region).unwrap(), source_bytes);
         let override_out = server.0.join("overworld-override");
         assert!(
             import_pregen_dimension(&vanilla.0, &override_out, "overworld", [3, 70, 3])

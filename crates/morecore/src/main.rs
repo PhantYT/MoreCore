@@ -233,6 +233,33 @@ fn main() {
                 Some(world_import::check_spawn(Path::new(&source), &dimension, spawn))
             }
         }
+        Some("world-check-edit") => {
+            fn usage() -> ! {
+                eprintln!(
+                    "Usage: morecore world-check-edit <overworld|nether|end> <X> <Y> <Z> <source-world>"
+                );
+                std::process::exit(2)
+            }
+            let dimension = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .unwrap_or_else(|| usage());
+            let pos = std::array::from_fn(|_| {
+                args.next()
+                    .and_then(|s| s.to_str()?.parse::<i32>().ok())
+                    .unwrap_or_else(|| usage())
+            });
+            let (Some(source), None) = (args.next(), args.next()) else {
+                usage();
+            };
+            Some(
+                morecore_server::game::persistent_level::inspect_pregen_terrain_edit(
+                    Path::new(&source),
+                    &dimension,
+                    pos,
+                ),
+            )
+        }
         Some("world-import") => {
             fn usage() -> ! {
                 eprintln!(
