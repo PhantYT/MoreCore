@@ -2,7 +2,12 @@ import java.io.File;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.logging.Logger;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.plugin.ServicesManager;
 import org.bukkit.Bukkit;
 import org.bukkit.Server;
 import org.bukkit.plugin.PluginDescriptionFile;
@@ -41,11 +46,27 @@ public final class PaperOwnedBootstrapProbe {
         var api = JavaPlugin.class.getClassLoader();
         var logger = Logger.getLogger("MoreCorePaperStartupProbe");
         var description = new PluginDescriptionFile("MoreCoreStartupProbe", "1.0", main);
+        var services = new BukkitServicesHost(api);
+        var commands = new BukkitCommandsHost(api);
+        final class Scope {
+            JavaPlugin owner;
+            ServicesManager view;
+            ServicesManager serviceView() {
+                if (owner == null || view == null ||
+                        Thread.currentThread().getContextClassLoader() != owner.getClass().getClassLoader())
+                    throw new IllegalStateException("No owned Paper service route");
+                return view;
+            }
+        }
+        var scope = new Scope();
         try (var capability = new PaperLifecycleCapability(api)) {
             var server = (Server) Proxy.newProxyInstance(api, new Class<?>[] {Server.class},
                 (self, method, values) -> switch (method.getName()) {
                     case "getUnsafe" -> capability.unsafeValues();
                     case "getLogger" -> logger;
+                    case "getServicesManager" -> scope.serviceView();
+                    case "getPluginCommand" -> scope.owner == null ? null :
+                        (PluginCommand) commands.forOwner(scope.owner, (String) values[0]);
                     case "getName" -> "MoreCorePaperStartupProbe";
                     case "getVersion" -> "MoreCore local API probe";
                     case "getBukkitVersion" -> "1.21.11-R0.1-SNAPSHOT";
@@ -84,18 +105,84 @@ public final class PaperOwnedBootstrapProbe {
                         throw new AssertionError("duplicate init accepted");
                     } catch (IllegalStateException expected) { }
                     var stage = plugin.getClass().getMethod("stage");
-                    if (!stage.invoke(plugin).equals(0)) throw new AssertionError("initial");
-                    plugin.onLoad();
-                    if (!stage.invoke(plugin).equals(1)) throw new AssertionError("load callback");
-                    plugin.setEnabled(true);
-                    if (!plugin.isEnabled() || !stage.invoke(plugin).equals(2)) throw new AssertionError("enable");
-                    plugin.setEnabled(false);
+                    var output = new ArrayList<String>();
+                    var op = sender(api, true, output);
+                    var guest = sender(api, false, output);
+                    var empty = new String[0];
+                    scope.owner = plugin;
+                    scope.view = (ServicesManager) services.admit(plugin);
+                    var retainedView = scope.view;
+                    try {
+                        commands.stage(plugin, List.of(
+                            new BukkitCommandsHost.Declaration("vault-info", "vault.admin", true),
+                            new BukkitCommandsHost.Declaration("vault-convert", "vault.admin", false)));
+                        expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.UNKNOWN);
+                        if (!stage.invoke(plugin).equals(0)) throw new AssertionError("initial");
+                        plugin.onLoad();
+                        if (!stage.invoke(plugin).equals(1)) throw new AssertionError("load callback");
+                        plugin.setEnabled(true);
+                        if (!plugin.isEnabled() || !stage.invoke(plugin).equals(2)) throw new AssertionError("enable");
+                        expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.UNKNOWN);
+                        var service = scope.view.getRegistration(java.util.function.Supplier.class);
+                        if (service == null || service.getPlugin() != plugin ||
+                                !service.getProvider().get().equals("owned permission service"))
+                            throw new AssertionError("real registered service");
+                        commands.publish(plugin);
+                        expect(commands.dispatch(guest, "vault-info", empty), BukkitCommandsHost.Result.DENIED);
+                        expect(commands.dispatch(op, "vault-convert", empty), BukkitCommandsHost.Result.UNKNOWN);
+                        if (!output.isEmpty()) throw new AssertionError("denied/unexposed command invoked");
+                        Thread.currentThread().setContextClassLoader(old);
+                        try {
+                            try {
+                                server.getServicesManager();
+                                throw new AssertionError("ambient service route admitted");
+                            } catch (IllegalStateException expected) { }
+                            expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.HANDLED);
+                            if (Thread.currentThread().getContextClassLoader() != old)
+                                throw new AssertionError("dispatch did not restore host loader");
+                        } finally {
+                            Thread.currentThread().setContextClassLoader(loader);
+                        }
+                        if (!output.equals(List.of("owned permission service"))) throw new AssertionError(output);
+                    } finally {
+                        commands.retire(plugin);
+                        try {
+                            if (plugin.isEnabled()) plugin.setEnabled(false);
+                        } finally {
+                            services.retire(plugin);
+                            scope.view = null;
+                            scope.owner = null;
+                        }
+                    }
                     if (plugin.isEnabled() || !stage.invoke(plugin).equals(3)) throw new AssertionError("disable");
+                    expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.UNKNOWN);
+                    try {
+                        retainedView.getRegistrations(java.util.function.Supplier.class);
+                        throw new AssertionError("retired service view remained functional");
+                    } catch (IllegalStateException expected) { }
+
                 } finally {
                     Thread.currentThread().setContextClassLoader(old);
                 }
             }
         }
-        System.out.println("PASS: official Paper API normal constructor, binding, load/enable/disable");
+        System.out.println("PASS: official Paper API normal constructor, binding, owned service/command publish and revoke");
+    }
+    private static void expect(BukkitCommandsHost.Result actual, BukkitCommandsHost.Result expected) {
+        if (actual != expected) throw new AssertionError(actual + " != " + expected);
+    }
+
+    private static CommandSender sender(ClassLoader api, boolean op, List<String> output) {
+        return (CommandSender) Proxy.newProxyInstance(api, new Class<?>[] {CommandSender.class},
+            (self, method, values) -> switch (method.getName()) {
+                case "hasPermission" -> op && values.length == 1 && "vault.admin".equals(values[0]);
+                case "sendMessage" -> {
+                    if (values.length != 1 || !(values[0] instanceof String text))
+                        throw new UnsupportedOperationException("Unadmitted message shape");
+                    output.add(text);
+                    yield null;
+                }
+                default -> throw new UnsupportedOperationException("Sender method not admitted: " + method.getName());
+            });
     }
 }

@@ -43,9 +43,23 @@ public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin {
     }
     @Override public void onEnable() {
         if (stage++ != 1 || !isEnabled()) throw new AssertionError("enable order");
+        var services = getServer().getServicesManager();
+        services.register(java.util.function.Supplier.class,
+            (java.util.function.Supplier<String>) () -> "owned permission service", this,
+            org.bukkit.plugin.ServicePriority.Normal);
+        getCommand("vault-info").setExecutor((sender, command, label, args) -> {
+            var service = getServer().getServicesManager().load(java.util.function.Supplier.class);
+            sender.sendMessage((String) service.get());
+            return true;
+        });
+        getCommand("vault-convert").setExecutor((sender, command, label, args) -> {
+            throw new AssertionError("Unexposed command invoked");
+        });
     }
     @Override public void onDisable() {
-        if (stage++ != 2 || isEnabled()) throw new AssertionError("disable order");
+        if (stage++ != 2 || isEnabled() || getCommand("vault-info") != null)
+            throw new AssertionError("disable order");
+        getServer().getServicesManager().unregisterAll(this);
     }
 }
 """
@@ -86,7 +100,8 @@ def main():
         src = scratch / "BootstrapWitness.java"
         src.write_text(WITNESS, encoding="utf-8")
         run(javac, "-proc:none", "-cp", cp, "-d", out, base / "PaperLifecycleCapability.java",
-            base / "PaperOwnedConfiguredLoader.java", base / "PaperOwnedBootstrapProbe.java")
+            base / "PaperOwnedConfiguredLoader.java", base / "PaperOwnedBootstrapProbe.java",
+            base / "BukkitServicesHost.java", base / "BukkitCommandsHost.java")
         run(javac, "-proc:none", "-cp", cp, "-d", witness, src)
         services = out / "META-INF" / "services"
         services.mkdir(parents=True)
