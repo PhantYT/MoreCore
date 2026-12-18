@@ -1724,6 +1724,12 @@ impl Game {
         if landing.is_ok() {
             return Ok(to);
         }
+        if let Some(down) = entity.wander_step_down(to).filter(|_| autonomously) {
+            // The lower landing's head cell is the original horizontal target,
+            // so this checks clearance along the downward step as well.
+            world.validate_spawn_landing(down)?;
+            return Ok(down);
+        }
         let Some(up) = entity.wander_step_up(to).filter(|_| autonomously) else {
             return landing.map(|()| to);
         };

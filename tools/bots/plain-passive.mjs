@@ -18,7 +18,8 @@ const binary = process.env.MC_PASSIVE_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const stepping = process.env.MC_PASSIVE_STEP === '1'
 const avoiding = process.env.MC_PASSIVE_AVOID === '1'
-const climbing = process.env.MC_PASSIVE_CLIMB === '1'
+const descending = process.env.MC_PASSIVE_DESCEND === '1'
+const climbing = descending || process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
 const fleeing = process.env.MC_PASSIVE_FLEE === '1'
@@ -213,6 +214,14 @@ try {
       && lines.some(line => line.includes(`Passive chicken wandering: ${mode}.`)), 'Could not start blocked-path scenario', watchers)
     await until(() => watchers.every(c => count(c, 'move', first.id) === 1 && count(c, 'head', first.id) === 1),
       'A scheduled unobstructed wander step did not appear on all versions', watchers)
+    if (descending) {
+      await until(() => watchers.every(c => count(c, 'move', first.id) === 2 && count(c, 'head', first.id) === 2),
+        'A scheduled descent did not appear on all versions', watchers)
+      for (const viewer of watchers) {
+        const moves = viewer.events.filter(e => e.id === first.id && e.event === 'move')
+        assert.deepEqual(moves[1], { event: 'move', id: first.id, pos: [3.5, 4, 1.5], yaw: 0, pitch: 0, ground: true })
+      }
+    }
     consoleCommand('morecore test-chicken wander off')
     await until(() => lines.some(line => line.includes('Passive chicken wandering: off.')), 'Could not disable wandering', watchers)
     for (const viewer of watchers) {
@@ -226,10 +235,11 @@ try {
       assert.equal(viewer.events[head].yaw, yaw)
     }
     await sleep(1150)
-    assert.ok(watchers.every(c => count(c, 'move', first.id) === 1),
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === (descending ? 2 : 1)),
       'An extra step happened after disabling wandering')
     assert.equal(count(far, 'move', first.id), 0)
-    expectedPose = { ...first, pos: next, yaw, head: yaw }
+    expectedPose = descending ? { ...first, pos: [3.5, 4, 1.5], yaw: 0, head: 0 }
+      : { ...first, pos: next, yaw, head: yaw }
   }
 
   if (following) {
@@ -605,7 +615,8 @@ try {
   console.log('PASS passive chicken: native spawn after chunk (three versions), isolation, cap, matched removal/re-entry/dimension/reconnect, explicit despawn.')
   if (stepping) console.log('PASS passive step: obstacle and missing floor reject; one valid step and east-facing angle observed across all three versions; re-entry keeps the new pose.')
   if (avoiding) console.log('PASS passive avoidance: east and south blocked, west selected in all three versions.')
-  if (climbing) console.log('PASS passive climb: one-block elevated landing and re-entry pose on three versions.')
+  if (descending) console.log('PASS passive descent: all three versions return to the original ground layer.')
+  else if (climbing) console.log('PASS passive climb: one-block elevated landing and re-entry pose on three versions.')
   if (wandering && !avoiding && !climbing) console.log('PASS passive wander: starts disabled, skips blocked east, moves south with wire updates across three versions, stops when disabled, persists pose only in the current session.')
   if (feeding) console.log('PASS passive feed: one server-attested owner wheat seed spent, one gaze and animal feedback for each tracked client, no movement or repeat/offhand/far effects.')
   if (touching) {

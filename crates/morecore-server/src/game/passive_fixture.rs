@@ -317,6 +317,13 @@ impl Chicken {
             .then(|| BlockPos::new(flat_destination.x, flat_destination.y + 1, flat_destination.z))
     }
 
+    /// One ledge descent to the original ground layer, never below spawn.
+    /// The caller checks the lower landing's floor, feet and head cells.
+    pub fn wander_step_down(&self, flat_destination: BlockPos) -> Option<BlockPos> {
+        (self.feet.y == self.origin.y + 1 && self.wander.as_ref().is_some_and(|wander| wander.climb))
+            .then(|| BlockPos::new(flat_destination.x, self.origin.y, flat_destination.z))
+    }
+
     /// Take at most one scheduled heading per tick. Missed intervals are never replayed.
     /// The caller can probe the bounded alternatives in avoidance mode.
     pub fn due_wander_step(&mut self, now: u64) -> Option<Step> {
@@ -711,6 +718,26 @@ mod tests {
         chicken.commit_step(BlockPos::new(1, 5, 0), Step::East, 20);
         assert_eq!(chicken.wander_step_up(BlockPos::new(2, 5, 0)), None);
         assert_eq!(chicken.feet(), BlockPos::new(1, 5, 0));
+    }
+
+    #[test]
+    fn wander_descent_requires_climb_and_returns_only_to_origin_height() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let start = BlockPos::new(0, 4, 0);
+        let mut chicken = Chicken::new(1, 21, start, 0, canonical);
+        chicken.set_wandering(true, 0);
+        chicken.set_wander_climbing(true);
+        assert_eq!(chicken.wander_step_down(Step::East.destination(start)), None);
+        let elevated = BlockPos::new(1, 5, 0);
+        chicken.commit_step(elevated, Step::East, 20);
+        let flat = Step::South.destination(elevated);
+        let lower = BlockPos::new(1, 4, 1);
+        assert_eq!(chicken.wander_step_down(flat), Some(lower));
+        chicken.set_wander_climbing(false);
+        assert_eq!(chicken.wander_step_down(flat), None);
+        chicken.set_wander_climbing(true);
+        chicken.commit_step(lower, Step::South, 40);
+        assert_eq!(chicken.wander_step_down(Step::South.destination(lower)), None);
     }
 
     #[test]
