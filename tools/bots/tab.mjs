@@ -1195,6 +1195,15 @@ try {
       await expectCommand(admin, `/tp ${guest.username} ^ ^ ^30000100`, /Coordinates outside the world/)
       await sleep(100)
       assert.equal(poses.length, count, 'Rejected local teleport sent a position update')
+      await expectCommand(admin, `/tp ${guest.username} ^2 ^3 ^4 facing ^2 ^7 ^8`,
+        /commands.teleport.success.location.single/)
+      await until(() => poses.slice(count).some(([x, y, z, yaw, pitch]) =>
+        x === 7.5 && y === 67 && z === 7.5 && yaw === 90 && pitch === -45),
+        'Local teleport facing did not resolve both triples at the source and aim from arrival')
+      const facingCount = poses.length
+      await expectCommand(admin, `/tp ${guest.username} ^ ^ ^ facing ^ ~ ^`, /without mixing coordinate types/)
+      await sleep(100)
+      assert.equal(poses.length, facingCount, 'Rejected local facing sent a position update')
       await expectCommand(guest, '/tp ^ ^ ^1', /command.unknown.command/)
       await expectCommand(admin, `/tp ${sourceBefore.join(' ')} 40 -25`, /commands.teleport.success.location.single/)
       await until(() => admin.x === senderX, 'Source restore did not reach its original position')

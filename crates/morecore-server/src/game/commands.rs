@@ -6708,17 +6708,25 @@ fn rotate_facing_coordinates(raw: [&str; 3], origin: [f64; 3]) -> Result<[f64; 3
     Ok(pos)
 }
 
+fn facing_coordinate_basis(
+    raw: [&str; 3],
+    origin: [f64; 3],
+    rotation: (f32, f32),
+) -> Result<[f64; 3], &'static str> {
+    if raw.iter().any(|axis| axis.starts_with('^')) {
+        teleport_coordinate_basis(raw, origin, rotation)
+    } else {
+        rotate_facing_coordinates(raw, origin)
+    }
+}
+
 fn rotate_facing_pose(
     raw: [&str; 3],
     origin: [f64; 3],
     rotation: (f32, f32),
     feet: [f64; 3],
 ) -> Result<(f32, f32), &'static str> {
-    let point = if raw.iter().any(|axis| axis.starts_with('^')) {
-        teleport_coordinate_basis(raw, origin, rotation)?
-    } else {
-        rotate_facing_coordinates(raw, origin)?
-    };
+    let point = facing_coordinate_basis(raw, origin, rotation)?;
     Ok(rotate_facing_angles(feet, point))
 }
 
@@ -6947,10 +6955,11 @@ fn teleport_facing_pose(
     destination: [&str; 3],
     facing: [&str; 3],
     origin: [f64; 3],
+    source: (f32, f32),
 ) -> Result<([f64; 3], (f32, f32)), &'static str> {
-    let pos = rotate_facing_coordinates(destination, origin).map_err(|_| "Invalid teleport destination.")?;
-    let look = rotate_facing_coordinates(facing, origin)?;
-    Ok((pos, rotate_facing_angles(pos, look)))
+    let pos =
+        facing_coordinate_basis(destination, origin, source).map_err(|_| "Invalid teleport destination.")?;
+    Ok((pos, rotate_facing_pose(facing, origin, source, pos)?))
 }
 
 enum TeleportFacing<'a> {
@@ -7057,9 +7066,9 @@ fn teleport_command(
             };
             let (pos, rotation) = if let Some(look) = facing {
                 let pose = match look {
-                    TeleportFacing::Point(point) => teleport_facing_pose([x, y, z], point, origin),
+                    TeleportFacing::Point(point) => teleport_facing_pose([x, y, z], point, origin, source),
                     TeleportFacing::Entity { watched, anchor } => {
-                        rotate_facing_coordinates([x, y, z], origin)
+                        facing_coordinate_basis([x, y, z], origin, source)
                             .map_err(|_| "Invalid teleport destination.")
                             .and_then(|pos| teleport_facing_entity_pose(g, src, i, pos, watched, anchor))
                     }
@@ -7694,15 +7703,29 @@ mod tests {
     #[test]
     fn teleport_facing_positions_share_source_and_angles_start_at_arrival() {
         let origin = [32.0, 64.0, -2.0];
-        let (pos, (yaw, pitch)) = teleport_facing_pose(["~2", "~", "~"], ["~", "~2", "~"], origin).unwrap();
+        let (pos, (yaw, pitch)) =
+            teleport_facing_pose(["~2", "~", "~"], ["~", "~2", "~"], origin, (0.0, 0.0)).unwrap();
         assert_eq!(pos, [34.0, 64.0, -2.0]);
         assert_eq!((yaw, pitch), (90.0, -45.0));
         assert_eq!(
-            teleport_facing_pose(["8", "64", "4"], ["10", "64", "4"], origin),
+            teleport_facing_pose(["8", "64", "4"], ["10", "64", "4"], origin, (0.0, 0.0)),
             Ok(([8.5, 64.0, 4.5], (-90.0, 0.0)))
         );
-        assert!(teleport_facing_pose(["~", "~", "~"], ["NaN", "~", "~"], origin).is_err());
-        assert!(teleport_facing_pose(["^", "~", "~"], ["~", "~", "~"], origin).is_err());
+        assert!(teleport_facing_pose(["~", "~", "~"], ["NaN", "~", "~"], origin, (0.0, 0.0)).is_err());
+        assert!(teleport_facing_pose(["^", "~", "~"], ["~", "~", "~"], origin, (0.0, 0.0)).is_err());
+        assert_eq!(
+            teleport_facing_pose(
+                ["^2", "^3", "^4"],
+                ["^2", "^7", "^8"],
+                [32.0, 64.0, 12.0],
+                (90.0, 0.0)
+            ),
+            Ok(([28.0, 67.0, 14.0], (90.0, -45.0)))
+        );
+        assert_eq!(
+            teleport_facing_pose(["^", "^", "^"], ["^", "~", "^"], origin, (90.0, 0.0)),
+            Err("Expected three local ^ coordinates without mixing coordinate types.")
+        );
     }
 
     #[test]
