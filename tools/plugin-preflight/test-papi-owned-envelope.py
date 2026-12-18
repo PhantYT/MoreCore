@@ -73,8 +73,21 @@ public final class OwnedPapiEnvelope {
             throw new AssertionError("lifecycle not enforced");
         } catch (IllegalStateException expected) { }
     }
-    public static void main(String[] args) {
-        if (args.length == 1) {
+    public static void main(String[] args) throws Exception {
+        if (args.length == 2) {
+            var archive = java.nio.file.Path.of("/sealed/PlaceholderAPI.jar");
+            var digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(java.nio.file.Files.readAllBytes(archive));
+            require(java.util.HexFormat.of().formatHex(digest).equals(args[1]));
+            require(ClassLoader.getSystemResource("me/clip/placeholderapi/PlaceholderAPIPlugin.class") == null);
+            try (var unexpected = java.nio.file.Files.newByteChannel(archive, java.nio.file.StandardOpenOption.WRITE)) {
+                throw new AssertionError("Sealed stock artifact accepted a write handle");
+            } catch (java.io.IOException expected) {
+                require(!java.nio.file.Files.isWritable(archive));
+            }
+            System.out.println("PASS: jailed JVM verified sealed stock bytes off classpath; write refused.");
+        }
+        if (args.length >= 1) {
             var path = java.nio.file.Path.of(args[0]);
             if (java.nio.file.Files.exists(path) || java.nio.file.Files.exists(java.nio.file.Path.of("/proc/self")) ||
                     !java.nio.file.Files.isRegularFile(java.nio.file.Path.of("/work/plugins/PlaceholderAPI/config.yml")))
@@ -110,7 +123,7 @@ public final class OwnedPapiEnvelope {
 """
 
 
-def jailed_run(scratch, outside):
+def jailed_run(scratch, outside, stock):
     # This fixed system JRE is the only one available in the jail; no caller path is mounted.
     jre = "/usr/lib/jvm/java-21-openjdk-amd64"
     jail = scratch / "jail"
@@ -145,24 +158,39 @@ def jailed_run(scratch, outside):
         import shutil
         shutil.copytree(scratch / "plugins", jail / "work" / "plugins")
 
+        if stock is not None:
+            bind(str(stock), jail / "sealed" / "PlaceholderAPI.jar", "nodev,noexec")
+
         def confine():
             os.chroot(jail)
             os.chdir("/work")
 
         subprocess.run(["/usr/bin/setpriv", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all",
                         "--no-new-privs", f"{jre}/bin/java", "-XX:-UsePerfData",
-                        "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-cp", "/work", "OwnedPapiEnvelope", str(outside)],
+                        "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-cp", "/work", "OwnedPapiEnvelope", str(outside),
+                        *([PROFILE["RUNTIME_PIN"]] if stock is not None else [])],
                        env={**ENV, "LD_LIBRARY_PATH": f"{jre}/lib:{jre}/lib/server"}, stdin=subprocess.DEVNULL,
                        close_fds=True, preexec_fn=confine, timeout=5, check=True)
 
 
-def child(outer, java):
+def child(outer, java, archive=None):
     # Fail before any JVM starts unless the kernel namespace/route/egress checks pass.
     NET["require_isolated"](outer)
     # Own the staged source, classpath, and profile from birth. The child never
     # accepts an external classpath or a pre-existing scratch directory.
     with tempfile.TemporaryDirectory(prefix="morecore-papi-owned-") as directory:
         scratch = Path(directory)
+        stock = None
+        if archive is not None:
+            require = PROFILE["require"]
+            require(archive.is_file() and not archive.is_symlink(), "expected a local regular shaded JAR")
+            with archive.open("rb") as stream:
+                raw = stream.read(PROFILE["RUNTIME_SIZE"] + 1)
+            require(len(raw) == PROFILE["RUNTIME_SIZE"] and
+                    PROFILE["sha256"](raw).hexdigest() == PROFILE["RUNTIME_PIN"], "release pin mismatch")
+            stock = scratch / "sealed-source.jar"
+            stock.write_bytes(raw)
+            stock.chmod(0o400)
         plugins = scratch / "plugins"
         plugins.mkdir(mode=0o700)
         for folder, contents in PROFILE["PROFILE"].items():
@@ -180,16 +208,17 @@ def child(outer, java):
                        close_fds=True, timeout=15, check=True)
         outside = scratch / "outside-jail-witness"
         outside.write_text("synthetic host-only marker", encoding="utf-8")
-        jailed_run(scratch, outside)
+        jailed_run(scratch, outside, stock)
     print(DONE)
 
 
 def main():
-    if len(sys.argv) == 4 and sys.argv[1] == "--child":
-        child(sys.argv[2], Path(sys.argv[3]).resolve(strict=True))
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "--child":
+        child(sys.argv[2], Path(sys.argv[3]).resolve(strict=True),
+              Path(sys.argv[4]) if len(sys.argv) == 5 else None)
         return
-    if len(sys.argv) != 2 or sys.platform != "linux":
-        raise SystemExit("usage: test-papi-owned-envelope.py /absolute/jdk/bin/java (Linux)")
+    if len(sys.argv) not in (2, 3) or sys.platform != "linux":
+        raise SystemExit("usage: test-papi-owned-envelope.py /absolute/jdk/bin/java [/absolute/official-shaded-PAPI.jar] (Linux)")
     java = Path(sys.argv[1]).resolve(strict=True)
     outer = os.readlink("/proc/self/ns/net")
     # A same-namespace invocation must fail before attempting to open a JVM.
@@ -201,7 +230,7 @@ def main():
     else:
         raise AssertionError("same network namespace admitted")
     subprocess.run(["/usr/bin/unshare", "-Urnm", sys.executable, "-I", str(Path(__file__).resolve()),
-                    "--child", outer, java], env=ENV, stdin=subprocess.DEVNULL,
+                    "--child", outer, java, *([Path(sys.argv[2]).absolute()] if len(sys.argv) == 3 else [])], env=ENV, stdin=subprocess.DEVNULL,
                    close_fds=True, timeout=45, check=True)
 
 
