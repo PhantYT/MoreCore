@@ -504,10 +504,21 @@ impl CheckpointPairGate {
     }
 }
 
+#[cfg(unix)]
+fn unix_root_identity(meta: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt as _;
+    (meta.dev(), meta.ino())
+}
+
 /// One vanilla dimension's terrain region directory and the world's shared level/player metadata.
 /// Entities, POI, locking and automatic migration are not wired into this boundary.
 pub struct WorldDisk {
     root: PathBuf,
+    // Keep the opened directory alive so a new root cannot recycle its inode.
+    #[cfg(unix)]
+    _root_handle: File,
+    #[cfg(unix)]
+    root_identity: (u64, u64),
     dimension: Dimension,
 }
 
@@ -519,8 +530,17 @@ impl WorldDisk {
 
     pub fn open_in_dimension(root: impl AsRef<Path>, dimension: Dimension) -> Result<Self, WorldDiskError> {
         fs::create_dir_all(root.as_ref())?;
+        let root = root.as_ref().canonicalize()?;
+        #[cfg(unix)]
+        let root_handle = File::open(&root)?;
+        #[cfg(unix)]
+        let root_identity = unix_root_identity(&root_handle.metadata()?);
         let world = Self {
-            root: root.as_ref().canonicalize()?,
+            root,
+            #[cfg(unix)]
+            _root_handle: root_handle,
+            #[cfg(unix)]
+            root_identity,
             dimension,
         };
         world.region_dir(false)?;
@@ -531,9 +551,8 @@ impl WorldDisk {
         self.dimension
     }
 
-    // The path was canonicalized when this handle was opened. Refuse a
-    // later link at that exact path rather than traversing a different world.
-    // This is a path check, not a lease against concurrent renames.
+    // Refuse to traverse an ordinary replacement on Unix as well as a link.
+    // This is a check before access, not a lease against concurrent renames.
     fn require_world_root(&self) -> Result<(), WorldDiskError> {
         let metadata = self.root.symlink_metadata()?;
         #[cfg(windows)]
@@ -549,6 +568,10 @@ impl WorldDisk {
             return Err(
                 io::Error::new(io::ErrorKind::InvalidData, "world root is not a real directory").into(),
             );
+        }
+        #[cfg(unix)]
+        if unix_root_identity(&metadata) != self.root_identity {
+            return Err(io::Error::other("opened world root was replaced").into());
         }
         Ok(())
     }
@@ -3867,6 +3890,64 @@ mod tests {
         fs::remove_file(&root).unwrap();
         fs::rename(&retired, &root).unwrap();
         assert!(load(&mut disk).unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opened_world_refuses_another_ordinary_root_but_new_owner_can_reopen_it() {
+        let parent = Fixture::new();
+        let root = parent.0.join("original");
+        let retired = parent.0.join("retired");
+        let alternate = parent.0.join("replacement");
+        let mut disk = WorldDisk::open(&root).unwrap();
+        let mut other = WorldDisk::open(&alternate).unwrap();
+        let mut original_chunk = fresh();
+        disk.save_chunk(&mut original_chunk).unwrap();
+        let uuid = 0x2468;
+        let player = |x| {
+            PlayerData::new(
+                uuid,
+                [x, 64.0, -2.0],
+                [1.0, -2.0],
+                GameMode::Creative,
+                "minecraft:overworld",
+            )
+        };
+        let level = |time| {
+            LevelData::from_root(
+                String::new(),
+                Compound::new().with("Data", Compound::new().with("Time", time)),
+            )
+            .unwrap()
+        };
+        disk.save_player(&player(1.0)).unwrap();
+        disk.save_level(&level(123i64)).unwrap();
+        other.save_player(&player(2.0)).unwrap();
+        other.save_level(&level(456i64)).unwrap();
+        other.save_chunk(&mut fresh()).unwrap();
+        drop(other);
+        fs::rename(&root, &retired).unwrap();
+        fs::rename(&alternate, &root).unwrap();
+
+        let replaced = |error: WorldDiskError| {
+            assert!(matches!(error, WorldDiskError::Io(error)
+                if error.to_string() == "opened world root was replaced"));
+        };
+        replaced(disk.load_level().unwrap_err());
+        replaced(disk.load_player(uuid).unwrap_err());
+        replaced(load(&mut disk).unwrap_err());
+        replaced(disk.save_level(&level(789)).unwrap_err());
+        replaced(disk.save_player(&player(3.0)).unwrap_err());
+        replaced(disk.save_chunk(&mut original_chunk).unwrap_err());
+
+        let reopened = WorldDisk::open(&root).unwrap();
+        assert_eq!(reopened.load_level().unwrap().unwrap().time(), Some(456));
+        assert_eq!(reopened.load_player(uuid).unwrap().unwrap().position[0], 2.0);
+        fs::rename(&root, &alternate).unwrap();
+        fs::rename(&retired, &root).unwrap();
+        assert!(load(&mut disk).unwrap().is_some());
+        assert_eq!(disk.load_level().unwrap().unwrap().time(), Some(123));
+        assert_eq!(disk.load_player(uuid).unwrap().unwrap().position[0], 1.0);
     }
 
     #[test]
