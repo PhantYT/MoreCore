@@ -498,5 +498,19 @@ fn main() {
         "OK READY\nOK LOAD\nOK ENABLE\nERR COMMAND\nOK TRACE 1 1 0 0 0\nOK DISABLE\nOK STOP\n",
     );
     println!("J0 owned command aliases: dispatch, completion and lifecycle revocation passed");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nCHAT ORDER allow\nEVENT join\nCHAT ORDER allow\nCHAT ORDER cancel\nCHAT ORDER restore\nCHATTRACE\nDISABLE\nCHAT ORDER allow\nSTOP\n",
+        true,
+        concat!(
+            "OK READY\nOK LOAD\nOK ENABLE\nERR STATE\nOK EVENT join\n",
+            "OK CHAT ORDER low,normal,high,monitor-delivered\n",
+            "OK CHAT ORDER low,high,monitor-cancelled\n",
+            "OK CHAT ORDER low,high,monitor-delivered\n",
+            "OK CHATTRACE 3 2\nOK DISABLE\nERR STATE\nOK STOP\n"
+        ),
+    );
+    println!("J0 owned chat priorities: ordered callbacks, ignore-cancelled and final monitor passed");
     println!("J0 lifecycle fixture: callbacks, scheduler, refusal and worker deadline passed");
 }

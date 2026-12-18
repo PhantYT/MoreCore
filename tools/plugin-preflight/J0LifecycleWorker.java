@@ -129,6 +129,35 @@ public final class J0LifecycleWorker {
             ++chatDelivered;
             return "OK CHAT delivered";
         }
+        enum Priority { LOW, NORMAL, HIGH, MONITOR }
+        record ChatListener(Priority priority, boolean ignoreCancelled,
+                            java.util.function.Consumer<FixtureChatEvent> callback) {}
+
+        String onPriorityChat(boolean cancel, boolean restore) {
+            var event = new FixtureChatEvent();
+            var trace = new StringJoiner(",");
+            // Deliberately register in reverse order. Monitoring observes
+            // the final state regardless of cancellation and never writes it.
+            var listeners = java.util.List.of(
+                new ChatListener(Priority.MONITOR, false,
+                    e -> trace.add(e.cancelled ? "monitor-cancelled" : "monitor-delivered")),
+                new ChatListener(Priority.HIGH, false, e -> {
+                    trace.add("high");
+                    if (restore) e.cancelled = false;
+                }),
+                new ChatListener(Priority.NORMAL, true, e -> trace.add("normal")),
+                new ChatListener(Priority.LOW, false, e -> {
+                    trace.add("low");
+                    if (cancel) e.cancelled = true;
+                })
+            );
+            listeners.stream().sorted(java.util.Comparator.comparing(ChatListener::priority)).forEach(listener -> {
+                if (!event.cancelled || !listener.ignoreCancelled()) listener.callback().accept(event);
+            });
+            ++chatObserved;
+            if (!event.cancelled) ++chatDelivered;
+            return "OK CHAT ORDER " + trace;
+        }
         String chatTrace() { return "OK CHATTRACE " + chatObserved + " " + chatDelivered; }
         void onQuit() { ++quits; }
         String eventTrace() { return "OK EVENTS " + joins + " " + chats + " " + quits; }
@@ -224,6 +253,10 @@ public final class J0LifecycleWorker {
                 boolean cancel = command.endsWith("cancel");
                 String decision = hooks.onCancelableChat(cancel);
                 yield "OK SESSION CHAT " + generation + " " + decision.substring("OK CHAT ".length());
+            }
+            case "CHAT ORDER allow", "CHAT ORDER cancel", "CHAT ORDER restore" -> {
+                if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
+                yield hooks.onPriorityChat(!command.endsWith("allow"), command.endsWith("restore"));
             }
             case "CHATTRACE" -> {
                 if (state == State.NEW || state == State.STOPPED) yield "ERR STATE";
