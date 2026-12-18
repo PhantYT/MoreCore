@@ -1962,16 +1962,37 @@ impl Game {
                         entity.observe_navigation_attempt(self.tick, false);
                         return None;
                     }
-                    let next = candidates.into_iter().flatten().find_map(step_to).or_else(|| {
+                    let next = if entity.is_navigating() {
                         let world = self.worlds[Dimension::Overworld as usize].as_ref()?;
-                        let region = world.regions.owner_of(SectionPos::of(entity.feet().chunk()))?;
-                        entity
-                            .follow_detour(player.pos, |pos| {
-                                world.regions.owner_of(SectionPos::of(pos.chunk())) == Some(region)
-                                    && world.validate_spawn_landing(pos).is_ok()
+                        let goal = ChunkPos::from_block_coords(player.pos[0], player.pos[2]);
+                        let region_at = |chunk| world.regions.owner_of(SectionPos::of(chunk));
+                        let Some(scope) = passive_fixture::NavigationScope::admit(
+                            region_at(entity.feet().chunk()),
+                            region_at(goal),
+                            player.view.sent.contains(&goal),
+                        ) else {
+                            entity.observe_navigation_attempt(self.tick, false);
+                            return None;
+                        };
+                        let permits = |pos: BlockPos| {
+                            let chunk = pos.chunk();
+                            scope.permits(region_at(chunk), player.view.sent.contains(&chunk))
+                        };
+                        candidates
+                            .into_iter()
+                            .flatten()
+                            .filter(|&step| permits(step.destination(entity.feet())))
+                            .find_map(step_to)
+                            .or_else(|| {
+                                entity
+                                    .follow_detour(player.pos, |pos| {
+                                        permits(pos) && world.validate_spawn_landing(pos).is_ok()
+                                    })
+                                    .and_then(step_to)
                             })
-                            .and_then(step_to)
-                    });
+                    } else {
+                        candidates.into_iter().flatten().find_map(step_to)
+                    };
                     entity.observe_navigation_attempt(self.tick, next.is_none());
                     next
                 } else {

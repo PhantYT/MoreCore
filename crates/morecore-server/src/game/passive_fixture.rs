@@ -46,7 +46,7 @@ impl Step {
         }
     }
 
-    fn destination(self, from: BlockPos) -> BlockPos {
+    pub(super) fn destination(self, from: BlockPos) -> BlockPos {
         let (x, z) = match self {
             Self::North => (0, -1),
             Self::South => (0, 1),
@@ -100,6 +100,23 @@ fn select_shallow_detour(
                 .into_iter()
                 .all(|cell| bounded(cell).is_some_and(&mut permitted))
     })
+}
+
+/// A short navigation goal may only use cells in its one currently observed
+/// region. Construct anew each scheduled attempt; never cache across ticks.
+#[derive(Clone, Copy)]
+pub(super) struct NavigationScope<R>(R);
+
+impl<R: Copy + Eq> NavigationScope<R> {
+    pub fn admit(fixture: Option<R>, target: Option<R>, target_visible: bool) -> Option<Self> {
+        fixture
+            .filter(|&region| target_visible && Some(region) == target)
+            .map(Self)
+    }
+
+    pub fn permits(self, cell: Option<R>, visible: bool) -> bool {
+        visible && cell == Some(self.0)
+    }
 }
 
 /// Bounded retry delay for an admitted goal whose current path is exhausted.
@@ -407,8 +424,12 @@ impl PassiveMob {
         }
     }
 
+    pub fn is_navigating(&self) -> bool {
+        self.wander.as_ref().is_some_and(|wander| wander.navigate)
+    }
+
     pub fn follow_detour(&self, owner: [f64; 3], permitted: impl FnMut(BlockPos) -> bool) -> Option<Step> {
-        if !self.wander.as_ref().is_some_and(|wander| wander.navigate) {
+        if !self.is_navigating() {
             return None;
         }
         let forward = self.follow_candidates(owner)[0]?;
@@ -820,6 +841,29 @@ mod tests {
         assert_eq!(chicken.pitch, contact_pitch);
         assert!(!chicken.poll_peck(250));
         assert_eq!(chicken.position(), center(start));
+    }
+
+    #[test]
+    fn short_navigation_refuses_stale_region_and_hidden_path_cells() {
+        let home = Some(3);
+        let other = Some(4);
+        for (fixture, target, visible) in [
+            (None, None, true),
+            (home, None, true),
+            (None, home, true),
+            (home, other, true),
+            (home, home, false),
+        ] {
+            assert!(NavigationScope::admit(fixture, target, visible).is_none());
+        }
+        let scope = NavigationScope::admit(home, home, true).unwrap();
+        assert!(scope.permits(home, true));
+        assert!(!scope.permits(home, false));
+        assert!(!scope.permits(other, true));
+        assert!(!scope.permits(None, true));
+        let next = NavigationScope::admit(other, other, true).unwrap();
+        assert!(!next.permits(home, true));
+        assert!(next.permits(other, true));
     }
 
     #[test]
