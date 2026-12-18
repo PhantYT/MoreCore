@@ -15,6 +15,10 @@ public final class Provider {
         System.setProperty(key, System.getProperty(key, "") + "provider.init,");
     }
     private static boolean active;
+    public static Provider newFixtureEvent() {
+        api();
+        return new Provider();
+    }
     public static void onEnable(boolean fail) {
         if (active) throw new IllegalStateException("dependency already active");
         active = true;
@@ -41,6 +45,11 @@ public final class Provider {
 CONSUMER = """
 package owned;
 public final class Consumer {
+    private static boolean listenerActive;
+    public static boolean onFixtureEvent(Provider event) {
+        if (!listenerActive) throw new IllegalStateException("listener inactive");
+        return event.getClass() == Provider.api();
+    }
     static {
         var key = "owned.dependency.initialization";
         System.setProperty(key, System.getProperty(key, "") + "consumer.init,");
@@ -50,6 +59,7 @@ public final class Consumer {
         System.setProperty("owned.dependency.trace",
             System.getProperty("owned.dependency.trace") + ",consumer.enable");
         if (fail) throw new IllegalStateException("fixed consumer failure");
+        listenerActive = true;
         return dependency;
     }
     public static boolean onEnableIsolated() throws Exception {
@@ -70,6 +80,7 @@ public final class Consumer {
     }
     public static void onDisable() {
         Provider.api(); // Must still be live when its dependent stops.
+        listenerActive = false;
         System.setProperty("owned.dependency.trace",
             System.getProperty("owned.dependency.trace") + ",consumer.disable");
     }
@@ -82,6 +93,8 @@ public final class Consumer {
 """
 
 HOST = """
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -134,13 +147,20 @@ public final class OwnedDependencyLifecycle {
                 }
                 var start = dependency.getMethod("onEnable", boolean.class);
                 var stop = dependency.getMethod("onDisable");
-                var enter = dependent.getMethod("onEnableIsolated");
-                var exit = dependent.getMethod("onDisableIsolated");
+                // Resolve only the declared lifecycle signatures. Bulk reflection
+                // would also resolve the event parameter from the absent parent API.
+                var lookup = MethodHandles.publicLookup();
+                var enter = lookup.findStatic(dependent, "onEnableIsolated", MethodType.methodType(boolean.class));
+                var exit = lookup.findStatic(dependent, "onDisableIsolated", MethodType.methodType(void.class));
                 require(System.getProperty(TRACE) == null);
                 try {
                     if (startProvider(start, failProvider)) {
-                        require(enter.invoke(null).equals(true));
-                        exit.invoke(null);
+                        try {
+                            require((boolean) enter.invokeExact());
+                            exit.invokeExact();
+                        } catch (Throwable failure) {
+                            throw new AssertionError("isolated lifecycle", failure);
+                        }
                     }
                 } finally {
                     stop.invoke(null);
@@ -219,6 +239,47 @@ public final class OwnedDependencyLifecycle {
         }
     }
 
+    private static void verifyListenerIdentity(URL provider, URL consumer) throws Exception {
+        ClassLoader platform = ClassLoader.getPlatformClassLoader();
+        try (URLClassLoader parent = new URLClassLoader(new URL[] {provider}, platform);
+             URLClassLoader child = new URLClassLoader(new URL[] {consumer}, parent);
+             URLClassLoader foreign = new URLClassLoader(new URL[] {provider}, platform)) {
+            var eventType = Class.forName("owned.Provider", false, parent);
+            var foreignType = Class.forName("owned.Provider", false, foreign);
+            var listener = Class.forName("owned.Consumer", false, child);
+            require(eventType != foreignType && eventType.getName().equals(foreignType.getName()));
+            var callback = listener.getMethod("onFixtureEvent", eventType);
+            require(callback.getReturnType() == boolean.class && System.getProperty(INIT) == null);
+            try {
+                listener.getMethod("onFixtureEvent", foreignType);
+                throw new AssertionError("foreign loader matched listener signature");
+            } catch (NoSuchMethodException expected) {
+                require(System.getProperty(INIT) == null);
+            }
+            require(startProvider(eventType.getMethod("onEnable", boolean.class), false));
+            try {
+                var event = eventType.getMethod("newFixtureEvent").invoke(null);
+                listener.getMethod("onEnable", boolean.class).invoke(null, false);
+                try {
+                    require(callback.invoke(null, event).equals(true));
+                } finally {
+                    listener.getMethod("onDisable").invoke(null);
+                }
+                try {
+                    callback.invoke(null, event);
+                    throw new AssertionError("disabled listener accepted an event");
+                } catch (InvocationTargetException expected) {
+                    require("listener inactive".equals(expected.getCause().getMessage()));
+                }
+            } finally {
+                eventType.getMethod("onDisable").invoke(null);
+            }
+        } finally {
+            System.clearProperty(INIT);
+            System.clearProperty(TRACE);
+        }
+    }
+
     private static void verify(Path directory) throws Exception {
         var provider = directory.resolve("provider.jar").toUri().toURL();
         var consumer = directory.resolve("consumer.jar").toUri().toURL();
@@ -232,6 +293,7 @@ public final class OwnedDependencyLifecycle {
         require(cycle(provider, consumer, false, false, false, false).equals(sequence));
         verifyExceptionalShutdown(provider, consumer, false);
         verifyExceptionalShutdown(provider, consumer, true);
+        verifyListenerIdentity(provider, consumer);
         require(cycle(provider, consumer, false, false, false, true).equals(sequence));
     }
 
