@@ -341,6 +341,19 @@ impl LevelData {
         }
     }
 
+    /// Canonical vanilla difficulty and optional UI lock from this snapshot.
+    pub(super) fn native_difficulty(&self) -> Option<(u8, bool)> {
+        let Tag::Byte(difficulty @ 0..=3) = self.data().get("Difficulty")? else {
+            return None;
+        };
+        let locked = match self.data().get("DifficultyLocked") {
+            Some(Tag::Byte(1)) => true,
+            Some(Tag::Byte(0)) | None => false,
+            _ => return None,
+        };
+        Some((*difficulty as u8, locked))
+    }
+
     /// Read only the canonical signed long used by Java's WorldGenSettings codec.
     pub(super) fn generation_seed(&self) -> Option<i64> {
         match self.data().get_compound("WorldGenSettings")?.get("seed")? {

@@ -360,6 +360,8 @@ pub struct WorldSection {
     pub experimental_persistent_vitals: bool,
     pub experimental_death: bool,
     pub experimental_weather: bool,
+    /// Use validated vanilla difficulty from an imported pregenerated world.
+    pub use_imported_difficulty: bool,
     pub experimental_food: bool,
     pub experimental_chorus_fruit: bool,
     pub experimental_saturated_regen: bool,
@@ -548,6 +550,7 @@ impl Default for WorldSection {
             experimental_persistent_vitals: false,
             experimental_death: false,
             experimental_weather: false,
+            use_imported_difficulty: false,
             experimental_food: false,
             experimental_chorus_fruit: false,
             experimental_saturated_regen: false,

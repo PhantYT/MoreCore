@@ -510,6 +510,7 @@ struct RestoreJoin {
 
 struct WorldRuntime {
     info: WorldInfo,
+    imported_difficulty: Option<(u8, bool)>,
     regions: Regionizer<Region>,
     lighting: LightEngine,
     storage: Option<(PersistentChunks, LevelIo)>,
@@ -526,6 +527,7 @@ impl WorldRuntime {
         let flat = config.flat_for(dim);
         let mut info = WorldInfo::flat(dim, flat.clone());
         let mut profiles = None;
+        let mut imported_difficulty = None;
         let storage = if let Some(dir) = save_dir {
             let level = if config.pregen_only {
                 PersistentLevel::open_pregen_in_dimension(dir, dim)
@@ -536,6 +538,9 @@ impl WorldRuntime {
             }
             .map_err(|e| format!("cannot open the managed MoreCore world {}: {e}", dim.key()))?;
             let metadata = level.metadata();
+            if config.use_imported_difficulty {
+                imported_difficulty = level.native_difficulty();
+            }
             if let Some(biome) = level.fixed_pregen_biome().filter(|_| config.pregen_only) {
                 info = WorldInfo::flat(
                     dim,
@@ -591,6 +596,7 @@ impl WorldRuntime {
         Ok((
             Self {
                 info,
+                imported_difficulty,
                 regions: Regionizer::new(config.single_region),
                 lighting: LightEngine::new()
                     .map_err(|error| format!("cannot start light workers: {error}"))?,
@@ -908,6 +914,7 @@ pub struct Game {
     /// Session-only warning values; geometry is fixed by the shared packet default.
     overworld_border: morecore_protocol::packets::play::InitializeWorldBorder,
     difficulty: u8,
+    difficulty_locked: bool,
     /// Initial mode of future sessions, settable only when no world is saved.
     join_game_mode: morecore_types::GameMode,
     advance_day_time: bool,
@@ -984,9 +991,14 @@ impl Game {
                 }
             }
         };
+        let (difficulty, difficulty_locked) = worlds[profile_dim as usize]
+            .as_ref()
+            .and_then(|world| world.imported_difficulty)
+            .unwrap_or((config.difficulty, false));
         Ok(Self {
             encoder: crate::net::play_encoder(&config),
-            difficulty: config.difficulty,
+            difficulty,
+            difficulty_locked,
             join_game_mode: config.game_mode,
             advance_day_time: true,
             config,
@@ -3895,10 +3907,10 @@ impl Game {
         p.cancel_eating();
         p.regen.reset();
         join::send_dimension_change(&target.info, &mut p, self.advance_day_time, border);
-        if self.difficulty != self.config.difficulty {
+        if self.difficulty_locked || self.difficulty != self.config.difficulty {
             p.conn.send(&morecore_protocol::packets::play::ChangeDifficulty {
                 difficulty: self.difficulty,
-                locked: false,
+                locked: self.difficulty_locked,
             });
         }
         if self.config.experimental_weather && self.weather.current() != weather::Kind::Clear {
@@ -4564,6 +4576,7 @@ mod tests {
     fn temporary_portal_window_respects_budget_and_releases_section_tickets() {
         let mut world = WorldRuntime {
             info: WorldInfo::flat_overworld(Default::default()),
+            imported_difficulty: None,
             regions: Regionizer::new(false),
             lighting: LightEngine::new().unwrap(),
             storage: None,

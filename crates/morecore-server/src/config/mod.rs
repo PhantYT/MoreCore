@@ -242,6 +242,7 @@ pub struct ServerConfig {
     pub experimental_persistent_vitals: bool,
     pub experimental_death: bool,
     pub experimental_weather: bool,
+    pub use_imported_difficulty: bool,
     pub experimental_food: bool,
     pub experimental_chorus_fruit: bool,
     pub experimental_saturated_regen: bool,
@@ -889,6 +890,9 @@ impl ServerConfig {
                 && core.world.experimental_vitals
                 && !core.world.persistent,
             experimental_weather: core.world.experimental_weather && !core.world.persistent && !pregen_only,
+            use_imported_difficulty: core.world.use_imported_difficulty
+                && pregen_only
+                && !props.bool("hardcore"),
             experimental_food: core.world.experimental_food
                 && core.world.experimental_vitals
                 && !core.world.persistent,

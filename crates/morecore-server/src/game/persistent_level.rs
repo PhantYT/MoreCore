@@ -2390,6 +2390,10 @@ impl PersistentLevel {
         [spawn.yaw, spawn.pitch]
     }
 
+    pub(super) fn native_difficulty(&self) -> Option<(u8, bool)> {
+        self.level.native_difficulty()
+    }
+
     pub fn metadata(&self) -> WorldMetadata {
         self.metadata
     }
@@ -6689,6 +6693,47 @@ mod tests {
     }
 
     #[test]
+    fn imported_difficulty_opt_in_preserves_valid_vanilla_difficulty_and_lock() {
+        let from =
+            |data: Compound| LevelData::from_root(String::new(), Compound::new().with("Data", data)).unwrap();
+        let data = from(
+            Compound::new()
+                .with("Difficulty", 3i8)
+                .with("DifficultyLocked", true),
+        );
+        assert_eq!(data.native_difficulty(), Some((3, true)));
+        assert_eq!(
+            from(Compound::new().with("Difficulty", 2i8)).native_difficulty(),
+            Some((2, false))
+        );
+        assert_eq!(
+            from(Compound::new().with("Difficulty", 3i32)).native_difficulty(),
+            None
+        );
+        assert_eq!(
+            from(
+                Compound::new()
+                    .with("Difficulty", 3i8)
+                    .with("DifficultyLocked", 2i8)
+            )
+            .native_difficulty(),
+            None
+        );
+
+        use crate::config::{core::CoreFile, properties::Properties};
+        let f = Fixture::new();
+        let config = |enabled| {
+            let config = format!(
+                "[world]\npersistent = true\ngenerator = \"pregen-only\"\nuse-imported-difficulty = {enabled}\n"
+            );
+            let core: CoreFile = toml::from_str(&config).unwrap();
+            crate::config::ServerConfig::from_parts(&f.0, &Properties::default(), &core).unwrap()
+        };
+        assert!(!config(false).use_imported_difficulty);
+        assert!(config(true).use_imported_difficulty);
+    }
+
+    #[test]
     fn native_environment_copy_is_typed_and_does_not_import_permissions_or_end_progress() {
         let f = Fixture::new();
         let mut target = f.open().unwrap().level.clone();
@@ -6754,6 +6799,8 @@ mod tests {
         .unwrap();
         let mut data = level.data().clone();
         data.remove(META_TAG);
+        data.insert("Difficulty", 3i8);
+        data.insert("DifficultyLocked", true);
         let mut source_gen = generation(
             &flat,
             &flat_profile(&flat, Dimension::Overworld).unwrap(),
@@ -6974,7 +7021,23 @@ mod tests {
                 "pregen-only terrain cannot be opened with flat generation"
             ))
         ));
+        let mut core: crate::config::core::CoreFile =
+            toml::from_str(&fs::read_to_string(destination.join("morecore.toml")).unwrap()).unwrap();
+        for (enabled, expected) in [(false, None), (true, Some((3, true)))] {
+            core.world.use_imported_difficulty = enabled;
+            let config = crate::config::ServerConfig::from_parts(
+                &destination,
+                &crate::config::properties::Properties::default(),
+                &core,
+            )
+            .unwrap();
+            let (runtime, _) =
+                super::super::WorldRuntime::open(&config, Dimension::Overworld, Some(&destination), false)
+                    .unwrap();
+            assert_eq!(runtime.imported_difficulty, expected);
+        }
         let mut opened = PersistentLevel::open_pregen(&destination, name, GameMode::Survival).unwrap();
+        assert_eq!(opened.native_difficulty(), Some((3, true)));
         assert_eq!(opened.level.spawn(), Some(source_spawn));
         assert_eq!(
             opened.level.data().get_compound("WorldGenSettings"),

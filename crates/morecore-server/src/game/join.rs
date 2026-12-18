@@ -59,7 +59,7 @@ pub(super) fn send_join(g: &Game, dimension: Dimension, p: &mut Player) {
     }
     p.conn.send(&ChangeDifficulty {
         difficulty: g.difficulty,
-        locked: false,
+        locked: g.difficulty_locked,
     });
     p.conn.send(&PlayerAbilities {
         flags: p.ability_flags(),
