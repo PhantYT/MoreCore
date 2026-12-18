@@ -36,6 +36,12 @@ pub enum PersistentLevelError {
         #[source]
         source: io::Error,
     },
+    #[error("managed world not admitted; directory durability at {path:?} was not confirmed: {source}")]
+    WorldAdmissionUnconfirmed {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("managed world I/O: {0}")]
     Io(#[from] io::Error),
     #[error("managed world level.dat: {0}")]
@@ -2231,6 +2237,24 @@ impl PersistentLevel {
         game_mode: GameMode,
         dimension: Dimension,
     ) -> Result<Self, PersistentLevelError> {
+        Self::open_flat_with_directory_fence(
+            server_dir,
+            flat,
+            name,
+            game_mode,
+            dimension,
+            sync_import_directory,
+        )
+    }
+
+    fn open_flat_with_directory_fence(
+        server_dir: &Path,
+        flat: &FlatSettings,
+        name: &str,
+        game_mode: GameMode,
+        dimension: Dimension,
+        mut fence: impl FnMut(&Path) -> io::Result<()>,
+    ) -> Result<Self, PersistentLevelError> {
         // Reject unrepresentable or changed worlds before a generator can run against their data.
         let profile = flat_profile(flat, dimension)?;
         if name.trim().is_empty() || name.len() > 256 {
@@ -2254,10 +2278,6 @@ impl PersistentLevel {
             level.write_atomic(&level_path)?;
             // Publish ownership last. A failed initialization never allows adopting another file.
             create_owned_file(&root.join(OWNER_FILE), uid.as_bytes())?;
-            sync_dir(&root);
-            if let Some(parent) = root.parent() {
-                sync_dir(parent);
-            }
             level
         } else {
             check_optional_dir(&root.join("playerdata"))?;
@@ -2277,14 +2297,25 @@ impl PersistentLevel {
 
         let metadata = extract(&level, dimension)?;
         reject_pending_chest_journal(&root)?;
-        Ok(Self {
+        // A failed prior startup can leave a complete but unconfirmed owner marker.
+        // Confirm both entries on reopen too; never rewrite a validated existing world.
+        for path in std::iter::once(root.as_path()).chain(root.parent()) {
+            fence(path).map_err(|source| PersistentLevelError::WorldAdmissionUnconfirmed {
+                path: path.to_owned(),
+                source,
+            })?;
+        }
+        let world = Self {
             root,
             dimension,
             level,
             metadata,
             directory_sync_pending: false,
             _session: session,
-        })
+        };
+        world.verify_checkpoint_path(&level_path)?;
+        reject_pending_chest_journal(&world.root)?;
+        Ok(world)
     }
 
     /// Reopen an existing managed noise import. Missing terrain cannot be generated in this mode.
@@ -5058,6 +5089,61 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_flat_startup_requires_both_directory_fences_and_retries_without_rewriting() {
+        for failed_parent in [false, true] {
+            let f = Fixture::new();
+            let root = f.0.join(managed_directory(Dimension::Overworld));
+            let fail = if failed_parent { &f.0 } else { &root };
+            let mut observed = Vec::new();
+            let open = |fence: &mut dyn FnMut(&Path) -> io::Result<()>| {
+                PersistentLevel::open_flat_with_directory_fence(
+                    &f.0,
+                    &FlatSettings::default(),
+                    "Test world",
+                    GameMode::Creative,
+                    Dimension::Overworld,
+                    fence,
+                )
+            };
+            let result = open(&mut |path| {
+                assert!(root.join(SESSION_FILE).is_file());
+                assert!(root.join(OWNER_FILE).is_file());
+                assert!(root.join(LEVEL_FILE).is_file());
+                observed.push(path.to_owned());
+                if path == fail {
+                    Err(io::Error::other("injected startup fence failure"))
+                } else {
+                    sync_import_directory(path)
+                }
+            });
+            assert!(matches!(
+                result,
+                Err(PersistentLevelError::WorldAdmissionUnconfirmed { path, source })
+                    if path == *fail && source.to_string() == "injected startup fence failure"
+            ));
+            assert_eq!(observed.first(), Some(&root));
+            assert_eq!(observed.len(), if failed_parent { 2 } else { 1 });
+            assert!(!root.join(SESSION_FILE).exists());
+            let owner = fs::read(root.join(OWNER_FILE)).unwrap();
+            let level = fs::read(root.join(LEVEL_FILE)).unwrap();
+
+            let mut retried = Vec::new();
+            let world = open(&mut |path| {
+                retried.push(path.to_owned());
+                sync_import_directory(path)
+            })
+            .unwrap();
+            assert_eq!(retried, [root.clone(), f.0.clone()]);
+            assert_eq!(fs::read(root.join(OWNER_FILE)).unwrap(), owner);
+            assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), level);
+            assert!(root.join(SESSION_FILE).is_file());
+            drop(world);
+            assert!(!root.join(SESSION_FILE).exists());
         }
     }
 
