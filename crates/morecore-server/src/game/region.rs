@@ -664,6 +664,27 @@ impl Region {
         Some(actor)
     }
 
+    /// At the resolved region barrier, retire expired actors and actors whose
+    /// exact creator connection no longer belongs to the world. The caller
+    /// owns that connection snapshot and must revoke visibility for these IDs.
+    #[allow(dead_code)] // Not wired to the global diagnostic actor.
+    fn sweep_regional_passive_actors(
+        &mut self,
+        tick: u64,
+        mut creator_is_current: impl FnMut(PlayerId) -> bool,
+        retired: &mut Vec<i32>,
+    ) {
+        let sections = &mut self.sections;
+        self.passive_actors.retain(|actor| {
+            if !actor.expired(tick) && creator_is_current(actor.creator()) {
+                return true;
+            }
+            sections.remove_ref(SectionPos::of(actor.feet().chunk()));
+            retired.push(actor.id);
+            false
+        });
+    }
+
     fn reindex(&mut self) {
         self.index.clear();
         self.index
@@ -4274,6 +4295,45 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 2]
         );
+    }
+
+    #[test]
+    fn regional_passive_sweep_retires_exact_ids_and_releases_only_their_pins() {
+        use super::super::{passive_fixture::Species, regions::Regionizer};
+
+        let feet = BlockPos::new(0, 4, 0);
+        let section = SectionPos::of(feet.chunk());
+        let mut world = Regionizer::<Region>::new(false);
+        let owner = world.create();
+        world.get_mut(owner).unwrap().sections.add_ref(section);
+        world.resolve(1);
+        let region = world.get_mut(owner).unwrap();
+        for (id, creator, spawned) in [(41, 7, 100), (42, 8, 200), (43, 7, 300)] {
+            assert!(
+                region
+                    .admit_passive_actor(PassiveMob::new(id, creator, feet, spawned, Species::Chicken, 1,))
+                    .is_ok()
+            );
+        }
+        region.sections.remove_ref(section);
+
+        let mut retired = vec![40];
+        region.sweep_regional_passive_actors(2499, |_| true, &mut retired);
+        assert_eq!(retired, [40]);
+        region.sweep_regional_passive_actors(2500, |creator| creator != 8, &mut retired);
+        assert_eq!(retired, [40, 41, 42]);
+        assert_eq!(region.passive_actors.len(), 1);
+        assert_eq!(region.passive_actors[0].id, 43);
+        world.resolve(2501);
+        assert_eq!(world.owner_of(section), Some(owner));
+
+        let region = world.get_mut(owner).unwrap();
+        region.sweep_regional_passive_actors(2700, |_| true, &mut retired);
+        region.sweep_regional_passive_actors(2701, |_| false, &mut retired);
+        assert_eq!(retired, [40, 41, 42, 43]);
+        world.resolve(2901);
+        assert_eq!(world.owner_of(section), None);
+        assert!(world.get(owner).is_none());
     }
 
     #[test]
