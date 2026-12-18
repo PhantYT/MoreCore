@@ -476,5 +476,27 @@ fn main() {
         ),
     );
     println!("J0 owned session chat decision: stale clients refused; cancel and delivery scoped to generation");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE aliases\nREGISTERED\nCOMPLETE p\nCOMPLETE pi\nCOMMAND peek\nCOMMAND ping\nDISABLE\nREGISTERED\nCOMMAND peek\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nOK ENABLE\nOK REGISTERED peek ping\nOK COMPLETE peek ping\nOK COMPLETE ping\nOK COMMAND pong\nOK COMMAND pong\nOK DISABLE\nOK REGISTERED\nERR STATE\nOK TRACE 1 1 2 0 1\nOK STOP\n",
+    );
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE aliases-fail\nREGISTERED\nCOMMAND peek\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nERR CALLBACK\nOK REGISTERED\nERR STATE\nOK TRACE 1 1 0 0 1\nOK STOP\n",
+    );
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nCOMMAND peek\nTRACE\nDISABLE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nOK ENABLE\nERR COMMAND\nOK TRACE 1 1 0 0 0\nOK DISABLE\nOK STOP\n",
+    );
+    println!("J0 owned command aliases: dispatch, completion and lifecycle revocation passed");
     println!("J0 lifecycle fixture: callbacks, scheduler, refusal and worker deadline passed");
 }

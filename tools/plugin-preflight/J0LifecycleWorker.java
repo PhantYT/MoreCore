@@ -83,15 +83,18 @@ public final class J0LifecycleWorker {
             ++loaded;
             if (fail) throw new FixtureCallbackFailure();
         }
-        void onEnable(boolean fail) {
+        void onEnable(boolean fail, boolean aliases) {
             ++enabled;
             if (!registered.add("ping")) throw new IllegalStateException("duplicate owned registration");
+            if (aliases && !registered.add("peek")) throw new IllegalStateException("duplicate owned alias");
             if (fail) throw new FixtureCallbackFailure();
         }
-        String onCommand() {
-            if (!registered.contains("ping")) throw new IllegalStateException("unregistered owned command");
+        String onCommand(String label) {
+            if (!registered.contains(label)) return "ERR COMMAND";
+            // Both labels resolve the same fixed plugin callback. Neither is
+            // dispatched through a server console or an external command map.
             ++commands;
-            return "pong";
+            return "OK COMMAND pong";
         }
         String onComplete(String prefix) {
             // Fixed fixture registry; no console command or external registration.
@@ -147,16 +150,16 @@ public final class J0LifecycleWorker {
                 state = State.LOADED;
                 yield "OK LOAD";
             }
-            case "ENABLE", "ENABLE fail" -> {
+            case "ENABLE", "ENABLE fail", "ENABLE aliases", "ENABLE aliases-fail" -> {
                 if (state != State.LOADED) yield "ERR STATE";
                 state = State.ENABLING;
-                hooks.onEnable(command.equals("ENABLE fail"));
+                hooks.onEnable(command.endsWith("fail"), command.startsWith("ENABLE aliases"));
                 state = State.ENABLED;
                 yield "OK ENABLE";
             }
-            case "COMMAND ping" -> {
+            case "COMMAND ping", "COMMAND peek" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
-                yield "OK COMMAND " + hooks.onCommand();
+                yield hooks.onCommand(command.substring("COMMAND ".length()));
             }
             case "COMPLETE", "COMPLETE p", "COMPLETE pi", "COMPLETE x" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
