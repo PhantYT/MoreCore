@@ -19,7 +19,8 @@ const binary = process.env.MC_PASSIVE_BINARY
 const stepping = process.env.MC_PASSIVE_STEP === '1'
 const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const descending = process.env.MC_PASSIVE_DESCEND === '1'
-const cow = process.env.MC_PASSIVE_COW === '1'
+const luring = process.env.MC_PASSIVE_COW_LURE === '1'
+const cow = luring || process.env.MC_PASSIVE_COW === '1'
 const passiveSpecies = cow ? 'cow' : 'chicken'
 const spawnCommand = '/morecore test-chicken spawn' + (cow ? ' cow' : '')
 const climbing = descending || process.env.MC_PASSIVE_CLIMB === '1'
@@ -35,7 +36,7 @@ const glowing = process.env.MC_PASSIVE_GLOW === '1'
 const pecking = process.env.MC_PASSIVE_PECK === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
 const feeding = process.env.MC_PASSIVE_FEED === '1'
-assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(navigating) + Number(pecking) + Number(glowing) + Number(sparring) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
+assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(navigating) + Number(pecking) + Number(glowing) + Number(sparring) + Number(touching) + Number(feeding) + Number(luring) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
 const gameTimeSamples = []
@@ -199,7 +200,7 @@ try {
   assert.equal(count(admin, 'chicken'), 1)
 
   let expectedPose = first
-  if (cow) {
+  if (cow && !luring) {
     const watchers = [admin, ...near]
     await sleep(1150)
     assert.ok(watchers.every(c => count(c, 'move', first.id) === 0), 'Cow wandered before explicit opt-in')
@@ -212,6 +213,49 @@ try {
       assert.deepEqual(move.pos, [3.5, 4, 0.5])
     }
     expectedPose = { ...first, pos: [3.5, 4, 0.5], yaw: -64, head: -64 }
+  }
+  if (luring) {
+    const watchers = [admin, ...near]
+    const Item = prismarineItem(admin.version)
+    const registry = mcData(admin.version)
+    const held = item => {
+      const stack = item && new Item(registry.itemsByName[item].id, 1)
+      admin.client.write('set_creative_slot', { slot: 44, item: Item.toNotch(stack) })
+      admin.client.write('held_item_slot', { slotId: 8 })
+    }
+    const fence = async () => {
+      const cut = admin.responses.length
+      admin.client.chat('/list')
+      await until(() => admin.responses.slice(cut).some(p => p.includes('commands.list.players')),
+        'Owner packets were not processed in order', [admin])
+    }
+    consoleCommand('gamemode creative PassiveOp\ntp PassiveOp 6.5 4 0.5\nmorecore test-chicken wander lure')
+    await until(() => admin.x === 6.5 && lines.some(line => line.includes('Passive chicken wandering: lure.')),
+      'Could not start cow luring goal', watchers)
+    held('wheat_seeds')
+    await fence()
+    await waitGameTicks(25)
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 0), 'Cow followed the chicken-only lure')
+    held('wheat')
+    await fence()
+    await until(() => watchers.every(c => count(c, 'move', first.id) === 1),
+      'Cow did not follow wheat', watchers)
+    held(null)
+    await fence()
+    await waitGameTicks(25)
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 1), 'Cow followed after wheat was removed')
+    held('wheat')
+    await fence()
+    await until(() => watchers.every(c => count(c, 'move', first.id) === 2),
+      'Cow did not resume toward the restored lure', watchers)
+    for (const watcher of watchers) {
+      const moves = watcher.events.filter(e => e.id === first.id && e.event === 'move')
+      assert.deepEqual(moves.map(e => e.pos), [[3.5, 4, 0.5], [4.5, 4, 0.5]])
+      assert.equal(count(watcher, 'fed', first.id), 0)
+    }
+    consoleCommand('morecore test-chicken wander off')
+    expectedPose = { ...first, pos: [4.5, 4, 0.5], yaw: -64, head: -64 }
+    console.log('PASS passive cow lure: wheat seeds and empty hand fail; wheat attracts without chicken interactions.')
   }
   if (stepping) {
     const watchers = [admin, ...near]

@@ -1671,6 +1671,7 @@ impl Game {
         climb: bool,
         follow: bool,
         navigate: bool,
+        lure: bool,
     ) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken
@@ -1684,6 +1685,7 @@ impl Game {
         entity.set_wander_climbing(climb);
         entity.set_wander_following(follow);
         entity.set_wander_navigating(navigate, self.tick);
+        entity.set_wander_lure(lure);
         Ok(())
     }
 
@@ -1954,6 +1956,16 @@ impl Game {
                         || player.game_mode == morecore_types::GameMode::Spectator
                         || !player.view.sent.contains(&entity.feet().chunk())
                     {
+                        entity.observe_navigation_attempt(self.tick, false);
+                        return None;
+                    }
+                    if !entity.permits_follow_item(|| {
+                        player.inventory.main_hand().and_then(|item| {
+                            morecore_data::ITEMS
+                                .get(usize::from(item.item))
+                                .map(|entry| entry.name)
+                        })
+                    }) {
                         entity.observe_navigation_attempt(self.tick, false);
                         return None;
                     }

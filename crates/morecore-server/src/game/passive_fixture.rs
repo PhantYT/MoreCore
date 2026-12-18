@@ -145,6 +145,7 @@ struct Wander {
     climb: bool,
     follow: bool,
     navigate: bool,
+    lure: bool,
     retry: GoalRetry,
 }
 
@@ -170,6 +171,13 @@ impl Species {
             Self::Chicken => "chicken",
             Self::Cow => "cow",
         }
+    }
+
+    pub fn accepts_lure(self, item: Option<&str>) -> bool {
+        matches!(
+            (self, item),
+            (Self::Chicken, Some("wheat_seeds")) | (Self::Cow, Some("wheat"))
+        )
     }
 
     pub fn supports_chicken_interactions(self) -> bool {
@@ -362,6 +370,7 @@ impl PassiveMob {
                 climb: false,
                 follow: false,
                 navigate: false,
+                lure: false,
                 retry: GoalRetry::default(),
             });
         } else {
@@ -422,6 +431,16 @@ impl PassiveMob {
         {
             wander.due = wander.retry.observe(now, WANDER_INTERVAL, blocked);
         }
+    }
+
+    pub fn set_wander_lure(&mut self, lure: bool) {
+        if let Some(wander) = &mut self.wander {
+            wander.lure = lure;
+        }
+    }
+
+    pub fn permits_follow_item<'a>(&self, item: impl FnOnce() -> Option<&'a str>) -> bool {
+        !self.wander.as_ref().is_some_and(|wander| wander.lure) || self.species.accepts_lure(item())
     }
 
     pub fn is_navigating(&self) -> bool {
@@ -693,6 +712,25 @@ mod tests {
 
     fn chicken_fixture(id: i32, creator: PlayerId, feet: BlockPos, start: u64, canonical: u16) -> PassiveMob {
         PassiveMob::new(id, creator, feet, start, Species::Chicken, canonical)
+    }
+
+    #[test]
+    fn passive_lure_accepts_only_the_species_item_and_only_when_opted_in() {
+        for (species, right, wrong) in [
+            (Species::Chicken, "wheat_seeds", "wheat"),
+            (Species::Cow, "wheat", "wheat_seeds"),
+        ] {
+            let item = morecore_data::entity_type_by_name(species.name()).unwrap();
+            let mut mob = PassiveMob::new(1, 21, BlockPos::new(0, 4, 0), 0, species, item);
+            assert!(mob.permits_follow_item(|| None));
+            mob.set_wandering(true, 0);
+            mob.set_wander_lure(true);
+            assert!(mob.permits_follow_item(|| Some(right)));
+            assert!(!mob.permits_follow_item(|| Some(wrong)));
+            assert!(!mob.permits_follow_item(|| None));
+            mob.set_wander_lure(false);
+            assert!(mob.permits_follow_item(|| Some(wrong)));
+        }
     }
 
     #[test]
