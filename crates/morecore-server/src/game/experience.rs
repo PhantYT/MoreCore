@@ -2,7 +2,7 @@
 
 use morecore_protocol::packets::play::SetExperience;
 
-const MAX_GRANT_POINTS: u32 = 64;
+const MAX_GRANT_POINTS: i32 = 64;
 const MAX_VOLATILE_POINTS: u32 = 10_000;
 
 #[derive(Default)]
@@ -27,19 +27,28 @@ impl Experience {
         self.snapshot().0.level
     }
 
-    /// Bounded positive awards preserve Java's sequence of float operations.
-    pub(super) fn add_points(&mut self, amount: u32) -> Result<SetExperience, &'static str> {
-        if !(1..=MAX_GRANT_POINTS).contains(&amount) {
-            return Err("Expected 1–64 experience points.");
+    /// Bounded signed point adjustments preserve Java's sequence of float operations.
+    pub(super) fn add_points(&mut self, amount: i32) -> Result<SetExperience, &'static str> {
+        if amount == 0 || !(-MAX_GRANT_POINTS..=MAX_GRANT_POINTS).contains(&amount) {
+            return Err("Expected 1–64 experience points (positive or negative).");
         }
-        let total = self
-            .total_points
-            .checked_add(amount)
-            .filter(|&n| n <= MAX_VOLATILE_POINTS)
-            .ok_or("Volatile experience limit of 10000 points reached.")?;
+        let mut total = self.total_points.saturating_add_signed(amount);
+        if total > MAX_VOLATILE_POINTS {
+            return Err("Volatile experience limit of 10000 points reached.");
+        }
         let (old, span) = self.snapshot();
         let mut level = old.level as u32;
         let mut progress = old.progress + amount as f32 / span as f32;
+        while progress < 0.0 {
+            let remainder = progress * level_span(level) as f32;
+            if level == 0 {
+                total = 0;
+                progress = 0.0;
+                break;
+            }
+            level -= 1;
+            progress = 1.0 + remainder / level_span(level) as f32;
+        }
         while progress >= 1.0 {
             progress = (progress - 1.0) * level_span(level) as f32;
             level += 1;
@@ -153,6 +162,25 @@ fn level_start(level: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_point_awards_cross_level_and_clear_underflow() {
+        let mut xp = Experience::default();
+        xp.add_points(7).unwrap();
+        let lower = xp.add_points(-1).unwrap();
+        assert_eq!((lower.level, lower.total), (0, 6));
+        let fraction = 1.0_f32 + (-1.0_f32 / 9.0 * 9.0) / 7.0;
+        assert_eq!(lower.progress.to_bits(), fraction.to_bits());
+        assert!(xp.add_points(-65).is_err());
+        assert_eq!(xp.packet().progress.to_bits(), fraction.to_bits());
+        let reset = xp.add_points(-64).unwrap();
+        assert_eq!((reset.level, reset.total, reset.progress.to_bits()), (0, 0, 0));
+
+        xp.set_level(2).unwrap();
+        let from_display = xp.add_points(-1).unwrap();
+        assert_eq!((from_display.level, from_display.total), (1, 0));
+        assert_eq!(from_display.progress.to_bits(), (1.0_f32 - 1.0 / 9.0).to_bits());
+    }
 
     #[test]
     fn level_awards_preserve_progress_and_total_and_refuse_overflow() {

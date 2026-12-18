@@ -927,7 +927,7 @@ try {
       await sleep(100)
       assert.deepEqual(xpEvents.map(list => list.length),
         clients.map((_, j) => j === i * 2 ? 1 : j === i * 2 + 1 ? 2 : 0))
-      await expectCommand(admin, '/xp add @s -1 points', /Expected 1–64 experience points/)
+      await expectCommand(admin, '/xp add @s -65 points', /Expected 1–64 experience points/)
       await expectCommand(admin, '/xp add @s -65 levels', /Expected 1–64 experience levels/)
       await expectCommand(guest, '/xp add @s -1 levels', /command.unknown.command/)
       await expectCommand(admin, `/xp add ${guest.username} -3 levels`, /commands.experience.add.levels.success.single/)
@@ -963,6 +963,21 @@ try {
       assert.deepEqual(xpEvents.map(list => list.length),
         clients.map((_, j) => j === i * 2 ? 1 : j === i * 2 + 1 ? 6 : 0))
       console.log(`PASS ${version}: xp-set mode=volatile; exact fields and recipient-only packets.`)
+      await expectCommand(guest, '/xp add @s -1 points', /command.unknown.command/)
+      await expectCommand(admin, '/xp add @s -1 points', /commands.experience.add.points.success.single/)
+      await until(() => xpEvents[i * 2].length === 2, 'Negative point award did not reach the issuer')
+      const lower = xpEvents[i * 2][1]
+      const signedCarry = Math.fround(Math.fround(-1 / 9) * 9)
+      assert.deepEqual([lower.experienceBar, lower.level, lower.totalExperience],
+        [Math.fround(1 + Math.fround(signedCarry / 7)), 0, 6], version)
+      await expectCommand(admin, '/xp add @s -64 points', /commands.experience.add.points.success.single/)
+      await until(() => xpEvents[i * 2].length === 3, 'Negative point underflow did not reach the issuer')
+      const cleared = xpEvents[i * 2][2]
+      assert.deepEqual([cleared.experienceBar, cleared.level, cleared.totalExperience], [0, 0, 0], version)
+      await sleep(100)
+      assert.deepEqual(xpEvents.map(list => list.length),
+        clients.map((_, j) => j === i * 2 ? 3 : j === i * 2 + 1 ? 6 : 0))
+      console.log(`PASS ${version}: signed point debit crosses one level and clamps underflow; recipient only.`)
     } else {
       await expectCommand(admin, '/xp set @s 1 levels', /require a volatile world/)
       await expectCommand(admin, '/xp set @s 1 points', /require a volatile world/)
@@ -970,6 +985,7 @@ try {
       await expectCommand(admin, '/xp add @s -1 levels', /require a volatile world/)
       await expectCommand(admin, '/xp add @s 2 levels', /require a volatile world/)
       await expectCommand(admin, '/xp add @s 7 points', /require a volatile world/)
+      await expectCommand(admin, '/xp add @s -1 points', /require a volatile world/)
       assert.ok(xpEvents.every(list => list.length === 0))
     }
     console.log(`PASS ${version}: bounded level award ${volatile ? 'preserves fraction and total and reaches only its recipient' : 'refuses a managed world'}.`)

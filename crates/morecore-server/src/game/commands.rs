@@ -6020,7 +6020,7 @@ pub(super) fn run_measured(
                     } else if levels {
                         "Expected 1–64 experience levels (positive or negative)."
                     } else {
-                        "Expected 1–64 experience points."
+                        "Expected 1–64 experience points (positive or negative)."
                     };
                     error(g, src, Text::literal(message));
                     return;
@@ -6039,9 +6039,7 @@ pub(super) fn run_measured(
                 } else if levels {
                     selected.experience.add_levels(amount)
                 } else {
-                    u32::try_from(amount)
-                        .map_err(|_| "Expected 1–64 experience points.")
-                        .and_then(|amount| selected.experience.add_points(amount))
+                    selected.experience.add_points(amount)
                 };
                 match update {
                     Ok(update) => {
