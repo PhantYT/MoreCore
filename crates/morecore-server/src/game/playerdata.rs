@@ -477,11 +477,7 @@ impl PlayerData {
         playerdata_dir: &Path,
         uuid: u128,
     ) -> Result<Option<(Self, Vec<u8>)>, Error> {
-        Self::load_with_image_from(playerdata_dir, uuid, |file, len| {
-            let mut bytes = Vec::new();
-            file.take(len + 1).read_to_end(&mut bytes)?;
-            Ok(bytes)
-        })
+        Self::load_with_image_from(playerdata_dir, uuid, read_profile_bytes)
     }
 
     fn load_with_image_from(
@@ -489,6 +485,15 @@ impl PlayerData {
         uuid: u128,
         read: impl FnOnce(&File, u64) -> io::Result<Vec<u8>>,
     ) -> Result<Option<(Self, Vec<u8>)>, Error> {
+        Self::load_with_held_image_from(playerdata_dir, uuid, read)
+            .map(|record| record.map(|(data, image, _)| (data, image)))
+    }
+
+    fn load_with_held_image_from(
+        playerdata_dir: &Path,
+        uuid: u128,
+        read: impl FnOnce(&File, u64) -> io::Result<Vec<u8>>,
+    ) -> Result<Option<(Self, Vec<u8>, File)>, Error> {
         if !regular_playerdata_path(playerdata_dir, true)? {
             return Ok(None);
         }
@@ -532,7 +537,7 @@ impl PlayerData {
         if data.uuid != uuid {
             return Err(Error::WrongPlayer);
         }
-        Ok(Some((data, image)))
+        Ok(Some((data, image, file)))
     }
 
     /// Keep a validated on-disk file intact only when the exact original
@@ -546,23 +551,49 @@ impl PlayerData {
         playerdata_dir: &Path,
         fence: impl FnOnce(&Path) -> io::Result<()>,
     ) -> Result<(), Error> {
-        let old = Self::load_with_image(playerdata_dir, self.uuid)?.map(|(_, image)| image);
+        let old = Self::load_with_held_image_from(playerdata_dir, self.uuid, read_profile_bytes)?
+            .map(|(_, image, file)| (image, file));
         let image = self.encode()?;
-        if old.as_deref() != Some(image.as_slice()) {
-            drop(old);
-            self.replace_synced_image(playerdata_dir, &image)?;
-        }
+        let reused = match old.filter(|(old, _)| old == &image) {
+            Some((_, file)) => {
+                // Equality alone says nothing about whether the visible file was flushed.
+                // Sync the same handle we decoded, then confirm the profile it names.
+                #[cfg(unix)]
+                file.sync_all()?;
+                Some(file)
+            }
+            None => {
+                self.replace_synced_image(playerdata_dir, &image)?;
+                None
+            }
+        };
         // An identical snapshot may follow a rename whose directory sync failed.
         // Confirm durability without rewriting the existing file or its gzip header.
         fence(playerdata_dir)?;
-        // Do not acknowledge this checkpoint if the named profile changed
-        // during the directory fence. This observes the bytes, not a writer lease.
-        let current = Self::load_with_image(playerdata_dir, self.uuid)?.map(|(_, image)| image);
-        if current.as_deref() != Some(image.as_slice()) {
+        let current = Self::load_with_held_image_from(playerdata_dir, self.uuid, read_profile_bytes)?;
+        let Some((_, current, file)) = current else {
+            return Err(Error::Invalid(
+                "playerdata changed before checkpoint confirmation",
+            ));
+        };
+        if current != image {
             return Err(Error::Invalid(
                 "playerdata changed before checkpoint confirmation",
             ));
         }
+        #[cfg(unix)]
+        if let Some(reused) = reused {
+            use std::os::unix::fs::MetadataExt as _;
+            let synced = reused.metadata()?;
+            let named = file.metadata()?;
+            if (synced.dev(), synced.ino()) != (named.dev(), named.ino()) {
+                return Err(Error::Invalid(
+                    "playerdata replaced before checkpoint confirmation",
+                ));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (reused, file);
         Ok(())
     }
 
@@ -625,6 +656,12 @@ impl PlayerData {
         }
         result.map_err(Into::into)
     }
+}
+
+fn read_profile_bytes(file: &File, len: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(len + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn sync_playerdata_directory(dir: &Path) -> io::Result<()> {
@@ -2043,6 +2080,43 @@ mod tests {
             })
             .unwrap();
         assert_eq!(fs::read(path).unwrap(), image);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unchanged_checkpoint_rejects_identical_replacement_of_synced_profile() {
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-player-checkpoint-identity-{:016x}",
+            rand::random::<u64>()
+        ));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let profile = dir.join(format!("{}.dat", uuid_string(PLAYER)));
+        let retired = dir.join("retired.dat");
+        let player = sample();
+        player.save(&dir).unwrap();
+        let image = fs::read(&profile).unwrap();
+
+        let result = player.save_if_changed_with_fence(&dir, |path| {
+            fs::rename(&profile, &retired)?;
+            fs::write(&profile, &image)?;
+            sync_playerdata_directory(path)
+        });
+        assert!(matches!(
+            result,
+            Err(Error::Invalid(
+                "playerdata replaced before checkpoint confirmation"
+            ))
+        ));
+        assert_eq!(fs::read(&retired).unwrap(), image);
+        assert_eq!(fs::read(&profile).unwrap(), image);
+        player.save_if_changed(&dir).unwrap();
+        assert_eq!(fs::read(profile).unwrap(), image);
     }
 
     #[test]
