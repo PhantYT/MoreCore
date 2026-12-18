@@ -677,6 +677,62 @@ pub fn prepare_owned_lit_overworld_coast(
     Ok(resolved)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedCoastRecordError {
+    CoordinateOverflow,
+    NoncanonicalTerrain(ChunkPos),
+    Generate(OwnedLitCoastError),
+}
+
+/// Consume an in-memory batch of canonical terrain-only NBT records in
+/// row-major order. Re-encoding from scratch must match every record exactly,
+/// so entity, tick, light and other retained fields cannot be silently ignored.
+/// The NBT storage status is not a trusted generation observation; the caller
+/// still supplies independent stage observations. No region files are opened.
+pub fn prepare_owned_lit_overworld_coast_records(
+    center: ChunkPos,
+    records: [&[u8]; 9],
+    observe_noise: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+    observe_surface: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+    observe_light: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<crate::Chunk, OwnedCoastRecordError> {
+    use crate::chunk_nbt::ChunkNbt;
+    use OwnedCoastRecordError::*;
+    use morecore_types::Dimension;
+
+    const MAX_TERRAIN_RECORD: usize = 1024 * 1024;
+    let dim = Dimension::Overworld;
+    let biome = morecore_data::biome_by_name("plains").ok_or(NoncanonicalTerrain(center))?;
+    let mut terrain = Vec::with_capacity(9);
+    for (slot, bytes) in records.into_iter().enumerate() {
+        let dx = slot as i32 % 3 - 1;
+        let dz = slot as i32 / 3 - 1;
+        let pos = ChunkPos::new(
+            center.x.checked_add(dx).ok_or(CoordinateOverflow)?,
+            center.z.checked_add(dz).ok_or(CoordinateOverflow)?,
+        );
+        let invalid = NoncanonicalTerrain(pos);
+        if bytes.len() > MAX_TERRAIN_RECORD {
+            return Err(invalid);
+        }
+        let record = ChunkNbt::decode_in_dimension(bytes, pos, dim.min_y(), dim.height(), biome, dim)
+            .map_err(|_| invalid)?;
+        // Drop the retained template, not just its dirty flags.
+        let chunk = record.into_chunk();
+        if ChunkNbt::from_chunk(chunk.clone())
+            .encode()
+            .map_err(|_| invalid)?
+            != bytes
+        {
+            return Err(invalid);
+        }
+        terrain.push(chunk);
+    }
+    let snapshots: [crate::Chunk; 9] = terrain.try_into().map_err(|_| NoncanonicalTerrain(center))?;
+    prepare_owned_lit_overworld_coast(center, &snapshots, observe_noise, observe_surface, observe_light)
+        .map_err(Generate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,8 +949,7 @@ mod tests {
         assert_eq!(chunks[5].block_light(), untouched);
     }
 
-    #[test]
-    fn owned_lit_coast_returns_new_terrain_and_light_without_changing_originals() {
+    fn coast_snapshots() -> (ChunkPos, [crate::Chunk; 9]) {
         use morecore_data::{BlockState, biome_by_name};
         use morecore_types::Dimension;
 
@@ -921,6 +976,15 @@ mod tests {
         }
         let source = BlockState::default_of("glowstone").unwrap();
         chunks[5].set_block_deferred_light(0, 64, -8, source).unwrap();
+        (pos, chunks)
+    }
+
+    #[test]
+    fn owned_lit_coast_returns_new_terrain_and_light_without_changing_originals() {
+        use morecore_data::BlockState;
+
+        let (pos, chunks) = coast_snapshots();
+        let stone = BlockState::default_of("stone").unwrap();
         assert!(matches!(
             prepare_owned_lit_overworld_coast(pos, &chunks, |_| Some(Biomes), |_| Some(Noise), |_| None),
             Err(OwnedLitCoastError::Light(OwnedOverworldLightError::Dependencies(
@@ -948,6 +1012,45 @@ mod tests {
         assert_eq!(chunks[4].block(-9, 71, -8), stone);
         assert_eq!(chunks[4].block(-8, 62, -8), BlockState::AIR);
         assert_eq!(chunks[4].block_light_at(-1, 64, -8), 0);
+    }
+
+    #[test]
+    fn owned_coast_records_admit_only_canonical_terrain_before_generation() {
+        use crate::chunk_nbt::ChunkNbt;
+        use morecore_data::BlockState;
+        use morecore_nbt::{ReadLimits, read_named, write_named};
+
+        let (pos, chunks) = coast_snapshots();
+        let last = chunks[8].pos();
+        let mut records = chunks.map(|chunk| ChunkNbt::from_chunk(chunk).encode().unwrap());
+        let generate = |records: &[Vec<u8>; 9]| {
+            prepare_owned_lit_overworld_coast_records(
+                pos,
+                std::array::from_fn(|i| records[i].as_slice()),
+                |_| Some(Biomes),
+                |_| Some(Noise),
+                |_| Some(InitializeLight),
+            )
+        };
+        let outcome = generate(&records).unwrap();
+        assert_eq!(
+            outcome.block(-9, 71, -8),
+            BlockState::default_of("grass_block").unwrap()
+        );
+        assert_eq!(
+            outcome.block(-8, 62, -8),
+            BlockState::parse("water[level=0]").unwrap()
+        );
+        assert_eq!(outcome.block_light_at(-1, 64, -8), 14);
+        let mut raw = records[8].as_slice();
+        let (name, mut terrain) = read_named(&mut raw, ReadLimits::default()).unwrap();
+        terrain.insert("InhabitedTime", 1_i64);
+        records[8].clear();
+        write_named(&mut records[8], &name, &terrain).unwrap();
+        assert!(matches!(
+            generate(&records),
+            Err(OwnedCoastRecordError::NoncanonicalTerrain(rejected)) if rejected == last
+        ));
     }
 
     #[test]
