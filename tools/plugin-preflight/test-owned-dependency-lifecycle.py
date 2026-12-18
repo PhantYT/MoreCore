@@ -239,6 +239,36 @@ public final class OwnedDependencyLifecycle {
         }
     }
 
+    // Resources on a declared classpath edge are visible to the dependent,
+    // but an order-only edge does not lend that resource namespace.
+    private static void verifyResourceVisibility(URL provider, URL consumer) throws Exception {
+        final String resource = "owned/dependency.fixture";
+        final String consumerResource = "owned/consumer.fixture";
+        ClassLoader platform = ClassLoader.getPlatformClassLoader();
+        try (URLClassLoader parent = new URLClassLoader(new URL[] {provider}, platform);
+             URLClassLoader joined = new URLClassLoader(new URL[] {consumer}, parent);
+             URLClassLoader orderedOnly = new URLClassLoader(new URL[] {consumer}, platform)) {
+            require(platform.getResource(resource) == null && parent.getResource(consumerResource) == null);
+            require(orderedOnly.getResource("owned/provider.fixture") == null
+                    && joined.getResource("owned/provider.fixture") != null);
+            require(orderedOnly.getResource(consumerResource) != null);
+            // The joined child also contains a same-name resource; its explicitly
+            // linked parent must win a single lookup, with both candidates stable.
+            var entries = java.util.Collections.list(joined.getResources(resource));
+            require(entries.size() == 2 && entries.get(0).equals(parent.getResource(resource))
+                    && entries.get(1).equals(joined.findResource(resource)));
+            try (var stream = joined.getResourceAsStream(resource)) {
+                require(stream != null && new String(stream.readNBytes(32),
+                    java.nio.charset.StandardCharsets.UTF_8).equals("provider fixture"));
+            }
+            try (var stream = orderedOnly.getResourceAsStream(consumerResource)) {
+                require(stream != null && new String(stream.readNBytes(32),
+                    java.nio.charset.StandardCharsets.UTF_8).equals("consumer private"));
+            }
+            require(System.getProperty(INIT) == null && System.getProperty(TRACE) == null);
+        }
+    }
+
     private static void verifyListenerIdentity(URL provider, URL consumer) throws Exception {
         ClassLoader platform = ClassLoader.getPlatformClassLoader();
         try (URLClassLoader parent = new URLClassLoader(new URL[] {provider}, platform);
@@ -362,6 +392,7 @@ public final class OwnedDependencyLifecycle {
         verifyExceptionalShutdown(provider, consumer, false);
         verifyExceptionalShutdown(provider, consumer, true);
         verifyListenerIdentity(provider, consumer);
+        verifyResourceVisibility(provider, consumer);
         verifyReloadRevokesCachedListener(provider, consumer);
         require(cycle(provider, consumer, false, false, false, true).equals(sequence));
     }
@@ -390,6 +421,7 @@ public final class OwnedDependencyLifecycle {
         verify(Path.of("."));
         System.out.println("Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, ordered dual teardown failures and reload");
         System.out.println("Owned archive dependency preflight: class lookup and callback inspection do not initialize either plugin");
+        System.out.println("Owned archive resources: declared classpath visibility, shadow order and order-only isolation passed");
     }
 }
 """
@@ -421,6 +453,8 @@ def build_owned_archives(root, jdk, run=subprocess.run, env=None):
         assert list((root / f"{lower}-classes").rglob("*.class")) == [owned_class]
         with zipfile.ZipFile(root / f"{lower}.jar", "w") as archive:
             archive.write(owned_class, entry)
+            archive.writestr("owned/dependency.fixture", f"{lower} fixture")
+            archive.writestr(f"owned/{lower}.fixture", f"{lower} private")
     with zipfile.ZipFile(root / "empty.jar", "w"):
         pass
     return ((root / "host-classes/OwnedDependencyLifecycle.class").read_bytes(),
@@ -437,7 +471,8 @@ def main(jdk):
         assert not result.stderr, result.stderr
         assert result.stdout.splitlines() == [
             "Owned archive dependency: linkage, isolated classpath, missing preflight, provider/consumer failure cleanup, ordered dual teardown failures and reload",
-            "Owned archive dependency preflight: class lookup and callback inspection do not initialize either plugin"
+            "Owned archive dependency preflight: class lookup and callback inspection do not initialize either plugin",
+            "Owned archive resources: declared classpath visibility, shadow order and order-only isolation passed"
         ]
         print(result.stdout.strip())
 
