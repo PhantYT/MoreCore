@@ -24,7 +24,8 @@ const passiveSpecies = cow ? 'cow' : 'chicken'
 const spawnCommand = '/morecore test-chicken spawn' + (cow ? ' cow' : '')
 const climbing = descending || process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
-const navigating = process.env.MC_PASSIVE_NAVIGATE === '1'
+const navigateExit = process.env.MC_PASSIVE_NAVIGATE_EXIT === '1'
+const navigating = navigateExit || process.env.MC_PASSIVE_NAVIGATE === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
 const fleeing = process.env.MC_PASSIVE_FLEE === '1'
 const sparring = fleeing || process.env.MC_PASSIVE_SPAR === '1'
@@ -271,13 +272,57 @@ try {
     consoleCommand('morecore test-chicken wander navigate')
     await until(() => watchers.every(c => count(c, 'move', first.id) === 1),
       'Passive navigation did not step around the blocked cell', watchers)
-    consoleCommand('morecore test-chicken wander off')
+    if (!navigateExit) consoleCommand('morecore test-chicken wander off')
     for (const watcher of watchers) {
       const move = watcher.events.find(e => e.id === first.id && e.event === 'move')
       assert.deepEqual(move, { event: 'move', id: first.id, pos: [2.5, 4, 1.5], yaw: 0, pitch: 0, ground: true })
     }
     assert.equal(count(far, 'move', first.id), 0)
     expectedPose = { ...first, pos: [2.5, 4, 1.5], yaw: 0, head: 0 }
+    if (navigateExit) {
+      // Detour was admitted at the previous tick. Leave the fixture's area
+      // before its next scheduled step, with independent observers remaining.
+      const ownerCut = admin.events.length
+      consoleCommand('tp PassiveOp 256.5 4 0.5')
+      await until(() => admin.x === 256.5 && ready(admin)
+        && admin.events.slice(ownerCut).some(e => e.event === 'remove' && e.id === first.id)
+        && admin.events.slice(ownerCut).some(e => e.event === 'forget' && e.x === 0 && e.z === 0),
+      'Owner did not exit the fixture view', [admin])
+      const queryAge = async () => {
+        const previous = lines.filter(line => line.includes('commands.time.query ')).length
+        consoleCommand('time query gametime')
+        let text
+        await until(() => {
+          const queries = lines.filter(line => line.includes('commands.time.query '))
+          if (queries.length <= previous) return false
+          text = queries.at(-1)
+          return /commands\.time\.query \d+/.test(text)
+        }, 'Could not query local fixture age')
+        return Number(text.match(/commands\.time\.query (\d+)/)[1])
+      }
+      const startAge = await queryAge()
+      let passed = false
+      for (let i = 0; i < 50 && !passed; i++) {
+        await sleep(100)
+        passed = await queryAge() >= startAge + 45
+      }
+      assert.ok(passed, 'Did not observe two complete navigation intervals outside the view')
+      assert.ok(near.every(c => count(c, 'move', first.id) === 1), 'Navigation used the stale target')
+      assert.ok(near.every(c => count(c, 'remove', first.id) === 0), 'Fixture vanished instead of pausing')
+      const returnCut = admin.events.length
+      consoleCommand('tp PassiveOp 6.5 4 0.5')
+      await until(() => admin.x === 6.5 && ready(admin) && admin.events.slice(returnCut)
+        .some(e => e.event === 'chicken' && e.id === first.id), 'Owner did not reacquire the original fixture', [admin])
+      await until(() => near.every(c => count(c, 'move', first.id) === 2),
+        'Navigation did not resume toward the reacquired owner', near)
+      consoleCommand('morecore test-chicken wander off')
+      for (const watcher of near) {
+        const moves = watcher.events.filter(e => e.id === first.id && e.event === 'move')
+        assert.deepEqual(moves[1].pos, [3.5, 4, 1.5])
+      }
+      expectedPose = { ...first, pos: [3.5, 4, 1.5], yaw: -64, head: -64 }
+      console.log('PASS passive navigation departure: stale target did not move the fixture; the same entity resumed after reacquisition.')
+    }
     console.log('PASS passive navigate: ordinary follow stops, explicit navigation avoids the wall on all three versions.')
   }
 
