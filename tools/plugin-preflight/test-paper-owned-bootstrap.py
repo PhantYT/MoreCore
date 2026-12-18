@@ -138,6 +138,7 @@ def main():
     parser.add_argument("jdk", type=Path)
     parser.add_argument("paper", type=Path)
     parser.add_argument("libs", type=Path)
+    parser.add_argument("--startup-abi-only", action="store_true", help="run the owned Paper scheduler/STARTUP witness")
     args = parser.parse_args()
     base = Path(__file__).resolve().parent
     javac = args.jdk.resolve() / "bin" / ("javac.exe" if os.name == "nt" else "javac")
@@ -153,6 +154,14 @@ def main():
         libs = [copy_pinned(args.libs / name, scratch / name, pin) for name, pin in DEPENDENCIES.items()]
         cp = os.pathsep.join(map(str, [paper, *libs]))
         out = scratch / "host"
+        if args.startup_abi_only:
+            run(javac, "-proc:none", "-cp", cp, "-d", out, base / "PaperOwnedStartupWitness.java")
+            services = out / "META-INF" / "services"
+            services.mkdir(parents=True)
+            (services / "io.papermc.paper.ServerBuildInfo").write_text(
+                "PaperOwnedStartupWitness$BuildInfo\n", encoding="utf-8")
+            run(java, "-XX:-UsePerfData", "-cp", os.pathsep.join([str(out), cp]), "PaperOwnedStartupWitness")
+            return
         witness = scratch / "witness"
         witness.mkdir()
         src = scratch / "BootstrapWitness.java"
