@@ -592,12 +592,15 @@ impl Inventory {
         self.set_moved(b, old_a);
     }
 
-    /// Count all matching attested stacks, or clear exactly the requested number.
+    /// Count, clear an exact number of, or clear all matching attested stacks.
     /// The matching window slots are preflighted before any write, even if an
     /// earlier slot already holds enough. An ambiguous stack never lets a later
     /// exact command partially succeed.
-    pub(super) fn clear_exact_or_count_plain(&mut self, item: u16, count: i32) -> Result<i32, &'static str> {
-        if self.plain_cursor.is_some() || !(0..=64).contains(&count) || item == AIR_ITEM {
+    pub(super) fn clear_plain(&mut self, item: u16, count: Option<i32>) -> Result<i32, &'static str> {
+        if self.plain_cursor.is_some()
+            || count.is_some_and(|count| !(0..=64).contains(&count))
+            || item == AIR_ITEM
+        {
             return Err("The player inventory is temporarily unavailable.");
         }
         let mut matches = Vec::new();
@@ -615,10 +618,11 @@ impl Inventory {
             total += stack.count;
             matches.push((slot, stack));
         }
-        if count == 0 {
+        if count == Some(0) {
             return Ok(total);
         }
-        if total < count {
+        let count = count.unwrap_or(total);
+        if count == 0 || total < count {
             return Err("Not enough matching items; nothing was cleared.");
         }
         let mut remaining = count;
@@ -3220,20 +3224,46 @@ mod tests {
         inventory.set_plain(OFFHAND, ItemStack::new(cobble, 2));
         inventory.set_plain(MAIN_START, ItemStack::new(stone, 10));
         let _ = inventory.take_changes();
-        assert_eq!(inventory.clear_exact_or_count_plain(cobble, 0), Ok(6));
+        assert_eq!(inventory.clear_plain(cobble, Some(0)), Ok(6));
         assert!(inventory.take_changes().is_none());
-        assert!(inventory.clear_exact_or_count_plain(cobble, 7).is_err());
+        assert!(inventory.clear_plain(cobble, Some(7)).is_err());
         assert!(inventory.take_changes().is_none());
         inventory.set_known(OFFHAND, Some(ItemStack::new(cobble, 2)));
-        assert!(inventory.clear_exact_or_count_plain(cobble, 2).is_err());
+        assert!(inventory.clear_plain(cobble, Some(2)).is_err());
         assert_eq!(inventory.get(HOTBAR_START), Some(ItemStack::new(cobble, 4)));
         assert!(inventory.take_changes().is_none());
         inventory.set_plain(OFFHAND, ItemStack::new(cobble, 2));
         let _ = inventory.take_changes();
-        assert_eq!(inventory.clear_exact_or_count_plain(cobble, 5), Ok(5));
+        assert_eq!(inventory.clear_plain(cobble, Some(5)), Ok(5));
         assert_eq!(inventory.get(HOTBAR_START), None);
         assert_eq!(inventory.get(OFFHAND), Some(ItemStack::new(cobble, 1)));
         assert_eq!(inventory.get(MAIN_START), Some(ItemStack::new(stone, 10)));
+    }
+
+    #[test]
+    fn clear_all_plain_preflights_every_matching_stack_then_removes_over_one_stack() {
+        let mut inventory = Inventory::default();
+        let item = morecore_data::item_by_name("stone").unwrap();
+        let other = morecore_data::item_by_name("stick").unwrap();
+        inventory.set_plain(HOTBAR_START, ItemStack::new(item, 64));
+        inventory.set_plain(MAIN_START, ItemStack::new(item, 7));
+        inventory.set_plain(OFFHAND, ItemStack::new(item, 1));
+        inventory.set_plain(MAIN_START + 1, ItemStack::new(other, 3));
+        inventory.set_known(CRAFT_START, Some(ItemStack::new(item, 1)));
+        let _ = inventory.take_changes();
+        assert!(inventory.clear_plain(item, None).is_err());
+        assert_eq!(inventory.get(HOTBAR_START), Some(ItemStack::new(item, 64)));
+        assert_eq!(inventory.get(OFFHAND), Some(ItemStack::new(item, 1)));
+        assert!(inventory.take_changes().is_none());
+        inventory.set_plain(CRAFT_START, ItemStack::new(item, 1));
+        let _ = inventory.take_changes();
+        assert_eq!(inventory.clear_plain(item, Some(0)), Ok(73));
+        assert_eq!(inventory.clear_plain(item, None), Ok(73));
+        for slot in [HOTBAR_START, MAIN_START, OFFHAND, CRAFT_START] {
+            assert_eq!(inventory.get(slot), None);
+        }
+        assert_eq!(inventory.get(MAIN_START + 1), Some(ItemStack::new(other, 3)));
+        assert!(inventory.clear_plain(item, None).is_err());
     }
 
     #[test]

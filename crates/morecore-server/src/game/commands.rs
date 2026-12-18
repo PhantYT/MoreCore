@@ -187,7 +187,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["clear"],
         level: 2,
-        usage: "/clear <online player|@s> <cobblestone|dirt|glass|oak_log|stick|stone|torch> <count 0..64>",
+        usage: "/clear <online player|@s> <cobblestone|dirt|glass|oak_log|stick|stone|torch> [exact count 0..64]",
     },
     Command {
         names: &["give"],
@@ -380,7 +380,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let root = t.literal(0, name, false);
                     let target = t.server_argument(root, "target", word, false);
                     let give = cmd.names[0] == "give";
-                    let item = t.server_argument(target, "item", Parser::ResourceLocation, give);
+                    let item = t.server_argument(target, "item", Parser::ResourceLocation, true);
                     t.argument(
                         item,
                         "count",
@@ -3544,23 +3544,29 @@ fn tag_command(g: &mut Game, src: Source, args: &[&str]) {
 }
 
 fn clear_command(g: &mut Game, src: Source, args: &[&str]) {
-    let [target, item, count] = args else {
-        error(
-            g,
-            src,
-            Text::literal("Expected an online player, a plain item and exact count 0..64."),
-        );
-        return;
-    };
-    let Some(count) = count
-        .bytes()
-        .all(|c| c.is_ascii_digit())
-        .then(|| count.parse::<i32>().ok())
-        .flatten()
-        .filter(|n| (0..=64).contains(n))
-    else {
-        error(g, src, Text::literal("Expected an item count from 0 to 64."));
-        return;
+    let (target, item, count) = match args {
+        [target, item] => (*target, *item, None),
+        [target, item, count] => {
+            let Some(count) = count
+                .bytes()
+                .all(|c| c.is_ascii_digit())
+                .then(|| count.parse::<i32>().ok())
+                .flatten()
+                .filter(|n| (0..=64).contains(n))
+            else {
+                error(g, src, Text::literal("Expected an item count from 0 to 64."));
+                return;
+            };
+            (*target, *item, Some(count))
+        }
+        _ => {
+            error(
+                g,
+                src,
+                Text::literal("Expected an online player, a plain item and optional exact count 0..64."),
+            );
+            return;
+        }
     };
     let Some(item) = plain_command_item(item) else {
         error(g, src, Text::literal("Expected a supported plain item."));
@@ -3572,18 +3578,18 @@ fn clear_command(g: &mut Game, src: Source, args: &[&str]) {
     };
     let player = g.player_mut(target);
     let result = if inventory_command_available(player) {
-        player.inventory.clear_exact_or_count_plain(item, count)
+        player.inventory.clear_plain(item, count)
     } else {
         Err("The player inventory is temporarily unavailable.")
     };
     match result {
         Ok(actual) => {
-            if count > 0 {
+            if count != Some(0) {
                 player.cancel_mining();
                 player.cancel_eating();
             }
             let name = player.profile.name.clone();
-            let key = if count == 0 {
+            let key = if count == Some(0) {
                 "commands.clear.test.single"
             } else {
                 "commands.clear.success.single"
