@@ -608,6 +608,28 @@ impl<'a> SplitAudience<'a> {
 }
 
 impl Region {
+    /// Pin an already-owned section before admitting any regional actor.
+    #[allow(dead_code)] // Not wired to the global diagnostic actor.
+    fn admit_passive_actor(&mut self, actor: PassiveMob) -> Result<(), Box<PassiveMob>> {
+        let section = SectionPos::of(actor.feet().chunk());
+        if !self.sections.owns(section) || self.passive_actors.iter().any(|resident| resident.id == actor.id)
+        {
+            return Err(Box::new(actor));
+        }
+        self.sections.add_ref(section);
+        self.passive_actors.push(actor);
+        Ok(())
+    }
+
+    /// Withdraw this exact actor and return it for visibility revocation by the caller.
+    #[allow(dead_code)] // Not wired to the global diagnostic actor.
+    fn withdraw_passive_actor(&mut self, id: i32) -> Option<PassiveMob> {
+        let index = self.passive_actors.iter().position(|actor| actor.id == id)?;
+        let actor = self.passive_actors.remove(index);
+        self.sections.remove_ref(SectionPos::of(actor.feet().chunk()));
+        Some(actor)
+    }
+
     fn reindex(&mut self) {
         self.index.clear();
         self.index
@@ -4218,6 +4240,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 2]
         );
+    }
+
+    #[test]
+    fn regional_passive_pin_survives_prune_until_exact_withdrawal() {
+        use super::super::{passive_fixture::Species, regions::Regionizer};
+
+        let feet = BlockPos::new(0, 4, 0);
+        let section = SectionPos::of(feet.chunk());
+        let make_actor = || PassiveMob::new(42, 7, feet, 100, Species::Chicken, 1);
+        let mut world = Regionizer::<Region>::new(false);
+        let id = world.create();
+        let region = world.get_mut(id).unwrap();
+        assert!(region.admit_passive_actor(make_actor()).is_err());
+        region.sections.add_ref(section);
+        world.resolve(1);
+        let region = world.get_mut(id).unwrap();
+        assert!(region.admit_passive_actor(make_actor()).is_ok());
+        assert!(region.admit_passive_actor(make_actor()).is_err());
+        region.sections.remove_ref(section);
+        world.resolve(201);
+        assert_eq!(world.owner_of(section), Some(id));
+        let region = world.get_mut(id).unwrap();
+        assert!(region.withdraw_passive_actor(43).is_none());
+        assert_eq!(region.withdraw_passive_actor(42).map(|actor| actor.id), Some(42));
+        assert!(region.withdraw_passive_actor(42).is_none());
+        world.resolve(401);
+        assert_eq!(world.owner_of(section), None);
+        assert!(world.get(id).is_none());
     }
 
     #[test]
