@@ -260,13 +260,9 @@ fn stage_carved_nether_fluid_sources(
     chunks: &[crate::Chunk; 9],
     seed: i64,
 ) -> Option<([crate::Chunk; 9], NetherFluidSourcePreview)> {
-    use crate::{
-        worldgen_nether_blobs::NetherReplacementBlob,
-        worldgen_nether_delta::preview_carved_nether_delta_then_blobs,
-    };
-    let early = preview_carved_nether_delta_then_blobs(chunks, seed)?;
+    use crate::worldgen_nether_delta::stage_seeded_offline_nether_delta_then_blobs;
+    let (mut scratch, early) = stage_seeded_offline_nether_delta_then_blobs(chunks, seed)?;
     let center = chunks[4].pos();
-    let mut scratch = chunks.clone();
     let apply = |scratch: &mut [crate::Chunk; 9], [x, y, z]: [i32; 3], state| {
         let dx = x.div_euclid(16) - center.x + 1;
         let dz = z.div_euclid(16) - center.z + 1;
@@ -275,22 +271,6 @@ fn stage_carved_nether_fluid_sources(
         }
         scratch[(dz * 3 + dx) as usize].set_block_deferred_light(x, y, z, state)
     };
-    for call in &early.delta.attempts {
-        for write in &call.writes {
-            apply(&mut scratch, write.at, write.state)?;
-        }
-    }
-    for run in &early.blobs {
-        let state = match run.kind {
-            NetherReplacementBlob::Basalt => BlockState::parse("basalt[axis=y]"),
-            NetherReplacementBlob::Blackstone => BlockState::default_of("blackstone"),
-        }?;
-        for call in &run.attempts {
-            for &pos in &call.writes {
-                apply(&mut scratch, pos, state)?;
-            }
-        }
-    }
     let spring = |scratch: &mut [crate::Chunk; 9], variant| {
         let run = preview_carved_nether_lava_spring(scratch, seed, variant)?;
         for call in &run.attempts {
@@ -505,9 +485,19 @@ mod natural_fluid_source_stage_tests {
         }
         let mut malformed = chunks;
         malformed.swap(0, 1);
-        let held_pos = malformed[0].pos();
+        let held = malformed.clone();
         assert!(place_seeded_offline_nether_fluid_sources(&mut malformed, 0).is_none());
-        assert_eq!(malformed[0].pos(), held_pos);
+        for (after, before) in malformed.iter().zip(&held) {
+            let pos = before.pos();
+            assert_eq!(after.pos(), pos);
+            for y in 0..128 {
+                for z in pos.z * 16..pos.z * 16 + 16 {
+                    for x in pos.x * 16..pos.x * 16 + 16 {
+                        assert_eq!(after.block(x, y, z), before.block(x, y, z));
+                    }
+                }
+            }
+        }
         for variant in variants {
             assert!(preview_carved_nether_lava_spring(&malformed, 0, variant).is_none());
         }

@@ -297,8 +297,17 @@ fn apply_writes_to_owned_snapshot(
     if writes.peek().is_none() {
         return Some(());
     }
-    let center = chunks[4].pos();
     let mut staged = chunks.clone();
+    apply_writes_to_private_snapshot(&mut staged, writes)?;
+    *chunks = staged;
+    Some(())
+}
+
+fn apply_writes_to_private_snapshot(
+    chunks: &mut [crate::Chunk; 9],
+    writes: impl IntoIterator<Item = NetherDeltaWrite>,
+) -> Option<()> {
+    let center = chunks[4].pos();
     for write in writes {
         let [x, y, z] = write.at;
         let dx = x.div_euclid(16) - center.x + 1;
@@ -306,9 +315,8 @@ fn apply_writes_to_owned_snapshot(
         if !(0..3).contains(&dx) || !(0..3).contains(&dz) {
             return None;
         }
-        staged[(dz * 3 + dx) as usize].set_block_deferred_light(x, y, z, write.state)?;
+        chunks[(dz * 3 + dx) as usize].set_block_deferred_light(x, y, z, write.state)?;
     }
-    *chunks = staged;
     Some(())
 }
 
@@ -352,6 +360,17 @@ pub fn place_seeded_offline_nether_delta_then_blobs(
     chunks: &mut [crate::Chunk; 9],
     seed: i64,
 ) -> Option<NetherDeltaThenBlobsPreview> {
+    let (staged, report) = stage_seeded_offline_nether_delta_then_blobs(chunks, seed)?;
+    *chunks = staged;
+    Some(report)
+}
+
+/// Build a private image for callers that stage additional decorations before
+/// publishing. On failure this image is dropped, leaving the input unchanged.
+pub(crate) fn stage_seeded_offline_nether_delta_then_blobs(
+    chunks: &[crate::Chunk; 9],
+    seed: i64,
+) -> Option<([crate::Chunk; 9], NetherDeltaThenBlobsPreview)> {
     use crate::worldgen_nether_blobs::NetherReplacementBlob;
     let report = preview_carved_nether_delta_then_blobs(chunks, seed)?;
     let basalt = BlockState::parse("basalt[axis=y]")?;
@@ -371,8 +390,9 @@ pub fn place_seeded_offline_nether_delta_then_blobs(
             .flat_map(|attempt| attempt.writes.iter().copied())
             .map(move |at| NetherDeltaWrite { at, state })
     });
-    apply_writes_to_owned_snapshot(chunks, delta.chain(blobs))?;
-    Some(report)
+    let mut staged = chunks.clone();
+    apply_writes_to_private_snapshot(&mut staged, delta.chain(blobs))?;
+    Some((staged, report))
 }
 
 #[cfg(test)]
