@@ -156,7 +156,7 @@ fn main() {
             })
         }
         Some("world-check-spawn") => {
-            const HELP: &str = "Usage: morecore world-check-spawn [--saved | --column <overworld|nether|end> <X> <Z> | --near <overworld|nether|end> <X> <Y> <Z> | <overworld|nether|end> <X> <Y> <Z>] <source-world>";
+            const HELP: &str = "Usage: morecore world-check-spawn [--saved | --column <overworld|nether|end> <X> <Z> | --near <overworld|nether|end> <X> <Y> <Z> | --nearby <overworld|nether|end> <X> <Y> <Z> | <overworld|nether|end> <X> <Y> <Z>] <source-world>";
             fn usage() -> ! {
                 eprintln!("{HELP}");
                 std::process::exit(2)
@@ -195,7 +195,8 @@ fn main() {
                     x,
                     z,
                 ))
-            } else if dimension == "--near" {
+            } else if matches!(dimension.as_str(), "--near" | "--nearby") {
+                let nearby = dimension == "--nearby";
                 let dimension = args
                     .next()
                     .and_then(|s| s.into_string().ok())
@@ -211,11 +212,11 @@ fn main() {
                 let (Some(source), None) = (args.next(), args.next()) else {
                     usage();
                 };
-                Some(world_import::find_spawn_near(
-                    Path::new(&source),
-                    &dimension,
-                    spawn,
-                ))
+                Some(if nearby {
+                    world_import::find_spawn_nearby(Path::new(&source), &dimension, spawn)
+                } else {
+                    world_import::find_spawn_near(Path::new(&source), &dimension, spawn)
+                })
             } else {
                 if !matches!(dimension.as_str(), "overworld" | "nether" | "end") {
                     usage();

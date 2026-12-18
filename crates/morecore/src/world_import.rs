@@ -50,3 +50,7 @@ pub(crate) fn find_spawn_column(source: &Path, dimension: &str, x: i32, z: i32) 
 pub(crate) fn find_spawn_near(source: &Path, dimension: &str, coords: [i32; 3]) -> Result<String, String> {
     morecore_server::game::persistent_level::find_pregen_spawn_near(source, dimension, coords)
 }
+
+pub(crate) fn find_spawn_nearby(source: &Path, dimension: &str, coords: [i32; 3]) -> Result<String, String> {
+    morecore_server::game::persistent_level::find_pregen_spawn_nearby(source, dimension, coords)
+}

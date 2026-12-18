@@ -3464,10 +3464,19 @@ pub fn find_pregen_spawn_column(source: &Path, selected: &str, x: i32, z: i32) -
 fn nearest_import_spawn(
     dimension: Dimension,
     target: BlockPos,
+    safe: impl FnMut(BlockPos) -> bool,
+) -> Option<BlockPos> {
+    nearest_import_spawn_in_chunk(dimension, target, target.chunk(), safe)
+}
+
+fn nearest_import_spawn_in_chunk(
+    dimension: Dimension,
+    target: BlockPos,
+    chunk: morecore_types::ChunkPos,
     mut safe: impl FnMut(BlockPos) -> bool,
 ) -> Option<BlockPos> {
-    let edge_x = target.x.div_euclid(16) * 16;
-    let edge_z = target.z.div_euclid(16) * 16;
+    let edge_x = chunk.x * 16;
+    let edge_z = chunk.z * 16;
     let bottom = dimension.min_y();
     let top = bottom + dimension.logical_height() as i32;
     let mut best = None;
@@ -3524,11 +3533,80 @@ pub fn find_pregen_spawn_near(source: &Path, selected: &str, coords: [i32; 3]) -
     ))
 }
 
+/// Search a bounded 3×3 chunk neighborhood in stopped vanilla terrain.
+pub fn find_pregen_spawn_nearby(source: &Path, selected: &str, coords: [i32; 3]) -> Result<String, String> {
+    use morecore_types::ChunkPos;
+
+    let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
+    let (source, metadata, biome) = read_pregen_spawn_source(source)?;
+    let [x, y, z] = coords;
+    let target = BlockPos::new(x, y, z);
+    checked_import_spawn_metadata(metadata, target, dimension)?;
+    let center = target.chunk();
+    let mut best = None;
+    let mut examined = 0;
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let pos = ChunkPos::new(center.x + dx, center.z + dz);
+            if !terrain_import_chunk_in_bounds(i64::from(pos.x), i64::from(pos.z)) {
+                continue;
+            }
+            let sample = BlockPos::new(pos.x * 16, y, pos.z * 16);
+            let Some((compression, encoded)) = read_optional_source_spawn_record(&source, dimension, sample)?
+            else {
+                continue;
+            };
+            let verified = decode_source_spawn_payload(
+                compression,
+                encoded,
+                dimension,
+                sample,
+                import_default_biome(dimension, biome),
+            )?;
+            examined += 1;
+            if let Some(p) = nearest_import_spawn_in_chunk(dimension, target, pos, |p| {
+                validate_import_spawn(verified.chunk(), p).is_ok()
+            }) {
+                let d2 = (p.x - x).pow(2) + (p.y - y).pow(2) + (p.z - z).pow(2);
+                let key = (d2, p.y, p.z, p.x);
+                if best.is_none_or(|(old, _)| key < old) {
+                    best = Some((key, p));
+                }
+            }
+        }
+    }
+    let (_, found) =
+        best.ok_or_else(|| format!("No supported landing in {examined} saved chunks near {x} {y} {z}."))?;
+    Ok(format!(
+        "Nearest supported spawn across {examined} saved chunks: {} {} {} ({}). No files written.\n",
+        found.x,
+        found.y,
+        found.z,
+        dimension.key()
+    ))
+}
+
 fn read_source_spawn_record(
     source: &Path,
     dimension: Dimension,
     spawn: BlockPos,
 ) -> Result<(morecore_world::anvil::Compression, Vec<u8>), String> {
+    read_optional_source_spawn_record(source, dimension, spawn)?.ok_or_else(|| {
+        let chunk = spawn.chunk();
+        format!(
+            "spawn is not in a fully generated chunk: {}, {} in {} (no Anvil slot record)",
+            chunk.x,
+            chunk.z,
+            dimension.key()
+        )
+    })
+}
+
+fn read_optional_source_spawn_record(
+    source: &Path,
+    dimension: Dimension,
+    spawn: BlockPos,
+) -> Result<Option<(morecore_world::anvil::Compression, Vec<u8>)>, String> {
     use morecore_world::anvil::{ChunkPayload, RegionFile, RegionPos};
 
     let chunk = spawn.chunk();
@@ -3545,15 +3623,25 @@ fn read_source_spawn_record(
             region_pos.file_name()
         )
     };
-    require_dir(&terrain).map_err(|e| at_spawn(&e))?;
-    require_dir(&dir).map_err(|e| at_spawn(&e))?;
-    require_file(&path).map_err(|e| at_spawn(&e))?;
-    let handle = open_ordinary_source_read_handle(&path).map_err(|e| at_spawn(&e))?;
+    for folder in [&terrain, &dir] {
+        match folder.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(at_spawn(&e)),
+            Ok(meta) if !meta.file_type().is_dir() || import_path_is_reparse_point(&meta) => {
+                return Err(at_spawn(&"not a regular terrain directory"));
+            }
+            Ok(_) => {}
+        }
+    }
+    let handle = match open_ordinary_source_read_handle(&path) {
+        Ok(handle) => handle,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(at_spawn(&e)),
+    };
     let mut region = RegionFile::from_read_handle(handle, region_pos).map_err(|e| at_spawn(&e))?;
-    let record = region
-        .read_chunk(chunk)
-        .map_err(|e| at_spawn(&e))?
-        .ok_or_else(|| at_spawn(&"no Anvil slot record"))?;
+    let Some(record) = region.read_chunk(chunk).map_err(|e| at_spawn(&e))? else {
+        return Ok(None);
+    };
     let encoded = match record.payload {
         ChunkPayload::Inline(data) => data,
         ChunkPayload::External { file_name } => {
@@ -3569,7 +3657,7 @@ fn read_source_spawn_record(
             read_import_sidecar(&from, &revision).map_err(|e| at_spawn(&e))?
         }
     };
-    Ok((record.compression, encoded))
+    Ok(Some((record.compression, encoded)))
 }
 
 fn check_source_spawn_record(
@@ -6123,6 +6211,68 @@ mod tests {
                 == -30_000_000),
             None
         );
+    }
+
+    #[test]
+    fn nearby_spawn_reads_neighbor_anvil_when_center_has_no_safe_floor() {
+        use super::super::world_disk::{StoredChunk, WorldDisk};
+        use morecore_types::ChunkPos;
+        use morecore_world::Chunk;
+        let f = Fixture::new();
+        let flat = FlatSettings::default();
+        let mut data = new_level(
+            &flat,
+            flat_profile(&flat, Dimension::Overworld).unwrap(),
+            "Neighbor fixture",
+            GameMode::Creative,
+            "fixture-owner",
+            Dimension::Overworld,
+        )
+        .unwrap()
+        .data()
+        .clone();
+        data.remove(META_TAG);
+        let mut worldgen = data.get_compound("WorldGenSettings").unwrap().clone();
+        let mut dimensions = worldgen.get_compound("dimensions").unwrap().clone();
+        dimensions.insert(
+            "minecraft:overworld",
+            Compound::new().with("type", "minecraft:overworld").with(
+                "generator",
+                Compound::new()
+                    .with("type", "minecraft:noise")
+                    .with("settings", "minecraft:overworld")
+                    .with(
+                        "biome_source",
+                        Compound::new()
+                            .with("type", "minecraft:multi_noise")
+                            .with("preset", "minecraft:overworld"),
+                    ),
+            ),
+        );
+        worldgen.insert("dimensions", dimensions);
+        data.insert("WorldGenSettings", worldgen);
+        LevelData::from_root(String::new(), Compound::new().with("Data", data))
+            .unwrap()
+            .write_atomic(&f.0.join(LEVEL_FILE))
+            .unwrap();
+        let mut disk = WorldDisk::open(&f.0).unwrap();
+        disk.save_chunk(&mut StoredChunk::new(Chunk::new(
+            ChunkPos::new(0, 0),
+            -64,
+            384,
+            flat.biome,
+        )))
+        .unwrap();
+        let mut neighbor = Chunk::new(ChunkPos::new(1, 0), -64, 384, flat.biome);
+        neighbor.set_block(0, 69, 0, BlockState::parse("stone").unwrap());
+        disk.save_chunk(&mut StoredChunk::new(neighbor)).unwrap();
+        let terrain = f.0.join("region/r.0.0.mca");
+        let before = fs::read(&terrain).unwrap();
+        assert!(find_pregen_spawn_near(&f.0, "overworld", [15, 70, 0]).is_err());
+        let report = find_pregen_spawn_nearby(&f.0, "overworld", [15, 70, 0]).unwrap();
+        assert!(report.contains("across 2 saved chunks: 16 70 0"), "{report}");
+        assert_eq!(fs::read(terrain).unwrap(), before);
+        assert!(!f.0.join("session.lock").exists());
     }
 
     #[test]
