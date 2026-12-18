@@ -114,6 +114,29 @@ pub struct StorageIo {
     capacity: usize,
 }
 
+/// Retains a new, private fixture root while its worker is alive. This type
+/// has no constructor accepting an input path. Never exposed in a server profile.
+#[cfg(test)]
+pub(super) struct NativeNetherFixtureRoot {
+    root: PathBuf,
+}
+
+#[cfg(test)]
+impl NativeNetherFixtureRoot {
+    pub(super) const TARGET: ChunkPos = ChunkPos::new(-1, -16);
+
+    pub(super) fn path(&self) -> &std::path::Path {
+        &self.root
+    }
+}
+
+#[cfg(test)]
+impl Drop for NativeNetherFixtureRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 impl StorageIo {
     /// Start and open the save root. This startup handshake can block; call before the tick loop.
     pub fn start(root: PathBuf, capacity: usize) -> io::Result<Self> {
@@ -135,6 +158,51 @@ impl StorageIo {
         capacity: usize,
         open_world: impl FnOnce() -> Result<WorldDisk, WorldDiskError> + Send + 'static,
     ) -> io::Result<Self> {
+        Self::start_worker(capacity, open_world, perform)
+    }
+
+    /// The socket-facing game can use the regular LoadChunk request from a
+    /// private fixture, without exposing a production runtime setting.
+    #[cfg(test)]
+    pub(super) fn start_native_nether_fixture(
+        capacity: usize,
+    ) -> io::Result<(Self, Arc<NativeNetherFixtureRoot>)> {
+        let root = std::env::temp_dir().join(format!(
+            "morecore-native-nether-lane-{:032x}",
+            rand::random::<u128>()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&root)?;
+        let owner = Arc::new(NativeNetherFixtureRoot { root });
+        let disk = WorldDisk::open_existing_root(owner.path().to_owned(), Dimension::Nether)
+            .map_err(io::Error::other)?;
+        let worker_owner = Arc::clone(&owner);
+        let mut attempted = false;
+        let worker = Self::start_worker(
+            capacity,
+            move || {
+                disk.verify_ready()?;
+                Ok(disk)
+            },
+            move |disk, work| {
+                // Capture the owned directory until the actual worker closes it.
+                let _owner = &worker_owner;
+                perform_native_nether_fixture(disk, work, &mut attempted)
+            },
+        )?;
+        Ok((worker, owner))
+    }
+
+    fn start_worker(
+        capacity: usize,
+        open_world: impl FnOnce() -> Result<WorldDisk, WorldDiskError> + Send + 'static,
+        mut execute: impl FnMut(&mut WorldDisk, DiskWork) -> Result<DiskReply, DiskFailure> + Send + 'static,
+    ) -> io::Result<Self> {
         if capacity == 0 || capacity > 4096 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -154,7 +222,7 @@ impl StorageIo {
                         return;
                     }
                     while let Ok((ticket, work)) = rx.recv() {
-                        let result = perform(&mut world, work);
+                        let result = execute(&mut world, work);
                         if events.send(Completion { ticket, result }).is_err() {
                             break;
                         }
@@ -274,6 +342,64 @@ impl Drop for StorageIo {
             tracing::error!("{e}");
         }
     }
+}
+
+/// The one supported scratch target only activates after ordinary storage
+/// reports an exact absence. Corruption, wrong geometry, neighboring holes,
+/// read-only saved-terrain probes and present records retain normal semantics.
+#[cfg(test)]
+fn perform_native_nether_fixture(
+    disk: &mut WorldDisk,
+    work: DiskWork,
+    attempted: &mut bool,
+) -> Result<DiskReply, DiskFailure> {
+    let DiskWork::LoadChunk {
+        pos,
+        dimension,
+        default_biome,
+    } = work
+    else {
+        return perform(disk, work);
+    };
+    let request = || DiskWork::LoadChunk {
+        pos,
+        dimension,
+        default_biome,
+    };
+    let ordinary = perform(disk, request());
+    if pos != NativeNetherFixtureRoot::TARGET
+        || dimension != Dimension::Nether
+        || !matches!(&ordinary, Ok(DiskReply::Chunk { pos: got, chunk: None }) if *got == pos)
+    {
+        return ordinary;
+    }
+    let failure = |error| DiskFailure {
+        error,
+        work: request(),
+    };
+    let rejected = |message| failure(WorldDiskError::Io(io::Error::other(message)));
+    if std::mem::replace(attempted, true) {
+        return Err(rejected("fixture native generation already attempted"));
+    }
+    let center = crate::offline_nether_batch::stage_selected_nether_stages_preview(0, pos, 2)
+        .map_err(|error| failure(WorldDiskError::Io(io::Error::other(format!("{error:?}")))))?
+        .center;
+    if center.pos() != pos || center.dimension() != dimension {
+        return Err(rejected("fixture generation returned the wrong chunk"));
+    }
+    let mut stored = StoredChunk::new(center);
+    disk.save_chunk(&mut stored).map_err(failure)?;
+    // A view gets the exact persisted terrain, not a pre-save mutable
+    // snapshot or lighting layers that would disappear after restart.
+    let saved = perform(disk, request())?;
+    if !matches!(&saved, DiskReply::Chunk { pos: got, chunk: Some(chunk) }
+        if *got == pos && chunk.chunk().pos() == pos && chunk.has_disk_revision())
+    {
+        return Err(rejected(
+            "fixture native save did not produce an exact durable record",
+        ));
+    }
+    Ok(saved)
 }
 
 fn perform(world: &mut WorldDisk, work: DiskWork) -> Result<DiskReply, DiskFailure> {
@@ -464,6 +590,74 @@ mod tests {
             expected_player: [None; 36],
             expected_chest: [None; 27],
         }
+    }
+
+    #[test]
+    fn native_fixture_lane_generates_exact_missing_load_then_reopens_without_generator() {
+        let dim = Dimension::Nether;
+        let target = NativeNetherFixtureRoot::TARGET;
+        let (mut fixture, owner) = StorageIo::start_native_nether_fixture(1).unwrap();
+        let biome = morecore_data::biome_by_name("nether_wastes").unwrap();
+        let ask = |worker: &mut StorageIo, work| {
+            let ticket = worker.submit(work).map_err(|error| error.why).unwrap();
+            let reply = worker.wait().unwrap();
+            assert_eq!(reply.ticket, ticket);
+            reply.result
+        };
+        let load = |pos, dimension| DiskWork::LoadChunk {
+            pos,
+            dimension,
+            default_biome: biome,
+        };
+        let other = ChunkPos::new(-2, -16);
+        let path = owner.path().join("DIM-1/region/r.-1.-1.mca");
+        assert!(matches!(
+            ask(&mut fixture, DiskWork::ProbeSavedTerrain {
+                pos: target, dimension: dim, default_biome: biome,
+            }),
+            Ok(DiskReply::SavedTerrain { pos, dimension: Dimension::Nether, present: false }) if pos == target
+        ));
+        assert!(matches!(
+            ask(&mut fixture, load(other, dim)),
+            Ok(DiskReply::Chunk { pos, chunk: None }) if pos == other
+        ));
+        assert!(matches!(
+            ask(&mut fixture, load(target, Dimension::Overworld)),
+            Err(DiskFailure {
+                error: WorldDiskError::WrongDimension { .. },
+                ..
+            })
+        ));
+        assert!(!path.exists());
+
+        let read_fixture = |worker: &mut StorageIo| {
+            let Ok(DiskReply::Chunk {
+                pos,
+                chunk: Some(chunk),
+            }) = ask(worker, load(target, dim))
+            else {
+                panic!("expected persisted native fixture chunk");
+            };
+            assert_eq!(pos, target);
+            assert!(chunk.has_disk_revision());
+            assert_eq!(chunk.chunk().block(-11, 38, -245).block().name, "magma_block");
+            chunk.fixture_document().encode().unwrap()
+        };
+        let first = read_fixture(&mut fixture);
+        let committed = fs::read(&path).unwrap();
+        assert_eq!(read_fixture(&mut fixture), first);
+        assert!(fixture.finish().unwrap().is_empty());
+
+        // The reopened runtime has no source of this selection other than
+        // the saved record; even its ordinary missing loads cannot generate it.
+        let mut ordinary = StorageIo::start_in_dimension(owner.path().to_owned(), 1, dim).unwrap();
+        assert_eq!(read_fixture(&mut ordinary), first);
+        assert!(matches!(
+            ask(&mut ordinary, load(other, dim)),
+            Ok(DiskReply::Chunk { pos, chunk: None }) if pos == other
+        ));
+        assert!(ordinary.finish().unwrap().is_empty());
+        assert_eq!(fs::read(path).unwrap(), committed);
     }
 
     #[test]
