@@ -39,6 +39,17 @@ public final class LifecycleOnly {
     }
 }
 """
+PAPER_JAVA = r"""
+package proof;
+public final class PaperAncestry extends org.bukkit.plugin.java.JavaPlugin {
+    static { if (PaperAncestry.class != null) throw new AssertionError("unexpected init"); }
+}
+"""
+PAPER_NAMES = (
+    "org.bukkit.plugin.java.JavaPlugin", "org.bukkit.plugin.PluginBase", "org.bukkit.plugin.Plugin",
+    "org.bukkit.command.TabExecutor", "org.bukkit.command.TabCompleter", "org.bukkit.command.CommandExecutor",
+    "io.papermc.paper.plugin.lifecycle.event.LifecycleEventOwner", "net.kyori.adventure.key.Namespaced",
+)
 OWNED_JAVA = r"""
 import java.util.HashMap;
 import java.util.Locale;
@@ -123,14 +134,14 @@ public final class OwnedPapiEnvelope {
         }
     }
 
-    private static byte[] readSealed(String filename, String expectedPin) throws Exception {
+    private static byte[] readSealed(String filename, String expectedPin, int limit) throws Exception {
         var path = java.nio.file.Path.of("/sealed", filename);
         require(!java.nio.file.Files.isWritable(path));
         byte[] owned;
         try (var stream = java.nio.file.Files.newInputStream(path)) {
-            owned = stream.readNBytes(4097);
+            owned = stream.readNBytes(limit + 1);
         }
-        require(owned.length > 0 && owned.length <= 4096);
+        require(owned.length > 0 && owned.length <= limit);
         var digest = java.security.MessageDigest.getInstance("SHA-256").digest(owned);
         require(java.util.HexFormat.of().formatHex(digest).equals(expectedPin));
         return owned;
@@ -139,8 +150,8 @@ public final class OwnedPapiEnvelope {
     private static void proveAdmission(String admissionPin, String lifecyclePin) throws Throwable {
         require(ClassLoader.getSystemResource("proof/AdmissionOnly.class") == null);
         require(ClassLoader.getSystemResource("proof/LifecycleOnly.class") == null);
-        var loader = new AdmissionLoader(readSealed("AdmissionOnly.class", admissionPin),
-                readSealed("LifecycleOnly.class", lifecyclePin));
+        var loader = new AdmissionLoader(readSealed("AdmissionOnly.class", admissionPin, 4096),
+                readSealed("LifecycleOnly.class", lifecyclePin, 4096));
         var admitted = loader.loadClass("proof.AdmissionOnly", true);
         require(admitted.getClassLoader() == loader);
         require(Class.forName("proof.AdmissionOnly", false, loader) == admitted);
@@ -176,9 +187,55 @@ public final class OwnedPapiEnvelope {
         System.out.println("PASS: fixed sealed owned lifecycle matched exact descriptors and refused re-enable.");
     }
 
+    private static void provePaperAncestry(String pin) throws Exception {
+        byte[] envelope = readSealed("paper-ancestry.bin", pin, 65536);
+        var allowed = new java.util.HashMap<String, byte[]>();
+        try (var stream = new java.io.DataInputStream(new java.io.ByteArrayInputStream(envelope))) {
+            for (String name : new String[]{ "org.bukkit.plugin.java.JavaPlugin", "org.bukkit.plugin.PluginBase",
+                    "org.bukkit.plugin.Plugin", "org.bukkit.command.TabExecutor", "org.bukkit.command.TabCompleter",
+                    "org.bukkit.command.CommandExecutor", "io.papermc.paper.plugin.lifecycle.event.LifecycleEventOwner",
+                    "net.kyori.adventure.key.Namespaced", "proof.PaperAncestry" }) {
+                int size = stream.readInt();
+                require(size > 0 && size <= envelope.length);
+                byte[] bytes = stream.readNBytes(size);
+                require(bytes.length == size && ClassLoader.getSystemResource(name.replace('.', '/') + ".class") == null);
+                allowed.put(name, bytes);
+            }
+            require(stream.read() == -1);
+        }
+        var loader = new ClassLoader(null) {
+            @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+                var bytes = allowed.get(name);
+                if (bytes == null) throw new ClassNotFoundException(name);
+                return defineClass(name, bytes, 0, bytes.length);
+            }
+            @Override protected synchronized Class<?> loadClass(String name, boolean resolve)
+                    throws ClassNotFoundException {
+                if (name.equals("java.lang.Object")) return super.loadClass(name, resolve);
+                if (!allowed.containsKey(name)) throw new ClassNotFoundException(name);
+                Class<?> type = findLoadedClass(name);
+                if (type == null) type = findClass(name);
+                if (resolve) resolveClass(type);
+                return type;
+            }
+        };
+        var fixture = Class.forName("proof.PaperAncestry", false, loader);
+        var api = Class.forName("org.bukkit.plugin.java.JavaPlugin", false, loader);
+        require(fixture.getSuperclass() == api && fixture.asSubclass(api) == fixture);
+        require(fixture.getClassLoader() == loader && api.getClassLoader() == loader);
+        for (String name : new String[]{"org.bukkit.Server", "java.lang.System",
+                "me.clip.placeholderapi.PlaceholderAPIPlugin"}) {
+            try {
+                loader.loadClass(name);
+                throw new AssertionError("Unexpected fallback for " + name);
+            } catch (ClassNotFoundException expected) { }
+        }
+        System.out.println("PASS: fixed sealed first-party class has genuine Paper JavaPlugin ancestry without initialization.");
+    }
+
     public static void main(String[] args) throws Throwable {
         proveAdmission(args[1], args[2]);
-        if (args.length == 4) {
+        if (args.length >= 4) {
             var archive = java.nio.file.Path.of("/sealed/PlaceholderAPI.jar");
             var digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(java.nio.file.Files.readAllBytes(archive));
@@ -191,6 +248,7 @@ public final class OwnedPapiEnvelope {
             }
             System.out.println("PASS: jailed JVM verified sealed stock bytes off classpath; write refused.");
         }
+        if (args.length == 5) provePaperAncestry(args[4]);
         if (args.length >= 1) {
             var path = java.nio.file.Path.of(args[0]);
             if (java.nio.file.Files.exists(path) || java.nio.file.Files.exists(java.nio.file.Path.of("/proc/self")) ||
@@ -227,7 +285,7 @@ public final class OwnedPapiEnvelope {
 """
 
 
-def jailed_run(scratch, outside, stock):
+def jailed_run(scratch, outside, stock, paper_classes):
     # This fixed system JRE is the only one available in the jail; no caller path is mounted.
     jre = "/usr/lib/jvm/java-21-openjdk-amd64"
     jail = scratch / "jail"
@@ -271,6 +329,11 @@ def jailed_run(scratch, outside, stock):
         if stock is not None:
             bind(str(stock), jail / "sealed" / "PlaceholderAPI.jar", "nodev,noexec")
 
+        extra = []
+        if paper_classes is not None:
+            bind(str(paper_classes), jail / "sealed" / paper_classes.name, "nodev,noexec")
+            extra.append(PROFILE["sha256"](paper_classes.read_bytes()).hexdigest())
+
         def confine():
             os.chroot(jail)
             os.chdir("/work")
@@ -278,12 +341,12 @@ def jailed_run(scratch, outside, stock):
         subprocess.run(["/usr/bin/setpriv", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all",
                         "--no-new-privs", f"{jre}/bin/java", "-XX:-UsePerfData",
                         "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-cp", "/work", "OwnedPapiEnvelope", str(outside), pin, lifecycle_pin,
-                        *([PROFILE["RUNTIME_PIN"]] if stock is not None else [])],
+                        *([PROFILE["RUNTIME_PIN"]] if stock is not None else []), *extra],
                        env={**ENV, "LD_LIBRARY_PATH": f"{jre}/lib:{jre}/lib/server"}, stdin=subprocess.DEVNULL,
                        close_fds=True, preexec_fn=confine, timeout=5, check=True)
 
 
-def child(outer, java, archive=None):
+def child(outer, java, archive=None, api_inputs=None):
     # Fail before any JVM starts unless the kernel namespace/route/egress checks pass.
     NET["require_isolated"](outer)
     # Own the staged source, classpath, and profile from birth. The child never
@@ -322,17 +385,46 @@ def child(outer, java, archive=None):
                        close_fds=True, timeout=15, check=True)
         outside = scratch / "outside-jail-witness"
         outside.write_text("synthetic host-only marker", encoding="utf-8")
-        jailed_run(scratch, outside, stock)
+        paper_classes = None
+        if api_inputs is not None:
+            import struct
+            import zipfile
+            names = []
+            for path, size, expected in zip(api_inputs, (2811197, 11368), (
+                    "c577b181c11a8674310e56c92a91e31c010b7f04c9bd10b91c3be18374401070",
+                    "eec172d63db77b40eb7abeeb25f65eedea89bd30264d057b68b12fecb731be5e"), strict=True):
+                PROFILE["require"](path.is_file() and not path.is_symlink(), "expected regular API artifact")
+                with path.open("rb") as stream:
+                    raw = stream.read(size + 1)
+                PROFILE["require"](len(raw) == size and PROFILE["sha256"](raw).hexdigest() == expected,
+                                   "Paper or Adventure API pin mismatch")
+                target = scratch / f"compile-api-{len(names)}.jar"
+                target.write_bytes(raw)
+                names.append(target)
+            witness = scratch / "PaperAncestry.java"
+            witness.write_text(PAPER_JAVA, encoding="utf-8")
+            subprocess.run([*jvm, "-m", "jdk.compiler/com.sun.tools.javac.Main", "-proc:none",
+                            "-cp", os.pathsep.join(map(str, names)), "-d", str(scratch), witness],
+                           env=ENV, stdin=subprocess.DEVNULL, close_fds=True, timeout=15, check=True)
+            with zipfile.ZipFile(names[0]) as paper, zipfile.ZipFile(names[1]) as key:
+                entries = [jar.read(name.replace(".", "/") + ".class") for jar, name in
+                           zip([paper] * 7 + [key], PAPER_NAMES, strict=True)]
+            entries.append((scratch / "proof/PaperAncestry.class").read_bytes())
+            paper_classes = scratch / "paper-ancestry.bin"
+            paper_classes.write_bytes(b"".join(struct.pack(">I", len(entry)) + entry for entry in entries))
+            paper_classes.chmod(0o400)
+        jailed_run(scratch, outside, stock, paper_classes)
     print(DONE)
 
 
 def main():
-    if len(sys.argv) in (4, 5) and sys.argv[1] == "--child":
+    if len(sys.argv) in (4, 5, 7) and sys.argv[1] == "--child":
         child(sys.argv[2], Path(sys.argv[3]).resolve(strict=True),
-              Path(sys.argv[4]) if len(sys.argv) == 5 else None)
+              Path(sys.argv[4]) if len(sys.argv) >= 5 else None,
+              tuple(map(Path, sys.argv[5:])) if len(sys.argv) == 7 else None)
         return
-    if len(sys.argv) not in (2, 3) or sys.platform != "linux":
-        raise SystemExit("usage: test-papi-owned-envelope.py /absolute/jdk/bin/java [/absolute/official-shaded-PAPI.jar] (Linux)")
+    if len(sys.argv) not in (2, 3, 5) or sys.platform != "linux":
+        raise SystemExit("usage: test-papi-owned-envelope.py /absolute/jdk/bin/java [/absolute/official-shaded-PAPI.jar [/absolute/Paper.jar /absolute/adventure-key.jar]] (Linux)")
     java = Path(sys.argv[1]).resolve(strict=True)
     outer = os.readlink("/proc/self/ns/net")
     # A same-namespace invocation must fail before attempting to open a JVM.
@@ -344,7 +436,7 @@ def main():
     else:
         raise AssertionError("same network namespace admitted")
     subprocess.run(["/usr/bin/unshare", "-Urnm", sys.executable, "-I", str(Path(__file__).resolve()),
-                    "--child", outer, java, *([Path(sys.argv[2]).absolute()] if len(sys.argv) == 3 else [])], env=ENV, stdin=subprocess.DEVNULL,
+                    "--child", outer, java, *(Path(value).absolute() for value in sys.argv[2:])], env=ENV, stdin=subprocess.DEVNULL,
                    close_fds=True, timeout=45, check=True)
 
 
