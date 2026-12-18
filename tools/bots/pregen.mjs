@@ -181,6 +181,25 @@ function blockFromRecord (chunk, x, y, z) {
   return states.palette[index].Name
 }
 
+async function verifyExplicitCenter () {
+  const cwd = await fixture('explicit-center')
+  let s = await start(cwd)
+  await lineAfter(s, command(s, 'morecore pregen at 1874999 0 1'), /Pregen square would cross/)
+  assert.deepEqual(await terrain(cwd), { positions: [], digest: {} })
+  const completed = await lineAfter(s, command(s, 'morecore pregen at -32 63 1'), /Pregen complete/i)
+  totals(completed, 9, 0, 0)
+  await stop(s)
+  const expected = [-33, -32, -31].flatMap(x => [62, 63, 64].map(z => `${x},${z}`)).sort()
+  const before = await terrain(cwd)
+  assert.deepEqual(before.positions, expected)
+  s = await start(cwd)
+  const repeated = await lineAfter(s, command(s, 'morecore pregen at -32 63 1'), /Pregen complete/i)
+  totals(repeated, 0, 9, 0)
+  await stop(s)
+  assert.deepEqual(await terrain(cwd), before)
+  console.log('PASS explicit pregen center: nine selected Anvil slots, repeat unchanged, out-of-range refused.')
+}
+
 async function verifyOverlap () {
   const cwd = await fixture('overlap')
   const s = await start(cwd)
@@ -398,6 +417,7 @@ try {
   assert.deepEqual(await readFile(path), invalid)
   await stop(brokenServer)
   console.log('PASS corrupt region stops pregeneration without rewriting its bytes.')
+  if (process.env.MC_PREGEN_EXPLICIT_CENTER === '1') await verifyExplicitCenter()
   if (overlap) await verifyOverlap()
   if (process.env.MC_PREGEN_ALREADY_VIEWED === '1') await verifyAlreadyViewed()
   if (dimensionalCancel) await verifyDimensionCancellation()

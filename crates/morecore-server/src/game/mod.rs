@@ -2151,7 +2151,12 @@ impl Game {
         }
     }
 
-    pub(super) fn pregen_start(&mut self, dimension: Dimension, radius: u32) -> Result<String, String> {
+    pub(super) fn pregen_start(
+        &mut self,
+        dimension: Dimension,
+        radius: u32,
+        center: Option<morecore_types::ChunkPos>,
+    ) -> Result<String, String> {
         if self.config.pregen_only {
             return Err("Pregen is disabled in pregen-only worlds; import more terrain offline.".to_owned());
         }
@@ -2159,7 +2164,9 @@ impl Game {
         let Some((chunks, _)) = &mut world.storage else {
             return Err("Pregen requires world.persistent = true.".to_owned());
         };
-        chunks.pregen.start(world.info.spawn.chunk(), radius)
+        chunks
+            .pregen
+            .start(center.unwrap_or_else(|| world.info.spawn.chunk()), radius)
     }
 
     pub(super) fn pregen_status(&self, dimension: Dimension) -> String {

@@ -9,7 +9,7 @@ use morecore_protocol::packets::play::{
     PlayerInfoUpdate, SetPlayerRotation, game_event, player_info,
 };
 use morecore_text::{ClickEvent, NamedColor, Text};
-use morecore_types::{BlockPos, Dimension, GameMode};
+use morecore_types::{BlockPos, ChunkPos, Dimension, GameMode};
 
 use super::{Game, PlayerId, info_entry, join};
 use crate::{
@@ -292,7 +292,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|peck on|off|glow on|off> | /morecore test-stand <spawn|remove|arms on|off|baseplate on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
+        usage: "/morecore pregen <radius|at <chunk-x> <chunk-z> <radius>|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off|avoid|climb|follow|peck on|off|glow on|off> | /morecore test-stand <spawn|remove|arms on|off|baseplate on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
     },
     Command {
         names: &["op"],
@@ -967,6 +967,18 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let pregen = t.literal(root, "pregen", false);
                     t.literal(pregen, "status", true);
                     t.literal(pregen, "cancel", true);
+                    let at = t.literal(pregen, "at", false);
+                    let x = t.argument(at, "chunk-x", Parser::Integer { min: None, max: None }, false);
+                    let z = t.argument(x, "chunk-z", Parser::Integer { min: None, max: None }, false);
+                    t.argument(
+                        z,
+                        "radius",
+                        Parser::Integer {
+                            min: Some(PREGEN_MIN_RADIUS as i32),
+                            max: Some(PREGEN_MAX_RADIUS as i32),
+                        },
+                        true,
+                    );
                     t.argument(
                         pregen,
                         "radius",
@@ -1331,7 +1343,7 @@ fn options<'a>(
         ("morecore", ["dimension", name]) if DIMENSION_NAMES.contains(name) => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
-        ("morecore", ["pregen"]) => &["status", "cancel"],
+        ("morecore", ["pregen"]) => &["status", "cancel", "at"],
         ("banlist", []) => &["players", "ips"],
         ("gamemode", [mode]) if GameMode::from_name(mode).is_some() => {
             return player_names()
@@ -1642,21 +1654,36 @@ fn options<'a>(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PregenRequest {
-    Start(u32),
+    Start(u32, Option<ChunkPos>),
     Status,
     Cancel,
 }
 
 fn parse_pregen(args: &[&str]) -> Option<PregenRequest> {
+    let parse_radius = |radius: &str| {
+        if !radius.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let radius = radius.parse::<u32>().ok()?;
+        (PREGEN_MIN_RADIUS..=PREGEN_MAX_RADIUS)
+            .contains(&radius)
+            .then_some(radius)
+    };
+    let parse_coord = |coord: &str| {
+        let digits = coord.strip_prefix('-').unwrap_or(coord);
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        coord.parse::<i32>().ok()
+    };
     match args {
         ["pregen", "status"] => Some(PregenRequest::Status),
         ["pregen", "cancel"] => Some(PregenRequest::Cancel),
-        ["pregen", radius] if radius.bytes().all(|b| b.is_ascii_digit()) => {
-            let radius = radius.parse::<u32>().ok()?;
-            (PREGEN_MIN_RADIUS..=PREGEN_MAX_RADIUS)
-                .contains(&radius)
-                .then_some(PregenRequest::Start(radius))
-        }
+        ["pregen", "at", x, z, radius] => Some(PregenRequest::Start(
+            parse_radius(radius)?,
+            Some(ChunkPos::new(parse_coord(x)?, parse_coord(z)?)),
+        )),
+        ["pregen", radius] => Some(PregenRequest::Start(parse_radius(radius)?, None)),
         _ => None,
     }
 }
@@ -6590,7 +6617,8 @@ pub(super) fn run_measured(
                 Source::Player(player) => g.dimension_of(player),
             };
             match parse_pregen(&args) {
-                Some(PregenRequest::Start(radius)) => match g.pregen_start(dimension, radius) {
+                Some(PregenRequest::Start(radius, center)) => match g.pregen_start(dimension, radius, center)
+                {
                     Ok(message) => reply(g, src, Text::literal(message)),
                     Err(message) => error(g, src, Text::literal(message)),
                 },
@@ -8739,7 +8767,7 @@ mod tests {
                     ),
                     ["Steve"]
                 );
-                assert_eq!(options_at(&["morecore", "pregen"]), ["status", "cancel"]);
+                assert_eq!(options_at(&["morecore", "pregen"]), ["status", "cancel", "at"]);
             } else {
                 assert!(options_at(&["morecore"]).is_empty());
                 assert!(options_at(&["morecore", "pregen"]).is_empty());
@@ -8768,9 +8796,21 @@ mod tests {
 
         assert_eq!(parse_pregen(&["pregen", "status"]), Some(Status));
         assert_eq!(parse_pregen(&["pregen", "cancel"]), Some(Cancel));
-        assert_eq!(parse_pregen(&["pregen", "1"]), Some(Start(1)));
-        assert_eq!(parse_pregen(&["pregen", "64"]), Some(Start(64)));
-        assert_eq!(parse_pregen(&["pregen", "14"]), Some(Start(14)));
+        assert_eq!(parse_pregen(&["pregen", "1"]), Some(Start(1, None)));
+        assert_eq!(parse_pregen(&["pregen", "64"]), Some(Start(64, None)));
+        assert_eq!(parse_pregen(&["pregen", "14"]), Some(Start(14, None)));
+        assert_eq!(
+            parse_pregen(&["pregen", "at", "-32", "63", "1"]),
+            Some(Start(1, Some(ChunkPos::new(-32, 63))))
+        );
+        for args in [
+            &["pregen", "at", "+1", "0", "1"][..],
+            &["pregen", "at", "2147483648", "0", "1"][..],
+            &["pregen", "at", "1.5", "0", "1"][..],
+            &["pregen", "at", "0", "0", "65"][..],
+        ] {
+            assert_eq!(parse_pregen(args), None);
+        }
         for bad in ["0", "65", "-1", "+1", "1.5", "2147483648", "statusx", ""] {
             assert_eq!(parse_pregen(&["pregen", bad]), None, "{bad}");
         }
