@@ -75,6 +75,29 @@ impl NativeProbeFence {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn for_dispatched_probe(
+        owner: NonZeroU64,
+        ticket: Ticket,
+        seed: i64,
+        pos: ChunkPos,
+        default_biome: u16,
+    ) -> Result<Self, ProbeStartError> {
+        let allowed = -MAX_NETHER_PREVIEW_CENTER..=MAX_NETHER_PREVIEW_CENTER;
+        if !allowed.contains(&pos.x) || !allowed.contains(&pos.z) {
+            return Err(ProbeStartError::OutsideOwnedWindow);
+        }
+        Ok(Self {
+            live: Some(NativeReadKey {
+                owner,
+                ticket,
+                seed,
+                pos,
+            }),
+            default_biome,
+        })
+    }
+
     pub(super) fn observe(
         &mut self,
         owner: Option<NonZeroU64>,

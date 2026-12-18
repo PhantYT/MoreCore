@@ -24,6 +24,22 @@ use super::{
     world_disk::{WorldDisk, WorldDiskError},
 };
 
+#[cfg(test)]
+use super::native_chunk_admission::{
+    NativeComputeLane, NativeComputePoll, NativeGenerationReceipt, NativeProbeFence, NativeProbeOutcome,
+};
+#[cfg(test)]
+use std::num::NonZeroU64;
+
+#[cfg(test)]
+struct DispatchedNativeCompute {
+    owner: NonZeroU64,
+    ticket: Ticket,
+    revoked: bool,
+    probe: Option<NativeProbeFence>,
+    lane: NativeComputeLane,
+}
+
 const CAPACITY: usize = 96;
 const READ_BUDGET: usize = 32;
 const WRITE_BUDGET: usize = 6;
@@ -134,6 +150,8 @@ pub(super) struct PersistentChunks {
     fixture_probe_ack: Option<(Ticket, Option<PlayerId>, ChunkPos, Dimension, bool)>,
     #[cfg(test)]
     native_fixture_slot: Option<(Ticket, ChunkPos, Option<Completion>)>,
+    #[cfg(test)]
+    native_compute: Option<DispatchedNativeCompute>,
     failed_portal_loads: VecDeque<(ChunkPos, Instant)>,
     pub(super) pregen: Pregen,
 }
@@ -178,6 +196,8 @@ impl PersistentChunks {
             fixture_probe_ack: None,
             #[cfg(test)]
             native_fixture_slot: None,
+            #[cfg(test)]
+            native_compute: None,
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
         }
@@ -437,11 +457,83 @@ impl PersistentChunks {
     #[cfg(test)]
     fn take_native_fixture_probe(&mut self, ticket: Ticket) -> Option<Completion> {
         let (expected, pos, reply) = self.native_fixture_slot.as_ref()?;
-        if ticket != *expected || reply.is_none() {
+        if self.native_compute.is_some() || ticket != *expected || reply.is_none() {
             return None;
         }
         self.loading.remove(pos);
         self.native_fixture_slot.take()?.2
+    }
+
+    #[cfg(test)]
+    fn start_dispatched_native_compute(
+        &mut self,
+        owner: NonZeroU64,
+        seed: i64,
+        pos: ChunkPos,
+        world: &WorldInfo,
+    ) -> io::Result<bool> {
+        let biome = world.default_biome();
+        // Validate the site before reserving shared worker capacity.
+        if self.native_fixture_slot.is_some()
+            || NativeProbeFence::for_dispatched_probe(owner, 0, seed, pos, biome).is_err()
+        {
+            return Ok(false);
+        }
+        let lane = NativeComputeLane::new().map_err(io::Error::other)?;
+        let Some(ticket) = self.reserve_native_fixture_probe(pos, world)? else {
+            return Ok(false);
+        };
+        let probe = NativeProbeFence::for_dispatched_probe(owner, ticket, seed, pos, biome)
+            .expect("site validated before reservation");
+        self.native_compute = Some(DispatchedNativeCompute {
+            owner,
+            ticket,
+            revoked: false,
+            probe: Some(probe),
+            lane,
+        });
+        Ok(true)
+    }
+
+    /// Keep the exact coordinate reserved until the dispatched read and any
+    /// accepted compute have drained. A returned receipt authorizes no write.
+    #[cfg(test)]
+    fn poll_dispatched_native_compute(
+        &mut self,
+        owner: Option<NonZeroU64>,
+    ) -> Option<NativeGenerationReceipt> {
+        let job = self.native_compute.as_mut()?;
+        job.revoked |= owner != Some(job.owner);
+        let owner = (!job.revoked).then_some(job.owner);
+        let (ticket, pos, reply) = self.native_fixture_slot.as_mut().expect("native reserved slot");
+        assert_eq!(*ticket, job.ticket);
+        if let Some(probe) = job.probe.as_mut() {
+            let completion = reply.take()?;
+            let result = probe.observe(owner, &completion);
+            job.probe = None;
+            if let NativeProbeOutcome::Missing(request) = result {
+                assert!(
+                    job.lane.submit(owner, request).is_ok(),
+                    "one job owns an empty lane"
+                );
+                return None;
+            }
+        } else {
+            match job.lane.poll(owner) {
+                NativeComputePoll::Pending => return None,
+                NativeComputePoll::Ready(receipt) => {
+                    self.loading.remove(pos);
+                    self.native_fixture_slot = None;
+                    self.native_compute = None;
+                    return Some(receipt);
+                }
+                NativeComputePoll::Cancelled | NativeComputePoll::Failed(_) => {}
+            }
+        }
+        self.loading.remove(pos);
+        self.native_fixture_slot = None;
+        self.native_compute = None;
+        None
     }
 
     #[cfg(test)]
@@ -1308,6 +1400,42 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(3));
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn dispatched_native_compute_keeps_reservation_and_revokes_stale_owner() {
+        let f = Fixture::new();
+        let world = WorldInfo::flat(Dimension::Nether, Default::default());
+        let target = ChunkPos::new(-1, -16);
+        let owner = NonZeroU64::new(1).unwrap();
+        let mut io = PersistentChunks::start(&f.0, world.dimension, true).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        for revoke in [true, false] {
+            let neighbor = ChunkPos::new(if revoke { -2 } else { -3 }, -16);
+            assert!(
+                io.start_dispatched_native_compute(owner, 0, target, &world)
+                    .unwrap()
+            );
+            assert!(io.preload_portal(neighbor, &world).unwrap());
+            wait_for_poll(&mut io, &mut regions, &world);
+            assert!(!io.loading.contains(&neighbor));
+            assert!(io.poll_dispatched_native_compute(Some(owner)).is_none());
+            assert!(io.loading.contains(&target));
+            assert!(!io.preload_portal(target, &world).unwrap());
+            let mut receipt = revoke
+                .then(|| io.poll_dispatched_native_compute(NonZeroU64::new(2)))
+                .flatten();
+            let start = Instant::now();
+            while io.native_compute.is_some() {
+                receipt = io.poll_dispatched_native_compute(Some(owner));
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(receipt.is_some(), !revoke);
+            assert!(!io.loading.contains(&target));
+        }
+        assert_eq!(regions.iter().count(), 0);
+        assert!(!f.0.join("DIM-1/region/r.-1.-1.mca").exists());
     }
 
     #[test]
