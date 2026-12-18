@@ -397,8 +397,7 @@ impl PersistentChunks {
         }
         let ticket = match self.io.submit(DiskWork::LoadChunk {
             pos,
-            min_y: world.dimension.min_y(),
-            height: world.dimension.height(),
+            dimension: world.dimension,
             default_biome: world.default_biome(),
         }) {
             Ok(ticket) => ticket,
@@ -504,8 +503,7 @@ impl PersistentChunks {
                 .io
                 .submit(DiskWork::LoadChunk {
                     pos,
-                    min_y: world.dimension.min_y(),
-                    height: world.dimension.height(),
+                    dimension: world.dimension,
                     default_biome: biome,
                 })
                 .map_err(|e| io::Error::other(format!("could not queue chunk {pos:?}: {:?}", e.why)))?;
@@ -711,7 +709,9 @@ impl PersistentChunks {
                             .as_ref()
                             .is_none_or(|snapshot| snapshot.chunk().pos() == *pos)
                 }
-                Err(failure) => matches!(&failure.work, DiskWork::LoadChunk { pos: got, .. } if got == pos),
+                Err(failure) => {
+                    matches!(&failure.work, DiskWork::LoadChunk { pos: got, dimension, .. } if got == pos && *dimension == world.dimension)
+                }
                 _ => false,
             };
             if !matching {
@@ -1763,8 +1763,7 @@ mod tests {
             .io
             .submit(DiskWork::LoadChunk {
                 pos: target,
-                min_y: world.dimension.min_y(),
-                height: world.dimension.height(),
+                dimension: world.dimension,
                 default_biome: world.default_biome(),
             })
             .map_err(|error| error.why)
@@ -1958,8 +1957,7 @@ mod tests {
                 .io
                 .submit(DiskWork::LoadChunk {
                     pos,
-                    min_y: world.dimension.min_y(),
-                    height: world.dimension.height(),
+                    dimension: world.dimension,
                     default_biome: world.default_biome(),
                 })
                 .map_err(|e| e.why)
@@ -2077,8 +2075,7 @@ mod tests {
             .io
             .submit(DiskWork::LoadChunk {
                 pos,
-                min_y: world.dimension.min_y(),
-                height: world.dimension.height(),
+                dimension: world.dimension,
                 default_biome: world.default_biome(),
             })
             .map_err(|e| e.why)

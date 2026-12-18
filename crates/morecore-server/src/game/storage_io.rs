@@ -21,8 +21,7 @@ use super::{
 pub enum DiskWork {
     LoadChunk {
         pos: ChunkPos,
-        min_y: i32,
-        height: u32,
+        dimension: Dimension,
         default_biome: u16,
     },
     /// Read and validate exact terrain without returning a snapshot to publish.
@@ -281,24 +280,31 @@ fn perform(world: &mut WorldDisk, work: DiskWork) -> Result<DiskReply, DiskFailu
     match work {
         DiskWork::LoadChunk {
             pos,
-            min_y,
-            height,
+            dimension,
             default_biome,
-        } => world
-            .load_chunk(pos, min_y, height, default_biome)
-            .map(|r| DiskReply::Chunk {
-                pos,
-                chunk: r.map(Box::new),
-            })
-            .map_err(|error| DiskFailure {
-                error,
-                work: DiskWork::LoadChunk {
+        } => {
+            let result = if dimension == world.dimension() {
+                world.load_chunk(pos, dimension.min_y(), dimension.height(), default_biome)
+            } else {
+                Err(WorldDiskError::WrongDimension {
+                    actual: dimension,
+                    expected: world.dimension(),
+                })
+            };
+            result
+                .map(|r| DiskReply::Chunk {
                     pos,
-                    min_y,
-                    height,
-                    default_biome,
-                },
-            }),
+                    chunk: r.map(Box::new),
+                })
+                .map_err(|error| DiskFailure {
+                    error,
+                    work: DiskWork::LoadChunk {
+                        pos,
+                        dimension,
+                        default_biome,
+                    },
+                })
+        }
         DiskWork::ProbeSavedTerrain {
             pos,
             dimension,
@@ -701,6 +707,70 @@ mod tests {
     }
 
     #[test]
+    fn managed_terrain_load_refuses_wrong_dimension_and_uses_native_height() {
+        let f = Fixture::new();
+        let dim = Dimension::Nether;
+        let pos = ChunkPos::new(0, -1);
+        let generator = Arc::new(FlatGenerator::new_in_dimension(
+            morecore_world::FlatSettings::default(),
+            dim.min_y(),
+            dim.height(),
+            dim,
+        ));
+        let biome = generator.settings().biome;
+        let mut io = StorageIo::start_in_dimension(f.0.clone(), 1, dim).unwrap();
+        io.submit(DiskWork::PregenChunk { pos, generator })
+            .map_err(|e| e.why)
+            .unwrap();
+        assert!(matches!(
+            io.wait().unwrap().result,
+            Ok(DiskReply::Pregen { created: true })
+        ));
+        let path = f.0.join("DIM-1/region/r.0.-1.mca");
+        let before = fs::read(&path).unwrap();
+        let ticket = io
+            .submit(DiskWork::LoadChunk {
+                pos,
+                dimension: Dimension::Overworld,
+                default_biome: biome,
+            })
+            .map_err(|e| e.why)
+            .unwrap();
+        let reply = io.wait().unwrap();
+        assert_eq!(reply.ticket, ticket);
+        assert!(matches!(reply.result, Err(DiskFailure {
+            error: WorldDiskError::WrongDimension { actual: Dimension::Overworld, expected: Dimension::Nether },
+            work: DiskWork::LoadChunk { pos: got, dimension: Dimension::Overworld, .. },
+        }) if got == pos));
+        io.submit(DiskWork::LoadChunk {
+            pos,
+            dimension: dim,
+            default_biome: biome,
+        })
+        .map_err(|e| e.why)
+        .unwrap();
+        let Ok(DiskReply::Chunk {
+            pos: got,
+            chunk: Some(chunk),
+        }) = io.wait().unwrap().result
+        else {
+            panic!("native terrain not loaded");
+        };
+        assert_eq!(got, pos);
+        assert_eq!(
+            (
+                chunk.chunk().dimension(),
+                chunk.chunk().min_y(),
+                chunk.chunk().height()
+            ),
+            (dim, dim.min_y(), dim.height())
+        );
+        assert!(!chunk.chunk().has_skylight());
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert!(!f.0.join("region").exists());
+    }
+
+    #[test]
     fn pregen_restore_probe_distinguishes_exact_saved_chunk_from_adjacent_and_other_dimension() {
         let f = Fixture::new();
         let uuid = 123;
@@ -755,8 +825,7 @@ mod tests {
             let ticket = io
                 .submit(DiskWork::LoadChunk {
                     pos,
-                    min_y: OVERWORLD_MIN_Y,
-                    height: OVERWORLD_HEIGHT,
+                    dimension: Dimension::Overworld,
                     default_biome: generator().settings().biome,
                 })
                 .map_err(|e| e.why)
