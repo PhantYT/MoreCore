@@ -651,6 +651,75 @@ pub fn stage_bedrock_nether_chunk(seed: i64, pos: morecore_types::ChunkPos) -> O
     stage_nether_chunk_preview(seed, pos, true)
 }
 
+/// Apply the native-matched Nether floor and roof bedrock mask to caller-owned
+/// pre-surface terrain without regenerating the underlying noise. Accepts only
+/// the seeded, unlit logical envelope, and replaces netherrack only. The caller
+/// provides terrain provenance; no other surface rules or live writes run.
+pub fn apply_owned_nether_bedrock(seed: i64, mut base: crate::Chunk) -> Option<crate::Chunk> {
+    use morecore_data::BlockState;
+
+    let x0 = base.pos().x.checked_mul(16)?;
+    let z0 = base.pos().z.checked_mul(16)?;
+    x0.checked_add(15)?;
+    z0.checked_add(15)?;
+    validate_seeded_unlit_nether_snapshot(seed, &base)?;
+    let rock = BlockState::default_of("netherrack")?;
+    let bedrock = BlockState::default_of("bedrock")?;
+    let rule = LegacyNetherBedrock::from_seed(seed);
+    for y in (0..5).chain(123..128) {
+        for dz in 0..16 {
+            for dx in 0..16 {
+                let (x, z) = (x0 + dx, z0 + dz);
+                if base.block(x, y, z) == rock && rule.selects([x, y, z]) {
+                    base.set_block_deferred_light(x, y, z, bedrock)?;
+                }
+            }
+        }
+    }
+    Some(base)
+}
+
+#[test]
+fn owned_nether_bedrock_matches_seeded_preview_and_preserves_caller_material() {
+    use morecore_data::BlockState;
+    use morecore_types::ChunkPos;
+
+    let pos = ChunkPos::new(0, -16);
+    let base = stage_base_nether_chunk(0, pos).unwrap();
+    let direct = stage_bedrock_nether_chunk(0, pos).unwrap();
+    let owned = apply_owned_nether_bedrock(0, base.clone()).unwrap();
+    let bedrock = BlockState::default_of("bedrock").unwrap();
+    let mut floor = None;
+    for y in 0..128 {
+        for z in -256..-240 {
+            for x in 0..16 {
+                let expected = direct.block(x, y, z);
+                assert_eq!(owned.block(x, y, z), expected);
+                if y == 0 && expected == bedrock {
+                    floor = Some((x, z));
+                }
+            }
+        }
+    }
+    let (x, z) = floor.unwrap();
+    let mut changed = base.clone();
+    changed
+        .set_block_deferred_light(x, 0, z, BlockState::AIR)
+        .unwrap();
+    assert_eq!(
+        apply_owned_nether_bedrock(0, changed).unwrap().block(x, 0, z),
+        BlockState::AIR
+    );
+    let mut wrong_biome = base;
+    let wrong = ["nether_wastes", "basalt_deltas"]
+        .map(|name| morecore_data::biome_by_name(name).unwrap())
+        .into_iter()
+        .find(|&biome| biome != wrong_biome.biome(12, 124, 12))
+        .unwrap();
+    wrong_biome.set_biome(12, 124, 12, wrong);
+    assert!(apply_owned_nether_bedrock(0, wrong_biome).is_none());
+}
+
 /// Promote a prepared Nether surface or carved snapshot without regenerating
 /// its blocks. Before copying any vertical biome column to the empty upper
 /// sections, check it against the default seed's canonical quart biomes.
