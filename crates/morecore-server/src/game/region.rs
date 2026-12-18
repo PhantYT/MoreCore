@@ -621,6 +621,40 @@ impl Region {
         Ok(())
     }
 
+    /// Revalidate a planned cardinal step at the resolved region barrier.
+    /// The caller must have checked terrain for these exact two positions.
+    #[allow(dead_code)] // Not wired to the global diagnostic actor.
+    fn apply_regional_passive_step(
+        &mut self,
+        id: i32,
+        expected: (BlockPos, BlockPos),
+        step: super::passive_fixture::Step,
+        tick: u64,
+    ) -> bool {
+        let Some(actor) = self.passive_actors.iter_mut().find(|actor| actor.id == id) else {
+            return false;
+        };
+        let Ok((from, to)) = actor.plan_step(step, tick) else {
+            return false;
+        };
+        if (from, to) != expected {
+            return false;
+        }
+        let source = SectionPos::of(from.chunk());
+        let target = SectionPos::of(to.chunk());
+        if !self.sections.owns(source) || !self.sections.owns(target) {
+            return false;
+        }
+        if source != target {
+            self.sections.add_ref(target);
+        }
+        actor.commit_step(to, step, tick);
+        if source != target {
+            self.sections.remove_ref(source);
+        }
+        true
+    }
+
     /// Withdraw this exact actor and return it for visibility revocation by the caller.
     #[allow(dead_code)] // Not wired to the global diagnostic actor.
     fn withdraw_passive_actor(&mut self, id: i32) -> Option<PassiveMob> {
@@ -4240,6 +4274,51 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 2]
         );
+    }
+
+    #[test]
+    fn regional_passive_step_rejects_unowned_landing_then_transfers_pin() {
+        use super::super::{
+            passive_fixture::{Species, Step},
+            regions::Regionizer,
+        };
+
+        let west = BlockPos::new(-1, 4, 0);
+        let east = BlockPos::new(0, 4, 0);
+        let source = SectionPos::of(west.chunk());
+        let target = SectionPos::of(east.chunk());
+        let mut world = Regionizer::<Region>::new(false);
+        let id = world.create();
+        world.get_mut(id).unwrap().sections.add_ref(source);
+        world.resolve(1);
+        let region = world.get_mut(id).unwrap();
+        assert!(
+            region
+                .admit_passive_actor(PassiveMob::new(42, 7, west, 100, Species::Chicken, 1))
+                .is_ok()
+        );
+        region.sections.remove_ref(source);
+        assert!(!region.apply_regional_passive_step(42, (west, east), Step::East, 200));
+        assert_eq!(region.passive_actors[0].feet(), west);
+
+        let other = world.create();
+        world.get_mut(other).unwrap().sections.add_ref(target);
+        world.resolve(200);
+        let owner = world.owner_of(source).unwrap();
+        assert_eq!(world.owner_of(target), Some(owner));
+        let region = world.get_mut(owner).unwrap();
+        assert!(!region.apply_regional_passive_step(42, (east, west), Step::East, 201));
+        assert!(region.apply_regional_passive_step(42, (west, east), Step::East, 201));
+        region.sections.remove_ref(target);
+        world.resolve(401);
+        assert_eq!(world.owner_of(source), None);
+        let owner = world.owner_of(target).unwrap();
+        let region = world.get_mut(owner).unwrap();
+        let actor = region.withdraw_passive_actor(42).unwrap();
+        assert_eq!((actor.id, actor.creator(), actor.feet()), (42, 7, east));
+        assert!(actor.expired(2500));
+        world.resolve(501);
+        assert_eq!(world.owner_of(target), None);
     }
 
     #[test]
