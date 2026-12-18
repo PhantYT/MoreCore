@@ -53,6 +53,47 @@ def check_startup_guards(report):
             and "String enabled" in report, "missing bStats configuration entries")
 
 
+def check_parse_surface(disassemble):
+    replacer = "me.clip.placeholderapi.replacer.CharsReplacer"
+    manager = "me.clip.placeholderapi.expansion.manager.LocalExpansionManager"
+
+    def method(report, signature, *anchors):
+        # Split on blank lines; bytecode, descriptor and exception table share one section.
+        matches = [part for part in report.split("\n\n") if part.lstrip().startswith(signature)]
+        require(len(matches) == 1, f"exact method section missing: {signature}")
+        pos = 0
+        for anchor in anchors:
+            found = matches[0].find(anchor, pos)
+            require(found >= 0, f"missing parse surface marker: {signature}: {anchor}")
+            pos = found + len(anchor)
+
+    plugin, api, chars, local = (disassemble(cls) for cls in (MAIN, API, replacer, manager))
+    method(plugin, "public void onLoad();", "saveDefaultConfig:()V",
+           "ExpansionSafetyCheck.runChecks:()Z", "putstatic", "Field instance:")
+    method(plugin, "public void onDisable();", "LocalExpansionManager.kill:()V",
+           "HandlerList.unregisterAll:", "TaskScheduler.cancelTasks:", "BukkitAudiences.close:",
+           "50: aconst_null", "51: putstatic", "Field instance:")
+    method(api, "public static java.lang.String setPlaceholders(org.bukkit.OfflinePlayer, java.lang.String);",
+           "Field REPLACER_PERCENT:", "PlaceholderAPIPlugin.getInstance:",
+           "PlaceholderAPIPlugin.getLocalExpansionManager:", "Objects.requireNonNull:",
+           "InvokeDynamic #0:apply:", "Replacer.apply:")
+    bootstrap = disassemble(API, verbose=True).split("BootstrapMethods:\n", 1)
+    require(len(bootstrap) == 2 and re.search(
+        r"^  0: [^\n]+LambdaMetafactory[^\n]*\n    Method arguments:\n"
+        r"[^\n]+\n[^\n]+REF_invokeVirtual [^\n]+LocalExpansionManager.getExpansion:", bootstrap[1]),
+        "percent parser is not bound to exact local expansion lookup")
+    method(chars, "public java.lang.String apply(java.lang.String, org.bukkit.OfflinePlayer, java.util.function.Function",
+           "String.indexOf:(I)I", "20: if_icmpne", "23: aload_1", "24: areturn",
+           "Locale.ROOT:", "Function.apply:", "304: ifnull", "PlaceholderExpansion.onRequest:",
+           "319: ifnull", "333: aload", "348: bipush", "95", "363: invokevirtual")
+    method(local, "public me.clip.placeholderapi.expansion.PlaceholderExpansion getExpansion(java.lang.String);",
+           "Field expansions:", "Locale.ROOT:", "Map.get:")
+    method(local, "public boolean register(me.clip.placeholderapi.expansion.PlaceholderExpansion);",
+           "ExpansionRegisterEvent", "PluginManager.callEvent:", "ExpansionRegisterEvent.isCancelled:", "Map.put:")
+    method(local, "public boolean unregister(me.clip.placeholderapi.expansion.PlaceholderExpansion);",
+           "Map.remove:", "ExpansionUnregisterEvent", "PluginManager.callEvent:")
+
+
 def check(archive, java, runtime):
     require(archive.is_file() and not archive.is_symlink(), "expected a local regular JAR")
     size, pin = (RUNTIME_SIZE, RUNTIME_PIN) if runtime else (SIZE, PIN)
@@ -80,11 +121,15 @@ def check(archive, java, runtime):
                     "bundled runtime class layout differs")
         classes = [MAIN, API, SAFETY, *([METRICS, METRICS_BASE] if runtime else [])]
         # Java runs the JDK disassembler module; the artifact is data for javap, not JVM classpath.
-        report = subprocess.run([java, "-m", "jdk.jdeps/com.sun.tools.javap.Main",
-                                 "-classpath", staged, "-p", "-s", "-c", *classes],
-                                cwd=tmp, env={"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"},
-                                stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                encoding="utf-8", timeout=20, check=True).stdout
+        def disassemble(*selected, verbose=False):
+            return subprocess.run([java, "-m", "jdk.jdeps/com.sun.tools.javap.Main",
+                                   "-classpath", staged, "-p", "-s", "-c",
+                                   *(["-v"] if verbose else []), *selected],
+                                  cwd=tmp, env={"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"},
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  encoding="utf-8", timeout=20, check=True).stdout
+
+        report = disassemble(*classes)
         for anchor in (
             "UniversalScheduler.getScheduler:", "ExpansionSafetyCheck.runChecks:()Z",
             "BukkitAudiences.create:", "BukkitAudiences.close:", "UpdateChecker.fetch:()V",
@@ -99,7 +144,9 @@ def check(archive, java, runtime):
             require(anchor in report, f"missing ABI marker {anchor}")
         if runtime:
             check_startup_guards(report)
+            check_parse_surface(disassemble)
             print("PASS: shaded PlaceholderAPI 2.12.3 pin and four exact startup guards; not launched.")
+            print("PASS: stock PlaceholderAPI percent parser and owned expansion lifecycle mapped statically.")
             return
     print("PASS: PlaceholderAPI 2.12.3 exact static pin, lifecycle/egress blockers and public parse ABI; not launched.")
 
