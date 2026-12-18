@@ -35,9 +35,20 @@ DEPENDENCIES = {
 }
 WITNESS = """
 package morecore.paperfixture;
-public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin {
+public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin implements org.bukkit.event.Listener {
     private int stage;
     private int taskRuns;
+    private int enableEvents;
+    public int enableEvents() { return enableEvents; }
+    @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
+    public void enabled(org.bukkit.event.server.PluginEnableEvent event) {
+        if (event.getPlugin() != this) throw new AssertionError("event identity");
+        enableEvents++;
+    }
+    @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
+    public void joined(org.bukkit.event.player.PlayerJoinEvent event) {
+        throw new AssertionError("unexpected synthetic player event");
+    }
     private org.bukkit.scheduler.BukkitTask teardownTask;
     public int taskRuns() { return taskRuns; }
     public int stage() { return stage; }
@@ -47,8 +58,27 @@ public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin {
     @Override public void onEnable() {
         if (stage++ != 1 || !isEnabled()) throw new AssertionError("enable order");
         var scheduler = getServer().getScheduler();
+        var manager = getServer().getPluginManager();
+        manager.registerEvents(this, this);
+        try {
+            manager.registerEvents(this, this);
+            throw new AssertionError("duplicate listener admitted");
+        } catch (IllegalArgumentException expected) { }
+        try {
+            manager.registerEvents(this, null);
+            throw new AssertionError("foreign listener owner admitted");
+        } catch (IllegalArgumentException expected) { }
         var tick = scheduler.runTask(this, () -> {
             taskRuns++;
+            if (manager.getPermission("vault.update") != null) throw new AssertionError("permission exists");
+            var named = new org.bukkit.permissions.Permission("vault.update");
+            named.setDefault(org.bukkit.permissions.PermissionDefault.OP);
+            manager.addPermission(named);
+            if (manager.getPermission("vault.update") != named) throw new AssertionError("permission identity");
+            try {
+                manager.addPermission(named);
+                throw new AssertionError("duplicate permission admitted");
+            } catch (IllegalArgumentException expected) { }
             getServer().getScheduler().runTask(this, () -> taskRuns++);
         });
         if (!tick.isSync() || tick.getOwner() != this) throw new AssertionError("task identity");
@@ -79,7 +109,7 @@ public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin {
             throw new AssertionError("disable order");
         getServer().getServicesManager().unregisterAll(this);
         getServer().getScheduler().cancelTasks(this);
-        if (!teardownTask.isCancelled()) throw new AssertionError("task survived disable");
+        if (teardownTask != null && !teardownTask.isCancelled()) throw new AssertionError("task survived disable");
     }
 }
 """
@@ -121,7 +151,8 @@ def main():
         src.write_text(WITNESS, encoding="utf-8")
         run(javac, "-proc:none", "-cp", cp, "-d", out, base / "PaperLifecycleCapability.java",
             base / "PaperOwnedConfiguredLoader.java", base / "PaperOwnedBootstrapProbe.java",
-            base / "BukkitServicesHost.java", base / "BukkitCommandsHost.java", base / "PaperOwnedTickScheduler.java")
+            base / "BukkitServicesHost.java", base / "BukkitCommandsHost.java", base / "PaperOwnedTickScheduler.java",
+            base / "PaperOwnedPluginManager.java")
         run(javac, "-proc:none", "-cp", cp, "-d", witness, src)
         services = out / "META-INF" / "services"
         services.mkdir(parents=True)

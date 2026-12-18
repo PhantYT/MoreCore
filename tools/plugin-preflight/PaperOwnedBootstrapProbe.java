@@ -44,6 +44,7 @@ public final class PaperOwnedBootstrapProbe {
     public static void main(String[] args) throws Exception {
         var main = PaperOwnedConfiguredLoader.OWNED_MAIN;
         var api = JavaPlugin.class.getClassLoader();
+        var primary = Thread.currentThread();
         var logger = Logger.getLogger("MoreCorePaperStartupProbe");
         var description = new PluginDescriptionFile("MoreCoreStartupProbe", "1.0", main);
         var services = new BukkitServicesHost(api);
@@ -52,6 +53,7 @@ public final class PaperOwnedBootstrapProbe {
             JavaPlugin owner;
             ServicesManager view;
             PaperOwnedTickScheduler ticks;
+            PaperOwnedPluginManager plugins;
             ServicesManager serviceView() {
                 if (owner == null || view == null ||
                         Thread.currentThread().getContextClassLoader() != owner.getClass().getClassLoader())
@@ -65,7 +67,12 @@ public final class PaperOwnedBootstrapProbe {
                 (self, method, values) -> switch (method.getName()) {
                     case "getUnsafe" -> capability.unsafeValues();
                     case "getLogger" -> logger;
+                    case "isPrimaryThread" -> Thread.currentThread() == primary;
                     case "getServicesManager" -> scope.serviceView();
+                    case "getPluginManager" -> {
+                        scope.serviceView();
+                        yield scope.plugins.view();
+                    }
                     case "getScheduler" -> {
                         scope.serviceView(); // Same exact owner/TCCL gate as the service route.
                         yield scope.ticks.view();
@@ -117,6 +124,8 @@ public final class PaperOwnedBootstrapProbe {
                     scope.owner = plugin;
                     scope.view = (ServicesManager) services.admit(plugin);
                     scope.ticks = new PaperOwnedTickScheduler(plugin);
+                    scope.plugins = new PaperOwnedPluginManager(plugin);
+                    var retainedManager = scope.plugins.view();
                     var retainedView = scope.view;
                     try {
                         commands.stage(plugin, List.of(
@@ -133,9 +142,22 @@ public final class PaperOwnedBootstrapProbe {
                         if (service == null || service.getPlugin() != plugin ||
                                 !service.getProvider().get().equals("owned permission service"))
                             throw new AssertionError("real registered service");
+                        var handlers = org.bukkit.event.HandlerList.getRegisteredListeners(plugin);
+                        if (handlers.size() != 2) throw new AssertionError("event registration");
+                        var event = new org.bukkit.event.server.PluginEnableEvent(plugin);
+                        var enableHandlers = event.getHandlers().getRegisteredListeners();
+                        if (enableHandlers.length != 1 || enableHandlers[0].getPriority() != org.bukkit.event.EventPriority.MONITOR)
+                            throw new AssertionError("event handler identity");
+                        enableHandlers[0].callEvent(event);
+                        if (!plugin.getClass().getMethod("enableEvents").invoke(plugin).equals(1))
+                            throw new AssertionError("actual event callback");
                         var taskRuns = plugin.getClass().getMethod("taskRuns");
                         if (!taskRuns.invoke(plugin).equals(0)) throw new AssertionError("ran inline");
                         scope.ticks.tick();
+                        var permission = retainedManager.getPermission("vault.update");
+                        if (permission == null || permission.getDefault() != org.bukkit.permissions.PermissionDefault.OP ||
+                                retainedManager.getPermission("foreign.admin") != null)
+                            throw new AssertionError("owned exact permission missing");
                         if (!taskRuns.invoke(plugin).equals(1)) throw new AssertionError("first host tick");
                         scope.ticks.tick();
                         if (!taskRuns.invoke(plugin).equals(2)) throw new AssertionError("next tick deferral");
@@ -149,6 +171,10 @@ public final class PaperOwnedBootstrapProbe {
                                 server.getServicesManager();
                                 throw new AssertionError("ambient service route admitted");
                             } catch (IllegalStateException expected) { }
+                            try {
+                                retainedManager.getPermission("vault.update");
+                                throw new AssertionError("ambient PluginManager access admitted");
+                            } catch (IllegalStateException expected) { }
                             expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.HANDLED);
                             if (Thread.currentThread().getContextClassLoader() != old)
                                 throw new AssertionError("dispatch did not restore host loader");
@@ -161,6 +187,7 @@ public final class PaperOwnedBootstrapProbe {
                         try {
                             if (plugin.isEnabled()) plugin.setEnabled(false);
                         } finally {
+                            scope.plugins.retire();
                             scope.ticks.retire();
                             services.retire(plugin);
                             scope.view = null;
@@ -169,6 +196,12 @@ public final class PaperOwnedBootstrapProbe {
                     }
                     if (plugin.isEnabled() || !stage.invoke(plugin).equals(3)) throw new AssertionError("disable");
                     expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.UNKNOWN);
+                    if (!org.bukkit.event.HandlerList.getRegisteredListeners(plugin).isEmpty())
+                        throw new AssertionError("retired global handler list retains owner");
+                    try {
+                        retainedManager.getPermission("vault.update");
+                        throw new AssertionError("retired permission view");
+                    } catch (IllegalStateException expected) { }
                     try {
                         retainedView.getRegistrations(java.util.function.Supplier.class);
                         throw new AssertionError("retired service view remained functional");
@@ -179,7 +212,7 @@ public final class PaperOwnedBootstrapProbe {
                 }
             }
         }
-        System.out.println("PASS: official Paper API normal constructor, binding, owned service/command routing and real scheduler ABI");
+        System.out.println("PASS: official Paper API normal constructor, binding, owned command/service/scheduler/event/permission ABI and retirement");
     }
     private static void expect(BukkitCommandsHost.Result actual, BukkitCommandsHost.Result expected) {
         if (actual != expected) throw new AssertionError(actual + " != " + expected);
