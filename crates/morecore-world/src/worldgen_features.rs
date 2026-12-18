@@ -2229,20 +2229,27 @@ pub fn place_seeded_offline_nether_glowstone_pair(
     seed: i64,
 ) -> Option<[GlowstoneVariantResult; 2]> {
     let mut staged = chunks.clone();
+    let results = stage_seeded_nether_glowstone_pair(&mut staged, seed)?;
+    *chunks = staged;
+    Some(results)
+}
+
+fn stage_seeded_nether_glowstone_pair(
+    staged: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<[GlowstoneVariantResult; 2]> {
     let mut place = |kind| {
-        let (invocations, random) = place_glowstone_in_staged_neighborhood(&mut staged, seed, kind)?;
+        let (invocations, random) = place_glowstone_in_staged_neighborhood(staged, seed, kind)?;
         Some(GlowstoneVariantResult {
             kind,
             invocations,
             random,
         })
     };
-    let results = [
+    Some([
         place(NetherGlowstonePlacement::GlowstoneExtra)?,
         place(NetherGlowstonePlacement::Glowstone)?,
-    ];
-    *chunks = staged;
-    Some(results)
+    ])
 }
 
 /// Plan a single native-style configured fire patch over an owned snapshot reader.
@@ -2758,9 +2765,17 @@ pub fn place_seeded_offline_nether_fire_pair(
 ) -> Option<[NetherFireVariantRun; 2]> {
     validate_unlit_nether_neighborhood(chunks)?;
     let mut staged = chunks.clone();
-    let (normal, normal_rng) = stage_seeded_nether_fire_variant(&mut staged, seed, false)?;
-    let (soul, soul_rng) = stage_seeded_nether_fire_variant(&mut staged, seed, true)?;
+    let runs = stage_seeded_nether_fire_pair(&mut staged, seed)?;
     *chunks = staged;
+    Some(runs)
+}
+
+fn stage_seeded_nether_fire_pair(
+    staged: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<[NetherFireVariantRun; 2]> {
+    let (normal, normal_rng) = stage_seeded_nether_fire_variant(staged, seed, false)?;
+    let (soul, soul_rng) = stage_seeded_nether_fire_variant(staged, seed, true)?;
     Some([
         NetherFireVariantRun {
             invocations: normal,
@@ -2771,6 +2786,22 @@ pub fn place_seeded_offline_nether_fire_pair(
             random: soul_rng,
         },
     ])
+}
+
+/// Bounded, offline step-7 window: normal fire, soul fire, extra glowstone,
+/// and ordinary glowstone (indexes 4–7). All share one private terrain image
+/// but each retains its independent native RNG. No other slots or light ticks
+/// execute. A failed stage leaves the original neighborhood unchanged.
+pub fn place_seeded_offline_nether_fire_then_glowstone(
+    chunks: &mut [crate::Chunk; 9],
+    seed: i64,
+) -> Option<([NetherFireVariantRun; 2], [GlowstoneVariantResult; 2])> {
+    validate_unlit_nether_neighborhood(chunks)?;
+    let mut staged = chunks.clone();
+    let fire = stage_seeded_nether_fire_pair(&mut staged, seed)?;
+    let glowstone = stage_seeded_nether_glowstone_pair(&mut staged, seed)?;
+    *chunks = staged;
+    Some((fire, glowstone))
 }
 
 #[cfg(test)]
@@ -3543,7 +3574,36 @@ mod tests {
         assert_eq!(chunks[0].pos(), before[1].pos());
         assert_eq!(chunks[1].pos(), before[0].pos());
         chunks.swap(0, 1);
-        let result = place_seeded_offline_nether_fire_pair(&mut chunks, seed).unwrap();
+        let mut malformed = chunks.clone();
+        malformed.swap(0, 1);
+        assert!(place_seeded_offline_nether_fire_then_glowstone(&mut malformed, seed).is_none());
+        assert_eq!(malformed[0].pos(), before[1].pos());
+        assert_eq!(malformed[8].pos(), before[8].pos());
+        let mut sequential = chunks.clone();
+        place_seeded_offline_nether_fire_pair(&mut sequential, seed).unwrap();
+        let expected_glow = place_seeded_offline_nether_glowstone_pair(&mut sequential, seed).unwrap();
+        let (result, combined_glow) =
+            place_seeded_offline_nether_fire_then_glowstone(&mut chunks, seed).unwrap();
+        for (mut actual, mut expected) in combined_glow.into_iter().zip(expected_glow) {
+            assert_eq!(actual.random.next_u64(), expected.random.next_u64());
+            assert_eq!(actual.invocations.len(), expected.invocations.len());
+            for (a, b) in actual.invocations.into_iter().zip(expected.invocations) {
+                assert_eq!(
+                    (a.origin, a.accepted_biome, a.placements),
+                    (b.origin, b.accepted_biome, b.placements)
+                );
+            }
+        }
+        for (actual, expected) in chunks.iter().zip(&sequential) {
+            let pos = actual.pos();
+            for y in 0..128 {
+                for z in pos.z * 16..pos.z * 16 + 16 {
+                    for x in pos.x * 16..pos.x * 16 + 16 {
+                        assert_eq!(actual.block(x, y, z), expected.block(x, y, z));
+                    }
+                }
+            }
+        }
         let mut report = format!("seed {seed} {x} {z}\n");
         for (mut run, name, block) in result
             .into_iter()
