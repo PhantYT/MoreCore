@@ -855,6 +855,102 @@ pub fn decorate_lit_nether_selected_from_carved(
     })
 }
 
+/// Complete scratch terrain after the selected debris pair. Only the center
+/// has valid computed light; the other eight entries are retained so writes
+/// crossing a chunk boundary are not discarded.
+pub struct OfflineNetherDebrisNeighborhood {
+    pub chunks: [Chunk; 9],
+    pub runs: [morecore_world::worldgen_ancient_debris::NetherPlacedDebrisRun; 2],
+}
+
+/// Apply the native-matched large then small debris pair to owned carved
+/// terrain, preserving donor writes and lighting only the center. This does
+/// not imply other decoration stages ran or admit any chunks to a live world.
+pub fn place_lit_nether_debris_neighborhood(
+    seed: i64,
+    center: ChunkPos,
+    mut scratch: [Chunk; 9],
+) -> Result<OfflineNetherDebrisNeighborhood, BatchError> {
+    use morecore_world::{
+        worldgen_ancient_debris::place_seeded_offline_nether_debris_pair,
+        worldgen_density::{expand_seeded_nether_envelope, validate_seeded_unlit_nether_snapshot},
+    };
+
+    for (chunk, expected) in scratch.iter().zip(neighborhood(center)?) {
+        if !(-MAX_CHUNK_COORD..=MAX_CHUNK_COORD).contains(&expected.x)
+            || !(-MAX_CHUNK_COORD..=MAX_CHUNK_COORD).contains(&expected.z)
+        {
+            return Err(BatchError::OutOfBounds(expected));
+        }
+        if chunk.pos() != expected || validate_seeded_unlit_nether_snapshot(seed, chunk).is_none() {
+            return Err(BatchError::EnvelopeUnavailable(expected));
+        }
+    }
+    let runs = place_seeded_offline_nether_debris_pair(&mut scratch, seed)
+        .ok_or(BatchError::SelectedStagesUnavailable(center))?;
+    let mut envelopes = Vec::with_capacity(9);
+    for chunk in scratch {
+        let pos = chunk.pos();
+        envelopes
+            .push(expand_seeded_nether_envelope(seed, chunk).ok_or(BatchError::EnvelopeUnavailable(pos))?);
+    }
+    let invalid = BatchError::EnvelopeUnavailable(center);
+    let mut chunks: [Chunk; 9] = envelopes.try_into().map_err(|_| invalid)?;
+    morecore_world::block_light::relight_complete_center(&mut chunks).ok_or(invalid)?;
+    Ok(OfflineNetherDebrisNeighborhood { chunks, runs })
+}
+
+#[test]
+fn owned_debris_neighborhood_retains_native_cross_chunk_writes() {
+    use morecore_data::BlockState;
+
+    let oracle = include_str!("../../../tools/datagen/worldgen-nether-natural-debris-seam-1.21.11.txt");
+    let mut header = oracle.lines().next().unwrap().split_ascii_whitespace().skip(1);
+    let seed = header.next().unwrap().parse().unwrap();
+    let x = header.next().unwrap().parse().unwrap();
+    let z = header.next().unwrap().parse().unwrap();
+    let center = ChunkPos::new(x, z);
+    let positions = neighborhood(center).unwrap();
+    let scratch: [Chunk; 9] = stage_nether_batch(seed, &positions, 2, true)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let result = place_lit_nether_debris_neighborhood(seed, center, scratch).unwrap();
+    let expected = oracle
+        .lines()
+        .filter_map(|line| {
+            let row = line.strip_prefix("write ")?;
+            let coords: Vec<i32> = row.split_ascii_whitespace().map(|n| n.parse().unwrap()).collect();
+            Some([coords[0], coords[1], coords[2]])
+        })
+        .collect::<Vec<_>>();
+    let actual = result
+        .runs
+        .iter()
+        .flat_map(|run| run.plan.writes.iter().copied())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    let mut crosses = false;
+    for [bx, by, bz] in actual {
+        let dx = bx.div_euclid(16) - x + 1;
+        let dz = bz.div_euclid(16) - z + 1;
+        let slot = (dz * 3 + dx) as usize;
+        crosses |= slot != 4;
+        assert_eq!(
+            result.chunks[slot].block(bx, by, bz),
+            BlockState::default_of("ancient_debris").unwrap()
+        );
+    }
+    assert!(crosses);
+    for (index, chunk) in result.chunks.iter().enumerate() {
+        assert_eq!(chunk.pos(), positions[index]);
+        assert_eq!(chunk.block_light().len(), 18);
+        if index != 4 {
+            assert!(chunk.block_light().iter().all(|layer| layer.is_dark()));
+        }
+    }
+}
+
 /// Packet bodies for an offline chunk preview, in client sending order.
 /// There is no session, socket, world insertion, or claim of full native generation.
 pub struct SelectedNetherWirePreview {
