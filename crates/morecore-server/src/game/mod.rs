@@ -1625,6 +1625,20 @@ impl Game {
         Ok(())
     }
 
+    fn set_test_chicken_glowing(&mut self, glowing: bool) -> Result<(), &'static str> {
+        let mut entity = self.passive_chicken.take().ok_or("No passive chicken exists.")?;
+        let result = if entity.expired(self.tick) {
+            Err("The passive chicken has expired.")
+        } else {
+            if entity.set_glowing(glowing) {
+                self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Glow);
+            }
+            Ok(())
+        };
+        self.passive_chicken = Some(entity);
+        result
+    }
+
     fn set_test_chicken_pecking(&mut self, enabled: bool) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken

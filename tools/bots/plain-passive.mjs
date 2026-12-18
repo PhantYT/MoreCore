@@ -21,10 +21,11 @@ const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const climbing = process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
+const glowing = process.env.MC_PASSIVE_GLOW === '1'
 const pecking = process.env.MC_PASSIVE_PECK === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
 const feeding = process.env.MC_PASSIVE_FEED === '1'
-assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(pecking) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
+assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(pecking) + Number(glowing) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
 let proc, serverError, exit, port
@@ -68,6 +69,9 @@ function enter (version, username) {
         pitch: packet.pitch & 255, ground: packet.onGround })
     } else if (meta.name === 'entity_head_rotation') {
       viewer.events.push({ event: 'head', id: packet.entityId, yaw: packet.headYaw })
+    } else if (meta.name === 'entity_metadata') {
+      const flags = packet.metadata.find(entry => entry.key === 0)
+      if (flags) viewer.events.push({ event: 'flags', id: packet.entityId, value: flags.value })
     } else if (meta.name === 'entity_destroy') {
       for (const id of packet.entityIds) viewer.events.push({ event: 'remove', id })
     } else if (meta.name === 'map_chunk') {
@@ -421,6 +425,18 @@ try {
     assert.equal(count(far, 'look', first.id), 0)
   }
 
+  if (glowing) {
+    const watchers = [admin, ...near]
+    assert.ok(watchers.every(c => count(c, 'flags', first.id) === 0))
+    consoleCommand('morecore test-chicken glow on')
+    await until(() => watchers.every(c => count(c, 'flags', first.id) === 1), 'Glow was not sent', watchers)
+    consoleCommand('morecore test-chicken glow on')
+    await sleep(250)
+    for (const watcher of watchers) {
+      assert.deepEqual(watcher.events.filter(e => e.id === first.id && e.event === 'flags').map(e => e.value), [64])
+    }
+  }
+
   const legacy = near[0]
   // Earlier setup can cause a legitimate remove/retrack. Assert only the packets
   // caused by this trip, not the first matching ID over the entire connection.
@@ -481,6 +497,19 @@ try {
   assert.deepEqual(fresh.events.find(e => e.event === 'chicken'), expectedPose)
 
   const active = [admin, legacy, cross, fresh]
+  if (glowing) {
+    const retained = [legacy, cross, fresh]
+    await until(() => retained.every(watcher => {
+      const spawnAt = watcher.events.findLastIndex(e => e.id === first.id && e.event === 'chicken')
+      return spawnAt >= 0 && watcher.events.slice(spawnAt + 1)
+        .some(e => e.id === first.id && e.event === 'flags' && e.value === 64)
+    }), 'Glowing state did not follow the re-tracked spawn', retained)
+    consoleCommand('morecore test-chicken glow off')
+    await until(() => active.every(c => c.events.findLast(e => e.id === first.id && e.event === 'flags')?.value === 0),
+      'Glow was not cleared', active)
+    assert.equal(count(far, 'flags', first.id), 0)
+    console.log('PASS passive glow: three versions latch, re-track and clear the opt-in flag.')
+  }
   const removals = active.map(c => count(c, 'remove', first.id))
   consoleCommand('morecore test-chicken remove')
   await until(() => active.every((c, i) => count(c, 'remove', first.id) === removals[i] + 1),

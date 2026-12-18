@@ -2325,6 +2325,7 @@ pub mod entity_data {
     pub const POSE: u8 = 6;
     pub const FLAG_CROUCHING: u8 = 0x02;
     pub const FLAG_SPRINTING: u8 = 0x08;
+    pub const FLAG_GLOWING: u8 = 0x40;
 
     pub const FLAG_USING_ITEM: u8 = 0x01;
     pub const FLAG_ACTIVE_OFFHAND: u8 = 0x02;

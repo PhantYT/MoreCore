@@ -4,7 +4,8 @@
 
 use morecore_protocol::codec::angle_byte;
 use morecore_protocol::packets::play::{
-    EntityEvent, MoveEntity, RotateHead, SpawnEntity, SpawnKind, TeleportEntity,
+    EntityEvent, MetaValue, MoveEntity, RotateHead, SetEntityData, SpawnEntity, SpawnKind, TeleportEntity,
+    entity_data,
 };
 use morecore_types::{BlockPos, ProtocolVersion};
 use rustc_hash::FxHashSet;
@@ -86,6 +87,7 @@ pub(super) enum ViewUpdate {
     Unchanged,
     Step,
     Look,
+    Glow,
     Fed { turned: bool },
 }
 
@@ -93,6 +95,7 @@ pub(super) struct Chicken {
     pub id: i32,
     creator: PlayerId,
     fed: bool,
+    glowing: bool,
     origin: BlockPos,
     feet: BlockPos,
     pos: [f64; 3],
@@ -117,6 +120,7 @@ impl Chicken {
             id,
             creator,
             fed: false,
+            glowing: false,
             origin: feet,
             feet,
             pos: center(feet),
@@ -133,6 +137,22 @@ impl Chicken {
             canonical,
             end_tick: start.saturating_add(TIME_TO_LIVE),
             viewers: FxHashSet::default(),
+        }
+    }
+
+    pub fn set_glowing(&mut self, glowing: bool) -> bool {
+        std::mem::replace(&mut self.glowing, glowing) != glowing
+    }
+
+    fn glow_metadata(&self) -> SetEntityData {
+        let flags = if self.glowing {
+            entity_data::FLAG_GLOWING
+        } else {
+            0
+        };
+        SetEntityData {
+            entity_id: self.id,
+            entries: vec![(entity_data::SHARED_FLAGS, MetaValue::Byte(flags))],
         }
     }
 
@@ -390,6 +410,10 @@ impl Chicken {
         } else if self.viewers.contains(&player.id) {
             match update {
                 ViewUpdate::Unchanged => return,
+                ViewUpdate::Glow => {
+                    player.conn.send(&self.glow_metadata());
+                    return;
+                }
                 ViewUpdate::Fed { turned } => {
                     if turned {
                         self.send_look(player);
@@ -420,6 +444,9 @@ impl Chicken {
             if let Some(spawn) = self.spawn_packet(player.version) {
                 self.viewers.insert(player.id);
                 player.conn.send(&spawn);
+                if self.glowing {
+                    player.conn.send(&self.glow_metadata());
+                }
             }
         }
     }
@@ -475,6 +502,26 @@ mod tests {
         assert!(!entity.may_feed(5));
         assert!(!entity.may_feed(99));
         assert_eq!(entity.next_contact, 30);
+    }
+
+    #[test]
+    fn passive_glow_toggles_only_the_shared_glow_flag() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let start = BlockPos::new(0, 4, 0);
+        let mut chicken = Chicken::new(1, 21, start, 0, canonical);
+        assert!(!chicken.set_glowing(false));
+        assert!(chicken.set_glowing(true));
+        assert!(!chicken.set_glowing(true));
+        assert_eq!(
+            chicken.glow_metadata().entries,
+            [(entity_data::SHARED_FLAGS, MetaValue::Byte(0x40))]
+        );
+        assert!(chicken.set_glowing(false));
+        assert_eq!(
+            chicken.glow_metadata().entries,
+            [(entity_data::SHARED_FLAGS, MetaValue::Byte(0))]
+        );
+        assert_eq!(chicken.position(), center(start));
     }
 
     #[test]
