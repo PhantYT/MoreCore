@@ -160,6 +160,55 @@ impl NativeGenerationReceipt {
     }
 }
 
+/// A caller must keep the same exclusive world-owner lease and disk worker
+/// from probe through acknowledgement. The worker's new-record save rechecks
+/// the physical slot; this private contract does not install any terrain.
+pub(super) struct NativeSaveFence {
+    key: NativeReadKey,
+    ticket: Ticket,
+    consumed: bool,
+}
+
+impl NativeGenerationReceipt {
+    pub(super) fn submit_new(
+        self,
+        owner: Option<NonZeroU64>,
+        expected: NativeReadKey,
+        io: &mut StorageIo,
+    ) -> Result<Option<NativeSaveFence>, SubmitFailure> {
+        let Some(terrain) = self.into_terrain(owner, expected) else {
+            return Ok(None);
+        };
+        let ticket = io
+            .submit(DiskWork::SaveChunk(Box::new(
+                super::world_disk::StoredChunk::new(terrain),
+            )))
+            .map_err(|rejected| rejected.why)?;
+        Ok(Some(NativeSaveFence {
+            key: expected,
+            ticket,
+            consumed: false,
+        }))
+    }
+}
+
+impl NativeSaveFence {
+    pub(super) fn acknowledge(&mut self, owner: Option<NonZeroU64>, completed: &Completion) -> bool {
+        if self.consumed || owner != Some(self.key.owner) {
+            self.consumed = true;
+            return false;
+        }
+        if completed.ticket != self.ticket {
+            return false;
+        }
+        self.consumed = true;
+        matches!(&completed.result, Ok(DiskReply::ChunkSaved(saved))
+            if saved.has_disk_revision()
+                && saved.chunk().pos() == self.key.pos
+                && saved.chunk().dimension() == Dimension::Nether)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{storage_io::DiskFailure, world_disk::WorldDiskError};
@@ -255,6 +304,60 @@ mod tests {
             ),
             Present
         ));
+    }
+
+    #[test]
+    fn native_admission_save_rechecks_absence_and_refuses_intervening_commit() {
+        use std::{fs, path::PathBuf};
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "morecore-native-save-fence-{:032x}",
+            rand::random::<u128>()
+        ));
+        fs::create_dir(&path).unwrap();
+        let root = Cleanup(path);
+        let dim = Dimension::Nether;
+        let owner = NonZeroU64::new(1).unwrap();
+        let biome = morecore_data::biome_by_name("nether_wastes").unwrap();
+        let mut io = StorageIo::start_in_dimension(root.0.clone(), 1, dim).unwrap();
+        let mut read = NativeProbeFence::submit(&mut io, owner, 0, CENTER, biome).unwrap();
+        let NativeProbeOutcome::Missing(request) = read.observe(Some(owner), &io.wait().unwrap()) else {
+            panic!("expected an exact missing result");
+        };
+        let key = request.key();
+        let candidate = request.generate(Some(owner)).unwrap().unwrap();
+
+        // Another operation on this same exclusive worker wins the slot while
+        // the generated candidate is detached. Its compressed record must survive.
+        let mut winner = Chunk::new_in_dimension(CENTER, dim.min_y(), dim.height(), biome, dim);
+        let expected = morecore_data::BlockState::default_of("blackstone").unwrap();
+        winner.set_block(1, 38, 1, expected).unwrap();
+        let ticket = io
+            .submit(DiskWork::SaveChunk(Box::new(
+                super::super::world_disk::StoredChunk::new(winner),
+            )))
+            .map_err(|e| e.why)
+            .unwrap();
+        let won = io.wait().unwrap();
+        assert_eq!(won.ticket, ticket);
+        assert!(matches!(won.result, Ok(DiskReply::ChunkSaved(_))));
+        let path = root.0.join("DIM-1/region/r.-1.-1.mca");
+        let before = fs::read(&path).unwrap();
+
+        let mut pending = candidate.submit_new(Some(owner), key, &mut io).unwrap().unwrap();
+        assert!(!pending.acknowledge(Some(owner), &won));
+        let result = io.wait().unwrap();
+        assert!(!pending.acknowledge(Some(owner), &result));
+        assert!(
+            matches!(result.result, Err(DiskFailure { error: WorldDiskError::StaleChunk(pos), .. }) if pos == CENTER)
+        );
+        assert!(io.finish().unwrap().is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
     }
 
     #[test]
