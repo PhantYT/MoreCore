@@ -828,6 +828,73 @@ pub fn export_owned_overworld_coast_region(
         .map_err(Io)
 }
 
+#[derive(Debug)]
+pub enum OwnedCoastIntakeError {
+    Path,
+    RegionShape,
+    NoncanonicalTerrain,
+    Io(std::io::Error),
+}
+
+/// Read an exported single-record region into detached Overworld terrain.
+/// Filename, slot count, inline encoding, timestamp and canonical contents
+/// are checked. Relighting and destination admission are explicitly deferred;
+/// nothing is inserted into a world and no Anvil file is opened for writing.
+pub fn read_owned_overworld_coast_region(
+    path: &std::path::Path,
+    expected: ChunkPos,
+) -> Result<crate::Chunk, OwnedCoastIntakeError> {
+    use crate::{
+        anvil::{ChunkPayload, Compression, RegionFile, RegionPos},
+        chunk_nbt::ChunkNbt,
+    };
+    use OwnedCoastIntakeError::*;
+    use morecore_types::Dimension;
+
+    let pos = RegionPos::from_chunk(expected);
+    if !path.is_absolute() || path.file_name() != Some(std::ffi::OsStr::new(&pos.file_name())) {
+        return Err(Path);
+    }
+    let metadata = path.symlink_metadata().map_err(Io)?;
+    if !metadata.is_file() || metadata.len() > (2 + 255) * 4096 {
+        return Err(RegionShape);
+    }
+    let file = std::fs::File::open(path).map_err(Io)?;
+    let opened = file.metadata().map_err(Io)?;
+    if !opened.is_file() || opened.len() != metadata.len() {
+        return Err(RegionShape);
+    }
+    let mut region = RegionFile::from_read_handle(file, pos).map_err(Io)?;
+    #[cfg(unix)]
+    region.require_current_path(path).map_err(Io)?;
+    let first = region.next_occupied_slot(0).map_err(Io)?.ok_or(RegionShape)?;
+    if region.next_occupied_slot(first + 1).map_err(Io)?.is_some() {
+        return Err(RegionShape);
+    }
+    let record = region.read_chunk(expected).map_err(Io)?.ok_or(RegionShape)?;
+    let ChunkPayload::Inline(bytes) = record.payload else {
+        return Err(RegionShape);
+    };
+    if record.compression != Compression::Uncompressed || record.timestamp != 0 {
+        return Err(RegionShape);
+    }
+    let dim = Dimension::Overworld;
+    let plains = morecore_data::biome_by_name("plains").ok_or(NoncanonicalTerrain)?;
+    let chunk = ChunkNbt::decode_in_dimension(&bytes, expected, dim.min_y(), dim.height(), plains, dim)
+        .map_err(|_| NoncanonicalTerrain)?
+        .into_chunk();
+    if ChunkNbt::from_chunk(chunk.clone())
+        .encode()
+        .map_err(|_| NoncanonicalTerrain)?
+        != bytes
+    {
+        return Err(NoncanonicalTerrain);
+    }
+    #[cfg(unix)]
+    region.require_current_path(path).map_err(Io)?;
+    Ok(chunk)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1263,6 +1330,58 @@ mod tests {
         assert!(matches!(export(), Err(OwnedCoastExportError::Io(error))
             if error.kind() == std::io::ErrorKind::AlreadyExists));
         assert_eq!(std::fs::read(&path).unwrap(), original);
+        let recovered = read_owned_overworld_coast_region(&path, pos).unwrap();
+        assert_eq!(
+            recovered.block(-9, 71, -8),
+            BlockState::default_of("grass_block").unwrap()
+        );
+        assert_eq!(
+            recovered.block(-8, 62, -8),
+            BlockState::parse("water[level=0]").unwrap()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn owned_coast_region_intake_rejects_extra_slots_without_touching_region() {
+        use crate::{
+            anvil::{Compression, RegionFile, RegionPos},
+            chunk_nbt::ChunkNbt,
+        };
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scratch =
+            std::env::temp_dir().join(format!("morecore-intake-coast-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&scratch).unwrap();
+        let scratch = Scratch(scratch.canonicalize().unwrap());
+        let (center, chunks) = coast_snapshots();
+        let region_pos = RegionPos::from_chunk(center);
+        let path = scratch.0.join(region_pos.file_name());
+        let mut region = RegionFile::create_new(&path, region_pos).unwrap();
+        for slot in [4, 3] {
+            let donor = chunks[slot].clone();
+            let pos = donor.pos();
+            let bytes = ChunkNbt::from_chunk(donor).encode().unwrap();
+            region
+                .write_chunk(pos, Compression::Uncompressed, 0, &bytes)
+                .unwrap();
+        }
+        drop(region);
+        let original = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            read_owned_overworld_coast_region(&path, center),
+            Err(OwnedCoastIntakeError::RegionShape)
+        ));
+        assert_eq!(std::fs::read(path).unwrap(), original);
     }
 
     #[test]
