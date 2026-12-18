@@ -1104,6 +1104,21 @@ impl WorldDisk {
                     if inflate(record.compression, data)? == image {
                         // Visible bytes alone are not a durable save acknowledgment.
                         confirm_current_data(&mut region)?;
+                        // A different publication may become visible while the
+                        // file fence runs. Re-open the header instead of reading
+                        // the pre-fence handle's cached location table.
+                        self.require_world_root()?;
+                        let mut current = RegionFile::open(&path, region_pos)?;
+                        let record = current.read_chunk(pos)?.ok_or(WorldDiskError::StaleChunk(pos))?;
+                        let ChunkPayload::Inline(data) = record.payload else {
+                            return Err(WorldDiskError::StaleChunk(pos));
+                        };
+                        #[cfg(unix)]
+                        region.require_current_path(&path)?;
+                        if RecordRevision::new(record.compression, record.timestamp, &data, false) != on_disk
+                        {
+                            return Err(WorldDiskError::StaleChunk(pos));
+                        }
                         return Ok(());
                     }
                 }
@@ -3737,6 +3752,37 @@ mod tests {
             Err(WorldDiskError::StaleChunk(POS))
         ));
         assert_eq!(fs::read(&path).unwrap(), newer);
+    }
+
+    #[test]
+    fn exact_chunk_save_refuses_new_publication_seen_after_fence() {
+        let f = Fixture::new();
+        let mut disk = f.open();
+        let mut stored = fresh();
+        disk.save_chunk(&mut stored).unwrap();
+        let old_revision = stored.revision;
+        let (region, path) = f.region(POS);
+        let mut writer = RegionFile::open_for_update(&path, region).unwrap();
+        let old = writer.read_chunk(POS).unwrap().unwrap();
+        let ChunkPayload::Inline(data) = old.payload else {
+            panic!("expected inline test record");
+        };
+        let result = disk.save_chunk_with_fences(
+            &mut stored,
+            |_| panic!("no directory publication for a matched record"),
+            |held| {
+                held.confirm_current_data()?;
+                writer.write_chunk(POS, old.compression, old.timestamp ^ 1, &data)
+            },
+        );
+        assert!(matches!(result, Err(WorldDiskError::StaleChunk(POS))));
+        assert_eq!(stored.revision, old_revision);
+        drop(writer);
+        let mut current = load(&mut disk).unwrap().unwrap();
+        assert_ne!(current.revision, old_revision);
+        let before = fs::read(&path).unwrap();
+        disk.save_chunk(&mut current).unwrap();
+        assert_eq!(fs::read(path).unwrap(), before);
     }
 
     #[test]
