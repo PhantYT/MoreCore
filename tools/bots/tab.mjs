@@ -1294,8 +1294,10 @@ try {
     await complete(admin, facingPrefix + 'f', facingPrefix.length, 1, ['facing'])
     if (version === '1.16.5') {
       await expectCommand(admin, facingPrefix + 'facing 0 64 4', /Camera-only rotation requires a modern target/)
+      await expectCommand(admin, facingPrefix + 'facing ^4 ^4 ^4', /Camera-only rotation requires a modern target/)
+      console.log(`PASS ${version}: local-facing rotation refused for legacy camera`)
     } else {
-      await expectCommand(admin, '/tp 0.5 64 0.5', /commands.teleport.success.location.single/)
+      await expectCommand(admin, '/tp 0.5 64 0.5 0 0', /commands.teleport.success.location.single/)
       await until(() => admin.x === 0.5 && admin.z === 0.5, 'Facing issuer not at the precise origin')
       await expectCommand(admin, `/tp ${guest.username} 4.5 64 0.5`, /commands.teleport.success.location.single/)
       await until(() => guest.x === 4.5 && guest.z === 0.5, 'Facing target not at the precise origin')
@@ -1306,7 +1308,7 @@ try {
       guest.client.on('player_rotation', onFacingAngle)
       guest.client.on('position', onFacingPosition)
       await expectCommand(guest, `/rotate ${admin.username} facing 0 64 4`, /command.unknown.command/)
-      await expectCommand(admin, facingPrefix + 'facing ^ ^ ^1', /Invalid facing coordinates/)
+      await expectCommand(admin, facingPrefix + 'facing ^ ~ ^1', /without mixing coordinate types/)
       await expectCommand(admin, facingPrefix + 'facing 30000000 64 4', /Coordinates outside the world/)
       await expectCommand(admin, facingPrefix + 'facing 4 64 4', /commands.rotate.success/)
       await until(() => facingPackets.some(p => p.yaw === 0 && p.pitch === 0),
@@ -1314,10 +1316,13 @@ try {
       await expectCommand(admin, facingPrefix + 'facing ~ ~4 ~', /commands.rotate.success/)
       await until(() => facingPackets.some(p => p.yaw === 90 && p.pitch === -45),
         'Relative facing used the wrong origin or aim anchor')
-      assert.equal(facingPackets.length, 2)
+      await expectCommand(admin, facingPrefix + 'facing ^4 ^4 ^4', /commands.rotate.success/)
+      await until(() => facingPackets.some(p => p.yaw === 0 && p.pitch === -45),
+        'Local facing used the wrong source axes or target anchor')
+      assert.equal(facingPackets.length, 3)
       assert.deepEqual([guest.x, guest.z], [4.5, 0.5])
       assert.equal(facingTeleports.length, 0, 'Facing rotation synchronized position')
-      guest.client.off('player_rotation', onFacingAngle)
+      console.log(`PASS ${version}: local-facing source axes, target feet, mixed refusal, no position packet`)
       const faceEntity = facingPrefix + 'facing entity '
       const faceAnchor = faceEntity + admin.username + ' '
       await complete(admin, facingPrefix + 'facing e', (facingPrefix + 'facing ').length, 1, ['entity'])
@@ -1342,7 +1347,8 @@ try {
           packet.entity_feet_eyes], [0, 0.5, 0.5, true, admin.entityId, j === 0 ? 0 : 1])
         assert(Math.abs(packet.y - [64, 65.62, 65.27][j]) < 0.001, 'Wrong feet/eyes fallback')
       }
-      assert.equal(facingPackets.length, 2, 'Entity facing used numeric rotation instead of native look-at')
+      assert.equal(facingPackets.length, 3, 'Entity facing used numeric rotation instead of native look-at')
+      guest.client.off('player_rotation', onFacingAngle)
       assert.equal(facingTeleports.length, 0, 'Entity facing synchronized position')
       assert.deepEqual([guest.x, guest.z], [4.5, 0.5])
       guest.client.off('face_player', onLook)

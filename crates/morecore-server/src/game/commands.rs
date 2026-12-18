@@ -6689,7 +6689,7 @@ fn teleport_rotation(raw: [&str; 2], yaw: f32, pitch: f32) -> Option<(f32, f32)>
 }
 
 fn rotate_facing_coordinates(raw: [&str; 3], origin: [f64; 3]) -> Result<[f64; 3], &'static str> {
-    // Brigadier accepts decimal coordinates; this bounded form omits local ^ coordinates.
+    // This world-coordinate branch accepts decimal and tilde coordinates.
     if raw.iter().any(|axis| {
         let spelled = axis.strip_prefix('~').unwrap_or(axis);
         !spelled
@@ -6706,6 +6706,20 @@ fn rotate_facing_coordinates(raw: [&str; 3], origin: [f64; 3]) -> Result<[f64; 3
         }
     }
     Ok(pos)
+}
+
+fn rotate_facing_pose(
+    raw: [&str; 3],
+    origin: [f64; 3],
+    rotation: (f32, f32),
+    feet: [f64; 3],
+) -> Result<(f32, f32), &'static str> {
+    let point = if raw.iter().any(|axis| axis.starts_with('^')) {
+        teleport_coordinate_basis(raw, origin, rotation)?
+    } else {
+        rotate_facing_coordinates(raw, origin)?
+    };
+    Ok(rotate_facing_angles(feet, point))
 }
 
 fn rotate_facing_angles(feet: [f64; 3], destination: [f64; 3]) -> (f32, f32) {
@@ -6806,14 +6820,17 @@ fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
                 );
                 return;
             }
-            let destination = match rotate_facing_coordinates([x, y, z], pos) {
-                Ok(destination) => destination,
+            let rotation = match src {
+                Source::Player(source) => (g.player(source).yaw, g.player(source).pitch),
+                Source::Console => (0.0, 0.0),
+            };
+            match rotate_facing_pose([x, y, z], pos, rotation, g.player(id).pos) {
+                Ok(angles) => angles,
                 Err(reason) => {
                     error(g, src, Text::literal(reason));
                     return;
                 }
-            };
-            rotate_facing_angles(g.player(id).pos, destination)
+            }
         }
         _ => {
             error(
@@ -8732,6 +8749,24 @@ mod tests {
         for raw in ["^", "NaN", "1e2", "+2", "30000000"] {
             assert!(rotate_facing_coordinates([raw, "64", "0"], source).is_err());
         }
+    }
+
+    #[test]
+    fn rotate_facing_local_uses_source_basis_and_target_feet() {
+        let origin = [0.5, 64.0, 0.5];
+        let feet = [4.5, 64.0, 0.5];
+        assert_eq!(
+            rotate_facing_pose(["^4", "^4", "^4"], origin, (0.0, 0.0), feet),
+            Ok((0.0, -45.0))
+        );
+        let (yaw, pitch) = rotate_facing_pose(["^", "^", "^4"], origin, (90.0, -30.0), feet).unwrap();
+        assert!((yaw - 90.0).abs() < 1e-5);
+        assert!((pitch + 15.0).abs() < 1e-5);
+        assert!(rotate_facing_pose(["^", "~", "^1"], origin, (0.0, 0.0), feet).is_err());
+        assert_eq!(
+            rotate_facing_pose(["^30000000", "^", "^"], origin, (0.0, 0.0), feet),
+            Err("Coordinates outside the world")
+        );
     }
 
     #[test]
