@@ -219,7 +219,15 @@ impl StorageIo {
     /// Flush accepted jobs at shutdown (not from a normal tick). The caller can inspect each error.
     pub fn finish(mut self) -> io::Result<Vec<Completion>> {
         self.close()?;
-        Ok(self.done.try_iter().collect())
+        let completions: Vec<_> = self.done.try_iter().collect();
+        if completions.len() != self.pending {
+            return Err(io::Error::other(format!(
+                "world IO completion count mismatch: expected {}, received {}",
+                self.pending,
+                completions.len()
+            )));
+        }
+        Ok(completions)
     }
 
     fn close(&mut self) -> io::Result<()> {
@@ -820,6 +828,42 @@ mod tests {
             }
             _ => panic!("write failure did not return the original snapshot"),
         }
+    }
+
+    #[test]
+    fn shutdown_refuses_success_with_missing_world_io_completion() {
+        let (tx, rx) = crossbeam_channel::bounded::<Job>(2);
+        let (events, done) = crossbeam_channel::unbounded();
+        let join = std::thread::spawn(move || {
+            let (ticket, _) = rx.recv().unwrap();
+            assert!(
+                events
+                    .send(Completion {
+                        ticket,
+                        result: Ok(DiskReply::Player(None)),
+                    })
+                    .is_ok()
+            );
+            // Clean worker exit without acknowledging the second accepted request.
+            let _ = rx.recv().unwrap();
+        });
+        let mut io = StorageIo {
+            tx: Some(tx),
+            done,
+            join: Some(join),
+            next: 0,
+            pending: 0,
+            capacity: 2,
+        };
+        let first = io.submit(DiskWork::LoadPlayer(123)).map_err(|e| e.why).unwrap();
+        let second = io.submit(DiskWork::LoadPlayer(456)).map_err(|e| e.why).unwrap();
+        assert_ne!(first, second);
+        let error = io
+            .finish()
+            .err()
+            .expect("drain cannot acknowledge a missing completion");
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(error.to_string().contains("expected 2, received 1"));
     }
 
     #[test]
