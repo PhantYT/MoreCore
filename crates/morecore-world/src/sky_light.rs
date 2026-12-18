@@ -203,6 +203,10 @@ pub fn calculate(center: &Chunk, neighbors: &[Option<Arc<Chunk>>; 9]) -> Vec<Lig
             })
         }
     });
+    calculate_from_chunks(center, chunks)
+}
+
+pub(crate) fn calculate_from_chunks(center: &Chunk, chunks: [Option<&Chunk>; 9]) -> Vec<LightLayer> {
     let layers = center.sections().len() + 2;
     let height = layers * CHUNK_SIDE;
     let mut floors = [(height, 0); PLANE];

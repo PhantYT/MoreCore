@@ -593,6 +593,47 @@ pub fn stage_owned_plains_ocean_coast(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedOverworldLightError {
+    Dependencies(GenerationDependencyError),
+    InvalidSlot(ChunkPos),
+}
+
+/// Recompute both light channels for one owned Overworld center from all
+/// nine terrain snapshots. Require the native direct Light-stage observations
+/// and exact geometry first. Only the center receives updated light;
+/// stage/status publication and live world writes are not part of this hook.
+pub fn relight_owned_overworld_center(
+    center: ChunkPos,
+    chunks: &mut [crate::Chunk; 9],
+    observed: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<(), OwnedOverworldLightError> {
+    use OwnedOverworldLightError::*;
+    use morecore_types::Dimension;
+
+    check_direct_dependencies(GenerationStage::Light, center, observed).map_err(Dependencies)?;
+    let dim = Dimension::Overworld;
+    for (index, chunk) in chunks.iter().enumerate() {
+        // The direct dependency check refused overflow for the entire 3×3.
+        let expected = ChunkPos::new(
+            center.x + (index as i32 % 3 - 1),
+            center.z + (index as i32 / 3 - 1),
+        );
+        if chunk.pos() != expected
+            || chunk.dimension() != dim
+            || chunk.min_y() != dim.min_y()
+            || chunk.height() != dim.height()
+        {
+            return Err(InvalidSlot(expected));
+        }
+    }
+    let sky =
+        crate::sky_light::calculate_from_chunks(&chunks[4], std::array::from_fn(|slot| Some(&chunks[slot])));
+    crate::block_light::relight_complete_center(chunks).ok_or(InvalidSlot(center))?;
+    chunks[4].replace_sky_light(sky);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -771,6 +812,42 @@ mod tests {
             assert_eq!(chunk.block(-8, 62, z), water);
             assert_eq!(chunk.block(-8, 63, z), BlockState::AIR);
         }
+    }
+
+    #[test]
+    fn owned_overworld_light_checks_all_slots_and_commits_both_channels_only_at_center() {
+        use morecore_data::BlockState;
+        use morecore_types::Dimension;
+
+        let center = ChunkPos::new(-1, -1);
+        let dim = Dimension::Overworld;
+        let mut chunks = std::array::from_fn(|i| {
+            let pos = ChunkPos::new(center.x + i as i32 % 3 - 1, center.z + i as i32 / 3 - 1);
+            crate::Chunk::new_in_dimension(pos, dim.min_y(), dim.height(), 0, dim)
+        });
+        let stone = BlockState::default_of("stone").unwrap();
+        let glowstone = BlockState::default_of("glowstone").unwrap();
+        chunks[4].set_block_deferred_light(-8, 64, -8, stone).unwrap();
+        chunks[5].set_block_deferred_light(0, 64, -8, glowstone).unwrap();
+        let last = chunks[8].pos();
+        let mut wrong_slot = chunks.clone();
+        wrong_slot.swap(7, 8);
+        assert!(matches!(
+            relight_owned_overworld_center(center, &mut wrong_slot, |_| Some(InitializeLight)),
+            Err(OwnedOverworldLightError::InvalidSlot(pos)) if pos == chunks[7].pos()
+        ));
+        assert!(matches!(
+            relight_owned_overworld_center(center, &mut chunks, |pos| (pos != last)
+                .then_some(InitializeLight)),
+            Err(OwnedOverworldLightError::Dependencies(_))
+        ));
+        assert_eq!(chunks[4].sky_light_at(-8, 63, -8), 15);
+        assert_eq!(chunks[4].block_light_at(-1, 64, -8), 0);
+        let untouched = chunks[5].block_light().to_vec();
+        relight_owned_overworld_center(center, &mut chunks, |_| Some(InitializeLight)).unwrap();
+        assert_eq!(chunks[4].sky_light_at(-8, 63, -8), 14);
+        assert_eq!(chunks[4].block_light_at(-1, 64, -8), 14);
+        assert_eq!(chunks[5].block_light(), untouched);
     }
 
     #[test]
