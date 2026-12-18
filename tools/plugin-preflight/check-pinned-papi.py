@@ -1,14 +1,19 @@
 """Static-only candidate gate; does not initialize or execute PlaceholderAPI."""
 from hashlib import sha256
 from pathlib import Path
+import argparse
 import os
+import re
 import subprocess
-import sys
 import tempfile
 from zipfile import ZipFile
 
 SIZE = 159446
 PIN = "8abc7422e2db496a35b7df0e8a9a1facf2938d1169c7ff43bde8635bc9902406"
+RUNTIME_SIZE = 1160690
+RUNTIME_PIN = "fde03259f5af6938f3c33eeb4d814000a1adabf1d2304ce14970be81f609a437"
+METRICS = "me.clip.placeholderapi.metrics.bukkit.Metrics"
+METRICS_BASE = "me.clip.placeholderapi.metrics.MetricsBase"
 MAIN = "me.clip.placeholderapi.PlaceholderAPIPlugin"
 API = "me.clip.placeholderapi.PlaceholderAPI"
 SAFETY = "me.clip.placeholderapi.util.ExpansionSafetyCheck"
@@ -19,11 +24,41 @@ def require(condition, reason):
         raise SystemExit(f"PlaceholderAPI static preflight refused: {reason}")
 
 
-def check(archive, java):
+def check_startup_guards(report):
+    # Exact disassembly witnesses for this pin, not a generic control-flow proof.
+    def witness(*lines):
+        return r"\n".join(r" +" + line for line in lines)
+
+    guards = {
+        "eCloud disabled branch": witness(
+            r"32: invokevirtual .*PlaceholderAPIConfig.isCloudEnabled:.*",
+            r"35: ifeq +45", r"38: aload_0", r"39: invokevirtual .*getCloudExpansionManager:.*",
+            r"42: invokevirtual .*CloudExpansionManager.load:.*", r"45: aload_0"),
+        "updater disabled branch": witness(
+            r"49: invokevirtual .*PlaceholderAPIConfig.checkUpdates:.*",
+            r"52: ifeq +66", r"55: new .*UpdateChecker.*",
+            r"58: dup", r"59: aload_0", r"60: invokespecial .*UpdateChecker.*",
+            r"63: invokevirtual .*UpdateChecker.fetch:.*", r"66: return"),
+        "absent expansions path returns before URL": witness(
+            r"26: ldc .*String expansions", r"28: invokespecial .*java/io/File.*",
+            r"31: astore_1", r"32: aload_1", r"33: invokevirtual .*java/io/File.exists:.*",
+            r"36: ifne +41", r"39: iconst_0", r"40: ireturn", r"41: new .*java/net/URI"),
+        "bStats disabled branch": witness(
+            r"126: iload +4", r"128: ifeq +135", r"131: aload_0",
+            r"132: invokespecial .*startSubmitting:.*", r"135: return"),
+    }
+    for name, evidence in guards.items():
+        require(re.search(evidence, report), f"missing exact startup guard: {name}")
+    require("String bStats" in report and "String serverUuid" in report
+            and "String enabled" in report, "missing bStats configuration entries")
+
+
+def check(archive, java, runtime):
     require(archive.is_file() and not archive.is_symlink(), "expected a local regular JAR")
+    size, pin = (RUNTIME_SIZE, RUNTIME_PIN) if runtime else (SIZE, PIN)
     with archive.open("rb") as stream:
-        data = stream.read(SIZE + 1)
-    require(len(data) == SIZE and sha256(data).hexdigest() == PIN, "release pin mismatch")
+        data = stream.read(size + 1)
+    require(len(data) == size and sha256(data).hexdigest() == pin, "release pin mismatch")
     with tempfile.TemporaryDirectory(prefix="morecore-papi-static-") as tmp:
         staged = Path(tmp) / "pinned.jar"
         staged.write_bytes(data)
@@ -39,16 +74,22 @@ def check(archive, java):
                     bytes.fromhex("cafebabe00000034"), "not the expected Java 8 main header")
             require(all(line in read("config.yml") for line in ("check_updates: true", "cloud_enabled: true",
                         "detect_malicious_expansions: true")), "network-related config defaults differ")
+            bundled = {name.replace(".", "/") + ".class" for name in (METRICS, METRICS_BASE)}
+            bundled.add("me/clip/placeholderapi/libs/kyori/adventure/platform/bukkit/BukkitAudiences.class")
+            require((bundled <= set(jar.namelist())) if runtime else bundled.isdisjoint(jar.namelist()),
+                    "bundled runtime class layout differs")
+        classes = [MAIN, API, SAFETY, *([METRICS, METRICS_BASE] if runtime else [])]
         # Java runs the JDK disassembler module; the artifact is data for javap, not JVM classpath.
         report = subprocess.run([java, "-m", "jdk.jdeps/com.sun.tools.javap.Main",
-                                 "-classpath", staged, "-p", "-s", "-c", MAIN, API, SAFETY],
+                                 "-classpath", staged, "-p", "-s", "-c", *classes],
                                 cwd=tmp, env={"PATH": os.defpath, "LANG": "C", "LC_ALL": "C"},
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                 encoding="utf-8", timeout=20, check=True).stdout
         for anchor in (
             "UniversalScheduler.getScheduler:", "ExpansionSafetyCheck.runChecks:()Z",
             "BukkitAudiences.create:", "BukkitAudiences.close:", "UpdateChecker.fetch:()V",
-            "CloudExpansionManager.load:()V", "org/bstats/bukkit/Metrics.",
+            "CloudExpansionManager.load:()V",
+            f"{METRICS.replace('.', '/') if runtime else 'org/bstats/bukkit/Metrics'}.",
             "java/net/URL.openConnection:", "PlaceholderAPIConfig.detectMaliciousExpansions:()Z",
             "TaskScheduler.cancelTasks:", "public void onLoad();", "public void onEnable();",
             "public void onDisable();", "public static java.lang.String setPlaceholders("
@@ -56,10 +97,17 @@ def check(archive, java):
             "descriptor: (Lorg/bukkit/OfflinePlayer;Ljava/lang/String;)Ljava/lang/String;",
         ):
             require(anchor in report, f"missing ABI marker {anchor}")
+        if runtime:
+            check_startup_guards(report)
+            print("PASS: shaded PlaceholderAPI 2.12.3 pin and four exact startup guards; not launched.")
+            return
     print("PASS: PlaceholderAPI 2.12.3 exact static pin, lifecycle/egress blockers and public parse ABI; not launched.")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: check-pinned-papi.py /absolute/PlaceholderAPI.jar /absolute/jdk/bin/java")
-    check(Path(sys.argv[1]).absolute(), Path(sys.argv[2]).resolve(strict=True))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime", action="store_true", help="inspect the official shaded GitHub release")
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("java", type=Path)
+    args = parser.parse_args()
+    check(args.archive.absolute(), args.java.resolve(strict=True), args.runtime)

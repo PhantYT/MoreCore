@@ -494,22 +494,35 @@ node tools/bots/owned-java.mjs target/release/morecore /absolute/jdk/bin/java
 [Официальный релиз 2.12.3](https://github.com/PlaceholderAPI/PlaceholderAPI/releases/tag/2.12.3):
 [архив Maven](https://repo.extendedclip.com/releases/me/clip/placeholderapi/2.12.3/placeholderapi-2.12.3.jar)
 и [контрольная сумма издателя](https://repo.extendedclip.com/releases/me/clip/placeholderapi/2.12.3/placeholderapi-2.12.3.jar.sha256).
-Проверены 159 446 байт, точный SHA-256, Bukkit-описатель, Java 8 major
+Maven-архив (159 446 байт) **не предназначен для первого запуска**: в нём
+нет bStats и BukkitAudiences. Официальный
+[сборочный JAR релиза](https://github.com/PlaceholderAPI/PlaceholderAPI/releases/download/2.12.3/PlaceholderAPI-2.12.3.jar)
+содержит перемещённые внутрь пакеты зависимостей. Он занимает 1 160 690
+байт, SHA-256 fde03259f5af6938f3c33eeb4d814000a1adabf1d2304ce14970be81f609a437
+совпадает с [digest в API релиза](https://api.github.com/repos/PlaceholderAPI/PlaceholderAPI/releases/tags/2.12.3).
+
+Проверены точные SHA-256 обоих архивов, Bukkit-описатели, Java 8 major
 основного класса (не нижняя граница для всех зависимостей), сигнатура
 `setPlaceholders(OfflinePlayer, String)` и вызовы жизненного цикла.
 
 ```sh
-python3 tools/plugin-preflight/check-pinned-papi.py /absolute/PlaceholderAPI.jar /absolute/jdk/bin/java
+python3 tools/plugin-preflight/check-pinned-papi.py /absolute/PlaceholderAPI-maven.jar /absolute/jdk/bin/java
+python3 tools/plugin-preflight/check-pinned-papi.py --runtime /absolute/PlaceholderAPI-2.12.3.jar /absolute/jdk/bin/java
 ```
 
 Команда читает архив и разбирает байткод штатным `javap`, не загружает
 классы плагина и не запускает его. В штатной конфигурации включены
 обновления и eCloud, bStats создаётся в `onEnable`, а проверка безопасности
 расширений в `onLoad` содержит сетевой вызов. Для первого прогона нужен
-отдельный профиль без исходящей сети со своим пустым каталогом расширений,
-отключёнными updater/eCloud/bStats и проверкой, что в пустом каталоге
-`onLoad` не обращается в сеть. Не отключать проверку расширений ради
-поддержки произвольных архивов. Кроме Bukkit-команды и событий нужны
+отдельный профиль без исходящей сети. В чистом одноразовом корне до
+`onLoad` путь `plugins/PlaceholderAPI/expansions` должен **отсутствовать**:
+ветвь проверяет `File.exists()`, поэтому заранее созданная пустая папка
+не подходит. В `plugins/PlaceholderAPI/config.yml`
+`detect_malicious_expansions` оставлять включённым, а `check_updates`
+и `cloud_enabled` явно задать `false`. В отдельном
+`plugins/bStats/config.yml` задать `enabled: false` и фиктивный `serverUuid`. Не добавлять архивы расширений даже после
+`onLoad`. Статически проверены четыре ветви в точном сборочном JAR,
+но это не доказательство отсутствия всех сетевых вызовов. Кроме Bukkit-команды и событий нужны
 планировщик и `BukkitAudiences` (создание и закрытие).
 
 Критерий первого прогона: настоящий плагин проходит load/enable/disable
