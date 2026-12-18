@@ -67,6 +67,12 @@ pub enum WorldDiskError {
     InvalidRetainedChestImage(BlockPos),
     #[error("chunk belongs to {actual:?}, not the opened dimension {expected:?}")]
     WrongDimension { actual: Dimension, expected: Dimension },
+    #[error("chunk geometry ({min_y}, {height}) is not the native Anvil envelope for {dimension:?}")]
+    WrongGeometry {
+        dimension: Dimension,
+        min_y: i32,
+        height: u32,
+    },
 }
 
 /// Retains the NBT document and the revision from which edits were made. Generated chunks have no
@@ -1051,14 +1057,25 @@ impl WorldDisk {
         sync_directory: impl FnMut(&Path) -> io::Result<()>,
         confirm_current_data: impl FnOnce(&mut RegionFile) -> io::Result<()>,
     ) -> Result<(), WorldDiskError> {
-        let actual = stored.chunk().dimension();
+        let chunk = stored.chunk();
+        let actual = chunk.dimension();
         if actual != self.dimension {
             return Err(WorldDiskError::WrongDimension {
                 actual,
                 expected: self.dimension,
             });
         }
-        let pos = stored.chunk().pos();
+        // A 128-high Nether generation preview is not a persistable
+        // chunk. Validate the full envelope before creating any directories.
+        let (min_y, height) = (chunk.min_y(), chunk.height());
+        if (min_y, height) != (actual.min_y(), actual.height()) {
+            return Err(WorldDiskError::WrongGeometry {
+                dimension: actual,
+                min_y,
+                height,
+            });
+        }
+        let pos = chunk.pos();
         let region_pos = RegionPos::from_chunk(pos);
         let region_dir = self.region_dir(false)?;
         let path = region_dir.join(region_pos.file_name());
@@ -2391,6 +2408,39 @@ mod tests {
             Err(WorldDiskError::Io(err)) if err.kind() == io::ErrorKind::InvalidData
         ));
         assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn managed_disk_rejects_non_native_chunk_envelopes_before_creating_region() {
+        let f = Fixture::new();
+        let dim = Dimension::Nether;
+        let mut disk = WorldDisk::open_in_dimension(&f.0, dim).unwrap();
+        for (min_y, height) in [
+            (dim.min_y(), dim.logical_height()),
+            (dim.min_y() + 16, dim.height()),
+        ] {
+            let mut chunk = StoredChunk::new(Chunk::new_in_dimension(POS, min_y, height, biome(), dim));
+            assert!(matches!(
+                disk.save_chunk(&mut chunk),
+                Err(WorldDiskError::WrongGeometry { dimension, min_y: bad_y, height: bad_height })
+                    if dimension == dim && (bad_y, bad_height) == (min_y, height)
+            ));
+            assert!(chunk.revision.is_none());
+            assert!(!f.0.join("DIM-1").exists());
+        }
+
+        let mut native = Chunk::new_in_dimension(POS, dim.min_y(), dim.height(), biome(), dim);
+        let y = dim.min_y() + dim.height() as i32 - 1;
+        native.set_block(0, y, 0, stone());
+        disk.save_chunk(&mut StoredChunk::new(native)).unwrap();
+        drop(disk);
+        let mut reopened = WorldDisk::open_in_dimension(&f.0, dim).unwrap();
+        let saved = reopened
+            .load_chunk(POS, dim.min_y(), dim.height(), biome())
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.chunk().block(0, y, 0), stone());
+        assert!(!saved.chunk().has_skylight());
     }
 
     #[test]
