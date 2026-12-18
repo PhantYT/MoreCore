@@ -7,6 +7,35 @@ import warnings
 import zipfile
 
 
+# Fixed JarFile oracle: reads entry headers, never defines or initializes classes.
+JAR_FILE_ORACLE = """
+import java.io.DataInputStream;
+import java.io.File;
+import java.util.jar.JarFile;
+import java.util.zip.ZipFile;
+
+class PaperJarFileOracle {
+    public static void main(String[] args) throws Exception {
+        var runtime = Runtime.Version.parse(args[1]);
+        try (var jar = new JarFile(new File(args[0]), false, ZipFile.OPEN_READ, runtime)) {
+            for (int i = 2; i < args.length; i++) {
+                var name = args[i].replace('.', '/') + ".class";
+                var entry = jar.getJarEntry(name);
+                var actual = entry.getRealName();
+                var version = actual.equals(name) ? "base" : actual.split("/", 4)[2];
+                try (var in = new DataInputStream(jar.getInputStream(entry))) {
+                    if (in.readInt() != 0xcafebabe) throw new IllegalStateException("class magic");
+                    int minor = in.readUnsignedShort();
+                    int major = in.readUnsignedShort();
+                    System.out.printf("%s,major:%d,minor:%d,entry-version:%s%n", args[i], major, minor, version);
+                }
+            }
+        }
+    }
+}
+"""
+
+
 HERE = Path(__file__).resolve().parent
 VALID = (b"name: LogicNet\nmain: net.acme.LogicNet\nversion: 1.00\napi-version: 1.21\n"
          b"depend: [Vocabulary]\nsoftdepend:\n - Reports\nloadbefore: [After]\n")
@@ -293,6 +322,30 @@ dependencies:
         expect(archive("paper-loader-bad-header", [paper_yml] + role_classes[:2] +
                        [("net/acme/Loader.class", b"bad class")]), paper_entrypoints=True,
                reason="loader: invalid-main-class-magic")
+        # Differing eligible releases per role, including an inactive manifest
+        # and a noncanonical numeric directory JDK JarFile must ignore.
+        names = ["net.acme.LogicNet", "net.acme.Init", "net.acme.Loader"]
+        roles = ["main", "bootstrapper", "loader"]
+        oracle = root / "PaperJarFileOracle.java"
+        oracle.write_text(JAR_FILE_ORACLE, encoding="utf-8")
+        subprocess.run([javac, "--release", "17", "-d", str(classes), str(oracle)],
+                       check=True, timeout=30)
+        versioned = [(f"META-INF/versions/{release}/{path}", data) for release, (path, data) in
+                     zip(("17", "18", "19"), role_classes)]
+        noncanonical = (f"META-INF/versions/019/{entry_name}", b"must be ignored")
+        no_multirelease = (manifest[0], b"Manifest-Version: 1.0\r\nMulti-Release: false\r\n\r\n")
+        for enabled, manifest_entry in [(True, manifest), (False, no_multirelease)]:
+            fixture = archive(f"paper-jarfile-oracle-{enabled}",
+                              [paper_yml, manifest_entry, *role_classes, *versioned, noncanonical])
+            for release in (17, 18, 19, 21):
+                selected = subprocess.run([java, "-cp", str(classes), "PaperJarFileOracle",
+                                           str(fixture), str(release), *names],
+                                          check=True, capture_output=True, text=True, timeout=10)
+                lines = selected.stdout.splitlines()
+                assert len(lines) == len(roles), selected.stdout
+                expect(fixture, ["format=paper-effective-entrypoints", f"target-java={release}",
+                                 *(f"{role}={line}" for role, line in zip(roles, lines))],
+                       paper_entrypoints=True, effective=release)
         paper_cases = [
             ("paper-absent-root", [root_yml]),
             ("paper-duplicate-root", [("paper-plugin.yml", modern), ("paper-plugin.yml", modern)]),
@@ -306,7 +359,7 @@ dependencies:
         ]
         for name, entries in paper_cases:
             expect(archive(name, entries), paper=True)
-        print(f"Plugin descriptor inspector: {47 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {55 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":
