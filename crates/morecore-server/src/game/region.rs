@@ -50,6 +50,29 @@ const UNLOAD_INTERVAL_TICKS: u64 = 200;
 /// Bound per-plot simulation checks in crowded regions.
 const TERRAIN_VIEWERS_PER_PROBE: usize = 32;
 
+/// Bound discovered stationary item plate contacts before sorting them for publication.
+const STATIONARY_PLATE_CONTACT_LIMIT: usize = 32;
+
+fn bounded_stationary_plate_contacts(
+    slots: &mut [BlockPos; STATIONARY_PLATE_CONTACT_LIMIT],
+    positions: impl Iterator<Item = BlockPos>,
+    mut admits: impl FnMut(BlockPos) -> bool,
+) -> &[BlockPos] {
+    let mut len = 0;
+    for pos in positions {
+        if !slots[..len].contains(&pos) && admits(pos) {
+            slots[len] = pos;
+            len += 1;
+            if len == STATIONARY_PLATE_CONTACT_LIMIT {
+                break;
+            }
+        }
+    }
+    let contacts = &mut slots[..len];
+    contacts.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+    contacts
+}
+
 /// Work for the global phase, which runs after all regions finished their tick.
 #[derive(Debug)]
 pub enum GlobalTask {
@@ -673,27 +696,21 @@ impl Region {
         if !ctx.config.experimental_pressure_plates || !ctx.config.experimental_ground_items {
             return;
         }
-        let mut candidates = Vec::new();
-        for pos in self
-            .ground_items
-            .iter()
-            .filter_map(|item| item.stationary_plate_cell(ctx.tick))
-        {
-            if !candidates.contains(&pos)
-                && self.may_use(pos.chunk())
-                && self
-                    .chunks
-                    .loaded_terrain_block(pos)
-                    .is_some_and(|s| wooden_accepts_items(s) && powered(s) == Some(false))
-            {
-                candidates.push(pos);
-                if candidates.len() == 32 {
-                    break;
-                }
-            }
-        }
-        candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
-        for pos in candidates {
+        let mut slots = [BlockPos::new(0, 0, 0); STATIONARY_PLATE_CONTACT_LIMIT];
+        let candidates = bounded_stationary_plate_contacts(
+            &mut slots,
+            self.ground_items
+                .iter()
+                .filter_map(|item| item.stationary_plate_cell(ctx.tick)),
+            |pos| {
+                self.may_use(pos.chunk())
+                    && self
+                        .chunks
+                        .loaded_terrain_block(pos)
+                        .is_some_and(|s| wooden_accepts_items(s) && powered(s) == Some(false))
+            },
+        );
+        for &pos in candidates {
             if let Some(pressed) = self.press_loaded_plate(ctx, pos) {
                 self.notify_block_changes(ctx, &[(pos, pressed)]);
             }
@@ -4193,5 +4210,41 @@ mod tests {
                 .collect::<Vec<_>>(),
             [1, 2]
         );
+    }
+
+    #[test]
+    fn bounded_stationary_plate_contacts_match_original_order_and_checks() {
+        for count in [0, 1, 16, 54, 80] {
+            let positions = (0..count)
+                .rev()
+                .flat_map(|i| {
+                    let pos = BlockPos::new(i % 5 - 2, i / 5 - 3, 10 - i);
+                    [pos, pos]
+                })
+                .collect::<Vec<_>>();
+            let mut original_checks = Vec::new();
+            let mut original = Vec::new();
+            for &pos in &positions {
+                if !original.contains(&pos) {
+                    original_checks.push(pos);
+                    if pos.z % 3 != 0 {
+                        original.push(pos);
+                        if original.len() == 32 {
+                            break;
+                        }
+                    }
+                }
+            }
+            original.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+
+            let mut checks = Vec::new();
+            let mut slots = [BlockPos::new(0, 0, 0); STATIONARY_PLATE_CONTACT_LIMIT];
+            let contacts = bounded_stationary_plate_contacts(&mut slots, positions.into_iter(), |pos| {
+                checks.push(pos);
+                pos.z % 3 != 0
+            });
+            assert_eq!(checks, original_checks);
+            assert_eq!(contacts, original);
+        }
     }
 }
