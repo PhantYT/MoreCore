@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -40,13 +40,21 @@ for (const [dir, correctVault, correctPaper] of [
   }
 }
 
-const name = 'VaultWireOp'
-const id = createHash('md5').update('OfflinePlayer:' + name).digest()
-id[6] = (id[6] & 15) | 48
-id[8] = (id[8] & 63) | 128
-const uuid = id.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+const cases = [
+  { version: '1.16.5', name: 'VaultOpLegacy', guest: 'VaultGuestLegacy', message: 'chat' },
+  { version: '1.21.4', name: 'VaultOpModern', guest: 'VaultGuestModern', message: 'system_chat' },
+  { version: '1.21.11', name: 'VaultOpLatest', guest: 'VaultGuestLatest', message: 'system_chat' }
+]
+const asOperator = ({ name }) => {
+  const id = createHash('md5').update('OfflinePlayer:' + name).digest()
+  id[6] = (id[6] & 15) | 48
+  id[8] = (id[8] & 63) | 128
+  const uuid = id.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+  return { name, uuid, level: 3 }
+}
 await writeFile(join(world, 'eula.txt'), 'eula=true\n')
-await writeFile(join(world, 'ops.json'), JSON.stringify([{ name, uuid, level: 3 }]))
+const opsFile = join(world, 'ops.json')
+await writeFile(opsFile, JSON.stringify(cases.map(asOperator)))
 const clients = []
 let child, done, finished
 try {
@@ -110,27 +118,49 @@ try {
       continue
     }
     await until(() => port && logs.some(line => line.includes('Done (')))
-    const attach = async who => {
-      const c = openClient(port, '1.21.11', who)
+    const attach = async (probe, who) => {
+      const c = openClient(port, probe.version, who)
       clients.push(c)
       let terrain
       const replies = []
       c.client.on('map_chunk', () => { terrain = true })
-      c.client.on('system_chat', packet => replies.push(JSON.stringify(packet)))
+      c.client.on(probe.message, packet => replies.push(JSON.stringify(packet)))
       await until(() => terrain)
       return [c, replies]
     }
-    const [op, opReplies] = await attach(name)
-    op.client.chat('/plugins')
     if (phase === 'enabled') {
-      await until(() => opReplies.some(line => line.includes('Loaded plugins (1): Vault')))
-      op.client.chat('/vault-info')
-      await until(() => opReplies.some(line => line.includes('Vault v1.7.3-b131 Information') && line.includes('SuperPerms')))
-      const [guest, guestReplies] = await attach('VaultWireGuest')
-      guest.client.chat('/vault-info')
-      await until(() => guestReplies.some(line => line.includes('do not have permission for Vault info')))
-      assert.ok(!guestReplies.some(line => line.includes('Vault v1.7.3-b131 Information')))
+      for (const probe of cases) {
+        const [op, opReplies] = await attach(probe, probe.name)
+        op.client.chat('/plugins')
+        await until(() => opReplies.some(line => line.includes('Loaded plugins (1): Vault')))
+        op.client.chat('/vault-info')
+        await until(() => opReplies.some(line => line.includes('Vault v1.7.3-b131 Information') && line.includes('SuperPerms')))
+        const [guest, guestReplies] = await attach(probe, probe.guest)
+        guest.client.chat('/vault-info')
+        await until(() => guestReplies.some(line => line.includes('do not have permission for Vault info')))
+        assert.ok(!guestReplies.some(line => line.includes('Vault v1.7.3-b131 Information')), probe.version)
+        if (!guest.ended) guest.client.end()
+
+        child.stdin.write(`deop ${probe.name}\n`)
+        let revoked = false
+        const end = Date.now() + 5000
+        while (!revoked && Date.now() < end) {
+          const saved = JSON.parse(await readFile(opsFile, 'utf8'))
+          revoked = !saved.some(entry => entry.name === probe.name)
+          if (!revoked) await sleep(20)
+        }
+        assert.ok(revoked, `${probe.version}: operator revocation did not commit`)
+        const cutoff = opReplies.length
+        op.client.chat('/vault-info')
+        await until(() => opReplies.slice(cutoff).some(line => line.includes('do not have permission for Vault info')))
+        assert.ok(!opReplies.slice(cutoff).some(line => line.includes('Vault v1.7.3-b131 Information')), probe.version)
+        if (!op.ended) op.client.end()
+        console.log(`PASS ${probe.version}: pinned Vault /vault-info, guest denied, revoked operator denied`)
+      }
     } else {
+      const latest = cases.at(-1)
+      const [op, opReplies] = await attach(latest, latest.name)
+      op.client.chat('/plugins')
       await until(() => opReplies.some(line => line.includes('Loaded plugins (0)')))
     }
     child.stdin.end('stop\n')
@@ -140,7 +170,7 @@ try {
     await noResidualScratch(child.pid, phase)
     for (const c of clients) if (!c.ended) c.client.end()
   }
-  console.log('PASS: default off, network guard refusals, three wrong pins, real 1.21.11 /vault-info, guest denied, no owned scratch remains')
+  console.log('PASS: default off, network guard refusals, three wrong pins, real three-version /vault-info, guests and revoked operators denied, no owned scratch remains')
 } finally {
   for (const c of clients) if (!c.ended) c.client.end()
   if (child && !finished) {

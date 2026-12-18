@@ -9,7 +9,7 @@ use morecore_protocol::packets::play::{
     PlayerInfoUpdate, SetPlayerRotation, game_event, player_info,
 };
 use morecore_text::{ClickEvent, NamedColor, Text};
-use morecore_types::{BlockPos, ChunkPos, Dimension, GameMode};
+use morecore_types::{BlockPos, ChunkPos, Dimension, GameMode, ProtocolVersion};
 
 use super::{Game, PlayerId, info_entry, join};
 use crate::{
@@ -1804,19 +1804,30 @@ fn reply(g: &mut Game, src: Source, text: Text) {
     }
 }
 
+fn pinned_vault_version(version: ProtocolVersion) -> bool {
+    matches!(
+        version,
+        ProtocolVersion::V1_16_5 | ProtocolVersion::V1_21_4 | ProtocolVersion::V1_21_11
+    )
+}
+
+fn pinned_vault_player_allowed(session: Option<(ProtocolVersion, u8, u8)>) -> bool {
+    session.is_some_and(|(version, session_level, current_level)| {
+        pinned_vault_version(version) && session_level >= 2 && current_level >= 2
+    })
+}
+
 pub(super) fn pinned_vault_reply(g: &mut Game, src: Source, response: Option<String>) {
     if g.stopping {
         return;
     }
     if let Source::Player(i) = src {
-        if !g.index.contains_key(&i) {
-            return;
-        }
-        let player = g.player(i);
-        if player.version != morecore_types::ProtocolVersion::V1_21_11
-            || player.op_level < 2
-            || g.net.access.operator_level(player.profile.uuid) < 2
-        {
+        let session = g.index.contains_key(&i).then(|| {
+            let player = g.player(i);
+            let current = g.net.access.operator_level(player.profile.uuid);
+            (player.version, player.op_level, current)
+        });
+        if !pinned_vault_player_allowed(session) {
             return;
         }
     }
@@ -5554,9 +5565,17 @@ pub(super) fn run_measured(
     if label == "vault-info"
         && g.pinned_vault_active()
         && (src == Source::Console
-            || matches!(src, Source::Player(i) if g.player(i).version == morecore_types::ProtocolVersion::V1_21_11))
+            || matches!(src, Source::Player(i) if pinned_vault_version(g.player(i).version)))
     {
-        if level < 2 {
+        let allowed = match src {
+            Source::Console => true,
+            Source::Player(i) => {
+                let player = g.player(i);
+                let current = g.net.access.operator_level(player.profile.uuid);
+                pinned_vault_player_allowed(Some((player.version, level, current)))
+            }
+        };
+        if !allowed {
             error(
                 g,
                 src,
@@ -7327,6 +7346,19 @@ fn teleport_command(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pinned_vault_clients_recheck_connection_and_both_operator_levels() {
+        use super::{pinned_vault_player_allowed, pinned_vault_version};
+        use morecore_types::ProtocolVersion::{V1_16_5, V1_21_4, V1_21_11};
+        assert!(!pinned_vault_player_allowed(None)); // removed connection
+        for version in [V1_16_5, V1_21_4, V1_21_11] {
+            assert!(pinned_vault_version(version));
+            assert!(pinned_vault_player_allowed(Some((version, 2, 2))));
+            assert!(!pinned_vault_player_allowed(Some((version, 3, 0)))); // revoked while queued
+            assert!(!pinned_vault_player_allowed(Some((version, 0, 3)))); // stale session
+        }
+    }
+
     #[test]
     fn setblock_wall_torch_loss_only_when_known_backing_is_erased() {
         use morecore_data::BlockState;
