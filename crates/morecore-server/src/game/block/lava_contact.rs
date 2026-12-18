@@ -3,7 +3,17 @@
 use morecore_data::BlockState;
 use morecore_types::{BlockPos, Direction};
 
-use super::concrete_contact::{CONTACT_FACES, exposed_wet_stone_slab, free_source};
+use super::concrete_contact::{CONTACT_FACES, exposed_wet_stone_slab};
+
+/// All represented free water levels cool lava, without simulating flow.
+pub fn free_contact_water(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "water"
+}
+
+pub fn contact_water(state: BlockState, side: Direction) -> bool {
+    side != Direction::Down
+        && (free_contact_water(state) || (side.is_horizontal() && exposed_wet_stone_slab(state)))
+}
 
 pub fn product(lava: BlockState, allow_flowing: bool) -> Option<&'static str> {
     if lava.block().name != "lava" {
@@ -26,10 +36,7 @@ pub fn contact(
     let output = product(lava, allow_flowing)?;
     if !CONTACT_FACES.into_iter().any(|side| {
         let neighbor = pos.relative(side);
-        neighbor.chunk() == pos.chunk()
-            && loaded(neighbor).is_some_and(|state| {
-                free_source(state) || (side.is_horizontal() && exposed_wet_stone_slab(state))
-            })
+        neighbor.chunk() == pos.chunk() && loaded(neighbor).is_some_and(|state| contact_water(state, side))
     }) {
         return None;
     }
@@ -114,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_sources_only_with_known_side_or_above_water() {
+    fn exact_source_lava_requires_known_water_at_side_or_above() {
         let p = BlockPos::new(0, 4, 5);
         let lava = BlockState::parse("lava[level=0]").unwrap();
         let lava_flow = BlockState::parse("lava[level=3]").unwrap();
@@ -136,7 +143,7 @@ mod tests {
             );
         }
         assert_eq!(contact(p, lava_flow, |_| Some(water), false), None);
-        assert_eq!(contact(p, lava, |_| Some(water_flow), false), None);
+        assert_eq!(contact(p, lava, |_| Some(water_flow), false), obsidian);
         assert_eq!(contact(p, lava, |_| Some(wet), false), None);
         assert_eq!(contact(p, lava, |_| None, false), None);
     }
@@ -209,7 +216,36 @@ mod tests {
             BlockState::default_of("cobblestone")
         );
         assert_eq!(contact(p, lava_flow, |_| Some(water), false), None);
-        assert_eq!(contact(p, lava_flow, |_| Some(water_flow), true), None);
+        assert_eq!(
+            contact(p, lava_flow, |_| Some(water_flow), true),
+            BlockState::default_of("cobblestone")
+        );
         assert_eq!(contact(p, lava_falling, |_| Some(water), true), None);
+    }
+    #[test]
+    fn falling_free_water_cools_lava_only_on_existing_contact_faces() {
+        let p = BlockPos::new(4, 9, 5);
+        let source = BlockState::parse("lava[level=0]").unwrap();
+        let flow = BlockState::parse("lava[level=7]").unwrap();
+        let falling_lava = BlockState::parse("lava[level=8]").unwrap();
+        for level in 0..=15 {
+            let water = BlockState::parse(&format!("water[level={level}]")).unwrap();
+            for side in Direction::ALL {
+                let read = |q| (q == p.relative(side)).then_some(water);
+                let visible = side != Down;
+                assert_eq!(contact_water(water, side), visible);
+                assert_eq!(
+                    contact(p, source, read, false),
+                    visible.then(|| BlockState::parse("obsidian").unwrap())
+                );
+                assert_eq!(
+                    contact(p, flow, read, true),
+                    visible.then(|| BlockState::parse("cobblestone").unwrap())
+                );
+                assert_eq!(contact(p, flow, read, false), None);
+                assert_eq!(contact(p, falling_lava, read, true), None);
+            }
+        }
+        assert!(!free_contact_water(BlockState(u16::MAX)));
     }
 }

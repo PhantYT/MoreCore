@@ -2533,7 +2533,8 @@ impl Region {
                 .filter(|&(pos, new)| {
                     ((farmland_contact && block::concrete_contact::free_source(new))
                         || (lava_contact
-                            && (block::concrete_contact::contact_source(new)
+                            && (block::lava_contact::free_contact_water(new)
+                                || block::concrete_contact::contact_source(new)
                                 || block::lava_contact::product(new, allow_flowing).is_some()))
                         || (basalt_contact
                             && (matches!(new.block().name, "blue_ice" | "soul_soil")
@@ -2610,8 +2611,8 @@ impl Region {
 
     /// Reconcile only the immediate loaded cells touched by a real source edit.
     fn cool_contact_lava(&mut self, ctx: &Shared<'_>, edits: &[(BlockPos, BlockState)]) {
-        use block::concrete_contact::{CONTACT_FACES, contact_source, free_source};
-        use block::lava_contact::contact;
+        use block::concrete_contact::{CONTACT_FACES, contact_source};
+        use block::lava_contact::{contact, contact_water, free_contact_water};
 
         let allow_flowing = ctx.config.experimental_flowing_lava_water_contact;
         let loaded = |pos: BlockPos| {
@@ -2624,9 +2625,9 @@ impl Region {
             if loaded(pos) != Some(new) {
                 continue;
             }
-            if contact_source(new) {
+            if free_contact_water(new) || contact_source(new) {
                 for side in CONTACT_FACES {
-                    if !side.is_horizontal() && !free_source(new) {
+                    if !contact_water(new, side) {
                         continue;
                     }
                     let lava = pos.relative(side.opposite());
