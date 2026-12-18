@@ -1703,7 +1703,7 @@ impl Game {
                 .mark_fed(self.tick);
             passive_fixture::ViewUpdate::Fed
         } else {
-            if !entity.face_actor(p.pos, self.tick) {
+            if !entity.face_actor(eyes, self.tick) {
                 return;
             }
             passive_fixture::ViewUpdate::Look

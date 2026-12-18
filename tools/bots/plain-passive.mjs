@@ -55,13 +55,13 @@ function enter (version, username) {
   viewer.client.on('packet', (packet, meta) => {
     if (meta.name === kind && packet.type === type) {
       viewer.events.push({ event: 'chicken', id: packet.entityId, uuid: packet.objectUUID ?? packet.entityUUID,
-        pos: [packet.x, packet.y, packet.z], yaw: packet.yaw, head: packet.headPitch })
+        pos: [packet.x, packet.y, packet.z], yaw: packet.yaw, pitch: packet.pitch & 255, head: packet.headPitch })
     } else if (['entity_teleport', 'sync_entity_position'].includes(meta.name)) {
       viewer.events.push({ event: 'move', id: packet.entityId, pos: [packet.x, packet.y, packet.z],
         yaw: packet.yaw, pitch: packet.pitch, ground: packet.onGround })
     } else if (meta.name === 'entity_look') {
       viewer.events.push({ event: 'look', id: packet.entityId, yaw: packet.yaw,
-        pitch: packet.pitch, ground: packet.onGround })
+        pitch: packet.pitch & 255, ground: packet.onGround })
     } else if (meta.name === 'entity_head_rotation') {
       viewer.events.push({ event: 'head', id: packet.entityId, yaw: packet.headYaw })
     } else if (meta.name === 'entity_destroy') {
@@ -258,12 +258,12 @@ try {
       const look = viewer.events.findIndex(e => e.event === 'look' && e.id === first.id)
       const head = viewer.events.findIndex(e => e.event === 'head' && e.id === first.id)
       assert.ok(look > 0 && head > look)
-      assert.deepEqual(viewer.events[look], { event: 'look', id: first.id, yaw: 64, pitch: 0, ground: true })
+      assert.deepEqual(viewer.events[look], { event: 'look', id: first.id, yaw: 64, pitch: 237, ground: true })
       assert.equal(viewer.events[head].yaw, 64)
       assert.equal(count(viewer, 'move', first.id), 0)
     }
     assert.equal(count(far, 'look', first.id), 0)
-    expectedPose = { ...first, yaw: 64, head: 64 }
+    expectedPose = { ...first, yaw: 64, pitch: 237, head: 64 }
   }
 
   if (feeding) {
@@ -435,7 +435,7 @@ try {
   if (touching) {
     assert.equal(count(admin, 'look', first.id), 1)
     assert.equal(count(admin, 'head', first.id), 1)
-    console.log('PASS passive contact: wrong gaze, wall, offhand and distant/spurious IDs do nothing; one clear main-hand contact rotates all three client versions, no movement.')
+    console.log('PASS passive contact: wrong gaze, wall, offhand and distant/spurious IDs do nothing; one clear main-hand contact rotates yaw and pitch for all three client versions, no movement.')
   }
 } finally {
   for (const viewer of clients) if (!viewer.ended) viewer.client.end('fixture finished')

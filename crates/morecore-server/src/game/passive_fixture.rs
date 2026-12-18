@@ -16,6 +16,9 @@ const VIEW_RADIUS_SQUARED: f64 = 32.0 * 32.0;
 const TIME_TO_LIVE: u64 = 2_400;
 const STEP_COOLDOWN: u64 = 10;
 const MAX_STEP_DISTANCE: u32 = 8;
+// The adult fixture's eye anchor; vertical facing is bounded independently of yaw.
+const EYE_HEIGHT: f64 = 0.644;
+const MAX_LOOK_PITCH: f32 = 40.0;
 const WANDER_INTERVAL: u64 = 20;
 const WANDER_ROUTE: [Step; 4] = [Step::East, Step::South, Step::West, Step::North];
 pub(super) const STEP_NAMES: &[&str] = &["north", "south", "west", "east"];
@@ -88,6 +91,7 @@ pub(super) struct Chicken {
     feet: BlockPos,
     pos: [f64; 3],
     yaw: f32,
+    pitch: f32,
     next_step: u64,
     next_contact: u64,
     last_contact_attempt: Option<u64>,
@@ -108,6 +112,7 @@ impl Chicken {
             feet,
             pos: center(feet),
             yaw: 0.0,
+            pitch: 0.0,
             next_step: start,
             next_contact: start,
             last_contact_attempt: None,
@@ -170,6 +175,7 @@ impl Chicken {
         self.feet = to;
         self.pos = center(to);
         self.yaw = step.yaw();
+        self.pitch = 0.0;
         self.next_step = now.saturating_add(STEP_COOLDOWN);
     }
 
@@ -207,15 +213,24 @@ impl Chicken {
         self.next_contact = now.saturating_add(10);
     }
 
-    pub fn face_actor(&mut self, [x, _, z]: [f64; 3], now: u64) -> bool {
-        self.next_contact = now.saturating_add(10);
-        let (dx, dz) = (x - self.pos[0], z - self.pos[2]);
-        if dx == 0.0 && dz == 0.0 {
+    pub fn face_actor(&mut self, [x, y, z]: [f64; 3], now: u64) -> bool {
+        let (dx, dy, dz) = (x - self.pos[0], y - (self.pos[1] + EYE_HEIGHT), z - self.pos[2]);
+        if ![dx, dy, dz].into_iter().all(f64::is_finite) {
             return false;
         }
-        let yaw = (-dx).atan2(dz).to_degrees() as f32;
-        let changed = angle_byte(self.yaw) != angle_byte(yaw);
+        self.next_contact = now.saturating_add(10);
+        if dx == 0.0 && dy == 0.0 && dz == 0.0 {
+            return false;
+        }
+        let yaw = if dx == 0.0 && dz == 0.0 {
+            self.yaw
+        } else {
+            (-dx).atan2(dz).to_degrees() as f32
+        };
+        let pitch = ((-dy).atan2(dx.hypot(dz)).to_degrees() as f32).clamp(-MAX_LOOK_PITCH, MAX_LOOK_PITCH);
+        let changed = angle_byte(self.yaw) != angle_byte(yaw) || angle_byte(self.pitch) != angle_byte(pitch);
         self.yaw = yaw;
+        self.pitch = pitch;
         changed
     }
 
@@ -240,7 +255,7 @@ impl Chicken {
             entity_type: i32::from(morecore_data::remap::entity_type(version, self.canonical)?),
             kind: SpawnKind::Living,
             pos: self.pos,
-            pitch: 0.0,
+            pitch: self.pitch,
             yaw: self.yaw,
             head_yaw: self.yaw,
             data: 0,
@@ -275,13 +290,13 @@ impl Chicken {
                     pos: self.pos,
                     velocity: [0.0; 3],
                     yaw: self.yaw,
-                    pitch: 0.0,
+                    pitch: self.pitch,
                     on_ground: true,
                 }),
                 ViewUpdate::Look => player.conn.send(&MoveEntity {
                     entity_id: self.id,
                     delta: None,
-                    rotation: Some((self.yaw, 0.0)),
+                    rotation: Some((self.yaw, self.pitch)),
                     on_ground: true,
                 }),
             }
@@ -383,6 +398,33 @@ mod tests {
                 .unwrap_err()
                 .contains("expired")
         );
+    }
+
+    #[test]
+    fn chicken_contact_updates_bounded_eye_pitch_and_step_resets_it() {
+        let feet = BlockPos::new(0, 4, 0);
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let mut chicken = Chicken::new(72, 1, feet, 0, canonical);
+        let level = 4.0 + EYE_HEIGHT;
+        assert!(!chicken.face_actor([0.5, level, 0.5], 0));
+        assert!(!chicken.face_actor([f64::NAN, level, 0.5], 0));
+        assert!(chicken.face_actor([0.5, level + 1.0, 2.5], 10));
+        assert_eq!(chicken.yaw, 0.0);
+        assert_eq!(angle_byte(chicken.pitch), 237);
+        assert!(!chicken.face_actor([0.5, level + 1.0, 2.5], 20));
+        assert!(chicken.face_actor([0.5, level - 1.0, 0.5], 30));
+        for v in [
+            ProtocolVersion::V1_16_5,
+            ProtocolVersion::V1_21_4,
+            ProtocolVersion::V1_21_11,
+        ] {
+            let packet = chicken.spawn_packet(v).unwrap();
+            assert_eq!((packet.yaw, packet.pitch), (0.0, 40.0));
+            assert_eq!(packet.pos, center(feet));
+        }
+        let (_, to) = chicken.plan_step(Step::West, 40).unwrap();
+        chicken.commit_step(to, Step::West, 40);
+        assert_eq!((chicken.yaw, chicken.pitch), (90.0, 0.0));
     }
 
     #[test]
