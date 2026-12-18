@@ -723,6 +723,28 @@ pub fn stage_lit_carved_nether_centers(
     centers: &[ChunkPos],
     workers: usize,
 ) -> Result<Vec<Chunk>, BatchError> {
+    stage_carved_nether_windows(seed, centers, workers, finish_lit_seeded_nether_neighborhood)
+}
+
+/// Run the selected native-matched decoration sequence on up to four requested
+/// centers without regenerating the carved terrain for overlapping donors.
+/// Each center decorates its own 3×3 clone: writes in one preview cannot change
+/// another center's feature placement or light. Returns only a complete batch,
+/// in caller order, without touching saved data or runtime generation.
+pub fn stage_selected_nether_stages_batch(
+    seed: i64,
+    centers: &[ChunkPos],
+    workers: usize,
+) -> Result<Vec<SelectedNetherStagesPreview>, BatchError> {
+    stage_carved_nether_windows(seed, centers, workers, decorate_lit_nether_selected_from_carved)
+}
+
+fn stage_carved_nether_windows<T>(
+    seed: i64,
+    centers: &[ChunkPos],
+    workers: usize,
+    finish: impl Fn(i64, ChunkPos, [Chunk; 9]) -> Result<T, BatchError>,
+) -> Result<Vec<T>, BatchError> {
     use std::collections::BTreeMap;
 
     const MAX_CENTERS: usize = 4;
@@ -757,9 +779,7 @@ pub fn stage_lit_carved_nether_centers(
     centers
         .iter()
         .zip(windows)
-        .map(|(&center, window)| {
-            finish_lit_seeded_nether_neighborhood(seed, center, window.map(|index| scratch[index].clone()))
-        })
+        .map(|(&center, window)| finish(seed, center, window.map(|index| scratch[index].clone())))
         .collect()
 }
 
@@ -1047,6 +1067,37 @@ mod selected_stages_tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn selected_nether_batch_isolates_overlapping_native_windows() {
+        use morecore_world::chunk_nbt::ChunkNbt;
+
+        // The west center has an independent Java selected-stage fixture. The
+        // neighbor makes six chunks overlap; swapping order also swaps which
+        // feature evaluation touches those six first.
+        let centers = [ChunkPos::new(-1, -16), ChunkPos::new(0, -16)];
+        let forward = stage_selected_nether_stages_batch(0, &centers, 2).unwrap();
+        let backward = stage_selected_nether_stages_batch(0, &[centers[1], centers[0]], 1).unwrap();
+        assert_eq!((forward.len(), backward.len()), (centers.len(), centers.len()));
+        let sections = |chunk: &Chunk| ChunkNbt::from_chunk(chunk.clone()).encode().unwrap();
+        for ((pos, forward), backward) in centers.into_iter().zip(&forward).zip(backward.iter().rev()) {
+            let single = stage_selected_nether_stages_preview(0, pos, 1).unwrap();
+            assert_eq!(forward.center.pos(), pos);
+            assert_eq!(backward.center.pos(), pos);
+            assert_eq!(sections(&forward.center), sections(&single.center));
+            assert_eq!(sections(&forward.center), sections(&backward.center));
+            assert_eq!(forward.center.block_light(), single.center.block_light());
+            assert_eq!(forward.center.block_light(), backward.center.block_light());
+        }
+        assert!(matches!(
+            stage_selected_nether_stages_batch(0, &[centers[0]; 2], 2),
+            Err(BatchError::Duplicate(pos)) if pos == centers[0]
+        ));
+        assert!(matches!(
+            stage_selected_nether_stages_batch(0, &[centers[0], ChunkPos::new(i32::MAX, 0)], 2),
+            Err(BatchError::OutOfBounds(_))
+        ));
     }
 
     #[test]
