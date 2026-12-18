@@ -333,6 +333,154 @@ public final class PaperOwnedStartupWitness {
         System.out.println("PASS: genuine Bukkit cancellable owned event gate; veto, removal order and failure cleanup.");
     }
 
+    /** Owned API witness for the two direct viewer-listener bindings, not the shaded Adventure implementation. */
+    private static final class AudienceScope {
+        private final Scope host;
+        private final Listener listener = new Listener() {};
+        private final java.util.Set<org.bukkit.entity.Player> viewers =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        private final org.bukkit.plugin.EventExecutor join = (who, event) ->
+            viewers.add(((org.bukkit.event.player.PlayerJoinEvent) event).getPlayer());
+        private final org.bukkit.plugin.EventExecutor quit = (who, event) ->
+            viewers.remove(((org.bukkit.event.player.PlayerQuitEvent) event).getPlayer());
+        private final PluginManager manager;
+        private final Server audienceServer;
+        private RegisteredListener onJoin;
+        private RegisteredListener onQuit;
+        private boolean open;
+        private boolean retired;
+
+        AudienceScope(Scope host) {
+            this.host = host;
+            manager = (PluginManager) Proxy.newProxyInstance(PluginManager.class.getClassLoader(),
+                new Class<?>[] {PluginManager.class}, (self, method, args) -> {
+                    requireOpen();
+                    if (!method.equals(PluginManager.class.getMethod("registerEvent", Class.class,
+                            Listener.class, EventPriority.class, org.bukkit.plugin.EventExecutor.class,
+                            Plugin.class, boolean.class)))
+                        throw unsupported(method.getName());
+                    if (args[1] != listener || args[4] != host.owner || !Boolean.TRUE.equals(args[5]))
+                        throw new IllegalArgumentException("Invalid direct listener identity");
+                    if (args[0] == org.bukkit.event.player.PlayerJoinEvent.class && args[2] == EventPriority.LOWEST &&
+                            args[3] == join && onJoin == null) {
+                        onJoin = register(org.bukkit.event.player.PlayerJoinEvent.class,
+                            org.bukkit.event.player.PlayerJoinEvent.getHandlerList(), EventPriority.LOWEST, join);
+                    } else if (args[0] == org.bukkit.event.player.PlayerQuitEvent.class &&
+                            args[2] == EventPriority.MONITOR && args[3] == quit && onQuit == null) {
+                        onQuit = register(org.bukkit.event.player.PlayerQuitEvent.class,
+                            org.bukkit.event.player.PlayerQuitEvent.getHandlerList(), EventPriority.MONITOR, quit);
+                    } else {
+                        throw new IllegalArgumentException("Unexpected viewer event signature");
+                    }
+                    return null;
+                });
+            audienceServer = seal(Server.class, name -> {
+                requireOpen();
+                return switch (name) {
+                    case "getConsoleSender" -> host.console;
+                    case "getOnlinePlayers" -> List.<org.bukkit.entity.Player>of();
+                    case "getPluginManager" -> manager;
+                    default -> throw unsupported(name);
+                };
+            });
+        }
+
+        private RegisteredListener register(Class<? extends Event> type, HandlerList list,
+                EventPriority priority, org.bukkit.plugin.EventExecutor executor) {
+            var slot = new RegisteredListener(listener, (who, event) -> {
+                requireOpen();
+                if (who != listener || event.getClass() != type || event.isAsynchronous())
+                    throw new IllegalArgumentException("Unexpected viewer event");
+                executor.execute(who, event);
+            }, priority, host.owner, true);
+            list.register(slot);
+            return slot;
+        }
+
+        private void requireOpen() {
+            host.requireHost();
+            if (!open || host.phase != Phase.STARTED) throw new IllegalStateException("Audience not open");
+        }
+
+        // Simulates the audited direct Bukkit ABI calls; failSecond is an owned rollback witness.
+        void open(boolean failSecond) {
+            host.requireHost();
+            if (open || retired || host.phase != Phase.STARTED) throw new IllegalStateException("Audience phase mismatch");
+            open = true;
+            try {
+                requires(audienceServer.getConsoleSender() == host.console);
+                requires(audienceServer.getOnlinePlayers().isEmpty());
+                var plugins = audienceServer.getPluginManager();
+                plugins.registerEvent(org.bukkit.event.player.PlayerJoinEvent.class,
+                    listener, EventPriority.LOWEST, join, host.owner, true);
+                plugins.registerEvent(org.bukkit.event.player.PlayerQuitEvent.class,
+                    listener, failSecond ? EventPriority.HIGHEST : EventPriority.MONITOR, quit, host.owner, true);
+            } catch (RuntimeException | Error failure) {
+                close();
+                throw failure;
+            }
+        }
+
+        void close() {
+            host.requireHost();
+            open = false;
+            retired = true;
+            HandlerList.unregisterAll(listener);
+            onJoin = null;
+            onQuit = null;
+            viewers.clear();
+        }
+    }
+
+    private static void audienceListeners(Scope scope) throws EventException {
+        var failedAudience = new AudienceScope(scope);
+        try {
+            failedAudience.open(true);
+            throw new AssertionError("Wrong listener priority admitted");
+        } catch (IllegalArgumentException expected) { }
+        requires(failedAudience.retired && HandlerList.getRegisteredListeners(scope.owner).isEmpty());
+        try {
+            failedAudience.open(false);
+            throw new AssertionError("Retired audience resurrected");
+        } catch (IllegalStateException expected) { }
+
+        var audience = new AudienceScope(scope);
+        audience.open(false);
+        var joinSlot = audience.onJoin;
+        var quitSlot = audience.onQuit;
+        requires(joinSlot.getPriority() == EventPriority.LOWEST && quitSlot.getPriority() == EventPriority.MONITOR &&
+            joinSlot.isIgnoringCancelled() && quitSlot.isIgnoringCancelled());
+        try {
+            audience.manager.registerEvent(org.bukkit.event.player.PlayerJoinEvent.class, audience.listener,
+                EventPriority.LOWEST, audience.join, new Identity("OwnedFixture"), true);
+            throw new AssertionError("Same-name foreign owner admitted");
+        } catch (IllegalArgumentException expected) { }
+        var viewer = seal(org.bukkit.entity.Player.class, name -> { throw unsupported(name); });
+        var joined = new org.bukkit.event.player.PlayerJoinEvent(viewer, (net.kyori.adventure.text.Component) null);
+        var departed = new org.bukkit.event.player.PlayerQuitEvent(viewer, (net.kyori.adventure.text.Component) null,
+            org.bukkit.event.player.PlayerQuitEvent.QuitReason.DISCONNECTED);
+        try {
+            joinSlot.callEvent(departed);
+            throw new AssertionError("Event type confused");
+        } catch (IllegalArgumentException expected) { }
+        joinSlot.callEvent(joined);
+        requires(audience.viewers.size() == 1 && audience.viewers.contains(viewer));
+        quitSlot.callEvent(departed);
+        requires(audience.viewers.isEmpty());
+        joinSlot.callEvent(joined);
+        audience.close();
+        requires(audience.viewers.isEmpty() && HandlerList.getRegisteredListeners(scope.owner).isEmpty());
+        try {
+            joinSlot.callEvent(joined);
+            throw new AssertionError("Retained closed audience listener ran");
+        } catch (IllegalStateException expected) { }
+        try {
+            audience.audienceServer.getOnlinePlayers();
+            throw new AssertionError("Closed audience could read online viewers");
+        } catch (IllegalStateException expected) { }
+        System.out.println("PASS: genuine Paper direct audience listener ABI, owned viewer cleanup and rollback.");
+    }
+
     private static final class Ticket implements ScheduledTask {
         private final Plugin owner;
         private ExecutionState state = ExecutionState.IDLE;
@@ -393,6 +541,7 @@ public final class PaperOwnedStartupWitness {
         scope.fireStartup();
         requires(scope.loads == 1 && HandlerList.getRegisteredListeners(scope.owner).isEmpty());
         expansionEvents(scope);
+        audienceListeners(scope);
         try {
             scope.fireStartup();
             throw new AssertionError("Duplicate STARTUP admitted");
