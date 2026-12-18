@@ -1369,23 +1369,41 @@ pub fn stage_lit_nether_fluid_source_preview(
     center: ChunkPos,
     workers: usize,
 ) -> Result<FluidSourceLightPreview, BatchError> {
-    use morecore_world::worldgen_features::place_seeded_offline_nether_fluid_sources;
-
-    let err = BatchError::SelectedStagesUnavailable(center);
     let snapshots = stage_nether_batch(seed, &neighborhood(center)?, workers, true)?;
-    let mut scratch: [Chunk; 9] = snapshots.try_into().map_err(|_| err)?;
-    let stages = place_seeded_offline_nether_fluid_sources(&mut scratch, seed).ok_or(err)?;
-    let envelopes = scratch
-        .into_iter()
-        .map(|chunk| {
-            let pos = chunk.pos();
-            chunk
-                .into_unlit_nether_envelope()
-                .ok_or(BatchError::EnvelopeUnavailable(pos))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let scratch = snapshots
+        .try_into()
+        .map_err(|_| BatchError::SelectedStagesUnavailable(center))?;
+    decorate_lit_nether_fluid_sources_from_carved(seed, center, scratch)
+}
+
+/// Accept caller-owned carved terrain for the supported static source stages.
+/// Validate every slot and every biome before placing sources; the recorded
+/// provenance of the terrain itself is not authenticated. No fluid ticks,
+/// runtime insertion, or persistence are performed.
+pub fn decorate_lit_nether_fluid_sources_from_carved(
+    seed: i64,
+    center: ChunkPos,
+    mut scratch: [Chunk; 9],
+) -> Result<FluidSourceLightPreview, BatchError> {
+    use morecore_world::{
+        worldgen_density::validate_seeded_unlit_nether_snapshot,
+        worldgen_features::place_seeded_offline_nether_fluid_sources,
+    };
+
+    for (chunk, expected) in scratch.iter().zip(neighborhood(center)?) {
+        if !(-MAX_CHUNK_COORD..=MAX_CHUNK_COORD).contains(&expected.x)
+            || !(-MAX_CHUNK_COORD..=MAX_CHUNK_COORD).contains(&expected.z)
+        {
+            return Err(BatchError::OutOfBounds(expected));
+        }
+        if chunk.pos() != expected || validate_seeded_unlit_nether_snapshot(seed, chunk).is_none() {
+            return Err(BatchError::EnvelopeUnavailable(expected));
+        }
+    }
+    let stages = place_seeded_offline_nether_fluid_sources(&mut scratch, seed)
+        .ok_or(BatchError::SelectedStagesUnavailable(center))?;
     Ok(FluidSourceLightPreview {
-        center: light_center(envelopes),
+        center: finish_lit_seeded_nether_neighborhood(seed, center, scratch)?,
         stages,
     })
 }
@@ -1440,6 +1458,34 @@ mod source_intent_light_tests {
             writeln!(output, "{count}:{value:x}").unwrap();
         }
         output
+    }
+
+    #[test]
+    fn owned_carved_fluid_sources_reject_wrong_final_donor_and_preserve_light() {
+        let center = ChunkPos::new(0, -16);
+        let prepared = scratch(0, center).unwrap();
+        let mut wrong_slot = prepared.clone();
+        wrong_slot.swap(7, 8);
+        let positions = neighborhood(center).unwrap();
+        assert!(matches!(
+            decorate_lit_nether_fluid_sources_from_carved(0, center, wrong_slot),
+            Err(BatchError::EnvelopeUnavailable(pos)) if pos == positions[7]
+        ));
+        let mut wrong_biome = prepared.clone();
+        let different = ["nether_wastes", "basalt_deltas"]
+            .map(|name| morecore_data::biome_by_name(name).unwrap())
+            .into_iter()
+            .find(|&biome| biome != wrong_biome[8].biome(12, 124, 12))
+            .unwrap();
+        wrong_biome[8].set_biome(12, 124, 12, different);
+        assert!(matches!(
+            decorate_lit_nether_fluid_sources_from_carved(0, center, wrong_biome),
+            Err(BatchError::EnvelopeUnavailable(pos)) if pos == positions[8]
+        ));
+        let owned = decorate_lit_nether_fluid_sources_from_carved(0, center, prepared).unwrap();
+        let raw = stage_lit_nether_fluid_source_preview(0, center, 2).unwrap();
+        assert_eq!(owned.center.block_light(), raw.center.block_light());
+        assert_eq!(owned.stages.magma, raw.stages.magma);
     }
 
     #[test]
