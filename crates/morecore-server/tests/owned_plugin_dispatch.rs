@@ -126,6 +126,45 @@ fn guarded_owned_java_chat_uses_typed_decisions() {
     );
 }
 
+#[test]
+#[ignore = "requires an explicitly verified JDK and compiled repository-owned worker"]
+fn guarded_j0_chat_adapter_correlates_reconnected_session() {
+    use morecore_server::plugin_coordination::{ChatDecision, OwnedChatCase, OwnedChatGeneration};
+    let owner = Actor(1);
+    let mut coordinator = PluginCoordination::default();
+    let interest = EventInterest::default();
+    interest.publish(&[EventKind::Chat]);
+    assert_eq!(coordinator.enter(owner), Some(Admission::Acquired));
+    let ticket = coordinator.park(owner, RegionId(1), &[]).unwrap();
+    for (case, expected_frame, expected) in [
+        (
+            OwnedChatCase::CancelCandidate,
+            "OK SESSION CHAT 2 cancelled",
+            ChatDecision::Cancelled,
+        ),
+        (
+            OwnedChatCase::AllowCandidate,
+            "OK SESSION CHAT 2 delivered",
+            ChatDecision::Deliver,
+        ),
+    ] {
+        let reply = coordinator.before_owned_j0_chat(owner, ticket, &interest, OwnedChatGeneration::Second, case, |request| {
+            let frames = format!(
+                "HELLO J0-1\nLOAD\nENABLE\nSESSION join 1\nSESSION quit 1\nSESSION join 2\n{request}\nDISABLE\nSTOP\n"
+            );
+            let reply = run_owned_worker(&frames);
+            let expected_reply = format!(
+                "OK READY\nOK LOAD\nOK ENABLE\nOK SESSION join 1\nOK SESSION quit 1\nOK SESSION join 2\n{expected_frame}\nOK DISABLE\nOK STOP\n"
+            );
+            if reply != expected_reply {
+                return Err("unavailable decision");
+            }
+            Ok(reply.lines().nth(6).expect("exact worker transcript").to_owned())
+        });
+        assert_eq!(reply, Ok(expected));
+    }
+}
+
 fn run_owned_worker(frames: &str) -> String {
     owned_worker_result(frames, None, Duration::from_secs(8)).expect("owned JDK fixture transaction")
 }

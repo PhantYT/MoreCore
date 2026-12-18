@@ -76,6 +76,50 @@ pub enum ChatDispatchError<E> {
     Listener(E),
 }
 
+/// The fixed J0 worker has two synthetic generations; these identifiers are
+/// not connection IDs and do not accept arbitrary chat payloads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedChatGeneration {
+    First,
+    Second,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedChatCase {
+    AllowCandidate,
+    CancelCandidate,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedChatWireError<E> {
+    Transport(E),
+    InvalidReply,
+}
+
+impl OwnedChatGeneration {
+    fn request(self, case: OwnedChatCase) -> &'static str {
+        use OwnedChatCase::{AllowCandidate, CancelCandidate};
+        match (self, case) {
+            (Self::First, AllowCandidate) => "SESSION decide-chat 1 allow",
+            (Self::First, CancelCandidate) => "SESSION decide-chat 1 cancel",
+            (Self::Second, AllowCandidate) => "SESSION decide-chat 2 allow",
+            (Self::Second, CancelCandidate) => "SESSION decide-chat 2 cancel",
+        }
+    }
+
+    fn decision(self, reply: &str) -> Option<ChatDecision> {
+        match (self, reply) {
+            (Self::First, "OK SESSION CHAT 1 delivered") | (Self::Second, "OK SESSION CHAT 2 delivered") => {
+                Some(ChatDecision::Deliver)
+            }
+            (Self::First, "OK SESSION CHAT 1 cancelled") | (Self::Second, "OK SESSION CHAT 2 cancelled") => {
+                Some(ChatDecision::Cancelled)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl PluginCoordination {
     /// None means the current owner is releasing parked peers and cannot reenter.
     pub fn enter(&mut self, actor: Actor) -> Option<Admission> {
@@ -153,6 +197,26 @@ impl PluginCoordination {
             .map_err(|_| ChatDispatchError::NotAdmitted)?
             .unwrap_or(Ok(ChatDecision::Deliver))
             .map_err(ChatDispatchError::Listener)
+    }
+
+    /// Adapt the explicitly selected J0 transport without letting malformed or
+    /// foreign-generation replies authorize delivery. The injected exchange is
+    /// not reached for denied admission or empty listener interest.
+    pub fn before_owned_j0_chat<E>(
+        &self,
+        actor: Actor,
+        ticket: Ticket,
+        interest: &EventInterest,
+        generation: OwnedChatGeneration,
+        case: OwnedChatCase,
+        exchange: impl FnOnce(&'static str) -> Result<String, E>,
+    ) -> Result<ChatDecision, ChatDispatchError<OwnedChatWireError<E>>> {
+        self.before_chat(actor, ticket, interest, || {
+            let reply = exchange(generation.request(case)).map_err(OwnedChatWireError::Transport)?;
+            generation
+                .decision(&reply)
+                .ok_or(OwnedChatWireError::InvalidReply)
+        })
     }
 
     /// Ask about a proposed placement only inside the actor's ready region scope.
@@ -254,6 +318,52 @@ impl PluginCoordination {
 mod tests {
     use super::*;
     use crate::plugin_gate::Admission::{Acquired, Queued};
+
+    #[test]
+    fn owned_chat_wire_rejects_foreign_and_nonexact_replies() {
+        use OwnedChatCase::AllowCandidate;
+        use OwnedChatGeneration::Second;
+        let actor = Actor(9);
+        let mut coordinator = PluginCoordination::default();
+        assert_eq!(coordinator.enter(actor), Some(Admission::Acquired));
+        let ticket = coordinator.park(actor, RegionId(1), &[]).unwrap();
+        let interest = EventInterest::default();
+        assert_eq!(
+            coordinator.before_owned_j0_chat::<()>(actor, ticket, &interest, Second, AllowCandidate, |_| {
+                panic!("uninterested")
+            }),
+            Ok(ChatDecision::Deliver)
+        );
+        interest.publish(&[EventKind::Chat]);
+        for malformed in [
+            "OK SESSION CHAT 1 delivered",
+            "OK SESSION CHAT 2 delivered\n",
+            "ERR SESSION",
+        ] {
+            assert_eq!(
+                coordinator.before_owned_j0_chat::<()>(
+                    actor,
+                    ticket,
+                    &interest,
+                    Second,
+                    AllowCandidate,
+                    |request| {
+                        assert_eq!(request, "SESSION decide-chat 2 allow");
+                        Ok(malformed.into())
+                    }
+                ),
+                Err(ChatDispatchError::Listener(OwnedChatWireError::InvalidReply))
+            );
+        }
+        assert_eq!(
+            coordinator.before_owned_j0_chat(actor, ticket, &interest, Second, AllowCandidate, |_| Err(
+                "offline"
+            )),
+            Err(ChatDispatchError::Listener(OwnedChatWireError::Transport(
+                "offline"
+            )))
+        );
+    }
 
     #[test]
     fn notification_preserves_pending_foreign_uninterested_and_revoked_outcomes() {
