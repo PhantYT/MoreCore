@@ -709,6 +709,44 @@ fn vanilla_external_regionfile_survives_inline_neighbor_save() {
 
 #[cfg(any(unix, windows))]
 #[test]
+fn anvil_does_not_publish_to_a_backup_linked_during_staging() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    let linked = dir.0.join("late-backup.mca");
+    let mut writer = RegionFile::open_or_create(&path, REGION).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 5, b"durable original")
+        .unwrap();
+    let mut linked_image = Vec::new();
+    let refused =
+        writer.write_chunk_with_staging_fence(A, Compression::Uncompressed, 6, b"new payload", || {
+            std::fs::hard_link(&path, &linked)?;
+            linked_image = std::fs::read(&linked)?;
+            Ok(())
+        });
+    let error = refused.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("unshared regular file"));
+    assert_eq!(std::fs::read(&linked).unwrap(), linked_image);
+    let old = RegionFile::open(&linked, REGION)
+        .unwrap()
+        .read_chunk(A)
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.timestamp, 5);
+    assert_eq!(old.payload, ChunkPayload::Inline(b"durable original".to_vec()));
+
+    std::fs::remove_file(&linked).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 7, b"retry")
+        .unwrap();
+    let new = writer.read_chunk(A).unwrap().unwrap();
+    assert_eq!(new.timestamp, 7);
+    assert_eq!(new.payload, ChunkPayload::Inline(b"retry".to_vec()));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
 fn linked_file_refuses_header_initialization_and_open_handle_writes() {
     let dir = Temp::new();
     let path = dir.file(REGION);

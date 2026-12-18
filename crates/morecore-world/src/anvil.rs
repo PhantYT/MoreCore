@@ -449,6 +449,9 @@ impl RegionFile {
             return Err(invalid("staged Anvil record was truncated before publication"));
         }
 
+        // A backup may have been linked after staging started. Its authoritative
+        // slot must still point at the old record, not the staged payload.
+        require_unshared_file(&self.file)?;
         self.publication_failed = true;
         self.file.seek(SeekFrom::Start((SECTOR + slot * 4) as u64))?;
         self.file.write_all(&timestamp.to_be_bytes())?;
