@@ -28,7 +28,7 @@ final class PaperOwnedConfiguredLoader extends ClassLoader implements Configured
         this.server = Objects.requireNonNull(server);
         this.description = Objects.requireNonNull(description);
         if (!OWNED_MAIN.equals(description.getMain()) || !location.isAbsolute() || !data.isAbsolute()
-                || ownedBytes.length < 8 || ownedBytes.length > 4096)
+                || ownedBytes.length < 8 || ownedBytes.length > 8192)
             throw new IllegalArgumentException("Only a bounded owned bootstrap fixture is admitted");
         this.location = location;
         this.data = data;

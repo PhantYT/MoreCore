@@ -37,12 +37,28 @@ WITNESS = """
 package morecore.paperfixture;
 public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin {
     private int stage;
+    private int taskRuns;
+    private org.bukkit.scheduler.BukkitTask teardownTask;
+    public int taskRuns() { return taskRuns; }
     public int stage() { return stage; }
     @Override public void onLoad() {
         if (stage++ != 0 || isEnabled()) throw new AssertionError("load order");
     }
     @Override public void onEnable() {
         if (stage++ != 1 || !isEnabled()) throw new AssertionError("enable order");
+        var scheduler = getServer().getScheduler();
+        var tick = scheduler.runTask(this, () -> {
+            taskRuns++;
+            getServer().getScheduler().runTask(this, () -> taskRuns++);
+        });
+        if (!tick.isSync() || tick.getOwner() != this) throw new AssertionError("task identity");
+        var cancelled = scheduler.runTask(this, () -> { throw new AssertionError("cancelled task ran"); });
+        cancelled.cancel();
+        if (!cancelled.isCancelled()) throw new AssertionError("task not cancelled");
+        try {
+            scheduler.runTaskTimerAsynchronously(this, () -> {}, 1, 1);
+            throw new AssertionError("async timer admitted");
+        } catch (UnsupportedOperationException expected) { }
         var services = getServer().getServicesManager();
         services.register(java.util.function.Supplier.class,
             (java.util.function.Supplier<String>) () -> "owned permission service", this,
@@ -50,6 +66,8 @@ public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin {
         getCommand("vault-info").setExecutor((sender, command, label, args) -> {
             var service = getServer().getServicesManager().load(java.util.function.Supplier.class);
             sender.sendMessage((String) service.get());
+            teardownTask = getServer().getScheduler().runTask(this,
+                () -> { throw new AssertionError("teardown task ran"); });
             return true;
         });
         getCommand("vault-convert").setExecutor((sender, command, label, args) -> {
@@ -60,6 +78,8 @@ public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin {
         if (stage++ != 2 || isEnabled() || getCommand("vault-info") != null)
             throw new AssertionError("disable order");
         getServer().getServicesManager().unregisterAll(this);
+        getServer().getScheduler().cancelTasks(this);
+        if (!teardownTask.isCancelled()) throw new AssertionError("task survived disable");
     }
 }
 """
@@ -101,7 +121,7 @@ def main():
         src.write_text(WITNESS, encoding="utf-8")
         run(javac, "-proc:none", "-cp", cp, "-d", out, base / "PaperLifecycleCapability.java",
             base / "PaperOwnedConfiguredLoader.java", base / "PaperOwnedBootstrapProbe.java",
-            base / "BukkitServicesHost.java", base / "BukkitCommandsHost.java")
+            base / "BukkitServicesHost.java", base / "BukkitCommandsHost.java", base / "PaperOwnedTickScheduler.java")
         run(javac, "-proc:none", "-cp", cp, "-d", witness, src)
         services = out / "META-INF" / "services"
         services.mkdir(parents=True)

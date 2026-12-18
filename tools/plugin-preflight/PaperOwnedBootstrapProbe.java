@@ -51,6 +51,7 @@ public final class PaperOwnedBootstrapProbe {
         final class Scope {
             JavaPlugin owner;
             ServicesManager view;
+            PaperOwnedTickScheduler ticks;
             ServicesManager serviceView() {
                 if (owner == null || view == null ||
                         Thread.currentThread().getContextClassLoader() != owner.getClass().getClassLoader())
@@ -65,6 +66,10 @@ public final class PaperOwnedBootstrapProbe {
                     case "getUnsafe" -> capability.unsafeValues();
                     case "getLogger" -> logger;
                     case "getServicesManager" -> scope.serviceView();
+                    case "getScheduler" -> {
+                        scope.serviceView(); // Same exact owner/TCCL gate as the service route.
+                        yield scope.ticks.view();
+                    }
                     case "getPluginCommand" -> scope.owner == null ? null :
                         (PluginCommand) commands.forOwner(scope.owner, (String) values[0]);
                     case "getName" -> "MoreCorePaperStartupProbe";
@@ -111,6 +116,7 @@ public final class PaperOwnedBootstrapProbe {
                     var empty = new String[0];
                     scope.owner = plugin;
                     scope.view = (ServicesManager) services.admit(plugin);
+                    scope.ticks = new PaperOwnedTickScheduler(plugin);
                     var retainedView = scope.view;
                     try {
                         commands.stage(plugin, List.of(
@@ -127,6 +133,12 @@ public final class PaperOwnedBootstrapProbe {
                         if (service == null || service.getPlugin() != plugin ||
                                 !service.getProvider().get().equals("owned permission service"))
                             throw new AssertionError("real registered service");
+                        var taskRuns = plugin.getClass().getMethod("taskRuns");
+                        if (!taskRuns.invoke(plugin).equals(0)) throw new AssertionError("ran inline");
+                        scope.ticks.tick();
+                        if (!taskRuns.invoke(plugin).equals(1)) throw new AssertionError("first host tick");
+                        scope.ticks.tick();
+                        if (!taskRuns.invoke(plugin).equals(2)) throw new AssertionError("next tick deferral");
                         commands.publish(plugin);
                         expect(commands.dispatch(guest, "vault-info", empty), BukkitCommandsHost.Result.DENIED);
                         expect(commands.dispatch(op, "vault-convert", empty), BukkitCommandsHost.Result.UNKNOWN);
@@ -149,6 +161,7 @@ public final class PaperOwnedBootstrapProbe {
                         try {
                             if (plugin.isEnabled()) plugin.setEnabled(false);
                         } finally {
+                            scope.ticks.retire();
                             services.retire(plugin);
                             scope.view = null;
                             scope.owner = null;
@@ -166,7 +179,7 @@ public final class PaperOwnedBootstrapProbe {
                 }
             }
         }
-        System.out.println("PASS: official Paper API normal constructor, binding, owned service/command publish and revoke");
+        System.out.println("PASS: official Paper API normal constructor, binding, owned service/command routing and real scheduler ABI");
     }
     private static void expect(BukkitCommandsHost.Result actual, BukkitCommandsHost.Result expected) {
         if (actual != expected) throw new AssertionError(actual + " != " + expected);
