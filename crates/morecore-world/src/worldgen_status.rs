@@ -732,6 +732,51 @@ pub fn prepare_owned_lit_overworld_coast_records(
     prepare_owned_lit_overworld_coast(center, &snapshots, observe_noise, observe_surface, observe_light)
         .map_err(Generate)
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnedCoastPacketError {
+    Prepare(OwnedCoastRecordError),
+    FrameLimit,
+}
+
+/// Detached Overworld coast terrain and its ready-to-frame packet bodies for
+/// one protocol. No network session or world registration is acquired.
+pub struct OwnedCoastPacketPreview {
+    pub terrain: crate::Chunk,
+    pub version: morecore_types::ProtocolVersion,
+    pub packets: Vec<(morecore_data::packets::PlayS2C, Vec<u8>)>,
+}
+
+/// Bridge validated/relit owned terrain to the regular client chunk codec.
+/// Nothing is returned if preparation or the packet body size check fails.
+pub fn prepare_owned_overworld_coast_packet_preview(
+    center: ChunkPos,
+    records: [&[u8]; 9],
+    version: morecore_types::ProtocolVersion,
+    observe_noise: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+    observe_surface: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+    observe_light: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<OwnedCoastPacketPreview, OwnedCoastPacketError> {
+    let terrain = prepare_owned_lit_overworld_coast_records(
+        center,
+        records,
+        observe_noise,
+        observe_surface,
+        observe_light,
+    )
+    .map_err(OwnedCoastPacketError::Prepare)?;
+    let packets = crate::net::chunk_packets(&terrain, version);
+    if packets
+        .iter()
+        .any(|(_, body)| body.len().saturating_add(5) > morecore_protocol::frame::MAX_FRAME)
+    {
+        return Err(OwnedCoastPacketError::FrameLimit);
+    }
+    Ok(OwnedCoastPacketPreview {
+        terrain,
+        version,
+        packets,
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -1051,6 +1096,58 @@ mod tests {
             generate(&records),
             Err(OwnedCoastRecordError::NoncanonicalTerrain(rejected)) if rejected == last
         ));
+    }
+
+    #[test]
+    fn owned_coast_packet_preview_carries_both_light_channels_for_all_versions() {
+        use crate::chunk_nbt::ChunkNbt;
+        use morecore_data::packets::PlayS2C;
+        use morecore_protocol::Reader;
+        use morecore_types::ProtocolVersion;
+
+        let (pos, scratch) = coast_snapshots();
+        let records = scratch.map(|chunk| ChunkNbt::from_chunk(chunk).encode().unwrap());
+        for version in ProtocolVersion::ALL {
+            let preview = prepare_owned_overworld_coast_packet_preview(
+                pos,
+                std::array::from_fn(|i| records[i].as_slice()),
+                version,
+                |_| Some(Biomes),
+                |_| Some(Noise),
+                |_| Some(InitializeLight),
+            )
+            .unwrap();
+            assert_eq!(preview.version, version);
+            assert_eq!(preview.terrain.block_light_at(-1, 64, -8), 14);
+            let (_, expected_update) = crate::net::light_update(&preview.terrain, version);
+            let (kind, body) = preview.packets.last().unwrap();
+            assert_eq!(*kind, PlayS2C::MapChunk);
+            let mut chunk = Reader::new(body);
+            assert_eq!((chunk.i32().unwrap(), chunk.i32().unwrap()), (pos.x, pos.z));
+            let mut update = Reader::new(&expected_update);
+            assert_eq!(
+                (update.varint().unwrap(), update.varint().unwrap()),
+                (pos.x, pos.z)
+            );
+            if version == ProtocolVersion::V1_16_5 {
+                assert_eq!(preview.packets.len(), 2);
+                assert_eq!(preview.packets[0].0, PlayS2C::UpdateLight);
+                assert_eq!(preview.packets[0].1, expected_update);
+                assert!(update.bool().unwrap());
+                assert_ne!(update.varint().unwrap(), 0); // sky mask
+                assert_ne!(update.varint().unwrap(), 0); // block mask
+            } else {
+                assert_eq!(preview.packets.len(), 1);
+                // The runtime Update Light body and combined MapChunk must
+                // contain the same complete light payload after their headers.
+                // Both negative fixture coordinates occupy five VarInt bytes.
+                assert!(body.ends_with(&expected_update[10..]));
+                assert_eq!(update.varint().unwrap(), 1); // sky mask longs
+                assert_ne!(update.u64().unwrap(), 0);
+                assert_eq!(update.varint().unwrap(), 1); // block mask longs
+                assert_ne!(update.u64().unwrap(), 0);
+            }
+        }
     }
 
     #[test]
