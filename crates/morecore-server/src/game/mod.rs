@@ -1609,6 +1609,7 @@ impl Game {
         enabled: bool,
         avoid: bool,
         climb: bool,
+        follow: bool,
     ) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken
@@ -1620,6 +1621,7 @@ impl Game {
         entity.set_wandering(enabled, self.tick);
         entity.set_wander_avoidance(avoid);
         entity.set_wander_climbing(climb);
+        entity.set_wander_following(follow);
         Ok(())
     }
 
@@ -1784,11 +1786,30 @@ impl Game {
             && !self.player(owner).conn.is_closed();
         let movement = if active {
             entity.due_wander_step(self.tick).and_then(|preferred| {
-                entity.wander_candidates(preferred).find_map(|step| {
+                let step_to = |step| {
                     self.check_chicken_step(&entity, step, true)
                         .ok()
                         .map(|to| (to, step))
-                })
+                };
+                if entity.follows_owner() {
+                    let player = self.player(owner);
+                    if self.index[&owner].0 != Dimension::Overworld
+                        || player.awaiting_teleport.is_some()
+                        || player.dimension_switch_pending
+                        || !player.vitals.is_alive()
+                        || player.game_mode == morecore_types::GameMode::Spectator
+                        || !player.view.sent.contains(&entity.feet().chunk())
+                    {
+                        return None;
+                    }
+                    entity
+                        .follow_candidates(player.pos)
+                        .into_iter()
+                        .flatten()
+                        .find_map(step_to)
+                } else {
+                    entity.wander_candidates(preferred).find_map(step_to)
+                }
             })
         } else {
             None

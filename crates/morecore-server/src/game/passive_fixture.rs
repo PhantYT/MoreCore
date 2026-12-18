@@ -75,6 +75,7 @@ struct Wander {
     heading: usize,
     avoid: bool,
     climb: bool,
+    follow: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,6 +143,7 @@ impl Chicken {
                 heading: 0,
                 avoid: false,
                 climb: false,
+                follow: false,
             });
         } else {
             self.wander = None;
@@ -158,6 +160,32 @@ impl Chicken {
         if let Some(wander) = &mut self.wander {
             wander.climb = climb;
         }
+    }
+
+    pub fn follow_candidates(&self, owner: [f64; 3]) -> [Option<Step>; 2] {
+        let dx = owner[0] - self.pos[0];
+        let dz = owner[2] - self.pos[2];
+        let horizontal_squared = dx * dx + dz * dz;
+        if !owner.iter().all(|coordinate| coordinate.is_finite())
+            || (owner[1] - self.pos[1]).abs() > 0.5
+            || horizontal_squared <= 4.0
+            || horizontal_squared > 36.0
+        {
+            return [None, None];
+        }
+        let x = (dx.abs() > 0.5).then_some(if dx > 0.0 { Step::East } else { Step::West });
+        let z = (dz.abs() > 0.5).then_some(if dz > 0.0 { Step::South } else { Step::North });
+        if dx.abs() >= dz.abs() { [x, z] } else { [z, x] }
+    }
+
+    pub fn set_wander_following(&mut self, follow: bool) {
+        if let Some(wander) = &mut self.wander {
+            wander.follow = follow;
+        }
+    }
+
+    pub fn follows_owner(&self) -> bool {
+        self.wander.as_ref().is_some_and(|wander| wander.follow)
     }
 
     /// The caller checks source overhead and the full elevated landing column.
@@ -407,6 +435,32 @@ mod tests {
         assert!(!entity.may_feed(5));
         assert!(!entity.may_feed(99));
         assert_eq!(entity.next_contact, 30);
+    }
+
+    #[test]
+    fn bounded_follow_approaches_only_a_local_same_level_target() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let mut chicken = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
+        chicken.set_wandering(true, 0);
+        assert!(!chicken.follows_owner());
+        chicken.set_wander_following(true);
+        assert!(chicken.follows_owner());
+        assert_eq!(
+            chicken.follow_candidates([3.5, 4.0, -3.5]),
+            [Some(Step::North), Some(Step::East)]
+        );
+        assert_eq!(
+            chicken.follow_candidates([-2.5, 4.0, 0.5]),
+            [Some(Step::West), None]
+        );
+        for owner in [
+            [2.5, 4.0, 0.5],
+            [7.0, 4.0, 0.5],
+            [3.5, 5.0, 0.5],
+            [f64::NAN, 4.0, 0.5],
+        ] {
+            assert_eq!(chicken.follow_candidates(owner), [None, None]);
+        }
     }
 
     #[test]

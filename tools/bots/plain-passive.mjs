@@ -20,9 +20,10 @@ const stepping = process.env.MC_PASSIVE_STEP === '1'
 const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const climbing = process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
+const following = process.env.MC_PASSIVE_FOLLOW === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
 const feeding = process.env.MC_PASSIVE_FEED === '1'
-assert.ok(Number(stepping) + Number(wandering) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
+assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
 let proc, serverError, exit, port
@@ -220,6 +221,29 @@ try {
       'An extra step happened after disabling wandering')
     assert.equal(count(far, 'move', first.id), 0)
     expectedPose = { ...first, pos: next, yaw, head: yaw }
+  }
+
+  if (following) {
+    const watchers = [admin, ...near]
+    consoleCommand('morecore test-chicken wander follow')
+    await until(() => lines.some(line => line.includes('Passive chicken wandering: follow.')),
+      'Could not enable passive follow', watchers)
+    await sleep(1150)
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 0), 'Chicken entered its stopping radius')
+    consoleCommand('tp PassiveOp -1.5 4 0.5')
+    await until(() => admin.x === -1.5, 'Owner did not reach follow target', [admin])
+    await until(() => watchers.every(c => count(c, 'move', first.id) === 2),
+      'Passive follow did not cover two bounded steps', watchers)
+    await sleep(1150)
+    for (const watcher of watchers) {
+      const moves = watcher.events.filter(e => e.id === first.id && e.event === 'move')
+      const yaw = watcher === near[0] ? 64 : 90
+      assert.deepEqual(moves.map(e => [e.pos, e.yaw]), [[[1.5, 4, 0.5], yaw], [[0.5, 4, 0.5], yaw]])
+    }
+    assert.equal(count(far, 'move', first.id), 0)
+    consoleCommand('morecore test-chicken wander off')
+    expectedPose = { ...first, pos: [0.5, 4, 0.5], yaw: 64, head: 64 }
+    console.log('PASS passive follow: two steps toward owner, stops at two blocks on all three versions.')
   }
 
   if (touching) {
