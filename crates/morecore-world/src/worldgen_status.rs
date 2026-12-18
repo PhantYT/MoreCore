@@ -423,6 +423,80 @@ pub fn stage_owned_dry_plains_surface(
     .map_err(Apply)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShallowOceanFillError {
+    WrongChunk,
+    CoordinateOverflow,
+    UnsupportedColumn { x: i32, z: i32 },
+    Apply(OwnedGenerationApplyError),
+}
+
+/// Install static source water over an exposed stone shelf in an owned ocean
+/// chunk. Only 1..=16 cells below the explicit default sea level, contiguous
+/// with open air and all in the ordinary ocean biome, are supported.
+/// This is a conservative Noise-stage fill, not aquifer, coastline, climate,
+/// underwater surface or fluid propagation parity.
+pub fn stage_owned_shallow_ocean_fill(
+    chunk: &mut crate::Chunk,
+    observed: impl FnMut(ChunkPos) -> Option<GenerationStage>,
+) -> Result<(), ShallowOceanFillError> {
+    use ShallowOceanFillError::*;
+    use morecore_data::{BlockState, biome_by_name};
+    use morecore_types::Dimension;
+
+    const SEA_LEVEL: i32 = 63;
+    const MAX_DEPTH: i32 = 16;
+    let dim = Dimension::Overworld;
+    let center = chunk.pos();
+    if chunk.dimension() != dim || chunk.min_y() != dim.min_y() || chunk.height() != dim.height() {
+        return Err(WrongChunk);
+    }
+    let base = |axis: i32| {
+        let start = axis.checked_mul(16)?;
+        start.checked_add(15)?;
+        Some(start)
+    };
+    let x0 = base(center.x).ok_or(CoordinateOverflow)?;
+    let z0 = base(center.z).ok_or(CoordinateOverflow)?;
+    let stone = BlockState::default_of("stone").ok_or(WrongChunk)?;
+    let water = BlockState::parse("water[level=0]").ok_or(WrongChunk)?;
+    let ocean = biome_by_name("ocean").ok_or(WrongChunk)?;
+    let top = dim.min_y() + dim.height() as i32 - 1;
+    let mut edits = Vec::new();
+    for dz in 0..16 {
+        for dx in 0..16 {
+            let (x, z) = (x0 + dx, z0 + dz);
+            let error = UnsupportedColumn { x, z };
+            let floor = ((SEA_LEVEL - MAX_DEPTH - 1)..=top)
+                .rev()
+                .find(|&y| chunk.block(x, y, z) != BlockState::AIR)
+                .ok_or(error)?;
+            if floor >= SEA_LEVEL - 1 || chunk.block(x, floor, z) != stone {
+                return Err(error);
+            }
+            for y in (floor + 1)..SEA_LEVEL {
+                if chunk.biome(x, y, z) != ocean {
+                    return Err(error);
+                }
+                edits.push(OwnedGenerationBlockWrite {
+                    at: [x, y, z],
+                    expected: BlockState::AIR,
+                    next: water,
+                });
+            }
+        }
+    }
+    apply_owned_generation_block_plan(
+        GenerationStage::Noise,
+        center,
+        dim,
+        std::slice::from_mut(chunk),
+        &edits,
+        observed,
+    )
+    .map_err(Apply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,6 +585,47 @@ mod tests {
                 }
                 assert_eq!(chunk.block(x, 67, z), stone);
                 assert_eq!(chunk.block(x, 72, z), BlockState::AIR);
+            }
+        }
+    }
+
+    #[test]
+    fn shallow_ocean_water_fill_respects_sea_level_and_keeps_cavities_dry() {
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::Dimension;
+
+        let dim = Dimension::Overworld;
+        let mut chunk = crate::Chunk::new_in_dimension(
+            ChunkPos::new(-1, -1),
+            dim.min_y(),
+            dim.height(),
+            biome_by_name("ocean").unwrap(),
+            dim,
+        );
+        let stone = BlockState::default_of("stone").unwrap();
+        let water = BlockState::parse("water[level=0]").unwrap();
+        for z in -16..0 {
+            for x in -16..0 {
+                chunk.set_block_deferred_light(x, 59, z, stone).unwrap();
+            }
+        }
+        let observed = |_| Some(Biomes);
+        chunk.set_biome(-1, 60, -1, biome_by_name("plains").unwrap());
+        assert_eq!(
+            stage_owned_shallow_ocean_fill(&mut chunk, observed),
+            Err(ShallowOceanFillError::UnsupportedColumn { x: -4, z: -4 })
+        );
+        assert_eq!(chunk.block(-16, 60, -16), BlockState::AIR);
+        chunk.set_biome(-1, 60, -1, biome_by_name("ocean").unwrap());
+        stage_owned_shallow_ocean_fill(&mut chunk, observed).unwrap();
+        for z in -16..0 {
+            for x in -16..0 {
+                assert_eq!(chunk.block(x, 58, z), BlockState::AIR);
+                assert_eq!(chunk.block(x, 59, z), stone);
+                for y in 60..=62 {
+                    assert_eq!(chunk.block(x, y, z), water);
+                }
+                assert_eq!(chunk.block(x, 63, z), BlockState::AIR);
             }
         }
     }
