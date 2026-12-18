@@ -1339,9 +1339,6 @@ fn options<'a>(
                 .map(str::to_owned)
                 .collect();
         }
-        ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
-            return player_names().into_iter().map(str::to_owned).collect();
-        }
         ("random", []) => &["roll", "value"],
         ("experience", []) => &["add", "query", "set"],
         ("experience", ["query" | "add" | "set"]) => {
@@ -1620,7 +1617,21 @@ fn options<'a>(
         ("pardon", []) => return operator_targets(AccessTargetHints::BannedPlayers),
         ("whitelist", ["remove"]) => return operator_targets(AccessTargetHints::Whitelist),
         ("tp", [target, _, _, _]) if is_valid_name(target) || *target == "@s" => &["facing"],
-        ("msg" | "tp" | "op" | "deop" | "ban" | "ban-ip", []) | ("whitelist", ["add"]) => {
+        ("tp", []) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("tp", [who]) => {
+            let names = player_names();
+            if *who != "@s" && !names.iter().any(|name| name.eq_ignore_ascii_case(who)) {
+                return Vec::new();
+            }
+            return names.into_iter().chain(["@s"]).map(str::to_owned).collect();
+        }
+        ("msg" | "op" | "deop" | "ban" | "ban-ip", []) | ("whitelist", ["add"]) => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
         _ => &[],
@@ -7016,6 +7027,25 @@ fn teleport_facing_entity_pose(
     Ok((pos, rotate_facing_angles(pos, look)))
 }
 
+/// Entity destinations resolve independently; the implicit mover and @s share
+/// the actual issuing player, never a fallback for console or plural selectors.
+fn named_teleport_players<T: Copy>(
+    args: &[&str],
+    actor: Option<T>,
+    mut find: impl FnMut(&str) -> Option<T>,
+) -> Option<(T, T)> {
+    let mut resolve = |target: &str| match target {
+        "@s" => actor,
+        name if !name.starts_with('@') => find(name),
+        _ => None,
+    };
+    match args {
+        [to] => Some((actor?, resolve(to)?)),
+        [who, to] => Some((resolve(who)?, resolve(to)?)),
+        _ => None,
+    }
+}
+
 fn teleport_command(
     g: &mut Game,
     src: Source,
@@ -7123,16 +7153,17 @@ fn teleport_command(
             reply(g, src, tr("commands.teleport.success.location.single", targs));
         }
         [_] | [_, _] => {
-            let (who, to) = if args.len() == 1 {
-                let Source::Player(i) = src else {
-                    error(g, src, Text::literal("Usage: /tp <player> <target>"));
-                    return;
-                };
-                (Some(i), g.find_player(args[0]))
-            } else {
-                (g.find_player(args[0]), g.find_player(args[1]))
+            let actor = match src {
+                Source::Player(id) => Some(id),
+                Source::Console => None,
             };
-            let (Some(who), Some(to)) = (who, to) else {
+            if args.len() == 1 && actor.is_none() {
+                error(g, src, Text::literal("Usage: /tp <player> <target>"));
+                return;
+            }
+            let Some((who, to)) = named_teleport_players(args, actor, |name| g.find_player(name))
+                .filter(|&(who, to)| !g.player(who).removed && !g.player(to).removed)
+            else {
                 not_found(g);
                 return;
             };
@@ -8721,6 +8752,37 @@ mod tests {
             &["other", "0"][..],
         ] {
             assert_eq!(parse_pregen(args), None);
+        }
+    }
+
+    #[test]
+    fn named_teleport_binds_self_only_to_the_issuing_player() {
+        let find = |name: &str| match name {
+            "A" => Some(1),
+            "B" => Some(2),
+            _ => None,
+        };
+        assert_eq!(named_teleport_players(&["@s", "B"], Some(3), find), Some((3, 2)));
+        assert_eq!(named_teleport_players(&["A", "@s"], Some(3), find), Some((1, 3)));
+        assert_eq!(named_teleport_players(&["B"], Some(3), find), Some((3, 2)));
+        assert_eq!(named_teleport_players(&["@s"], Some(3), find), Some((3, 3)));
+        assert_eq!(named_teleport_players(&["A", "B"], None, find), Some((1, 2)));
+        for args in [
+            ["@s", "B"],
+            ["A", "@s"],
+            ["@a", "B"],
+            ["A", "@p"],
+            ["A", "Missing"],
+        ] {
+            assert_eq!(named_teleport_players(&args, None, find), None);
+        }
+        assert_eq!(named_teleport_players(&["B"], None, find), None);
+        let suggest = |level, args: &[&str]| options(level, args, || vec!["A", "B"], |_| Vec::new());
+        assert_eq!(suggest(2, &["tp", "a"]), ["A", "B", "@s"]);
+        assert_eq!(suggest(2, &["tp", "@s"]), ["A", "B", "@s"]);
+        assert!(suggest(0, &["tp", "A"]).is_empty());
+        for invalid in ["@p", "Absent", "~1", "^1", "3"] {
+            assert!(suggest(2, &["tp", invalid]).is_empty());
         }
     }
 
