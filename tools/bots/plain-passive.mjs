@@ -21,9 +21,10 @@ const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const climbing = process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
+const pecking = process.env.MC_PASSIVE_PECK === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
 const feeding = process.env.MC_PASSIVE_FEED === '1'
-assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
+assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(pecking) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
 let proc, serverError, exit, port
@@ -244,6 +245,26 @@ try {
     consoleCommand('morecore test-chicken wander off')
     expectedPose = { ...first, pos: [0.5, 4, 0.5], yaw: 64, head: 64 }
     console.log('PASS passive follow: two steps toward owner, stops at two blocks on all three versions.')
+  }
+
+  if (pecking) {
+    const watchers = [admin, ...near]
+    await sleep(2200)
+    assert.ok(watchers.every(c => count(c, 'look', first.id) === 0), 'Pecking is disabled by default')
+    consoleCommand('morecore test-chicken peck on')
+    await until(() => watchers.every(c => count(c, 'look', first.id) === 2),
+      'Peck down and recovery did not both arrive', watchers)
+    consoleCommand('morecore test-chicken peck off')
+    await until(() => lines.some(line => line.includes('Passive chicken pecking: off.')),
+      'Could not stop passive pecking', watchers)
+    await sleep(2200)
+    for (const watcher of watchers) {
+      const poses = watcher.events.filter(e => e.id === first.id && e.event === 'look')
+      assert.deepEqual(poses.map(e => [e.yaw, e.pitch]), [[0, 32], [0, 0]])
+      assert.equal(count(watcher, 'move', first.id), 0)
+    }
+    assert.equal(count(far, 'look', first.id), 0)
+    console.log('PASS passive peck: opt-in look and recovery without movement on all three versions.')
   }
 
   if (touching) {

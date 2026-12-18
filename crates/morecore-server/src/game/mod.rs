@@ -1625,6 +1625,18 @@ impl Game {
         Ok(())
     }
 
+    fn set_test_chicken_pecking(&mut self, enabled: bool) -> Result<(), &'static str> {
+        let entity = self
+            .passive_chicken
+            .as_mut()
+            .ok_or("No passive chicken exists.")?;
+        if entity.expired(self.tick) {
+            return Err("The passive chicken has expired.");
+        }
+        entity.set_pecking(enabled, self.tick);
+        Ok(())
+    }
+
     fn check_chicken_step(
         &self,
         entity: &passive_fixture::Chicken,
@@ -1819,6 +1831,8 @@ impl Game {
         }
         let update = if movement.is_some() {
             passive_fixture::ViewUpdate::Step
+        } else if active && entity.poll_peck(self.tick) {
+            passive_fixture::ViewUpdate::Look
         } else {
             passive_fixture::ViewUpdate::Unchanged
         };

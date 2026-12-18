@@ -19,6 +19,9 @@ const MAX_STEP_DISTANCE: u32 = 8;
 // The adult fixture's eye anchor; vertical facing is bounded independently of yaw.
 const EYE_HEIGHT: f64 = 0.644;
 const MAX_LOOK_PITCH: f32 = 40.0;
+const PECK_INTERVAL: u64 = 40;
+const PECK_HOLD: u64 = 4;
+const PECK_PITCH: f32 = 45.0;
 const WANDER_INTERVAL: u64 = 20;
 const WANDER_ROUTE: [Step; 4] = [Step::East, Step::South, Step::West, Step::North];
 pub(super) const STEP_NAMES: &[&str] = &["north", "south", "west", "east"];
@@ -99,6 +102,9 @@ pub(super) struct Chicken {
     next_contact: u64,
     last_contact_attempt: Option<u64>,
     wander: Option<Wander>,
+    peck_enabled: bool,
+    peck_due: u64,
+    peck_restore: Option<(u64, f32)>,
     uuid: u128,
     canonical: u16,
     end_tick: u64,
@@ -120,6 +126,9 @@ impl Chicken {
             next_contact: start,
             last_contact_attempt: None,
             wander: None,
+            peck_enabled: false,
+            peck_due: start,
+            peck_restore: None,
             uuid: rand::random::<u128>().max(1),
             canonical,
             end_tick: start.saturating_add(TIME_TO_LIVE),
@@ -133,6 +142,35 @@ impl Chicken {
 
     pub fn expired(&self, now: u64) -> bool {
         now >= self.end_tick
+    }
+
+    pub fn set_pecking(&mut self, enabled: bool, now: u64) {
+        if enabled && !self.peck_enabled {
+            self.peck_due = now.saturating_add(PECK_INTERVAL);
+        }
+        self.peck_enabled = enabled;
+    }
+
+    /// Cosmetic idle behavior: no move, item, block write or catch-up burst.
+    pub fn poll_peck(&mut self, now: u64) -> bool {
+        if self.expired(now) {
+            return false;
+        }
+        if let Some((due, pitch)) = self.peck_restore {
+            if now >= due || !self.peck_enabled || self.wander.is_some() {
+                self.peck_restore = None;
+                self.pitch = pitch;
+                return true;
+            }
+            return false;
+        }
+        if !self.peck_enabled || self.wander.is_some() || now < self.next_contact || now < self.peck_due {
+            return false;
+        }
+        self.peck_due = now.saturating_add(PECK_INTERVAL);
+        self.peck_restore = Some((now.saturating_add(PECK_HOLD), self.pitch));
+        self.pitch = PECK_PITCH;
+        true
     }
 
     pub fn set_wandering(&mut self, enabled: bool, now: u64) {
@@ -245,6 +283,7 @@ impl Chicken {
         self.pos = center(to);
         self.yaw = step.yaw();
         self.pitch = 0.0;
+        self.peck_restore = None;
         self.next_step = now.saturating_add(STEP_COOLDOWN);
     }
 
@@ -304,6 +343,7 @@ impl Chicken {
         let changed = angle_byte(self.yaw) != angle_byte(yaw) || angle_byte(self.pitch) != angle_byte(pitch);
         self.yaw = yaw;
         self.pitch = pitch;
+        self.peck_restore = None;
         changed
     }
 
@@ -435,6 +475,34 @@ mod tests {
         assert!(!entity.may_feed(5));
         assert!(!entity.may_feed(99));
         assert_eq!(entity.next_contact, 30);
+    }
+
+    #[test]
+    fn idle_peck_is_opt_in_restores_view_and_yields_to_contact() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let start = BlockPos::new(0, 4, 0);
+        let mut chicken = Chicken::new(1, 21, start, 0, canonical);
+        assert!(chicken.face_actor([1.5, 5.0, 0.5], 0));
+        let initial_pitch = chicken.pitch;
+        assert!(!chicken.poll_peck(40));
+        chicken.set_pecking(true, 40);
+        assert!(!chicken.poll_peck(79));
+        assert!(chicken.poll_peck(80));
+        assert_eq!(chicken.pitch, PECK_PITCH);
+        assert!(!chicken.poll_peck(83));
+        assert!(chicken.poll_peck(84));
+        assert_eq!(chicken.pitch, initial_pitch);
+        assert!(chicken.poll_peck(120));
+        assert!(chicken.face_actor([0.5, 4.0, 2.5], 121));
+        let contact_pitch = chicken.pitch;
+        assert!(!chicken.poll_peck(124));
+        assert_eq!(chicken.pitch, contact_pitch);
+        assert!(chicken.poll_peck(160));
+        chicken.set_pecking(false, 161);
+        assert!(chicken.poll_peck(161));
+        assert_eq!(chicken.pitch, contact_pitch);
+        assert!(!chicken.poll_peck(250));
+        assert_eq!(chicken.position(), center(start));
     }
 
     #[test]
