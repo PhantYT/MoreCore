@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+import re
 import struct
 import subprocess
 from pathlib import Path
@@ -99,17 +100,71 @@ SPEC = {
 }
 
 
+def prove_server_route(bukkit, server, unsafe):
+    """Prove exact route and necessary proxy linkage surface without initialization."""
+    def member(signature):
+        if bukkit.count(signature) != 1:
+            raise ValueError(f"unexpected Bukkit method {signature}")
+        return bukkit.split(signature, 1)[1].split("\n\n", 1)[0]
+
+    getter = member("public static org.bukkit.UnsafeValues getUnsafe();")
+    setter = member("public static void setServer(org.bukkit.Server);")
+    version = member("public static java.lang.String getVersionMessage();")
+    if not re.search(
+            r"getstatic +#\d+ +// Field server:Lorg/bukkit/Server;\n"
+            r"\s*3: invokeinterface +#\d+, +1 +// InterfaceMethod "
+            r"org/bukkit/Server.getUnsafe:\(\)Lorg/bukkit/UnsafeValues;\n"
+            r"\s*8: areturn", getter):
+        raise ValueError("unexpected Bukkit.getUnsafe delegation")
+    ordered = (
+        "String Cannot redefine singleton Server",
+        "Field server:Lorg/bukkit/Server;",
+        "InterfaceMethod org/bukkit/Server.getLogger:()Ljava/util/logging/Logger;",
+        "Method getVersionMessage:()Ljava/lang/String;",
+    )
+    left = setter
+    for marker in ordered:
+        if marker not in left:
+            raise ValueError(f"missing ordered Bukkit.setServer requirement: {marker}")
+        left = left.split(marker, 1)[1]
+    if "InterfaceMethod io/papermc/paper/ServerBuildInfo.buildInfo:" not in version:
+        raise ValueError("missing Paper server-build-info dependency")
+    # These are direct types only. A JDK dynamic proxy links full signatures and
+    # their transitive closure, even when its handler refuses every other method.
+    def direct_types(disassembly):
+        return {name for descriptor in re.findall(r"^\s*descriptor: (.*)$",
+                                                  disassembly, re.MULTILINE)
+                for name in re.findall(r"L([^;]+);", descriptor)
+                if not name.startswith("java/")}
+    server_types = direct_types(server)
+    unsafe_types = direct_types(unsafe)
+    if ("org/bukkit/UnsafeValues" not in server_types
+            or "org/bukkit/plugin/java/JavaPlugin" not in unsafe_types
+            or len(server_types) < 20 or len(unsafe_types) < 10):
+        raise ValueError("unexpected direct startup proxy signature surface")
+    print("PASS: genuine Bukkit delegates getUnsafe to Server; setServer needs logger and build info.")
+    print(f"Paper proxy linkage lower bound: Server {len(server_types)}, "
+          f"UnsafeValues {len(unsafe_types)} direct non-JDK descriptor types; not loaded.")
+
+
 def prove_constructor_order(raw, java):
     # javap reads the already pinned bytes; it does not initialize these classes.
     with TemporaryDirectory(prefix="morecore-paper-constructor-") as directory:
         jar = Path(directory) / "pinned-paper.jar"
         jar.write_bytes(raw)
-        output = subprocess.run(
-            [java, "-Duser.language=en", "-Duser.country=US", "-m",
-             "jdk.jdeps/com.sun.tools.javap.Main", "-c", "-p", "-classpath",
-             str(jar), JAVA_PLUGIN.replace("/", ".")],
-            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=30, encoding="utf-8").stdout
+        def disassemble(name, *flags):
+            return subprocess.run(
+                [java, "-Duser.language=en", "-Duser.country=US", "-m",
+                 "jdk.jdeps/com.sun.tools.javap.Main", *flags, "-classpath",
+                 str(jar), name],
+                check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                timeout=30, encoding="utf-8").stdout
+
+        output = disassemble(JAVA_PLUGIN.replace("/", "."), "-c", "-p")
+        bukkit = disassemble("org.bukkit.Bukkit", "-c", "-p")
+        server = disassemble("org.bukkit.Server", "-s")
+        unsafe = disassemble("org.bukkit.UnsafeValues", "-s")
+    prove_server_route(bukkit, server, unsafe)
     begin = "public org.bukkit.plugin.java.JavaPlugin();"
     end = "protected org.bukkit.plugin.java.JavaPlugin("
     if output.count(begin) != 1 or output.count(end) != 1:
