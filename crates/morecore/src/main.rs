@@ -92,6 +92,7 @@ fn main() {
             return;
         }
         Some("nether-preview") => Some(nether_preview::run(args)),
+        Some("nether-diagnostic-relight") => Some(nether_preview::run_diagnostic_relight(args)),
         Some("nether-fortress-plan") => Some(nether_fortress_plan::run(args)),
         Some("nether-preview-nbt") => {
             let mut args = args.peekable();

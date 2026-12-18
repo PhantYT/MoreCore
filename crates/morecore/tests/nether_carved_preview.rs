@@ -338,3 +338,33 @@ fn cli_selected_nether_diagnostic_reads_into_bounded_owned_scratch() {
     assert!(matches!(read(&bytes), Err(Expected::Terrain)));
     assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
 }
+
+#[test]
+fn cli_diagnostic_relight_refuses_invalid_or_oversized_slot_without_output() {
+    let dir = EmptyWorkdir(std::env::temp_dir().join(format!(
+        "morecore-diagnostic-refusal-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()
+    )));
+    fs::create_dir(&dir.0).unwrap();
+    let fixture = dir.0.join("diagnostic.nbt");
+    let launch = || {
+        Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&dir.0)
+            .args(["nether-diagnostic-relight", "0", "-4", "-18"])
+            .args(std::iter::repeat_n(&fixture, 9))
+            .output()
+            .unwrap()
+    };
+    fs::write(&fixture, b"not an NBT diagnostic").unwrap();
+    let malformed = launch();
+    assert!(!malformed.status.success() && malformed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&malformed.stderr).contains("Diagnostic relight refused"));
+    let file = fs::File::create(&fixture).unwrap();
+    file.set_len(1024 * 1024 + 1).unwrap();
+    drop(file);
+    let oversized = launch();
+    assert!(!oversized.status.success() && oversized.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&oversized.stderr).contains("Cannot read diagnostic slot 0"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}

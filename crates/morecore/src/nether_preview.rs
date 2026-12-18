@@ -527,6 +527,62 @@ pub(crate) fn run_nbt(args: impl Iterator<Item = OsString>) -> Result<Vec<u8>, S
     Ok(output)
 }
 
+/// Inspect nine explicit diagnostic files in row order. No world directory is
+/// opened and the report is assembled only after all inputs pass admission.
+pub(crate) fn run_diagnostic_relight(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    use std::io::Read;
+
+    const USAGE: &str = "Usage: morecore nether-diagnostic-relight <seed> <center-x> <center-z> <nw> <n> <ne> <w> <center> <e> <sw> <s> <se>";
+    const MAX_BYTES: usize = 1024 * 1024;
+    let args: Vec<_> = args.take(13).collect();
+    let [seed, x, z, paths @ ..] = args.as_slice() else {
+        return Err(USAGE.into());
+    };
+    if paths.len() != 9 {
+        return Err(USAGE.into());
+    }
+    let seed = seed.to_str().and_then(|s| s.parse::<i64>().ok()).ok_or(USAGE)?;
+    let coord = |s: &OsString| s.to_str().and_then(|s| s.parse::<i32>().ok()).ok_or(USAGE);
+    let center = ChunkPos::new(coord(x)?, coord(z)?);
+    let mut inputs: [Vec<u8>; 9] = std::array::from_fn(|_| Vec::new());
+    for (index, (path, out)) in paths.iter().zip(&mut inputs).enumerate() {
+        let mut read = || -> std::io::Result<()> {
+            let metadata = std::fs::symlink_metadata(path)?;
+            if !metadata.is_file() || metadata.len() > MAX_BYTES as u64 {
+                return Err(std::io::Error::other(
+                    "expected a bounded regular diagnostic file",
+                ));
+            }
+            std::fs::File::open(path)?
+                .take(MAX_BYTES as u64 + 1)
+                .read_to_end(out)?;
+            if out.len() > MAX_BYTES {
+                return Err(std::io::Error::other("diagnostic size limit exceeded"));
+            }
+            Ok(())
+        };
+        // Do not echo arbitrary path text into command diagnostics.
+        read().map_err(|error| format!("Cannot read diagnostic slot {index}: {error}"))?;
+    }
+    let outcome = morecore_server::offline_nether_batch::relight_selected_nether_diagnostics(
+        seed,
+        center,
+        std::array::from_fn(|i| inputs[i].as_slice()),
+    )
+    .map_err(|error| format!("Diagnostic relight refused: {error:?}"))?;
+    Ok(format!(
+        "center {} {}\nlight layers {}\nrecorded center {}\n",
+        center.x,
+        center.z,
+        outcome.center.block_light().len(),
+        if outcome.recorded_center_matches {
+            "matches"
+        } else {
+            "differs"
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
