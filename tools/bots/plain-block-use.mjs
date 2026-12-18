@@ -21,7 +21,9 @@ const concreteOakSlabUnderside = process.env.MC_PLAIN_CONCRETE_OAK_SLAB_UNDERSID
 const concreteSlabUnderside = concreteOakSlabUnderside || process.env.MC_PLAIN_CONCRETE_SLAB_UNDERSIDE === '1'
 const concreteWetSlabFixture = concreteSlabUnderside || process.env.MC_PLAIN_CONCRETE_WET_SLAB === '1'
 const concreteFixture = process.env.MC_PLAIN_CONCRETE_WATER === '1'
-const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
+const concreteFalling = process.env.MC_PLAIN_CONCRETE_FALLING === '1'
+const concreteFlowing = concreteFalling || process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
+const concreteWaterLevel = concreteFalling ? 8 : concreteFlowing ? 3 : 0
 const basaltFixture = process.env.MC_PLAIN_LAVA_BASALT === '1'
 const lavaWetSlabFixture = process.env.MC_PLAIN_LAVA_WET_SLAB === '1'
 const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
@@ -373,7 +375,7 @@ async function launch (label, experimental) {
       ((lavaFixture || lavaWetSlabFixture) && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       ((concreteWetSlabFixture || (railBucketFixture && experimental)) ? 'experimental-water-bucket-slab = true\n' : '') +
-      ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
+      ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteWaterLevel}]"\n` : '') +
       ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || concreteWetCandleFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || daylightDetectorFixture || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       ((daylightLampFixture || ((poweredFloorBellFixture || poweredCeilingBellFixture || poweredWallBellFixture) && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) ? 'experimental-direct-redstone = true\n' : '') +
@@ -4663,7 +4665,7 @@ async function check (server, actor, viewer, enabled) {
       await place('stone', 0, pos)
     }
     // A real source can be contained by placing the slab, then freed by
-    // breaking it. In the flowing fixture, leave the original level-3 water.
+    // breaking it. In the flowing fixture, leave the original free water.
     if (!concreteFlowing) {
       await place('oak_slab', 0, wet)
       assert.ok(prop(wet, 'waterlogged', true), 'expected contained source fixture')
@@ -4674,9 +4676,9 @@ async function check (server, actor, viewer, enabled) {
       hold('red_concrete_powder', 1)
       use(red.offset(0, -1, 0), 1, [0.5, 1, 0.5])
       await sendFence()
-      console.log(`CONTROL ${actor.version}: genuine powder placement alongside exact free level-three water.`)
+      console.log(`CONTROL ${actor.version}: genuine powder placement alongside exact free water at level ${concreteWaterLevel}.`)
       await wait(() => have(red, enabled ? 'red_concrete' : 'red_concrete_powder'),
-        'lateral horizontal flow did not match opt-in powder hardening')
+        'lateral free flow did not match opt-in powder hardening')
     } else {
       await place('red_concrete_powder', 1, red)
     }
@@ -4690,7 +4692,7 @@ async function check (server, actor, viewer, enabled) {
         assert.ok(have(red, 'red_concrete_powder'), 'default off neighbor contact hardened red powder')
       }
     } else {
-      assert.ok(have(wet, 'water') && prop(wet, 'level', 3), 'expected flowing fixture')
+      assert.ok(have(wet, 'water') && prop(wet, 'level', concreteWaterLevel), 'expected flowing fixture')
     }
     hold('blue_concrete_powder', 2)
     use(blue.offset(0, -1, 0), 1, [0.5, 1, 0.5])
@@ -4701,7 +4703,7 @@ async function check (server, actor, viewer, enabled) {
     use(support, 4, [0, 0.5, 0.5])
     await wait(() => have(white, 'white_concrete_powder'), 'liquid only below unexpectedly hardened white powder')
     assert.ok(have(white.offset(0, -1, 0), 'water'))
-    console.log(`PASS ${actor.version}: ${enabled ? 'opt-in' : 'default-off'} concrete water contact (${concreteFlowing ? 'horizontal flow and below control' : 'free source and contained/below controls'}).`)
+    console.log(`PASS ${actor.version}: ${enabled ? 'opt-in' : 'default-off'} concrete water contact (${concreteFlowing ? 'free flow and below control' : 'free source and contained/below controls'}).`)
     return
   }
   if (pistonPushFixture) {

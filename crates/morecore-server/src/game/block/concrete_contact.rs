@@ -30,15 +30,10 @@ pub fn contact_source(state: BlockState) -> bool {
     free_source(state) || exposed_wet_stone_slab(state)
 }
 
-/// Existing horizontal free water is valid for powder, independently of
-/// lava cooling and the separately bounded falling-entity scan.
+/// Any represented free water wets powder, including falling water.
+/// This classifier does not admit fluid simulation or broaden lava cooling.
 pub fn powder_free_water(state: BlockState) -> bool {
-    state.is_valid()
-        && state.block().name == "water"
-        && matches!(
-            state.get("level"),
-            Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7")
-        )
+    state.is_valid() && state.block().name == "water"
 }
 
 fn wet_lantern(state: BlockState) -> bool {
@@ -329,10 +324,27 @@ mod tests {
             "lava source classifier must remain separate"
         );
         assert!(!powder_contact_face(wet, Direction::Up));
-        for level in [8, 15] {
-            let falling = BlockState::parse(&format!("water[level={level}]")).unwrap();
-            assert_eq!(harden(p, red, Some(falling), |_| Some(falling)), None);
-        }
         assert_eq!(harden(p, red, None, |_| None), None);
+    }
+    #[test]
+    fn falling_free_water_hardens_powder_without_widening_cooling_or_faces() {
+        let p = BlockPos::new(4, 8, 4);
+        let powder = BlockState::default_of("lime_concrete_powder").unwrap();
+        let solid = BlockState::default_of("lime_concrete");
+        for level in 8..=15 {
+            let falling = BlockState::parse(&format!("water[level={level}]")).unwrap();
+            assert!(powder_water_source(falling));
+            assert!(!contact_source(falling));
+            assert_eq!(harden(p, powder, Some(falling), |_| None), solid);
+            for side in Direction::ALL {
+                let read = |q| (q == p.relative(side)).then_some(falling);
+                assert_eq!(
+                    harden(p, powder, None, read),
+                    if side == Direction::Down { None } else { solid }
+                );
+            }
+        }
+        let lava = BlockState::parse("lava[level=8]").unwrap();
+        assert_eq!(harden(p, powder, Some(lava), |_| Some(lava)), None);
     }
 }
