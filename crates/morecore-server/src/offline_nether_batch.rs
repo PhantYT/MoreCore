@@ -737,17 +737,8 @@ pub fn stage_selected_nether_stages_preview(
             }
         }
     }
-    let chunks = scratch
-        .into_iter()
-        .map(|chunk| {
-            let pos = chunk.pos();
-            chunk
-                .into_unlit_nether_envelope()
-                .ok_or(BatchError::EnvelopeUnavailable(pos))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     Ok(SelectedNetherStagesPreview {
-        center: light_center(chunks),
+        center: finish_lit_seeded_nether_neighborhood(seed, center, scratch)?,
         early,
         ores,
     })

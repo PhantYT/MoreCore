@@ -439,16 +439,22 @@ fn glowstone_report(seed: i64, center: ChunkPos, lit: bool) -> Result<String, St
 }
 
 pub(crate) const NBT_USAGE: &str =
-    "Usage: morecore nether-preview-nbt [--glowstone-lit] <seed> <chunk-x> <chunk-z>";
+    "Usage: morecore nether-preview-nbt [--glowstone-lit | --selected-stages-lit] <seed> <chunk-x> <chunk-z>";
 
 /// An uncompressed Java NBT diagnostic envelope, deliberately not an Anvil record.
 pub(crate) fn run_nbt(args: impl Iterator<Item = OsString>) -> Result<Vec<u8>, String> {
     use morecore_nbt::{Compound, Tag, write_named};
     use morecore_world::chunk_nbt::ChunkNbt;
     let args: Vec<_> = args.take(5).collect();
-    let (glowstone, seed, x, z) = match args.as_slice() {
-        [seed, x, z] => (false, seed, x, z),
-        [flag, seed, x, z] if flag == "--glowstone-lit" => (true, seed, x, z),
+    enum Stage {
+        Carved,
+        Glowstone,
+        Selected,
+    }
+    let (stage, seed, x, z) = match args.as_slice() {
+        [seed, x, z] => (Stage::Carved, seed, x, z),
+        [flag, seed, x, z] if flag == "--glowstone-lit" => (Stage::Glowstone, seed, x, z),
+        [flag, seed, x, z] if flag == "--selected-stages-lit" => (Stage::Selected, seed, x, z),
         _ => return Err(NBT_USAGE.into()),
     };
     let seed = seed
@@ -457,25 +463,35 @@ pub(crate) fn run_nbt(args: impl Iterator<Item = OsString>) -> Result<Vec<u8>, S
         .ok_or(NBT_USAGE)?;
     let coord = |s: &OsString| s.to_str().and_then(|s| s.parse::<i32>().ok()).ok_or(NBT_USAGE);
     let pos = ChunkPos::new(coord(x)?, coord(z)?);
-    let (chunk, format, writes) = if glowstone {
-        let preview = morecore_server::offline_nether_batch::stage_lit_nether_glowstone_preview(seed, pos, 2)
-            .map_err(|error| format!("Glowstone and lit NBT preview unavailable: {error:?}"))?;
-        let writes = preview.variants.map(|variant| {
-            variant
-                .invocations
-                .iter()
-                .map(|call| call.placements.len())
-                .sum::<usize>() as i32
-        });
-        (
-            preview.center,
-            "morecore:nether_glowstone_preview_v1",
-            Some(writes),
-        )
-    } else {
-        let chunk = morecore_server::offline_nether_batch::stage_lit_carved_nether_center(seed, pos, 2)
-            .map_err(|error| format!("Carved and lit NBT preview unavailable: {error:?}"))?;
-        (chunk, "morecore:nether_preview_v1", None)
+    let (chunk, format, writes) = match stage {
+        Stage::Glowstone => {
+            let preview =
+                morecore_server::offline_nether_batch::stage_lit_nether_glowstone_preview(seed, pos, 2)
+                    .map_err(|error| format!("Glowstone and lit NBT preview unavailable: {error:?}"))?;
+            let writes = preview.variants.map(|variant| {
+                variant
+                    .invocations
+                    .iter()
+                    .map(|call| call.placements.len())
+                    .sum::<usize>() as i32
+            });
+            (
+                preview.center,
+                "morecore:nether_glowstone_preview_v1",
+                Some(writes),
+            )
+        }
+        Stage::Selected => {
+            let preview =
+                morecore_server::offline_nether_batch::stage_selected_nether_stages_preview(seed, pos, 2)
+                    .map_err(|error| format!("Selected stages and lit NBT preview unavailable: {error:?}"))?;
+            (preview.center, "morecore:nether_selected_stages_preview_v1", None)
+        }
+        Stage::Carved => {
+            let chunk = morecore_server::offline_nether_batch::stage_lit_carved_nether_center(seed, pos, 2)
+                .map_err(|error| format!("Carved and lit NBT preview unavailable: {error:?}"))?;
+            (chunk, "morecore:nether_preview_v1", None)
+        }
     };
     let mut light = Vec::with_capacity(18 * 2048);
     for layer in chunk.block_light() {

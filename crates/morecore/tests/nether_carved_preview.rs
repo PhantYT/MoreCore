@@ -189,3 +189,82 @@ fn offline_glowstone_preview_reports_repeatable_natural_pair_without_files() {
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("Glowstone preview unavailable"));
     assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
 }
+
+#[test]
+fn selected_nether_stages_nbt_matches_every_native_light_cell_without_files() {
+    use morecore_nbt::{ReadLimits, Tag, read_named};
+
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let scratch = EmptyWorkdir(
+        std::env::temp_dir().join(format!("morecore-selected-nbt-{}-{nonce}", std::process::id())),
+    );
+    fs::create_dir(&scratch.0).unwrap();
+    let launch = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_morecore"))
+            .current_dir(&scratch.0)
+            .arg("nether-preview-nbt")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let args = ["--selected-stages-lit", "0", "-1", "-16"];
+    let result = launch(&args);
+    assert!(result.status.success() && result.stderr.is_empty());
+    assert!(result.stdout.len() <= 1024 * 1024);
+    let mut bytes = result.stdout.as_slice();
+    let (_, root) = read_named(&mut bytes, ReadLimits::default()).unwrap();
+    assert!(bytes.is_empty() && root.get("Status").is_none() && root.get("sections").is_none());
+    assert!(matches!(
+        root.get("Format"),
+        Some(Tag::String(format)) if format == "morecore:nether_selected_stages_preview_v1"
+    ));
+    assert!(matches!(root.get("ChunkX"), Some(Tag::Int(-1))));
+    assert!(matches!(root.get("ChunkZ"), Some(Tag::Int(-16))));
+    assert!(matches!(root.get("FirstLightSection"), Some(Tag::Int(-1))));
+    let Some(Tag::ByteArray(light)) = root.get("BlockLightBytes") else {
+        panic!("missing block light");
+    };
+    let mut layers = 0;
+    for line in include_str!("../../../tools/datagen/worldgen-nether-selected-stages-1.21.11.txt").lines() {
+        let Some(row) = line.strip_prefix("light ") else {
+            continue;
+        };
+        let (section, runs) = row.split_once(' ').unwrap();
+        assert_eq!(section.parse::<i32>().unwrap(), layers as i32 - 1);
+        let mut cell = 0;
+        for run in runs.split(',') {
+            let (count, value) = run.split_once(':').unwrap();
+            let count = count.parse::<usize>().unwrap();
+            let value = u8::from_str_radix(value, 16).unwrap();
+            for _ in 0..count {
+                let packed = light[layers * 2048 + cell / 2] as u8;
+                assert_eq!(
+                    (packed >> ((cell % 2) * 4)) & 15,
+                    value,
+                    "section {section}, cell {cell}"
+                );
+                cell += 1;
+            }
+        }
+        assert_eq!(cell, 4096);
+        layers += 1;
+    }
+    assert_eq!((layers, light.len()), (18, 18 * 2048));
+    let carved = launch(&args[1..]);
+    assert!(carved.status.success());
+    let (_, unmodified) = read_named(&mut carved.stdout.as_slice(), ReadLimits::default()).unwrap();
+    assert_ne!(root.get("TerrainNbt"), unmodified.get("TerrainNbt"));
+    assert!(matches!(root.get("TerrainNbt"), Some(Tag::ByteArray(terrain)) if !terrain.is_empty()));
+
+    for bad in [
+        ["--selected-stages-lit", "0", "1874998", "0"],
+        ["--selected-stages-lit", "--glowstone-lit", "-1", "-16"],
+    ] {
+        let rejected = launch(&bad);
+        assert!(!rejected.status.success() && rejected.stdout.is_empty());
+    }
+    assert!(fs::read_dir(&scratch.0).unwrap().next().is_none());
+}
