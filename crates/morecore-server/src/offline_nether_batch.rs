@@ -949,12 +949,46 @@ mod tests {
     }
 }
 
+/// The center light envelope after the selected static lava-source stages.
+pub struct FluidSourceLightPreview {
+    pub center: Chunk,
+    pub stages: morecore_world::worldgen_features::NetherFluidSourcePreview,
+}
+
+/// Apply the selected decoration sequence to private carved snapshots, then
+/// light the center with its neighbors. This does not schedule fluid ticks
+/// or publish any runtime chunks or files.
+pub fn stage_lit_nether_fluid_source_preview(
+    seed: i64,
+    center: ChunkPos,
+    workers: usize,
+) -> Result<FluidSourceLightPreview, BatchError> {
+    use morecore_world::worldgen_features::place_seeded_offline_nether_fluid_sources;
+
+    let err = BatchError::SelectedStagesUnavailable(center);
+    let snapshots = stage_nether_batch(seed, &neighborhood(center)?, workers, true)?;
+    let mut scratch: [Chunk; 9] = snapshots.try_into().map_err(|_| err)?;
+    let stages = place_seeded_offline_nether_fluid_sources(&mut scratch, seed).ok_or(err)?;
+    let envelopes = scratch
+        .into_iter()
+        .map(|chunk| {
+            let pos = chunk.pos();
+            chunk
+                .into_unlit_nether_envelope()
+                .ok_or(BatchError::EnvelopeUnavailable(pos))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(FluidSourceLightPreview {
+        center: light_center(envelopes),
+        stages,
+    })
+}
+
 #[cfg(test)]
 mod source_intent_light_tests {
     use super::*;
     use morecore_data::BlockState;
     use morecore_world::{
-        worldgen_features::preview_carved_nether_fluid_sources,
         worldgen_features::preview_carved_nether_magma_ore, worldgen_nether_blobs::NetherReplacementBlob,
     };
     use std::fmt::Write;
@@ -1006,10 +1040,16 @@ mod source_intent_light_tests {
     fn native_lava_source_intents_affect_light_without_advancing_fluid_ticks() {
         let center = ChunkPos::new(0, -16);
         let mut control = scratch(0, center).unwrap();
-        let plan = preview_carved_nether_fluid_sources(&control, 0).unwrap();
+        let FluidSourceLightPreview {
+            center: seeded,
+            stages: plan,
+        } = stage_lit_nether_fluid_source_preview(0, center, 2).unwrap();
         let edge = ChunkPos::new(1_874_998, 0);
         // Cannot stage even a partial result if a requested neighbor crosses the bound.
-        assert!(matches!(scratch(0, edge), Err(BatchError::OutOfBounds(_))));
+        assert!(matches!(
+            stage_lit_nether_fluid_source_preview(0, edge, 2),
+            Err(BatchError::OutOfBounds(_))
+        ));
         for call in &plan.early.delta.attempts {
             for w in &call.writes {
                 set(&mut control, center, w.at, w.state);
@@ -1027,13 +1067,11 @@ mod source_intent_light_tests {
                 }
             }
         }
-        let mut seeded = control.clone();
         let mut sources = 0;
-        for run in &plan.open {
+        for run in plan.open.iter().chain(&plan.closed) {
             for call in &run.attempts {
                 if let Some(intent) = call.intent {
                     assert_eq!(intent.lava_tick_delay, 0);
-                    set(&mut seeded, center, intent.origin, intent.lava);
                     sources += 1;
                 }
             }
@@ -1046,21 +1084,14 @@ mod source_intent_light_tests {
         for call in &plan.magma {
             for &at in &call.writes {
                 set(&mut control, center, at, magma);
-                set(&mut seeded, center, at, magma);
-            }
-        }
-        for run in &plan.closed {
-            for call in &run.attempts {
-                if let Some(intent) = call.intent {
-                    assert_eq!(intent.lava_tick_delay, 0);
-                    set(&mut seeded, center, intent.origin, intent.lava);
-                    sources += 1;
-                }
             }
         }
         assert_eq!(sources, 7);
         let control = light(control);
-        let seeded = light(seeded);
+        assert_eq!(
+            seeded.block(13, 52, -244),
+            BlockState::parse("lava[level=0]").unwrap()
+        );
         assert_eq!(
             rle(&control),
             include_str!("../../../tools/datagen/worldgen-nether-without-spring-source-light-1.21.11.txt")
