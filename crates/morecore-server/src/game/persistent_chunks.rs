@@ -703,6 +703,23 @@ impl PersistentChunks {
                 )));
             }
         }
+        if let Some(Pending::Load(pos) | Pending::PortalLoad(pos)) = self.pending.get(&work.ticket) {
+            let matching = match &work.result {
+                Ok(DiskReply::Chunk { pos: got, chunk }) => {
+                    got == pos
+                        && chunk
+                            .as_ref()
+                            .is_none_or(|snapshot| snapshot.chunk().pos() == *pos)
+                }
+                Err(failure) => matches!(&failure.work, DiskWork::LoadChunk { pos: got, .. } if got == pos),
+                _ => false,
+            };
+            if !matching {
+                return Err(io::Error::other(format!(
+                    "world IO returned a different chunk or reply for {pos:?}"
+                )));
+            }
+        }
         let pending = self
             .pending
             .remove(&work.ticket)
@@ -718,17 +735,7 @@ impl PersistentChunks {
                     return Ok(());
                 }
                 let loaded = match work.result {
-                    Ok(DiskReply::Chunk(chunk)) => {
-                        if chunk
-                            .as_ref()
-                            .is_some_and(|snapshot| snapshot.chunk().pos() != pos)
-                        {
-                            return Err(io::Error::other(format!(
-                                "world IO returned a different chunk for {pos:?}"
-                            )));
-                        }
-                        chunk
-                    }
+                    Ok(DiskReply::Chunk { chunk, .. }) => chunk,
                     Err(fail) if portal => {
                         tracing::warn!("portal preload refused chunk {pos:?}: {}", fail.error);
                         let now = Instant::now();
@@ -893,9 +900,10 @@ impl PersistentChunks {
                 continue;
             }
             let error = match (pending.remove(&completion.ticket), completion.result) {
-                (Some(Pending::Load(pos) | Pending::PortalLoad(pos)), Ok(DiskReply::Chunk(chunk)))
-                    if chunk.as_ref().is_none_or(|chunk| chunk.chunk().pos() == pos) =>
-                {
+                (
+                    Some(Pending::Load(pos) | Pending::PortalLoad(pos)),
+                    Ok(DiskReply::Chunk { pos: got, chunk }),
+                ) if got == pos && chunk.as_ref().is_none_or(|chunk| chunk.chunk().pos() == pos) => {
                     continue;
                 }
                 (
@@ -1331,28 +1339,35 @@ mod tests {
         let owner = regions.owner_of(SectionPos::of(requested)).unwrap();
         assert_ne!(regions.owner_of(SectionPos::of(foreign)), Some(owner));
 
-        for (ticket, pos) in [(0, foreign), (1, requested)] {
-            io.pending.insert(ticket, Pending::Load(requested));
-            io.loading.insert(requested);
+        let ticket = 0;
+        io.pending.insert(ticket, Pending::Load(requested));
+        io.loading.insert(requested);
+        for (pos, snapshot) in [(foreign, None), (requested, Some(foreign))] {
             let work = Completion {
                 ticket,
-                result: Ok(DiskReply::Chunk(Some(Box::new(StoredChunk::new(
-                    world.flat_generator().generate(pos),
-                ))))),
+                result: Ok(DiskReply::Chunk {
+                    pos,
+                    chunk: snapshot
+                        .map(|pos| Box::new(StoredChunk::new(world.flat_generator().generate(pos)))),
+                }),
             };
-            let result = io.apply_result(&mut regions, &world, 1, work, false);
-            let chunks = &regions.get_mut(owner).unwrap().chunks;
-            assert!(!chunks.is_loaded(foreign));
-            assert!(!io.loading.contains(&requested));
-            assert!(!io.pending.contains_key(&ticket));
-            if pos == foreign {
-                assert!(result.unwrap_err().to_string().contains("different chunk"));
-                assert!(!chunks.is_loaded(requested));
-            } else {
-                result.unwrap();
-                assert!(chunks.is_loaded(requested));
-            }
+            let error = io.apply_result(&mut regions, &world, 1, work, false).unwrap_err();
+            assert!(error.to_string().contains("different chunk"));
+            assert!(io.loading.contains(&requested));
+            assert!(io.pending.contains_key(&ticket));
+            assert!(!regions.get_mut(owner).unwrap().chunks.is_loaded(requested));
         }
+        let work = Completion {
+            ticket,
+            result: Ok(DiskReply::Chunk {
+                pos: requested,
+                chunk: None,
+            }),
+        };
+        io.apply_result(&mut regions, &world, 1, work, false).unwrap();
+        assert!(!io.loading.contains(&requested));
+        assert!(!io.pending.contains_key(&ticket));
+        assert!(regions.get_mut(owner).unwrap().chunks.is_loaded(requested));
     }
 
     #[test]

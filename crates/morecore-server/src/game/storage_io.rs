@@ -51,7 +51,10 @@ pub enum DiskWork {
 }
 
 pub enum DiskReply {
-    Chunk(Option<Box<StoredChunk>>),
+    Chunk {
+        pos: ChunkPos,
+        chunk: Option<Box<StoredChunk>>,
+    },
     #[allow(dead_code)] // Consumed by the future login coordinator.
     SavedTerrain {
         pos: ChunkPos,
@@ -283,7 +286,10 @@ fn perform(world: &mut WorldDisk, work: DiskWork) -> Result<DiskReply, DiskFailu
             default_biome,
         } => world
             .load_chunk(pos, min_y, height, default_biome)
-            .map(|r| DiskReply::Chunk(r.map(Box::new)))
+            .map(|r| DiskReply::Chunk {
+                pos,
+                chunk: r.map(Box::new),
+            })
             .map_err(|error| DiskFailure {
                 error,
                 work: DiskWork::LoadChunk {
@@ -757,7 +763,7 @@ mod tests {
                 .unwrap();
             let done = io.wait().unwrap();
             assert_eq!(done.ticket, ticket);
-            let Ok(DiskReply::Chunk(record)) = done.result else {
+            let Ok(DiskReply::Chunk { chunk: record, .. }) = done.result else {
                 panic!("unexpected terrain reply");
             };
             record.is_some()
