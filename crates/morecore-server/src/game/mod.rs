@@ -1664,15 +1664,7 @@ impl Game {
         Ok(to)
     }
 
-    fn set_test_chicken_wandering(
-        &mut self,
-        enabled: bool,
-        avoid: bool,
-        climb: bool,
-        follow: bool,
-        navigate: bool,
-        lure: bool,
-    ) -> Result<(), &'static str> {
+    fn set_test_chicken_wandering(&mut self, mode: &str) -> Result<(), &'static str> {
         let entity = self
             .passive_chicken
             .as_mut()
@@ -1680,12 +1672,13 @@ impl Game {
         if entity.expired(self.tick) {
             return Err("The passive chicken has expired.");
         }
-        entity.set_wandering(enabled, self.tick);
-        entity.set_wander_avoidance(avoid);
-        entity.set_wander_climbing(climb);
-        entity.set_wander_following(follow);
-        entity.set_wander_navigating(navigate, self.tick);
-        entity.set_wander_lure(lure);
+        entity.set_wandering(mode != "off", self.tick);
+        entity.set_wander_avoidance(mode == "avoid");
+        entity.set_wander_climbing(mode == "climb");
+        entity.set_wander_following(matches!(mode, "follow" | "navigate" | "lure" | "tether"));
+        entity.set_wander_navigating(matches!(mode, "navigate" | "lure" | "tether"), self.tick);
+        entity.set_wander_lure(mode == "lure");
+        entity.set_tether(mode == "tether");
         Ok(())
     }
 
@@ -1942,10 +1935,17 @@ impl Game {
                 })
         } else if active {
             entity.due_wander_step(self.tick).and_then(|preferred| {
-                let step_to = |step| {
-                    self.check_chicken_step(&entity, step, true)
+                let step_to = |entity: &passive_fixture::PassiveMob, step| {
+                    self.check_chicken_step(entity, step, true)
                         .ok()
                         .map(|to| (to, step))
+                };
+                let return_home = |entity: &mut passive_fixture::PassiveMob| {
+                    entity.lost_owner_return().into_iter().flatten().find_map(|step| {
+                        self.check_chicken_step(entity, step, false)
+                            .ok()
+                            .map(|to| (to, step))
+                    })
                 };
                 if entity.follows_owner() {
                     let player = self.player(owner);
@@ -1955,9 +1955,10 @@ impl Game {
                         || !player.vitals.is_alive()
                         || player.game_mode == morecore_types::GameMode::Spectator
                         || !player.view.sent.contains(&entity.feet().chunk())
+                        || !entity.local_follow_target(player.pos)
                     {
                         entity.observe_navigation_attempt(self.tick, false);
-                        return None;
+                        return return_home(&mut entity);
                     }
                     if !entity.permits_follow_item(|| {
                         player.inventory.main_hand().and_then(|item| {
@@ -1984,7 +1985,7 @@ impl Game {
                             player.view.sent.contains(&goal),
                         ) else {
                             entity.observe_navigation_attempt(self.tick, false);
-                            return None;
+                            return return_home(&mut entity);
                         };
                         let permits = |pos: BlockPos| {
                             let chunk = pos.chunk();
@@ -1994,21 +1995,29 @@ impl Game {
                             .into_iter()
                             .flatten()
                             .filter(|&step| permits(step.destination(entity.feet())))
-                            .find_map(step_to)
+                            .find_map(|step| step_to(&entity, step))
                             .or_else(|| {
                                 entity
                                     .follow_detour(player.pos, |pos| {
                                         permits(pos) && world.validate_spawn_landing(pos).is_ok()
                                     })
-                                    .and_then(step_to)
+                                    .and_then(|step| step_to(&entity, step))
                             })
                     } else {
-                        candidates.into_iter().flatten().find_map(step_to)
+                        candidates
+                            .into_iter()
+                            .flatten()
+                            .find_map(|step| step_to(&entity, step))
                     };
+                    if next.is_some() {
+                        entity.mark_owner_step();
+                    }
                     entity.observe_navigation_attempt(self.tick, next.is_none());
                     next
                 } else {
-                    entity.wander_candidates(preferred).find_map(step_to)
+                    entity
+                        .wander_candidates(preferred)
+                        .find_map(|step| step_to(&entity, step))
                 }
             })
         } else {

@@ -16,6 +16,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-passive-'))
 const binary = process.env.MC_PASSIVE_BINARY
   ? resolve(process.env.MC_PASSIVE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const tethering = process.env.MC_PASSIVE_TETHER === '1'
 const stepping = process.env.MC_PASSIVE_STEP === '1'
 const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const descending = process.env.MC_PASSIVE_DESCEND === '1'
@@ -37,7 +38,7 @@ const glowing = process.env.MC_PASSIVE_GLOW === '1'
 const pecking = process.env.MC_PASSIVE_PECK === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
 const feeding = process.env.MC_PASSIVE_FEED === '1'
-assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(navigating) + Number(pecking) + Number(glowing) + Number(sparring) + Number(touching) + Number(feeding) + Number(luring) <= 1, 'Run passive features separately')
+assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(navigating) + Number(pecking) + Number(glowing) + Number(sparring) + Number(touching) + Number(feeding) + Number(luring) + Number(tethering) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
 const gameTimeSamples = []
@@ -276,6 +277,37 @@ try {
     expectedPose = { ...first, pos: [4.5, 4, 0.5], yaw: -64, head: -64 }
     console.log('PASS passive cow lure: wheat seeds and empty hand fail; wheat attracts without chicken interactions.')
     if (lureOwnership) console.log('PASS passive cow lure ownership: held wheat was confirmed for a nearer guest but only the owner attracted the cow.')
+  }
+  if (tethering) {
+    const watchers = [admin, ...near]
+    consoleCommand('tp PassiveOp 6.5 4 0.5\nmorecore test-chicken wander tether')
+    await until(() => admin.x === 6.5 && watchers.every(c => count(c, 'move', first.id) === 1),
+      'Tether did not start with one owner-directed step', watchers)
+    for (const watcher of watchers) {
+      const firstStep = watcher.events.find(e => e.id === first.id && e.event === 'move')
+      assert.deepEqual(firstStep.pos, [3.5, 4, 0.5])
+    }
+    const cut = admin.events.length
+    consoleCommand('setblock 2 4 0 stone\ntp PassiveOp 256.5 4 0.5')
+    await until(() => admin.x === 256.5 && admin.events.slice(cut)
+      .some(e => e.event === 'remove' && e.id === first.id)
+      && lines.some(line => line.includes('commands.setblock.success 2 4 0')),
+    'Could not leave a blocked home while the owner went out of range', watchers)
+    await waitGameTicks(25)
+    assert.ok(near.every(c => count(c, 'move', first.id) === 1), 'Tether returned to an obstructed home')
+    consoleCommand('setblock 2 4 0 air')
+    await until(() => near.every(c => count(c, 'move', first.id) === 2),
+      'Tether did not use the safe route home after its owner became unavailable', near)
+    await waitGameTicks(45)
+    for (const watcher of near) {
+      const moves = watcher.events.filter(e => e.id === first.id && e.event === 'move')
+      assert.deepEqual(moves.map(move => move.pos), [[3.5, 4, 0.5], [2.5, 4, 0.5]])
+      assert.equal(count(watcher, 'remove', first.id), 0)
+    }
+    consoleCommand('morecore test-chicken wander off\ntp PassiveOp 0.5 4 0.5')
+    await until(() => admin.x === 0.5 && ready(admin), 'Owner did not return after tether test', [admin])
+    expectedPose = { ...first, pos: [2.5, 4, 0.5], yaw: 64, head: 64 }
+    console.log('PASS passive tether: prior follow armed return, blocked home was refused, then the fixture returned once and stopped.')
   }
   if (stepping) {
     const watchers = [admin, ...near]

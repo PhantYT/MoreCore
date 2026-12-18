@@ -138,6 +138,29 @@ impl GoalRetry {
     }
 }
 
+/// A return is armed only by a committed owner-follow step. A lost
+/// target then selects home, never a stale owner position.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TetherState {
+    Dormant,
+    Tracking,
+    Returning,
+}
+
+impl TetherState {
+    fn on_followed(&mut self) {
+        *self = Self::Tracking;
+    }
+
+    fn on_lost(&mut self, home: bool) -> bool {
+        *self = match (*self, home) {
+            (_, true) | (Self::Dormant, false) => Self::Dormant,
+            (Self::Tracking | Self::Returning, false) => Self::Returning,
+        };
+        *self == Self::Returning
+    }
+}
+
 struct Wander {
     due: u64,
     heading: usize,
@@ -146,6 +169,7 @@ struct Wander {
     follow: bool,
     navigate: bool,
     lure: bool,
+    tether: Option<TetherState>,
     retry: GoalRetry,
 }
 
@@ -371,6 +395,7 @@ impl PassiveMob {
                 follow: false,
                 navigate: false,
                 lure: false,
+                tether: None,
                 retry: GoalRetry::default(),
             });
         } else {
@@ -390,15 +415,18 @@ impl PassiveMob {
         }
     }
 
+    pub fn local_follow_target(&self, owner: [f64; 3]) -> bool {
+        let dx = owner[0] - self.pos[0];
+        let dz = owner[2] - self.pos[2];
+        owner.iter().all(|coordinate| coordinate.is_finite())
+            && (owner[1] - self.pos[1]).abs() <= 0.5
+            && dx * dx + dz * dz <= 36.0
+    }
+
     pub fn follow_candidates(&self, owner: [f64; 3]) -> [Option<Step>; 2] {
         let dx = owner[0] - self.pos[0];
         let dz = owner[2] - self.pos[2];
-        let horizontal_squared = dx * dx + dz * dz;
-        if !owner.iter().all(|coordinate| coordinate.is_finite())
-            || (owner[1] - self.pos[1]).abs() > 0.5
-            || horizontal_squared <= 4.0
-            || horizontal_squared > 36.0
-        {
+        if !self.local_follow_target(owner) || dx * dx + dz * dz <= 4.0 {
             return [None, None];
         }
         let x = (dx.abs() > 0.5).then_some(if dx > 0.0 { Step::East } else { Step::West });
@@ -441,6 +469,40 @@ impl PassiveMob {
 
     pub fn permits_follow_item<'a>(&self, item: impl FnOnce() -> Option<&'a str>) -> bool {
         !self.wander.as_ref().is_some_and(|wander| wander.lure) || self.species.accepts_lure(item())
+    }
+
+    pub fn set_tether(&mut self, enabled: bool) {
+        if let Some(wander) = &mut self.wander {
+            if enabled {
+                wander.tether.get_or_insert(TetherState::Dormant);
+            } else {
+                wander.tether = None;
+            }
+        }
+    }
+
+    pub fn mark_owner_step(&mut self) {
+        if let Some(tether) = self.wander.as_mut().and_then(|wander| wander.tether.as_mut()) {
+            tether.on_followed();
+        }
+    }
+
+    pub fn lost_owner_return(&mut self) -> [Option<Step>; 2] {
+        let Some(tether) = self.wander.as_mut().and_then(|wander| wander.tether.as_mut()) else {
+            return [None, None];
+        };
+        if !tether.on_lost(self.feet == self.origin) || self.feet.y != self.origin.y {
+            return [None, None];
+        }
+        let dx = self.origin.x - self.feet.x;
+        let dz = self.origin.z - self.feet.z;
+        let x = (dx != 0).then_some(if dx > 0 { Step::East } else { Step::West });
+        let z = (dz != 0).then_some(if dz > 0 { Step::South } else { Step::North });
+        if dx.unsigned_abs() >= dz.unsigned_abs() {
+            [x, z]
+        } else {
+            [z, x]
+        }
     }
 
     pub fn is_navigating(&self) -> bool {
@@ -526,6 +588,11 @@ impl PassiveMob {
     pub fn commit_step(&mut self, to: BlockPos, step: Step, now: u64) {
         self.feet = to;
         self.pos = center(to);
+        if to == self.origin
+            && let Some(tether) = self.wander.as_mut().and_then(|wander| wander.tether.as_mut())
+        {
+            *tether = TetherState::Dormant;
+        }
         self.yaw = step.yaw();
         self.pitch = 0.0;
         self.peck_restore = None;
@@ -902,6 +969,22 @@ mod tests {
         let next = NavigationScope::admit(other, other, true).unwrap();
         assert!(!next.permits(home, true));
         assert!(next.permits(other, true));
+    }
+
+    #[test]
+    fn lost_tether_returns_only_after_a_real_approach_and_disarms_at_home() {
+        let mut goal = TetherState::Dormant;
+        assert!(!goal.on_lost(false));
+        goal.on_followed();
+        assert_eq!(goal, TetherState::Tracking);
+        assert!(goal.on_lost(false));
+        assert_eq!(goal, TetherState::Returning);
+        assert!(goal.on_lost(false));
+        goal.on_followed();
+        assert_eq!(goal, TetherState::Tracking);
+        assert!(goal.on_lost(false));
+        assert!(!goal.on_lost(true));
+        assert!(!goal.on_lost(false));
     }
 
     #[test]
