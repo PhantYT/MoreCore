@@ -6,12 +6,15 @@ import java.util.function.Function;
 import org.bukkit.Bukkit;
 import org.bukkit.Server;
 import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.event.Cancellable;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventException;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.RegisteredListener;
 import io.papermc.paper.threadedregions.scheduler.AsyncScheduler;
 import io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler;
@@ -185,6 +188,151 @@ public final class PaperOwnedStartupWitness {
         }
     }
 
+    private static final class RegisterFixtureEvent extends Event implements Cancellable {
+        private static final HandlerList HANDLERS = new HandlerList();
+        private boolean cancelled;
+        @Override public HandlerList getHandlers() { return HANDLERS; }
+        @Override public boolean isCancelled() { return cancelled; }
+        @Override public void setCancelled(boolean value) { cancelled = value; }
+    }
+
+    private static final class UnregisterFixtureEvent extends Event {
+        private static final HandlerList HANDLERS = new HandlerList();
+        @Override public HandlerList getHandlers() { return HANDLERS; }
+    }
+
+    private static final class ExpansionScope {
+        private final Scope host;
+        private final Listener listener = new Listener() {};
+        private final RegisteredListener registerListener;
+        private final RegisteredListener unregisterListener;
+        private final PluginManager manager;
+        private Event admitted;
+        private boolean dispatching;
+        private boolean registered;
+        private boolean closed;
+        private int registerEvents;
+        private int unregisterEvents;
+
+        ExpansionScope(Scope host, boolean veto, boolean fail) {
+            this.host = host;
+            requireScope();
+            registerListener = new RegisteredListener(listener, (who, event) -> {
+                requires(who == listener && !registered);
+                registerEvents++;
+                if (fail) throw new EventException("owned registration failure");
+                ((RegisterFixtureEvent) event).setCancelled(veto);
+            }, EventPriority.NORMAL, host.owner, false);
+            unregisterListener = new RegisteredListener(listener, (who, event) -> {
+                requires(who == listener && !registered);
+                unregisterEvents++;
+            }, EventPriority.NORMAL, host.owner, false);
+            manager = (PluginManager) Proxy.newProxyInstance(PluginManager.class.getClassLoader(),
+                new Class<?>[] {PluginManager.class}, (self, method, args) -> {
+                    requireScope();
+                    if (!method.equals(PluginManager.class.getMethod("callEvent", Event.class)))
+                        throw unsupported(method.getName());
+                    var event = (Event) args[0];
+                    if (admitted == null || event != admitted || event.isAsynchronous() || dispatching)
+                        throw new IllegalStateException("Absent, foreign or reentrant expansion event");
+                    var allowed = event.getClass() == RegisterFixtureEvent.class ? registerListener :
+                        event.getClass() == UnregisterFixtureEvent.class ? unregisterListener : null;
+                    if (allowed == null) throw new IllegalStateException("Foreign expansion event type");
+                    dispatching = true;
+                    try {
+                        allowed.callEvent(event);
+                    } catch (EventException failure) {
+                        throw new IllegalStateException("Owned expansion event failed", failure);
+                    } finally {
+                        dispatching = false;
+                    }
+                    return null;
+                });
+            try {
+                RegisterFixtureEvent.HANDLERS.register(registerListener);
+                UnregisterFixtureEvent.HANDLERS.register(unregisterListener);
+            } catch (RuntimeException | Error failure) {
+                close();
+                throw failure;
+            }
+        }
+
+        private void requireScope() {
+            host.requireHost();
+            if (closed || host.phase != Phase.STARTED) throw new IllegalStateException("No started expansion owner");
+        }
+
+        private void emit(Event event) {
+            if (admitted != null) throw new IllegalStateException("Another expansion event is active");
+            admitted = event;
+            try {
+                manager.callEvent(event);
+            } catch (RuntimeException | Error failure) {
+                close();
+                throw failure;
+            } finally {
+                admitted = null;
+            }
+        }
+
+        boolean register() {
+            requireScope();
+            if (registered) throw new IllegalStateException("Duplicate expansion registration");
+            var event = new RegisterFixtureEvent();
+            emit(event);
+            requireScope();
+            if (event.isCancelled()) return false;
+            registered = true;
+            return true;
+        }
+
+        void unregister() {
+            requireScope();
+            if (!registered) throw new IllegalStateException("Expansion not registered");
+            registered = false;
+            emit(new UnregisterFixtureEvent());
+        }
+
+        void close() {
+            host.requireHost();
+            if (closed) return;
+            HandlerList.unregisterAll(listener);
+            registered = false;
+            closed = true;
+        }
+    }
+
+    private static void expansionEvents(Scope scope) {
+        var permitted = new ExpansionScope(scope, false, false);
+        try {
+            permitted.manager.callEvent(new RegisterFixtureEvent());
+            throw new AssertionError("Forged fixture event was admitted");
+        } catch (IllegalStateException expected) { }
+        requires(permitted.register() && permitted.registered && permitted.registerEvents == 1);
+        permitted.unregister();
+        requires(!permitted.registered && permitted.unregisterEvents == 1);
+        permitted.close();
+
+        var vetoed = new ExpansionScope(scope, true, false);
+        requires(!vetoed.register() && !vetoed.registered && vetoed.registerEvents == 1 &&
+            vetoed.unregisterEvents == 0);
+        vetoed.close();
+        try {
+            vetoed.manager.callEvent(new UnregisterFixtureEvent());
+            throw new AssertionError("Retained expansion manager was admitted");
+        } catch (IllegalStateException expected) { }
+
+        var failed = new ExpansionScope(scope, false, true);
+        try {
+            failed.register();
+            throw new AssertionError("Failed event published an expansion");
+        } catch (IllegalStateException expected) {
+            requires(expected.getCause() instanceof EventException);
+        }
+        requires(failed.closed && !failed.registered && HandlerList.getRegisteredListeners(scope.owner).isEmpty());
+        System.out.println("PASS: genuine Bukkit cancellable owned event gate; veto, removal order and failure cleanup.");
+    }
+
     private static final class Ticket implements ScheduledTask {
         private final Plugin owner;
         private ExecutionState state = ExecutionState.IDLE;
@@ -244,6 +392,7 @@ public final class PaperOwnedStartupWitness {
         requires(ownedGlobal.isCancelled() && ownedAsync.isCancelled() && !foreignGlobal.isCancelled());
         scope.fireStartup();
         requires(scope.loads == 1 && HandlerList.getRegisteredListeners(scope.owner).isEmpty());
+        expansionEvents(scope);
         try {
             scope.fireStartup();
             throw new AssertionError("Duplicate STARTUP admitted");
