@@ -255,7 +255,7 @@ fn collect_tunnel_ellipsoids(
 const NETHER_LOGICAL_CELLS: usize = 16 * 128 * 16;
 
 /// The visitation mask of one fresh, non-upgrading Nether chunk, before material replacement.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct NetherCarveMask {
     target: ChunkPos,
     words: [u64; NETHER_LOGICAL_CELLS / 64],
@@ -346,6 +346,13 @@ pub fn visit_nether_ellipsoid_cells(
     Some(())
 }
 
+fn valid_offline_nether_carving_input(chunk: &crate::Chunk) -> bool {
+    chunk.dimension() == morecore_types::Dimension::Nether
+        && chunk.min_y() == 0
+        && chunk.height() == 128
+        && chunk.block_light().iter().all(|layer| layer.is_dark())
+}
+
 /// Apply one default Nether ellipsoid to an owned, unlit 128-block snapshot, before extending
 /// its wire envelope or computing light. Uses the exact canonical Java 1.21.11 replacement tag.
 /// The floor (Y <= 31) becomes source lava; changed blocks above become cave air.
@@ -356,12 +363,7 @@ pub fn carve_offline_nether_ellipsoid(
     ellipsoid: NetherTunnelEllipsoid,
 ) -> Option<usize> {
     use morecore_data::{BlockState, block_tag};
-    if chunk.dimension() != morecore_types::Dimension::Nether
-        || chunk.pos() != mask.target
-        || chunk.min_y() != 0
-        || chunk.height() != 128
-        || chunk.block_light().iter().any(|layer| !layer.is_dark())
-    {
+    if chunk.pos() != mask.target || !valid_offline_nether_carving_input(chunk) {
         return None;
     }
     let replaceable = block_tag("nether_carver_replaceables")?;
@@ -393,14 +395,27 @@ pub struct OfflineCarvedNether {
     pub chunk: crate::Chunk,
     pub source_starts: usize,
     pub visited_cells: u32,
+    pub mask: NetherCarveMask,
 }
 
 /// Produce one seeded Nether snapshot through surfaces and the default native carver order.
 /// The result has no computed lighting, structures, features, or disk/runtime integration.
 /// Any unsupported surface or out-of-bounds origin rejects the entire staged chunk.
 pub fn stage_carved_nether_chunk(seed: i64, target: ChunkPos) -> Option<OfflineCarvedNether> {
-    let mut chunk =
+    let chunk =
         crate::worldgen_density::SeededDryNether::from_seed(seed)?.stage_mixed_supported_surface(target)?;
+    carve_offline_nether_surface(seed, chunk)
+}
+
+/// Run the complete default carver on an already staged, owned surface snapshot.
+/// A coordinator can stage terrain once, pass it here before lighting, and use
+/// the returned native mask for subsequent decisions. The supplied snapshot must
+/// be fresh (no prior carver pass); this API does not authenticate its provenance.
+pub fn carve_offline_nether_surface(seed: i64, mut chunk: crate::Chunk) -> Option<OfflineCarvedNether> {
+    if !valid_offline_nether_carving_input(&chunk) {
+        return None;
+    }
+    let target = chunk.pos();
     let starts = nether_cave_starts(seed, target)?;
     let source_starts = starts.len();
     let mut mask = NetherCarveMask::new(target);
@@ -436,6 +451,7 @@ pub fn stage_carved_nether_chunk(seed: i64, target: ChunkPos) -> Option<OfflineC
         chunk,
         source_starts,
         visited_cells,
+        mask,
     })
 }
 
@@ -812,7 +828,31 @@ mod tests {
         for row in vectors.lines() {
             let f: Vec<_> = row.split_ascii_whitespace().collect();
             let pos = ChunkPos::new(f[1].parse().unwrap(), f[2].parse().unwrap());
-            let result = stage_carved_nether_chunk(f[0].parse().unwrap(), pos).unwrap();
+            let seed = f[0].parse().unwrap();
+            let surface = crate::worldgen_density::SeededDryNether::from_seed(seed)
+                .unwrap()
+                .stage_mixed_supported_surface(pos)
+                .unwrap();
+            let result = carve_offline_nether_surface(seed, surface.clone()).unwrap();
+            assert_eq!(
+                result.visited_cells as usize,
+                (0..32_768_u16)
+                    .filter(|ordinal| result.mask.contains(*ordinal))
+                    .count(),
+            );
+            for y in 0..128 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        if !result.mask.contains((x | (z << 4) | (y << 8)) as u16) {
+                            assert_eq!(result.chunk.block(x, y, z), surface.block(x, y, z));
+                        }
+                    }
+                }
+            }
+            assert!(
+                carve_offline_nether_surface(seed, surface.into_unlit_nether_envelope().unwrap()).is_none()
+            );
+            assert!(carve_offline_nether_surface(seed, crate::Chunk::new(pos, 0, 128, 0)).is_none());
             assert_eq!(result.source_starts, f[6].parse::<usize>().unwrap());
             assert_eq!(result.visited_cells, f[7].parse::<u32>().unwrap());
             let chunk = result.chunk.into_unlit_nether_envelope().unwrap();
