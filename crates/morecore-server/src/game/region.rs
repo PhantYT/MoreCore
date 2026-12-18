@@ -26,7 +26,7 @@ use super::comparator_runtime::ComparatorRuntime;
 use super::daylight_watches::{DaylightWatches, SampleStamp, periodic_daylight_due};
 use super::falling_block::FallingBlock;
 use super::ground_item::GroundItem;
-use super::passive_fixture::PassiveMob;
+use super::passive_fixture::{PassiveMob, PassiveRetirement};
 use super::player::Player;
 use super::regions::{PlayerSplitPlans, RegionData, SectionPos, SectionRect, Sections, SplitPayloadTiming};
 use super::world::Chunks;
@@ -696,21 +696,21 @@ impl Region {
 
     /// At the resolved region barrier, retire expired actors and actors whose
     /// exact creator connection no longer belongs to the world. The caller
-    /// owns that connection snapshot and must revoke visibility for these IDs.
+    /// owns that connection snapshot and must revoke visibility for the returned audiences.
     #[allow(dead_code)] // Not wired to the global diagnostic actor.
     fn sweep_regional_passive_actors(
         &mut self,
         tick: u64,
         mut creator_is_current: impl FnMut(PlayerId) -> bool,
-        retired: &mut Vec<i32>,
+        retired: &mut Vec<PassiveRetirement>,
     ) {
         let sections = &mut self.sections;
-        self.passive_actors.retain(|actor| {
+        self.passive_actors.retain_mut(|actor| {
             if !actor.expired(tick) && creator_is_current(actor.creator()) {
                 return true;
             }
             sections.remove_ref(SectionPos::of(actor.feet().chunk()));
-            retired.push(actor.id);
+            retired.push(actor.take_retirement());
             false
         });
     }
@@ -4368,7 +4368,8 @@ mod tests {
         assert_eq!(region.passive_actors[0].feet(), to);
         let mut retired = Vec::new();
         region.sweep_regional_passive_actors(201, |creator| creator != 7, &mut retired);
-        assert_eq!(retired, [42]);
+        assert_eq!(retired.len(), 1);
+        assert_eq!((retired[0].wire_id, retired[0].creator), (42, 7));
         assert!(!region.apply_checked_regional_passive_step(42, 7, (to, from), Step::West, 202));
     }
 
@@ -4392,11 +4393,25 @@ mod tests {
         }
         region.sections.remove_ref(section);
 
-        let mut retired = vec![40];
+        region.passive_actors[0].remember_test_viewer(51);
+        region.passive_actors[0].remember_test_viewer(52);
+        region.passive_actors[1].remember_test_viewer(52);
+        let mut retired = Vec::new();
         region.sweep_regional_passive_actors(2499, |_| true, &mut retired);
-        assert_eq!(retired, [40]);
+        assert!(retired.is_empty());
         region.sweep_regional_passive_actors(2500, |creator| creator != 8, &mut retired);
-        assert_eq!(retired, [40, 41, 42]);
+        assert_eq!(
+            retired.iter().map(|actor| actor.wire_id).collect::<Vec<_>>(),
+            [41, 42]
+        );
+        assert_eq!(retired[0].creator, 7);
+        assert_eq!(retired[0].take_for(53), None);
+        assert_eq!(retired[0].take_for(51), Some(41));
+        assert_eq!(retired[0].take_for(51), None);
+        assert_eq!(retired[0].take_for(52), Some(41));
+        assert_eq!(retired[1].take_for(51), None);
+        assert_eq!(retired[1].take_for(52), Some(42));
+        assert_eq!(retired[1].take_for(52), None);
         assert_eq!(region.passive_actors.len(), 1);
         assert_eq!(region.passive_actors[0].id, 43);
         world.resolve(2501);
@@ -4405,7 +4420,10 @@ mod tests {
         let region = world.get_mut(owner).unwrap();
         region.sweep_regional_passive_actors(2700, |_| true, &mut retired);
         region.sweep_regional_passive_actors(2701, |_| false, &mut retired);
-        assert_eq!(retired, [40, 41, 42, 43]);
+        assert_eq!(
+            retired.iter().map(|actor| actor.wire_id).collect::<Vec<_>>(),
+            [41, 42, 43]
+        );
         world.resolve(2901);
         assert_eq!(world.owner_of(section), None);
         assert!(world.get(owner).is_none());

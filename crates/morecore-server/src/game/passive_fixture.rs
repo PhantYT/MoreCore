@@ -247,6 +247,22 @@ impl super::actor_bindings::OwnedActor for PassiveMob {
     }
 }
 
+/// One-shot audience handoff used when a region retires a resident actor.
+#[allow(dead_code)] // Not wired to the global diagnostic actor.
+pub(super) struct PassiveRetirement {
+    pub(super) wire_id: i32,
+    pub(super) creator: PlayerId,
+    audience: FxHashSet<PlayerId>,
+}
+
+impl PassiveRetirement {
+    /// Consume only this exact viewer connection and return its removal target.
+    #[allow(dead_code)] // Not wired to the global diagnostic actor.
+    pub(super) fn take_for(&mut self, viewer: PlayerId) -> Option<i32> {
+        self.audience.remove(&viewer).then_some(self.wire_id)
+    }
+}
+
 impl PassiveMob {
     pub fn new(
         id: i32,
@@ -667,6 +683,19 @@ impl PassiveMob {
         self.pitch = pitch;
         self.peck_restore = None;
         changed
+    }
+
+    pub(super) fn take_retirement(&mut self) -> PassiveRetirement {
+        PassiveRetirement {
+            wire_id: self.id,
+            creator: self.creator(),
+            audience: std::mem::take(&mut self.viewers),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn remember_test_viewer(&mut self, viewer: PlayerId) {
+        self.viewers.insert(viewer);
     }
 
     pub fn forget(&mut self, player: PlayerId) -> bool {
