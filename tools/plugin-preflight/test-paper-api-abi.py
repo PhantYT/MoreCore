@@ -3,6 +3,9 @@ import argparse
 import hashlib
 import io
 import struct
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import zipfile
 
 PAPER_BUILD = "1.21.11-R0.1-20261212.192922-92"
@@ -96,10 +99,47 @@ SPEC = {
 }
 
 
+def prove_constructor_order(raw, java):
+    # javap reads the already pinned bytes; it does not initialize these classes.
+    with TemporaryDirectory(prefix="morecore-paper-constructor-") as directory:
+        jar = Path(directory) / "pinned-paper.jar"
+        jar.write_bytes(raw)
+        output = subprocess.run(
+            [java, "-Duser.language=en", "-Duser.country=US", "-m",
+             "jdk.jdeps/com.sun.tools.javap.Main", "-c", "-p", "-classpath",
+             str(jar), JAVA_PLUGIN.replace("/", ".")],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=30, encoding="utf-8").stdout
+    begin = "public org.bukkit.plugin.java.JavaPlugin();"
+    end = "protected org.bukkit.plugin.java.JavaPlugin("
+    if output.count(begin) != 1 or output.count(end) != 1:
+        raise ValueError("unexpected pinned JavaPlugin constructor form")
+    constructor = output.split(begin, 1)[1].split(end, 1)[0]
+    required = (
+        "Method org/bukkit/Bukkit.getUnsafe:()Lorg/bukkit/UnsafeValues;",
+        "InterfaceMethod org/bukkit/UnsafeValues.createPluginLifecycleEventManager:"
+        f"(L{JAVA_PLUGIN};Ljava/util/function/BooleanSupplier;)L{MANAGER};",
+        f"// class {LOADER}",
+        f"InterfaceMethod {LOADER}.init:(L{JAVA_PLUGIN};)V",
+        "String JavaPlugin requires to be created by a valid classloader.",
+    )
+    cursor = 0
+    for marker in required:
+        found = constructor.find(marker, cursor)
+        if found < 0:
+            raise ValueError(f"missing ordered Paper constructor requirement: {marker}")
+        cursor = found + len(marker)
+    print("PASS: genuine Paper constructor requires lifecycle capability before configured-loader init; not executed.")
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paper_api", type=argparse.FileType("rb"))
+    parser.add_argument("--constructor-java", help="absolute JDK java path for offline disassembly")
     args = parser.parse_args()
+    if args.constructor_java and not Path(args.constructor_java).is_absolute():
+        parser.error("--constructor-java must be an absolute path")
     # Read once, bounded, to validate the same bytes actually inspected below.
     with args.paper_api as jar:
         raw = jar.read(8 * 1024 * 1024 + 1)
@@ -114,6 +154,9 @@ def main():
                     parser.exit(1, f"FAIL: ABI mismatch {cls}.{name}{descriptor} flags={actual!r}\n")
     print(f"PASS: Paper API {PAPER_BUILD}, Java 21, "
           f"{sum(map(len, SPEC.values()))} member signatures, no classloading")
+
+    if args.constructor_java:
+        prove_constructor_order(raw, args.constructor_java)
 
 
 if __name__ == "__main__":
