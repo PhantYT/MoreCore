@@ -1903,7 +1903,7 @@ impl Region {
                         first,
                         Some(PlayPacket::Command { .. } | PlayPacket::TabComplete { .. })
                     )
-                    || matches!(first, Some(PlayPacket::InteractEntity { target }) if passive_target == Some(*target))
+                    || matches!(first, Some(PlayPacket::InteractEntity { target } | PlayPacket::AttackEntity { target }) if passive_target == Some(*target))
                 {
                     // Commands use global state. Completion alone need not reset AFK.
                     if matches!(first, Some(PlayPacket::Command { .. })) {

@@ -4,8 +4,8 @@
 
 use morecore_protocol::codec::angle_byte;
 use morecore_protocol::packets::play::{
-    EntityEvent, MetaValue, MoveEntity, RotateHead, SetEntityData, SpawnEntity, SpawnKind, TeleportEntity,
-    entity_data,
+    EntityEvent, HurtAnimation, MetaValue, MoveEntity, RotateHead, SetEntityData, SpawnEntity, SpawnKind,
+    TeleportEntity, entity_data,
 };
 use morecore_types::{BlockPos, ProtocolVersion};
 use rustc_hash::FxHashSet;
@@ -88,6 +88,7 @@ pub(super) enum ViewUpdate {
     Step,
     Look,
     Glow,
+    Hurt,
     Fed { turned: bool },
 }
 
@@ -96,6 +97,8 @@ pub(super) struct Chicken {
     creator: PlayerId,
     fed: bool,
     glowing: bool,
+    sparring: bool,
+    spar_health: u8,
     origin: BlockPos,
     feet: BlockPos,
     pos: [f64; 3],
@@ -121,6 +124,8 @@ impl Chicken {
             creator,
             fed: false,
             glowing: false,
+            sparring: false,
+            spar_health: 4,
             origin: feet,
             feet,
             pos: center(feet),
@@ -138,6 +143,28 @@ impl Chicken {
             end_tick: start.saturating_add(TIME_TO_LIVE),
             viewers: FxHashSet::default(),
         }
+    }
+
+    pub fn set_sparring(&mut self, enabled: bool) {
+        self.sparring = enabled;
+    }
+
+    pub fn may_take_spar_hit(&self, actor: PlayerId, now: u64) -> bool {
+        self.sparring
+            && self.creator == actor
+            && self.spar_health > 0
+            && !self.expired(now)
+            && now >= self.next_contact
+    }
+
+    /// The caller has validated the actor, terrain ray and empty main hand.
+    pub fn commit_spar_hit(&mut self, actor: PlayerId, now: u64) -> Option<bool> {
+        if !self.may_take_spar_hit(actor, now) {
+            return None;
+        }
+        self.spar_health -= 1;
+        self.next_contact = now.saturating_add(10);
+        Some(self.spar_health == 0)
     }
 
     pub fn set_glowing(&mut self, glowing: bool) -> bool {
@@ -410,6 +437,20 @@ impl Chicken {
         } else if self.viewers.contains(&player.id) {
             match update {
                 ViewUpdate::Unchanged => return,
+                ViewUpdate::Hurt => {
+                    if player.version == ProtocolVersion::V1_16_5 {
+                        player.conn.send(&EntityEvent {
+                            entity_id: self.id,
+                            event: 2,
+                        });
+                    } else {
+                        player.conn.send(&HurtAnimation {
+                            entity_id: self.id,
+                            yaw: 0.0,
+                        });
+                    }
+                    return;
+                }
                 ViewUpdate::Glow => {
                     player.conn.send(&self.glow_metadata());
                     return;
@@ -502,6 +543,24 @@ mod tests {
         assert!(!entity.may_feed(5));
         assert!(!entity.may_feed(99));
         assert_eq!(entity.next_contact, 30);
+    }
+
+    #[test]
+    fn passive_spar_is_owner_only_bounded_and_never_resets_on_toggle() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let mut chicken = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, canonical);
+        assert_eq!(chicken.commit_spar_hit(21, 0), None);
+        chicken.set_sparring(true);
+        assert_eq!(chicken.commit_spar_hit(22, 0), None);
+        assert_eq!(chicken.commit_spar_hit(21, 0), Some(false));
+        assert_eq!(chicken.commit_spar_hit(21, 9), None);
+        chicken.set_sparring(false);
+        assert_eq!(chicken.commit_spar_hit(21, 10), None);
+        chicken.set_sparring(true);
+        assert_eq!(chicken.commit_spar_hit(21, 10), Some(false));
+        assert_eq!(chicken.commit_spar_hit(21, 20), Some(false));
+        assert_eq!(chicken.commit_spar_hit(21, 30), Some(true));
+        assert_eq!(chicken.commit_spar_hit(21, 40), None);
     }
 
     #[test]

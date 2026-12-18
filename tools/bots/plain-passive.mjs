@@ -21,11 +21,12 @@ const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const climbing = process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
+const sparring = process.env.MC_PASSIVE_SPAR === '1'
 const glowing = process.env.MC_PASSIVE_GLOW === '1'
 const pecking = process.env.MC_PASSIVE_PECK === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
 const feeding = process.env.MC_PASSIVE_FEED === '1'
-assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(pecking) + Number(glowing) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
+assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(pecking) + Number(glowing) + Number(sparring) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
 let proc, serverError, exit, port
@@ -80,6 +81,8 @@ function enter (version, username) {
       viewer.events.push({ event: 'forget', x: packet.chunkX, z: packet.chunkZ })
     } else if (meta.name === 'respawn') {
       viewer.events.push({ event: 'respawn' })
+    } else if (meta.name === 'hurt_animation' || (meta.name === 'entity_status' && packet.entityStatus === 2)) {
+      viewer.events.push({ event: 'hurt', id: packet.entityId })
     } else if (meta.name === 'entity_status' && packet.entityStatus === 18) {
       viewer.events.push({ event: 'fed', id: packet.entityId })
     } else if (meta.name === 'set_slot' && packet.windowId === 0) {
@@ -518,6 +521,46 @@ try {
   await sleep(250)
   assert.ok(active.every((c, i) => count(c, 'remove', first.id) === removals[i] + 1))
   assert.equal(count(fresh, 'chicken', first.id), 1)
+
+  if (sparring) {
+    consoleCommand('gamemode survival PassiveOp')
+    admin.client.chat('/morecore test-chicken spawn')
+    const spawned = c => c.events.find(e => e.event === 'chicken' && e.id !== first.id)
+    await until(() => active.every(spawned), 'Spar fixture did not spawn', active)
+    const second = spawned(admin).id
+    const hit = watcher => {
+      watcher.client.write('look', { yaw: -90, pitch: 32.4, flags: { onGround: true, hasHorizontalCollision: false } })
+      watcher.client.write('use_entity', { target: second, mouse: 1, sneaking: false })
+    }
+    const fence = async () => {
+      const prior = admin.responses.length
+      admin.client.chat('/list')
+      await until(() => admin.responses.slice(prior).some(reply => reply.includes('commands.list.players')),
+        'Spar command fence did not return', [admin])
+    }
+    hit(admin)
+    await fence()
+    assert.ok(active.every(c => count(c, 'hurt', second) === 0))
+    consoleCommand('morecore test-chicken spar on')
+    await until(() => lines.some(line => line.includes('Passive chicken sparring: on.')),
+      'Could not enable sparring', active)
+    hit(legacy)
+    await sleep(150)
+    assert.ok(active.every(c => count(c, 'hurt', second) === 0), 'A non-owner hurt the fixture')
+    for (let i = 1; i <= 4; i++) {
+      hit(admin)
+      await until(() => active.every(c => count(c, 'hurt', second) === i), 'Expected one new hurt reaction', active)
+      if (i < 4) {
+        hit(admin)
+        await fence()
+        assert.ok(active.every(c => count(c, 'hurt', second) === i && count(c, 'remove', second) === 0))
+        await sleep(550)
+      }
+    }
+    await until(() => active.every(c => count(c, 'remove', second) === 1), 'Spar fixture did not retire', active)
+    assert.equal(count(far, 'hurt', second), 0)
+    console.log('PASS passive spar: owner-only bounded hits and one retire on all three versions.')
+  }
 
   if (process.env.MC_PASSIVE_OWNER_DISCONNECT === '1') {
     admin.client.chat('/morecore test-chicken spawn')

@@ -1689,7 +1689,19 @@ impl Game {
         Ok(up)
     }
 
-    fn touch_test_chicken(&mut self, actor: PlayerId, target: i32) {
+    fn set_test_chicken_sparring(&mut self, enabled: bool) -> Result<(), &'static str> {
+        let entity = self
+            .passive_chicken
+            .as_mut()
+            .ok_or("No passive chicken exists.")?;
+        if entity.expired(self.tick) {
+            return Err("The passive chicken has expired.");
+        }
+        entity.set_sparring(enabled);
+        Ok(())
+    }
+
+    fn touch_test_chicken(&mut self, actor: PlayerId, target: i32, attack: bool) {
         let Some(&(Dimension::Overworld, owner)) = self.index.get(&actor) else {
             return;
         };
@@ -1718,6 +1730,16 @@ impl Game {
             || p.dimension_switch_pending
             || p.inventory.cursor().is_some()
             || !p.view.sent.contains(&target_chunk)
+        {
+            return;
+        }
+        if attack
+            && (p.op_level < 3
+                || p.game_mode != morecore_types::GameMode::Survival
+                || p.open_chest.is_some()
+                || p.open_workbench.is_some()
+                || p.inventory.main_hand().is_some()
+                || !entity.may_take_spar_hit(actor, self.tick))
         {
             return;
         }
@@ -1750,6 +1772,21 @@ impl Game {
                     .loaded_terrain_block(pos)
                     .is_some_and(morecore_data::BlockState::is_air)
         }) {
+            return;
+        }
+        if attack {
+            let Some(exhausted) = entity.commit_spar_hit(actor, self.tick) else {
+                return;
+            };
+            self.player_mut(actor).last_activity = Instant::now();
+            let mut entity = self.passive_chicken.take().expect("validated passive target");
+            self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Hurt);
+            if exhausted {
+                self.net.set_passive_target(None);
+                self.sync_chicken(&mut entity, false, passive_fixture::ViewUpdate::Unchanged);
+            } else {
+                self.passive_chicken = Some(entity);
+            }
             return;
         }
         let update = if let Some(seeds) = seeds {
@@ -3053,13 +3090,21 @@ impl Game {
                 };
                 let (packet, stamp) = packet.unpack();
                 match packet {
-                    PlayPacket::InteractEntity { target } => self.touch_test_chicken(id, target),
+                    PlayPacket::InteractEntity { target } => self.touch_test_chicken(id, target, false),
+                    PlayPacket::AttackEntity { target }
+                        if self
+                            .passive_chicken
+                            .as_ref()
+                            .is_some_and(|entity| entity.id == target) =>
+                    {
+                        self.touch_test_chicken(id, target, true);
+                    }
                     PlayPacket::TabComplete { transaction_id, text } => {
                         let suggestions = commands::suggest(self, id, transaction_id, &text);
                         self.player_mut(id).conn.send(&suggestions);
                     }
                     PlayPacket::Command { command, .. } => {
-                        p.last_activity = Instant::now();
+                        self.player_mut(id).last_activity = Instant::now();
                         if let Some(mut stamp) = stamp {
                             stamp.entered(Instant::now());
                             let mut stamp = Some(stamp);
