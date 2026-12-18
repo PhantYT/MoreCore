@@ -5563,6 +5563,12 @@ pub(super) fn run_measured(
     }
     let rest = parts.next().unwrap_or("").trim();
     let args: Vec<&str> = rest.split_whitespace().collect();
+    // Give the local console a useful readiness diagnostic, but don't
+    // advertise the absent route to clients or start a worker.
+    if label == "vault-info" && src == Source::Console && !g.pinned_vault_active() {
+        error(g, src, Text::literal("Pinned local Vault is not active."));
+        return;
+    }
     if label == "vault-info"
         && g.pinned_vault_active()
         && (src == Source::Console

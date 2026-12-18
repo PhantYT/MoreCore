@@ -129,6 +129,19 @@ try {
       return [c, replies]
     }
     if (phase === 'enabled') {
+      let consoleCutoff = logs.length
+      child.stdin.write('vault-info unexpected-argument\n')
+      await until(() => logs.slice(consoleCutoff).some(line => line.includes('Usage: /vault-info')))
+      assert.ok(!logs.slice(consoleCutoff).some(line => line.includes('Vault v1.7.3-b131 Information')))
+      consoleCutoff = logs.length
+      child.stdin.write('vault-info\n')
+      await until(() => {
+        const response = logs.slice(consoleCutoff)
+        return ['Vault v1.7.3-b131 Information', 'Economy: None', 'SuperPerms',
+          '[MoreCore] Online at request: 0'].every(text => response.some(line => line.includes(text)))
+      })
+      console.log('PASS console: genuine pinned Vault at zero players, invalid arguments refused')
+
       for (const probe of cases) {
         const [op, opReplies] = await attach(probe, probe.name)
         op.client.chat('/plugins')
@@ -171,6 +184,11 @@ try {
         console.log(`PASS ${probe.version}: pinned Vault /vault-info, host count 1→2, guest denied, revoked operator denied`)
       }
     } else {
+      const consoleCutoff = logs.length
+      child.stdin.write('vault-info\n')
+      await until(() => logs.slice(consoleCutoff).some(line => line.includes('Pinned local Vault is not active.')))
+      assert.ok(!logs.slice(consoleCutoff).some(line => line.includes('Vault v1.7.3-b131 Information')))
+      console.log('PASS console: the disabled profile reports inactive without loading Vault')
       const latest = cases.at(-1)
       const [op, opReplies] = await attach(latest, latest.name)
       op.client.chat('/plugins')
