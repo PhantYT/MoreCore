@@ -506,34 +506,91 @@ public final class J0LifecycleWorker {
         }
     }
 
-    /** Fixed archive contract; no externally named classes or registration payloads. */
+    /** Narrow, repository-owned ABI. These are not Bukkit API definitions. */
+    public interface OwnedPermission {
+        boolean auditAllowed();
+    }
+
+    public interface OwnedContext {
+        void registerPermission(OwnedPermission permission);
+        boolean auditAllowed();
+    }
+
+    private static final class BootstrapContext implements OwnedContext {
+        private enum Phase { LOADING, ENABLING, ENABLED, DISABLING, CLOSED }
+        private final ClassLoader owner;
+        private Phase phase = Phase.LOADING;
+        private OwnedPermission permission;
+
+        BootstrapContext(ClassLoader owner) { this.owner = owner; }
+
+        @Override public void registerPermission(OwnedPermission provider) {
+            if (phase != Phase.ENABLING || permission != null || provider == null ||
+                Thread.currentThread().getContextClassLoader() != owner ||
+                provider.getClass().getClassLoader() != owner)
+                throw new IllegalStateException("owned registration admission");
+            permission = provider;
+        }
+
+        boolean hasPermission() { return phase == Phase.ENABLED && permission != null; }
+
+        @Override public boolean auditAllowed() {
+            if (!hasPermission() || Thread.currentThread().getContextClassLoader() != owner)
+                throw new IllegalStateException("owned provider not available in this scope");
+            return permission.auditAllowed();
+        }
+
+        void close() {
+            permission = null;
+            phase = Phase.CLOSED;
+        }
+    }
+
     public static final class FixedOwnedBootstrap {
-        private static int phase;
-        private static void at(int expected) {
+        private final OwnedContext context;
+        private int phase;
+
+        public FixedOwnedBootstrap(OwnedContext context) { this.context = context; }
+
+        private void at(int expected) {
             if (phase != expected ||
-                Thread.currentThread().getContextClassLoader() != FixedOwnedBootstrap.class.getClassLoader())
+                Thread.currentThread().getContextClassLoader() != getClass().getClassLoader())
                 throw new IllegalStateException("owned bootstrap lifecycle/scope");
         }
 
-        public static void load() { at(0); phase = 1; }
-        public static void enable() { at(1); phase = 2; }
-        public static String service() { at(2); return "permissions"; }
-        public static String command() { at(2); return "pong"; }
-        public static void disable() { at(2); phase = 3; }
+        public void onLoad() { at(0); phase = 1; }
+        public void onEnable() {
+            at(1);
+            context.registerPermission(() -> { at(2); return true; });
+            phase = 2;
+        }
+        public String command() { at(2); return context.auditAllowed() ? "pong" : "denied"; }
+        public void onDisable() { at(2); phase = 3; }
     }
 
     private static final class FixedArchiveLoader extends ClassLoader {
+        private static final String BOOTSTRAP = "J0LifecycleWorker$FixedOwnedBootstrap";
+        private static final byte[] DESCRIPTOR = ("name: OwnedLifecycle\nmain: " + BOOTSTRAP +
+            "\nversion: 1\n").getBytes(StandardCharsets.US_ASCII);
+
         FixedArchiveLoader() { super(ClassLoader.getPlatformClassLoader()); }
 
+        @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            // Share only the two exact API identities, not the worker or its private registry.
+            if (name.equals(OwnedContext.class.getName())) return OwnedContext.class;
+            if (name.equals(OwnedPermission.class.getName())) return OwnedPermission.class;
+            return super.loadClass(name, resolve);
+        }
+
         Class<?> definePlacement() throws IOException {
-            return defineFixed("J0LifecycleWorker$FixedOwnedPlacement");
+            return defineFixed("J0LifecycleWorker$FixedOwnedPlacement", false);
         }
 
         Class<?> defineBootstrap() throws IOException {
-            return defineFixed("J0LifecycleWorker$FixedOwnedBootstrap");
+            return defineFixed(BOOTSTRAP, true);
         }
 
-        private Class<?> defineFixed(String name) throws IOException {
+        private Class<?> defineFixed(String name, boolean descriptor) throws IOException {
             String entry = name + ".class";
             byte[] compiled;
             try (var source = J0LifecycleWorker.class.getResourceAsStream("/" + entry)) {
@@ -543,11 +600,22 @@ public final class J0LifecycleWorker {
             if (compiled.length == 0 || compiled.length > 8192) throw new IOException("owned class size");
             var archive = new ByteArrayOutputStream();
             try (var jar = new JarOutputStream(archive)) {
+                if (descriptor) {
+                    jar.putNextEntry(new JarEntry("plugin.yml"));
+                    jar.write(DESCRIPTOR);
+                    jar.closeEntry();
+                }
                 jar.putNextEntry(new JarEntry(entry));
                 jar.write(compiled);
                 jar.closeEntry();
             }
             try (var jar = new JarInputStream(new ByteArrayInputStream(archive.toByteArray()))) {
+                if (descriptor) {
+                    var yaml = jar.getNextJarEntry();
+                    if (yaml == null || !"plugin.yml".equals(yaml.getName()) ||
+                        !java.util.Arrays.equals(DESCRIPTOR, jar.readNBytes(DESCRIPTOR.length + 1)))
+                        throw new IOException("owned descriptor refused");
+                }
                 var member = jar.getNextJarEntry();
                 if (member == null || !entry.equals(member.getName())) throw new IOException("owned archive entry");
                 byte[] loaded = jar.readNBytes(8193);
@@ -601,13 +669,13 @@ public final class J0LifecycleWorker {
         }
     }
 
-    private static Object invokeOwnedBootstrap(Class<?> type, String method)
+    private static Object invokeOwnedBootstrap(Object plugin, BootstrapContext context, String method)
             throws ReflectiveOperationException {
         var thread = Thread.currentThread();
         var original = thread.getContextClassLoader();
-        thread.setContextClassLoader(type.getClassLoader());
+        thread.setContextClassLoader(plugin.getClass().getClassLoader());
         try {
-            return type.getMethod(method).invoke(null);
+            return method.equals("check") ? context.auditAllowed() : plugin.getClass().getMethod(method).invoke(plugin);
         } finally {
             thread.setContextClassLoader(original);
         }
@@ -620,31 +688,42 @@ public final class J0LifecycleWorker {
             var loader = new FixedArchiveLoader();
             var type = loader.defineBootstrap();
             if (type.getClassLoader() != loader) return 2;
-            invokeOwnedBootstrap(type, "load");
-            ownedArchiveReply("OK LOAD");
-            if (!"ENABLE".equals(request())) return 2;
-            invokeOwnedBootstrap(type, "enable");
+            var context = new BootstrapContext(loader);
+            Object plugin = type.getConstructor(OwnedContext.class).newInstance(context);
             try {
-                ownedArchiveReply("OK ENABLE");
-                boolean disabling = false;
-                for (String frame; !disabling && (frame = request()) != null;) {
-                    switch (frame) {
-                        case "REGISTERED" -> ownedArchiveReply("OK REGISTERED ping");
-                        case "SERVICE permissions" -> {
-                            if (!"permissions".equals(invokeOwnedBootstrap(type, "service"))) return 2;
-                            ownedArchiveReply("OK SERVICE permissions");
+                invokeOwnedBootstrap(plugin, context, "onLoad");
+                ownedArchiveReply("OK LOAD");
+                if (!"ENABLE".equals(request())) return 2;
+                context.phase = BootstrapContext.Phase.ENABLING;
+                invokeOwnedBootstrap(plugin, context, "onEnable");
+                context.phase = BootstrapContext.Phase.ENABLED;
+                try {
+                    ownedArchiveReply("OK ENABLE");
+                    boolean disabling = false;
+                    for (String frame; !disabling && (frame = request()) != null;) {
+                        switch (frame) {
+                            case "REGISTERED" -> ownedArchiveReply("OK REGISTERED ping");
+                            case "SERVICE permissions" -> ownedArchiveReply(
+                                context.hasPermission() ? "OK SERVICE permissions" : "ERR SERVICE");
+                            case "SERVICE permissions check" -> {
+                                if (!Boolean.TRUE.equals(invokeOwnedBootstrap(plugin, context, "check"))) return 2;
+                                ownedArchiveReply("OK SERVICE permissions allowed");
+                            }
+                            case "COMMAND ping" -> {
+                                if (!"pong".equals(invokeOwnedBootstrap(plugin, context, "command"))) return 2;
+                                ownedArchiveReply("OK COMMAND pong");
+                            }
+                            case "DISABLE" -> disabling = true;
+                            default -> ownedArchiveReply("ERR COMMAND");
                         }
-                        case "COMMAND ping" -> {
-                            if (!"pong".equals(invokeOwnedBootstrap(type, "command"))) return 2;
-                            ownedArchiveReply("OK COMMAND pong");
-                        }
-                        case "DISABLE" -> disabling = true;
-                        default -> ownedArchiveReply("ERR COMMAND");
                     }
+                    if (!disabling) return 2;
+                } finally {
+                    context.phase = BootstrapContext.Phase.DISABLING;
+                    invokeOwnedBootstrap(plugin, context, "onDisable");
                 }
-                if (!disabling) return 2;
             } finally {
-                invokeOwnedBootstrap(type, "disable");
+                context.close();
             }
             ownedArchiveReply("OK DISABLE");
             for (String frame; (frame = request()) != null;) {
@@ -654,7 +733,7 @@ public final class J0LifecycleWorker {
                     default -> ownedArchiveReply("ERR STATE");
                 }
             }
-        } catch (IOException | ReflectiveOperationException ignored) {
+        } catch (IOException | ReflectiveOperationException | IllegalStateException ignored) {
             // Fixed wire only; do not echo callback errors or input bytes.
         }
         return 2;

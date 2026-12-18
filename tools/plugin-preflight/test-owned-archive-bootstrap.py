@@ -37,11 +37,13 @@ with tempfile.TemporaryDirectory(prefix="morecore-j0-bootstrap-") as directory:
                 ("REGISTERED", "OK REGISTERED ping"),
                 ("SERVICE permissions", "OK SERVICE permissions"),
                 ("COMMAND foreign", "ERR COMMAND"),
+                ("SERVICE permissions check", "OK SERVICE permissions allowed"),
                 ("COMMAND ping", "OK COMMAND pong"),
                 ("SERVICE permissions", "OK SERVICE permissions"),
                 ("DISABLE", "OK DISABLE"),
                 ("REGISTERED", "OK REGISTERED"),
                 ("SERVICE permissions", "ERR STATE"),
+                ("SERVICE permissions check", "ERR STATE"),
                 ("COMMAND ping", "ERR STATE"),
                 ("STOP", "OK STOP"),
             ]:
