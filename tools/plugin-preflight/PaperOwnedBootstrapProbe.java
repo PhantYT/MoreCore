@@ -1,0 +1,101 @@
+import java.io.File;
+import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.logging.Logger;
+import org.bukkit.Bukkit;
+import org.bukkit.Server;
+import org.bukkit.plugin.PluginDescriptionFile;
+import org.bukkit.plugin.java.JavaPlugin;
+
+@SuppressWarnings({"deprecation", "removal"})
+public final class PaperOwnedBootstrapProbe {
+    public static final class BuildInfo implements io.papermc.paper.ServerBuildInfo {
+        public net.kyori.adventure.key.Key brandId() {
+            return net.kyori.adventure.key.Key.key("morecore", "owned-probe");
+        }
+        public boolean isBrandCompatible(net.kyori.adventure.key.Key value) { return brandId().equals(value); }
+        public String brandName() { return "MoreCore local API probe"; }
+        public String minecraftVersionId() { return "1.21.11"; }
+        public String minecraftVersionName() { return minecraftVersionId(); }
+        public java.util.OptionalInt buildNumber() { return java.util.OptionalInt.empty(); }
+        public java.time.Instant buildTime() { return java.time.Instant.EPOCH; }
+        public java.util.Optional<String> gitBranch() { return java.util.Optional.empty(); }
+        public java.util.Optional<String> gitCommit() { return java.util.Optional.empty(); }
+        public String asString(StringRepresentation mode) { return brandName(); }
+    }
+
+    public static final class InertPluginLoader implements org.bukkit.plugin.PluginLoader {
+        public org.bukkit.plugin.Plugin loadPlugin(File file) { throw denied(); }
+        public PluginDescriptionFile getPluginDescription(File file) { throw denied(); }
+        public java.util.regex.Pattern[] getPluginFileFilters() { return new java.util.regex.Pattern[0]; }
+        public java.util.Map<Class<? extends org.bukkit.event.Event>, java.util.Set<org.bukkit.plugin.RegisteredListener>>
+            createRegisteredListeners(org.bukkit.event.Listener listener, org.bukkit.plugin.Plugin owner) { throw denied(); }
+        public void enablePlugin(org.bukkit.plugin.Plugin owner) { throw denied(); }
+        public void disablePlugin(org.bukkit.plugin.Plugin owner) { throw denied(); }
+        private UnsupportedOperationException denied() { return new UnsupportedOperationException("No plugin loader operations admitted"); }
+    }
+
+    public static void main(String[] args) throws Exception {
+        var main = PaperOwnedConfiguredLoader.OWNED_MAIN;
+        var api = JavaPlugin.class.getClassLoader();
+        var logger = Logger.getLogger("MoreCorePaperStartupProbe");
+        var description = new PluginDescriptionFile("MoreCoreStartupProbe", "1.0", main);
+        try (var capability = new PaperLifecycleCapability(api)) {
+            var server = (Server) Proxy.newProxyInstance(api, new Class<?>[] {Server.class},
+                (self, method, values) -> switch (method.getName()) {
+                    case "getUnsafe" -> capability.unsafeValues();
+                    case "getLogger" -> logger;
+                    case "getName" -> "MoreCorePaperStartupProbe";
+                    case "getVersion" -> "MoreCore local API probe";
+                    case "getBukkitVersion" -> "1.21.11-R0.1-SNAPSHOT";
+                    default -> throw new UnsupportedOperationException("Server method not admitted: " + method.getName());
+                });
+            Bukkit.setServer(server);
+            var classes = Path.of(args[0]);
+            var own = Files.readAllBytes(classes.resolve(main.replace('.', '/') + ".class"));
+            try (var loader = new PaperOwnedConfiguredLoader(server, description, new File(args[1]),
+                    new File(args[2]), logger, own)) {
+                var old = Thread.currentThread().getContextClassLoader();
+                Thread.currentThread().setContextClassLoader(loader);
+                try {
+                    capability.begin(loader);
+                    try {
+                        loader.loadClass(main, false, true, false);
+                        throw new AssertionError("global lookup admitted");
+                    } catch (ClassNotFoundException expected) { }
+                    try {
+                        loader.loadClass(main, false, false, true);
+                        throw new AssertionError("library lookup admitted");
+                    } catch (ClassNotFoundException expected) { }
+                    try {
+                        loader.loadClass(PaperOwnedBootstrapProbe.class.getName());
+                        throw new AssertionError("ambient application class admitted");
+                    } catch (ClassNotFoundException expected) { }
+                    var plugin = loader.loadClass(main, false, false, false).asSubclass(JavaPlugin.class)
+                        .getConstructor().newInstance();
+                    capability.seal(plugin);
+                    if (plugin.getServer() != server || plugin.getDescription() != description
+                            || plugin.getPluginMeta() != description || !(plugin.getPluginLoader() instanceof InertPluginLoader)
+                            || plugin.getLogger() != logger || !plugin.getDataFolder().equals(new File(args[2])))
+                        throw new AssertionError("JavaPlugin binding differs");
+                    try {
+                        loader.init(plugin);
+                        throw new AssertionError("duplicate init accepted");
+                    } catch (IllegalStateException expected) { }
+                    var stage = plugin.getClass().getMethod("stage");
+                    if (!stage.invoke(plugin).equals(0)) throw new AssertionError("initial");
+                    plugin.onLoad();
+                    if (!stage.invoke(plugin).equals(1)) throw new AssertionError("load callback");
+                    plugin.setEnabled(true);
+                    if (!plugin.isEnabled() || !stage.invoke(plugin).equals(2)) throw new AssertionError("enable");
+                    plugin.setEnabled(false);
+                    if (plugin.isEnabled() || !stage.invoke(plugin).equals(3)) throw new AssertionError("disable");
+                } finally {
+                    Thread.currentThread().setContextClassLoader(old);
+                }
+            }
+        }
+        System.out.println("PASS: official Paper API normal constructor, binding, load/enable/disable");
+    }
+}
