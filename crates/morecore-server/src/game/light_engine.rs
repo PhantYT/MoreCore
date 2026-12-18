@@ -209,6 +209,85 @@ fn chunks_at(regions: &Regionizer<Region>, pos: ChunkPos) -> Option<&Chunks> {
 }
 
 #[cfg(test)]
+const NATIVE_FIXTURE_LIGHT_LAYERS: usize = 18;
+
+#[cfg(test)]
+const NATIVE_FIXTURE_LIGHT_CELLS: usize = 4096;
+
+/// Decode the complete modern Nether light tail from either MapChunk or
+/// UpdateLight. Entirely dark sections are explicit and sky light is absent.
+#[cfg(test)]
+pub(super) fn decode_native_fixture_light(
+    mut r: morecore_protocol::Reader<'_>,
+) -> std::result::Result<Vec<u8>, morecore_protocol::error::DecodeError> {
+    use morecore_protocol::error::DecodeError::InvalidValue;
+    let layers = NATIVE_FIXTURE_LIGHT_LAYERS;
+    let cells = NATIVE_FIXTURE_LIGHT_CELLS;
+    let mask = |r: &mut morecore_protocol::Reader<'_>| match r.len_prefix(1)? {
+        0 => Ok(0),
+        _ => r.u64(),
+    };
+    let sky = mask(&mut r)?;
+    let lit = mask(&mut r)?;
+    let empty_sky = mask(&mut r)?;
+    let dark = mask(&mut r)?;
+    if sky != 0
+        || empty_sky != 0
+        || lit & dark != 0
+        || lit | dark != (1 << layers) - 1
+        || r.len_prefix(layers)? != 0
+        || r.len_prefix(layers)? != lit.count_ones() as usize
+    {
+        return Err(InvalidValue("Nether fixture light masks"));
+    }
+    let mut actual = Vec::with_capacity(layers * cells);
+    for layer in 0..layers {
+        if lit & (1 << layer) == 0 {
+            actual.resize(actual.len() + cells, 0);
+        } else {
+            let bytes = r.byte_array(cells / 2)?;
+            if bytes.len() != cells / 2 {
+                return Err(InvalidValue("Nether fixture block light layer"));
+            }
+            for byte in bytes {
+                actual.extend([byte & 15, byte >> 4]);
+            }
+        }
+    }
+    r.finish()?;
+    Ok(actual)
+}
+
+#[cfg(test)]
+pub(super) fn native_fixture_java_light() -> Vec<u8> {
+    let layers = NATIVE_FIXTURE_LIGHT_LAYERS;
+    let cells = NATIVE_FIXTURE_LIGHT_CELLS;
+    let fixture = include_str!("../../../../tools/datagen/worldgen-nether-selected-stages-1.21.11.txt");
+    assert_eq!(fixture.lines().next(), Some("seed 0 -1 -16"));
+    let mut expected = Vec::with_capacity(layers * cells);
+    for (index, line) in fixture
+        .lines()
+        .filter_map(|row| row.strip_prefix("light "))
+        .enumerate()
+    {
+        let (section, runs) = line.split_once(' ').unwrap();
+        assert_eq!(section.parse::<i32>().unwrap(), index as i32 - 1);
+        let start = expected.len();
+        for run in runs.split(',') {
+            let (count, value) = run.split_once(':').unwrap();
+            expected.extend(std::iter::repeat_n(
+                u8::from_str_radix(value, 16).unwrap(),
+                count.parse().unwrap(),
+            ));
+        }
+        assert_eq!(expected.len() - start, cells);
+    }
+    assert_eq!(expected.len(), layers * cells);
+    assert_eq!(expected.iter().filter(|&&light| light != 0).count(), 9910);
+    expected
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use morecore_data::BlockState;
@@ -232,8 +311,6 @@ mod tests {
         use tokio::sync::mpsc;
 
         const SEED: i64 = 0;
-        const LAYERS: usize = 18;
-        const CELLS: usize = 4096;
         let center = ChunkPos::new(-1, -16);
         let dim = Dimension::Nether;
         let biome = morecore_data::biome_by_name("nether_wastes").unwrap();
@@ -306,52 +383,8 @@ mod tests {
         let mut r = Reader::new(&packet);
         assert_eq!(r.varint().ok(), PlayS2C::UpdateLight.id(version));
         assert_eq!(ChunkPos::new(r.varint().unwrap(), r.varint().unwrap()), center);
-        assert_eq!(r.len_prefix(1).unwrap(), 0); // sky mask
-        assert_eq!(r.len_prefix(1).unwrap(), 1);
-        let lit = r.u64().unwrap();
-        assert_eq!(r.len_prefix(1).unwrap(), 0); // empty sky mask
-        assert_eq!(r.len_prefix(1).unwrap(), 1);
-        let dark = r.u64().unwrap();
-        assert_eq!(lit & dark, 0);
-        assert_eq!(lit | dark, (1 << LAYERS) - 1);
-        assert_eq!(r.len_prefix(LAYERS).unwrap(), 0); // sky arrays
-        assert_eq!(r.len_prefix(LAYERS).unwrap(), lit.count_ones() as usize);
-        let mut actual = Vec::with_capacity(LAYERS * CELLS);
-        for layer in 0..LAYERS {
-            if lit & (1 << layer) == 0 {
-                actual.resize(actual.len() + CELLS, 0);
-            } else {
-                let bytes = r.byte_array(CELLS / 2).unwrap();
-                assert_eq!(bytes.len(), CELLS / 2);
-                for byte in bytes {
-                    actual.extend([byte & 15, byte >> 4]);
-                }
-            }
-        }
-        r.finish().unwrap();
-        let fixture = include_str!("../../../../tools/datagen/worldgen-nether-selected-stages-1.21.11.txt");
-        assert_eq!(fixture.lines().next(), Some("seed 0 -1 -16"));
-        let mut expected = Vec::with_capacity(LAYERS * CELLS);
-        for (index, line) in fixture
-            .lines()
-            .filter_map(|row| row.strip_prefix("light "))
-            .enumerate()
-        {
-            let (section, runs) = line.split_once(' ').unwrap();
-            assert_eq!(section.parse::<i32>().unwrap(), index as i32 - 1);
-            let start = expected.len();
-            for run in runs.split(',') {
-                let (count, value) = run.split_once(':').unwrap();
-                expected.extend(std::iter::repeat_n(
-                    u8::from_str_radix(value, 16).unwrap(),
-                    count.parse().unwrap(),
-                ));
-            }
-            assert_eq!(expected.len() - start, CELLS);
-        }
-        assert_eq!(expected.len(), LAYERS * CELLS);
-        assert_eq!(actual.iter().filter(|&&light| light != 0).count(), 9910);
-        assert_eq!(actual, expected);
+        let actual = decode_native_fixture_light(r).unwrap();
+        assert_eq!(actual, native_fixture_java_light());
     }
 
     #[test]

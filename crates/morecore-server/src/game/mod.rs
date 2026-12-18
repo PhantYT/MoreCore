@@ -4092,20 +4092,25 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_16_5).await;
+        native_fixture_loopback(ProtocolVersion::V1_16_5, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_modern_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11).await;
+        native_fixture_loopback(ProtocolVersion::V1_21_11, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_1_21_4_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_4).await;
+        native_fixture_loopback(ProtocolVersion::V1_21_4, false).await;
     }
 
-    async fn native_fixture_loopback(version: ProtocolVersion) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_fixture_loopback_recalculates_java_light_before_and_after_restart() {
+        native_fixture_loopback(ProtocolVersion::V1_21_11, true).await;
+    }
+
+    async fn native_fixture_loopback(version: ProtocolVersion, check_light: bool) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::{
@@ -4134,6 +4139,7 @@ mod tests {
             addr: SocketAddr,
             name: &str,
             version: ProtocolVersion,
+            expected_light: Option<&[u8]>,
         ) -> io::Result<Vec<u8>> {
             let mut socket = TcpStream::connect(addr).await?;
             let encoder = FrameEncoder::new(None, 4);
@@ -4166,6 +4172,7 @@ mod tests {
             let mut saw_registry = false;
             let mut joined = false;
             let mut loaded = false;
+            let mut target_terrain = None;
             loop {
                 while let Some(packet) = decoder.next_packet().map_err(io::Error::other)? {
                     let mut r = Reader::new(&packet);
@@ -4232,7 +4239,31 @@ mod tests {
                         let x = r.i32().map_err(io::Error::other)?;
                         let z = r.i32().map_err(io::Error::other)?;
                         if ChunkPos::new(x, z) == TARGET {
-                            return Ok(packet);
+                            let Some(expected_light) = expected_light else {
+                                return Ok(packet);
+                            };
+                            let split = terrain_prefix(&packet, version).len();
+                            let actual =
+                                light_engine::decode_native_fixture_light(Reader::new(&packet[split..]))
+                                    .map_err(io::Error::other)?;
+                            if actual == expected_light {
+                                return Ok(packet);
+                            }
+                            // The terrain may arrive before the full relight.
+                            // Wait for a later edge-complete target update.
+                            target_terrain = Some(packet);
+                        }
+                    } else if joined
+                        && id == PlayS2C::UpdateLight.id(version)
+                        && let (Some(expected_light), Some(_)) = (expected_light, &target_terrain)
+                    {
+                        let x = r.varint().map_err(io::Error::other)?;
+                        let z = r.varint().map_err(io::Error::other)?;
+                        if ChunkPos::new(x, z) == TARGET
+                            && light_engine::decode_native_fixture_light(r).map_err(io::Error::other)?
+                                == expected_light
+                        {
+                            return Ok(target_terrain.take().unwrap());
                         }
                     }
                 }
@@ -4249,6 +4280,8 @@ mod tests {
             storage: PersistentChunks,
             name: &str,
             version: ProtocolVersion,
+            spawn: BlockPos,
+            expected_light: Option<&[u8]>,
         ) -> Vec<u8> {
             let mut props = Properties::default();
             props.fill_defaults();
@@ -4280,7 +4313,7 @@ mod tests {
             let (shutdown, shutdown_rx) = watch::channel(false);
             let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), dir).unwrap();
             let world = game.worlds[DIM as usize].as_mut().unwrap();
-            world.info.spawn = BlockPos::new(-17, 41, -245);
+            world.info.spawn = spawn;
             let (chunks, _) = world.storage.as_mut().unwrap();
             *chunks = storage;
 
@@ -4288,7 +4321,7 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let network = task::spawn(crate::net::listen(listener, net, shutdown_rx));
             let running = task::spawn_blocking(move || game.run());
-            let packet = timeout(DEADLINE, receive_target(addr, name, version)).await;
+            let packet = timeout(DEADLINE, receive_target(addr, name, version, expected_light)).await;
             let _ = events_tx.send(GameEvent::Shutdown);
             let _ = shutdown.send(true);
             timeout(DEADLINE, network).await.unwrap().unwrap();
@@ -4317,48 +4350,83 @@ mod tests {
         let region = RegionPos::from_chunk(neighbor);
         assert_eq!(region, RegionPos::from_chunk(TARGET));
         let path = root.path().join("DIM-1/region").join(region.file_name());
-        let mut existing = Chunk::new_in_dimension(neighbor, DIM.min_y(), DIM.height(), biome, DIM);
-        let blackstone = BlockState::default_of("blackstone").unwrap();
-        assert_eq!(existing.set_block(15, 40, 11, blackstone), Some(BlockState::AIR));
-        let ticket = worker
-            .submit(storage_io::DiskWork::SaveChunk(Box::new(
-                world_disk::StoredChunk::new(existing),
-            )))
-            .map_err(|error| error.why)
-            .unwrap();
-        let saved = worker.wait().unwrap();
-        assert_eq!(saved.ticket, ticket);
-        assert!(matches!(saved.result, Ok(storage_io::DiskReply::ChunkSaved(_))));
-
-        let read_neighbor = || {
-            RegionFile::open(&path, region)
-                .unwrap()
-                .read_chunk(neighbor)
-                .unwrap()
-                .unwrap()
+        let mut spawn = BlockPos::new(-17, 41, -245);
+        let donors = if check_light {
+            assert_eq!(version, ProtocolVersion::V1_21_11);
+            let snapshots =
+                crate::offline_nether_batch::stage_selected_nether_relight_fixture(0, TARGET).unwrap();
+            let west = snapshots.iter().find(|chunk| chunk.pos() == neighbor).unwrap();
+            // The complete oracle window may not have a safe floor at the
+            // synthetic neighbor's fixed spawn. Pick known natural support
+            // with two empty boxes, without altering the oracle blocks.
+            spawn = (16..125)
+                .flat_map(|y| (2..14).flat_map(move |z| (2..14).map(move |x| (x, y, z))))
+                .find_map(|(x, y, z)| {
+                    (matches!(
+                        west.block(x, y, z).block().name,
+                        "netherrack" | "blackstone" | "basalt"
+                    ) && west.block(x, y + 1, z).is_air()
+                        && west.block(x, y + 2, z).is_air())
+                    .then(|| BlockPos::new(neighbor.x * 16 + x, y + 1, neighbor.z * 16 + z))
+                })
+                .expect("native west donor must provide a safe fixture spawn");
+            snapshots
+                .into_iter()
+                .filter(|chunk| chunk.pos() != TARGET)
+                .collect::<Vec<_>>()
+        } else {
+            let mut existing = Chunk::new_in_dimension(neighbor, DIM.min_y(), DIM.height(), biome, DIM);
+            let blackstone = BlockState::default_of("blackstone").unwrap();
+            assert_eq!(existing.set_block(15, 40, 11, blackstone), Some(BlockState::AIR));
+            vec![existing]
         };
-        let before = read_neighbor();
-        assert!(
-            RegionFile::open(&path, region)
-                .unwrap()
-                .read_chunk(TARGET)
-                .unwrap()
-                .is_none()
-        );
+        let positions = donors.iter().map(Chunk::pos).collect::<Vec<_>>();
+        assert_eq!(positions.len(), if check_light { 8 } else { 1 });
+        for donor in donors {
+            assert!(donor.block_light().iter().all(|layer| layer.is_dark()));
+            let ticket = worker
+                .submit(storage_io::DiskWork::SaveChunk(Box::new(
+                    world_disk::StoredChunk::new(donor),
+                )))
+                .map_err(|error| error.why)
+                .unwrap();
+            let saved = worker.wait().unwrap();
+            assert_eq!(saved.ticket, ticket);
+            assert!(matches!(saved.result, Ok(storage_io::DiskReply::ChunkSaved(_))));
+        }
+        let read_slot = |pos| {
+            let region = RegionPos::from_chunk(pos);
+            let path = root.path().join("DIM-1/region").join(region.file_name());
+            RegionFile::open(&path, region).unwrap().read_chunk(pos).unwrap()
+        };
+        let before = positions
+            .iter()
+            .map(|&pos| read_slot(pos).unwrap())
+            .collect::<Vec<_>>();
+        assert!(read_slot(TARGET).is_none());
+        let oracle = check_light.then(light_engine::native_fixture_java_light);
         let first = play_fixture(
             &dir.0,
             PersistentChunks::from_native_fixture_storage(worker),
             "NativeFirst",
             version,
+            spawn,
+            oracle.as_deref(),
         )
         .await;
-        assert_eq!(read_neighbor(), before);
+        assert!(
+            positions
+                .iter()
+                .zip(&before)
+                .all(|(&pos, prior)| read_slot(pos).as_ref() == Some(prior))
+        );
         let mut disk = world_disk::WorldDisk::open_in_dimension(root.path(), DIM).unwrap();
         let chunk = disk
             .load_chunk(TARGET, DIM.min_y(), DIM.height(), biome)
             .unwrap()
             .unwrap();
         assert_eq!(chunk.chunk().block(-11, 38, -245).block().name, "magma_block");
+        assert!(chunk.chunk().block_light().iter().all(|layer| layer.is_dark()));
         let body = chunk_packets(chunk.chunk(), version)
             .into_iter()
             .find_map(|(kind, bytes)| (kind == PlayS2C::MapChunk).then_some(bytes))
@@ -4405,9 +4473,22 @@ mod tests {
 
         let persisted = std::fs::read(&path).unwrap();
         let ordinary = PersistentChunks::start(root.path(), DIM, true).unwrap();
-        let second = play_fixture(&dir.0, ordinary, "NativeSecond", version).await;
+        let second = play_fixture(
+            &dir.0,
+            ordinary,
+            "NativeSecond",
+            version,
+            spawn,
+            oracle.as_deref(),
+        )
+        .await;
         assert_eq!(terrain_prefix(&second, version), terrain_prefix(&first, version));
-        assert_eq!(read_neighbor(), before);
+        assert!(
+            positions
+                .iter()
+                .zip(&before)
+                .all(|(&pos, prior)| read_slot(pos).as_ref() == Some(prior))
+        );
         assert_eq!(std::fs::read(&path).unwrap(), persisted);
     }
 
