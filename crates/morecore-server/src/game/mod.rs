@@ -4402,7 +4402,7 @@ mod tests {
 
         async fn play_fixture(
             dir: &Path,
-            storage: PersistentChunks,
+            targets: [Option<(ChunkPos, persistent_chunks::LoopbackTrace)>; 2],
             name: &str,
             version: ProtocolVersion,
             (spawn, expected_seed): (BlockPos, i64),
@@ -4432,7 +4432,7 @@ mod tests {
             assert_eq!(world.info.seed, Some(expected_seed));
             world.info.spawn = spawn;
             let (chunks, _) = world.storage.as_mut().unwrap();
-            *chunks = storage;
+            chunks.configure_native_loopback(targets);
 
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -4483,17 +4483,18 @@ mod tests {
             let mut level = level_data::LevelData::read(&path).unwrap();
             level.set_imported_generation_seed(seed).unwrap();
             level.write_atomic(&path).unwrap();
-            let reopened = PersistentLevel::open_in_dimension(
-                &dir.0,
-                &config.flat_for(DIM),
-                "MoreCore",
-                config.game_mode,
-                DIM,
-            )
-            .unwrap();
-            assert_eq!(reopened.seed(), Some(seed));
         }
-        let mut worker = storage_io::StorageIo::start_in_dimension(root.clone(), 96, DIM).unwrap();
+        let donor_level = PersistentLevel::open_in_dimension(
+            &dir.0,
+            &config.flat_for(DIM),
+            "MoreCore",
+            config.game_mode,
+            DIM,
+        )
+        .unwrap();
+        assert_eq!(donor_level.seed(), Some(seed));
+        let disk = donor_level.open_terrain_disk().unwrap();
+        let mut worker = storage_io::StorageIo::start_disk(disk, 96).unwrap();
         let biome = biome_by_name("nether_wastes").unwrap();
         let neighbor = ChunkPos::new(-2, -16);
         let region = RegionPos::from_chunk(neighbor);
@@ -4576,21 +4577,17 @@ mod tests {
         }
         let oracle = check_light.then(light_engine::native_fixture_java_light);
         let dispatch_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
-        // The client uses a fresh ordinary worker on the same managed world.
-        // No worker has a synchronous native-generation shortcut.
+        // Drain the donor worker before releasing its admitted world session.
         assert!(worker.finish().unwrap().is_empty());
-        let ordinary = storage_io::StorageIo::start_in_dimension(root.as_path().to_owned(), 96, DIM).unwrap();
+        drop(donor_level);
         let extra_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
-        let storage = PersistentChunks::from_dispatched_loopback(
-            ordinary,
-            [
-                Some((TARGET, Arc::clone(&dispatch_trace))),
-                extra.map(|pos| (pos, Arc::clone(&extra_trace))),
-            ],
-        );
+        let targets = [
+            Some((TARGET, Arc::clone(&dispatch_trace))),
+            extra.map(|pos| (pos, Arc::clone(&extra_trace))),
+        ];
         let (first, extra_first) = play_fixture(
             &dir.0,
-            storage,
+            targets,
             "NativeFirst",
             version,
             (spawn, seed),
@@ -4693,10 +4690,9 @@ mod tests {
         drop(disk);
 
         let persisted = std::fs::read(&path).unwrap();
-        let ordinary = PersistentChunks::start(root.as_path(), DIM, true).unwrap();
         let (second, extra_second) = play_fixture(
             &dir.0,
-            ordinary,
+            [None, None],
             "NativeSecond",
             version,
             (spawn, seed),

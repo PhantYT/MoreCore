@@ -33,7 +33,7 @@ use super::native_chunk_admission::{
 use std::num::NonZeroU64;
 
 #[cfg(test)]
-type LoopbackTrace = std::sync::Arc<std::sync::atomic::AtomicU8>;
+pub(super) type LoopbackTrace = std::sync::Arc<std::sync::atomic::AtomicU8>;
 
 #[cfg(test)]
 enum NativeDispatchProgress {
@@ -191,15 +191,13 @@ impl PersistentChunks {
     }
 
     #[cfg(test)]
-    pub(super) fn from_dispatched_loopback(
-        io: StorageIo,
-        targets: [Option<(ChunkPos, LoopbackTrace)>; 2],
-    ) -> Self {
-        let mut chunks = Self::with_storage(io, true);
-        assert!(targets[0].is_some());
+    pub(super) fn configure_native_loopback(&mut self, targets: [Option<(ChunkPos, LoopbackTrace)>; 2]) {
+        assert!(targets[1].is_none() || targets[0].is_some());
         assert!(!matches!((&targets[0], &targets[1]), (Some((a, _)), Some((b, _))) if a == b));
-        chunks.native_loopback = targets;
-        chunks
+        assert!(self.native_loopback.iter().all(Option::is_none));
+        // Preserve the fixture's read-only air behavior for unenrolled misses.
+        self.pregen_only = true;
+        self.native_loopback = targets;
     }
 
     #[cfg(test)]
