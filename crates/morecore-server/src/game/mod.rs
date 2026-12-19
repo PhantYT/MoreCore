@@ -4927,16 +4927,108 @@ mod tests {
         EndPortal,
     }
 
-    async fn regional_stationary_actor_socket(version: ProtocolVersion, departure: RegionalActorDeparture) {
-        use crate::config::{core::CoreFile, properties::Properties};
-        use crate::net::{access::AccessControl, status::StatusStatic};
-        use morecore_data::packets::{
-            ConfigurationC2S, ConfigurationS2C, LoginC2S, LoginS2C, PlayC2S, PlayS2C,
-        };
+    /// Local fixture login, leaving any buffered Play packets with the caller.
+    async fn connect_fixture_play(
+        addr: std::net::SocketAddr,
+        name: &str,
+        version: ProtocolVersion,
+    ) -> Option<(
+        tokio::net::TcpStream,
+        FrameEncoder,
+        morecore_protocol::frame::FrameDecoder,
+    )> {
+        use morecore_data::packets::{ConfigurationC2S, ConfigurationS2C, LoginC2S, LoginS2C};
         use morecore_protocol::{Reader, Write, frame::FrameDecoder};
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
-            net::{TcpListener, TcpStream},
+            net::TcpStream,
+        };
+
+        assert!(addr.ip().is_loopback());
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        let encoder = FrameEncoder::new(None, 4);
+        let mut handshake = vec![0];
+        handshake.write_varint(version.protocol());
+        handshake.write_string("127.0.0.1");
+        Write::write_u16(&mut handshake, addr.port());
+        handshake.write_varint(2);
+        socket.write_all(&encoder.frame_to_vec(&handshake)).await.unwrap();
+        let mut login = vec![0];
+        login.write_string(name);
+        let modern = version.has_configuration_state();
+        if modern {
+            login.write_uuid(crate::profile::GameProfile::offline(name).uuid);
+        }
+        socket.write_all(&encoder.frame_to_vec(&login)).await.unwrap();
+        let mut decoder = FrameDecoder::new();
+        let mut scratch = [0; 8192];
+        #[derive(PartialEq, Eq)]
+        enum Phase {
+            Login,
+            Configuration,
+        }
+        let mut phase = Phase::Login;
+        let mut selected_pack = false;
+        let mut saw_registry = false;
+        loop {
+            while let Some(packet) = decoder.next_packet().unwrap() {
+                let mut r = Reader::new(&packet);
+                let id = Some(r.varint().unwrap());
+                if phase == Phase::Login {
+                    assert_eq!(id, LoginS2C::Success.id(version));
+                    if modern {
+                        let mut reply = Vec::new();
+                        reply.write_varint(LoginC2S::LoginAcknowledged.id(version).unwrap());
+                        socket.write_all(&encoder.frame_to_vec(&reply)).await.unwrap();
+                        phase = Phase::Configuration;
+                    } else {
+                        return Some((socket, encoder, decoder));
+                    }
+                    continue;
+                }
+                if phase == Phase::Configuration {
+                    let mut reply = Vec::new();
+                    if id == ConfigurationS2C::SelectKnownPacks.id(version) {
+                        let mut known = Vec::new();
+                        known.write_varint(1);
+                        known.write_string("minecraft");
+                        known.write_string("core");
+                        known.write_string(version.name());
+                        assert!(!selected_pack && r.rest() == known);
+                        selected_pack = true;
+                        reply.write_varint(ConfigurationC2S::SelectKnownPacks.id(version).unwrap());
+                        reply.extend_from_slice(&known);
+                    } else if id == ConfigurationS2C::RegistryData.id(version) {
+                        saw_registry = true;
+                        continue;
+                    } else if id == ConfigurationS2C::FinishConfiguration.id(version) {
+                        assert!(selected_pack && saw_registry && r.is_empty());
+                        reply.write_varint(ConfigurationC2S::FinishConfiguration.id(version).unwrap());
+                        socket.write_all(&encoder.frame_to_vec(&reply)).await.unwrap();
+                        return Some((socket, encoder, decoder));
+                    } else {
+                        continue;
+                    }
+                    socket.write_all(&encoder.frame_to_vec(&reply)).await.unwrap();
+                    continue;
+                }
+            }
+            let n = socket.read(&mut scratch).await.unwrap();
+            if n == 0 {
+                return None;
+            }
+            decoder.feed(&scratch[..n]);
+        }
+    }
+
+    async fn regional_stationary_actor_socket(version: ProtocolVersion, departure: RegionalActorDeparture) {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+        use morecore_data::packets::{PlayC2S, PlayS2C};
+        use morecore_protocol::{Reader, Write};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
             time::timeout,
         };
 
@@ -4948,75 +5040,18 @@ mod tests {
             observed: crossbeam_channel::Sender<bool>,
             mut movement: Option<tokio::sync::oneshot::Receiver<[f64; 3]>>,
         ) {
-            let mut socket = TcpStream::connect(addr).await.unwrap();
-            let encoder = FrameEncoder::new(None, 4);
-            let mut handshake = vec![0];
-            handshake.write_varint(version.protocol());
-            handshake.write_string("127.0.0.1");
-            Write::write_u16(&mut handshake, addr.port());
-            handshake.write_varint(2);
-            socket.write_all(&encoder.frame_to_vec(&handshake)).await.unwrap();
-            let mut login = vec![0];
-            login.write_string(name);
+            let Some((mut socket, encoder, mut decoder)) = connect_fixture_play(addr, name, version).await
+            else {
+                return;
+            };
             let modern = version.has_configuration_state();
-            if modern {
-                login.write_uuid(crate::profile::GameProfile::offline(name).uuid);
-            }
-            socket.write_all(&encoder.frame_to_vec(&login)).await.unwrap();
-            let mut decoder = FrameDecoder::new();
             let mut scratch = [0; 8192];
-            #[derive(PartialEq, Eq)]
-            enum Phase {
-                Login,
-                Configuration,
-                Play,
-            }
-            let mut phase = Phase::Login;
-            let mut selected_pack = false;
-            let mut saw_registry = false;
             let mut joined = false;
             let mut loaded = false;
             loop {
                 while let Some(packet) = decoder.next_packet().unwrap() {
                     let mut r = Reader::new(&packet);
                     let id = Some(r.varint().unwrap());
-                    if phase == Phase::Login {
-                        assert_eq!(id, LoginS2C::Success.id(version));
-                        if modern {
-                            let mut reply = Vec::new();
-                            reply.write_varint(LoginC2S::LoginAcknowledged.id(version).unwrap());
-                            socket.write_all(&encoder.frame_to_vec(&reply)).await.unwrap();
-                            phase = Phase::Configuration;
-                        } else {
-                            phase = Phase::Play;
-                        }
-                        continue;
-                    }
-                    if phase == Phase::Configuration {
-                        let mut reply = Vec::new();
-                        if id == ConfigurationS2C::SelectKnownPacks.id(version) {
-                            let mut known = Vec::new();
-                            known.write_varint(1);
-                            known.write_string("minecraft");
-                            known.write_string("core");
-                            known.write_string(version.name());
-                            assert!(!selected_pack && r.rest() == known);
-                            selected_pack = true;
-                            reply.write_varint(ConfigurationC2S::SelectKnownPacks.id(version).unwrap());
-                            reply.extend_from_slice(&known);
-                        } else if id == ConfigurationS2C::RegistryData.id(version) {
-                            saw_registry = true;
-                            continue;
-                        } else if id == ConfigurationS2C::FinishConfiguration.id(version) {
-                            assert!(selected_pack && saw_registry && r.is_empty());
-                            reply.write_varint(ConfigurationC2S::FinishConfiguration.id(version).unwrap());
-                            phase = Phase::Play;
-                        } else {
-                            continue;
-                        }
-                        socket.write_all(&encoder.frame_to_vec(&reply)).await.unwrap();
-                        continue;
-                    }
                     if id == PlayS2C::Login.id(version) {
                         joined = true;
                     }
