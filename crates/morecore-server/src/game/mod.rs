@@ -4835,7 +4835,7 @@ mod tests {
         }
     }
 
-    async fn regional_stationary_actor_socket(version: ProtocolVersion) {
+    async fn regional_stationary_actor_socket(version: ProtocolVersion, transfer: bool) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::packets::{
@@ -4982,6 +4982,7 @@ mod tests {
         config.compression_threshold = None;
         config.view_distance = 2;
         config.tick_threads = 1;
+        config.multiworld = transfer;
         let config = Arc::new(config);
         let (events_tx, events_rx) = crossbeam_channel::unbounded();
         let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
@@ -5011,7 +5012,7 @@ mod tests {
         let viewer = tokio::spawn(client(addr, "regionviewer", version, viewer_tx));
         let mut creator = None;
         let mut admitted = false;
-        let mut disconnected = false;
+        let mut departed = false;
         let mut spawn = 0;
         let mut removal = 0;
         let mut settle = 0;
@@ -5053,9 +5054,27 @@ mod tests {
                     removal += 1;
                 }
             }
-            if spawn != 0 && !disconnected {
-                owner.abort();
-                disconnected = true;
+            if spawn != 0 && !departed {
+                if transfer {
+                    let id = creator.unwrap();
+                    assert_eq!(game.index[&id].0, Dimension::Overworld);
+                    let spawn = game.worlds[Dimension::Nether as usize]
+                        .as_ref()
+                        .unwrap()
+                        .info
+                        .spawn;
+                    let pos = [
+                        f64::from(spawn.x) + 0.5,
+                        f64::from(spawn.y),
+                        f64::from(spawn.z) + 0.5,
+                    ];
+                    game.teleport_in_dimension(id, Dimension::Nether, pos, 0.0, 0.0)
+                        .unwrap();
+                    assert_eq!(game.index[&id].0, Dimension::Nether);
+                } else {
+                    owner.abort();
+                }
+                departed = true;
             }
             if removal > 0 {
                 settle += 1;
@@ -5065,11 +5084,20 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        let creator = creator.expect("regional actor was never admitted");
+        if transfer {
+            assert_eq!(game.index[&creator].0, Dimension::Nether);
+            assert!(
+                !owner.is_finished(),
+                "creator socket disconnected during transfer"
+            );
+        } else {
+            assert!(!game.index.contains_key(&creator));
+        }
         let _ = shutdown.send(true);
         timeout(Duration::from_secs(5), network).await.unwrap().unwrap();
         viewer.abort();
         owner.abort();
-        assert!(creator.is_some_and(|id| !game.index.contains_key(&id)));
         assert_eq!((spawn, removal, settle), (1, 1, 20));
         assert!(game.passive_chicken.take_first().is_none());
         drop(game);
@@ -5078,17 +5106,22 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_stationary_actor_sends_one_removal_to_socket_watcher() {
-        regional_stationary_actor_socket(ProtocolVersion::V1_16_5).await;
+        regional_stationary_actor_socket(ProtocolVersion::V1_16_5, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_stationary_actor_sends_one_removal_to_socket_watcher_1_21_4() {
-        regional_stationary_actor_socket(ProtocolVersion::V1_21_4).await;
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_4, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_stationary_actor_sends_one_removal_to_socket_watcher_1_21_11() {
-        regional_stationary_actor_socket(ProtocolVersion::V1_21_11).await;
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_11, false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_retires_after_creator_changes_dimension() {
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_11, true).await;
     }
 
     #[test]
