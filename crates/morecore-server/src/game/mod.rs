@@ -4149,25 +4149,30 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_16_5, false).await;
+        native_fixture_loopback(ProtocolVersion::V1_16_5, false, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_modern_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, false).await;
+        native_fixture_loopback(ProtocolVersion::V1_21_11, false, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_1_21_4_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_4, false).await;
+        native_fixture_loopback(ProtocolVersion::V1_21_4, false, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_recalculates_java_light_before_and_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, true).await;
+        native_fixture_loopback(ProtocolVersion::V1_21_11, true, false).await;
     }
 
-    async fn native_fixture_loopback(version: ProtocolVersion, check_light: bool) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_fixture_loopback_preserves_enrolled_existing_terrain() {
+        native_fixture_loopback(ProtocolVersion::V1_21_11, false, true).await;
+    }
+
+    async fn native_fixture_loopback(version: ProtocolVersion, check_light: bool, mixed: bool) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::{
@@ -4428,7 +4433,7 @@ mod tests {
         assert_eq!(region, RegionPos::from_chunk(TARGET));
         let path = root.path().join("DIM-1/region").join(region.file_name());
         let mut spawn = BlockPos::new(-17, 41, -245);
-        let donors = if check_light {
+        let mut donors = if check_light {
             assert_eq!(version, ProtocolVersion::V1_21_11);
             let snapshots =
                 crate::offline_nether_batch::stage_selected_nether_relight_fixture(0, TARGET).unwrap();
@@ -4457,8 +4462,24 @@ mod tests {
             assert_eq!(existing.set_block(15, 40, 11, blackstone), Some(BlockState::AIR));
             vec![existing]
         };
+        let extra = (version == ProtocolVersion::V1_21_11 && !check_light).then_some(ChunkPos::new(-3, -16));
+        if mixed {
+            let mut existing = Chunk::new_in_dimension(extra.unwrap(), DIM.min_y(), DIM.height(), biome, DIM);
+            let basalt = BlockState::default_of("basalt").unwrap();
+            assert_eq!(existing.set_block(8, 44, 8, basalt), Some(BlockState::AIR));
+            donors.push(existing);
+        }
         let positions = donors.iter().map(Chunk::pos).collect::<Vec<_>>();
-        assert_eq!(positions.len(), if check_light { 8 } else { 1 });
+        assert_eq!(
+            positions.len(),
+            if check_light {
+                8
+            } else if mixed {
+                2
+            } else {
+                1
+            }
+        );
         for donor in donors {
             assert!(donor.block_light().iter().all(|layer| layer.is_dark()));
             let ticket = worker
@@ -4481,10 +4502,9 @@ mod tests {
             .map(|&pos| read_slot(pos).unwrap())
             .collect::<Vec<_>>();
         assert!(read_slot(TARGET).is_none());
-        let extra = (version == ProtocolVersion::V1_21_11 && !check_light).then_some(ChunkPos::new(-3, -16));
         let negative = ChunkPos::new(-2, -15);
         if let Some(pos) = extra {
-            assert!(read_slot(pos).is_none());
+            assert_eq!(read_slot(pos).is_some(), mixed);
             assert!(read_slot(negative).is_none());
         }
         let oracle = check_light.then(light_engine::native_fixture_java_light);
@@ -4512,7 +4532,10 @@ mod tests {
         )
         .await;
         if let Some(pos) = extra {
-            assert_eq!(extra_trace.load(std::sync::atomic::Ordering::Acquire), 3);
+            assert_eq!(
+                extra_trace.load(std::sync::atomic::Ordering::Acquire),
+                if mixed { 4 } else { 3 }
+            );
             assert!(extra_first.is_some());
             assert!(read_slot(pos).is_some());
             assert!(read_slot(negative).is_none());

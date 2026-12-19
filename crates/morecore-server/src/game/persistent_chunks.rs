@@ -36,6 +36,13 @@ use std::num::NonZeroU64;
 type LoopbackTrace = std::sync::Arc<std::sync::atomic::AtomicU8>;
 
 #[cfg(test)]
+enum NativeDispatchProgress {
+    Pending,
+    Present,
+    Rejected,
+}
+
+#[cfg(test)]
 struct DispatchedNativeCompute {
     owner: NonZeroU64,
     ticket: Ticket,
@@ -237,8 +244,19 @@ impl PersistentChunks {
                     .native_fixture_slot
                     .as_ref()
                     .ok_or_else(|| io::Error::other("loopback lost its probe"))?;
+                let ticket = *ticket;
+                match self.poll_dispatched_native_compute(Some(owner)) {
+                    NativeDispatchProgress::Present => {
+                        trace.store(4, Ordering::Release);
+                        return Ok(());
+                    }
+                    NativeDispatchProgress::Rejected => {
+                        return Err(io::Error::other("loopback generation was not admitted"));
+                    }
+                    NativeDispatchProgress::Pending => {}
+                }
                 if self
-                    .submit_dispatched_native_save(Some(owner), *ticket, pos)?
+                    .submit_dispatched_native_save(Some(owner), ticket, pos)?
                     .is_some()
                 {
                     trace.store(2, Ordering::Release);
@@ -258,7 +276,7 @@ impl PersistentChunks {
                     trace.store(3, Ordering::Release);
                 }
             }
-            3 => {}
+            3 | 4 => {}
             _ => unreachable!("invalid dispatched loopback phase"),
         }
         Ok(())
@@ -594,35 +612,41 @@ impl PersistentChunks {
     /// Advance the private bounded compute without publishing its receipt.
     /// A ready result keeps its coordinate reserved until exact collection.
     #[cfg(test)]
-    fn poll_dispatched_native_compute(&mut self, owner: Option<NonZeroU64>) {
+    fn poll_dispatched_native_compute(&mut self, owner: Option<NonZeroU64>) -> NativeDispatchProgress {
         let Some(job) = self.native_compute.as_mut() else {
-            return;
+            return NativeDispatchProgress::Pending;
         };
         job.revoked |= owner != Some(job.owner);
         let owner = (!job.revoked).then_some(job.owner);
         let (ticket, pos, reply) = self.native_fixture_slot.as_mut().expect("native reserved slot");
         assert_eq!(*ticket, job.ticket);
+        let mut outcome = NativeDispatchProgress::Rejected;
         if job.ready.is_some() {
             if !job.revoked {
-                return;
+                return NativeDispatchProgress::Pending;
             }
         } else if let Some(probe) = job.probe.as_mut() {
-            let Some(completion) = reply.take() else { return };
+            let Some(completion) = reply.take() else {
+                return NativeDispatchProgress::Pending;
+            };
             let result = probe.observe(owner, &completion);
             job.probe = None;
+            if matches!(result, NativeProbeOutcome::Present) {
+                outcome = NativeDispatchProgress::Present;
+            }
             if let NativeProbeOutcome::Missing(request) = result {
                 assert!(
                     job.lane.submit(owner, request).is_ok(),
                     "one job owns an empty lane"
                 );
-                return;
+                return NativeDispatchProgress::Pending;
             }
         } else {
             match job.lane.poll(owner) {
-                NativeComputePoll::Pending => return,
+                NativeComputePoll::Pending => return NativeDispatchProgress::Pending,
                 NativeComputePoll::Ready(receipt) => {
                     job.ready = Some(receipt);
-                    return;
+                    return NativeDispatchProgress::Pending;
                 }
                 NativeComputePoll::Cancelled | NativeComputePoll::Failed(_) => {}
             }
@@ -630,6 +654,7 @@ impl PersistentChunks {
         self.loading.remove(pos);
         self.native_fixture_slot = None;
         self.native_compute = None;
+        outcome
     }
 
     /// Only the exact reserved ticket and coordinate may collect or revoke
@@ -875,7 +900,7 @@ impl PersistentChunks {
         admit_read_rounds(readers, &mut self.read_cursor, budget, |pos| {
             #[cfg(test)]
             if self.native_loopback.iter().flatten().any(|(target, trace)| {
-                *target == pos && trace.load(std::sync::atomic::Ordering::Acquire) != 3
+                *target == pos && !matches!(trace.load(std::sync::atomic::Ordering::Acquire), 3 | 4)
             }) {
                 return Ok(false);
             }
