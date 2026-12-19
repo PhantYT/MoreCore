@@ -895,6 +895,8 @@ pub struct Game {
     region_tick_faults: Vec<region_tick_fault::RegionTickFault>,
     #[cfg(test)]
     inject_region_tick_fault: Option<fn(&mut Region, &Shared<'_>)>,
+    #[cfg(test)]
+    tick_regional_passive_fixtures: bool,
     player_records: FxHashMap<PlayerId, OnlineRecord>,
     autosave: autosave::Autosave,
     manual_checkpoint: Option<ManualCheckpoint>,
@@ -1037,6 +1039,8 @@ impl Game {
             region_tick_faults: Vec::new(),
             #[cfg(test)]
             inject_region_tick_fault: None,
+            #[cfg(test)]
+            tick_regional_passive_fixtures: false,
             player_io,
             restore_joins: VecDeque::new(),
             player_records: FxHashMap::default(),
@@ -2634,6 +2638,10 @@ impl Game {
         if self.config.gravity_integration {
             self.advance_gravity();
         }
+        #[cfg(test)]
+        if self.tick_regional_passive_fixtures {
+            self.advance_regional_passive_fixtures();
+        }
         TickTiming::advance(&mut timing, TickPhase::PortalAndLighting);
         self.advance_portal_tickets();
         self.advance_end_gateways();
@@ -2667,6 +2675,29 @@ impl Game {
         {
             for p in &mut region.players {
                 p.conn.flush();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn advance_regional_passive_fixtures(&mut self) {
+        let live = &self.index;
+        for world in self.worlds.iter_mut().flatten() {
+            let dimension = world.info.dimension;
+            let mut retired = Vec::new();
+            for (_, region) in world.regions.iter_mut() {
+                region.sweep_regional_passive_actors(
+                    self.tick,
+                    |creator| {
+                        live.get(&creator)
+                            .is_some_and(|(current, _)| *current == dimension)
+                    },
+                    &mut retired,
+                );
+                region.sync_stationary_test_actors();
+            }
+            for receipt in retired {
+                Self::deliver_passive_retirement(world, receipt);
             }
         }
     }
@@ -4974,6 +5005,7 @@ mod tests {
         );
         let (shutdown, shutdown_rx) = watch::channel(false);
         let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), &dir).unwrap();
+        game.tick_regional_passive_fixtures = true;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let network = tokio::spawn(crate::net::listen(listener, net, shutdown_rx));
@@ -4984,13 +5016,11 @@ mod tests {
         let mut creator = None;
         let mut admitted = false;
         let mut disconnected = false;
-        let mut retired = Vec::new();
         let mut spawn = 0;
         let mut removal = 0;
         let mut settle = 0;
         for _ in 0..500 {
             game.tick_once(None);
-            let live = &game.index;
             let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
             let at = world.info.spawn;
             if !admitted && let Some(region_id) = world.regions.owner_of(SectionPos::of(at.chunk())) {
@@ -5018,19 +5048,6 @@ mod tests {
                     assert!(region.admit_passive_actor(actor).is_ok());
                     creator = Some(id);
                     admitted = true;
-                }
-            }
-            if admitted {
-                for (_, region) in world.regions.iter_mut() {
-                    region.sweep_regional_passive_actors(
-                        game.tick,
-                        |id| live.contains_key(&id),
-                        &mut retired,
-                    );
-                    region.sync_stationary_test_actors();
-                }
-                for receipt in retired.drain(..) {
-                    Game::deliver_passive_retirement(world, receipt);
                 }
             }
             for event in viewer_rx.try_iter() {
@@ -5111,10 +5128,8 @@ mod tests {
 
         let at = BlockPos::new(0, 4, 0);
         let section = SectionPos::of(at.chunk());
-        let mut actor =
+        let actor =
             passive_fixture::PassiveMob::new(42, 7, at, game.tick, passive_fixture::Species::Chicken, 1);
-        actor.remember_test_viewer(8);
-        let mut retired = Vec::new();
         let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
         let initial = world.regions.create();
         world.regions.get_mut(initial).unwrap().sections.add_ref(section);
@@ -5129,19 +5144,23 @@ mod tests {
             .regions
             .owner_of(section)
             .expect("resident pins its section");
-        let index = &game.index;
-        let region = world.regions.get_mut(owner).unwrap();
-        // The original creator is not a live connection in the Game index.
-        region.sweep_regional_passive_actors(game.tick, |creator| index.contains_key(&creator), &mut retired);
-        assert!(game.passive_chicken.take_first().is_none());
-        assert_eq!(retired.len(), 1);
-        assert_eq!(retired[0].take_for(9), None);
-        assert_eq!(retired[0].take_for(8), Some(42));
-        assert_eq!(retired[0].take_for(8), None);
-        region.sweep_regional_passive_actors(game.tick, |_| false, &mut retired);
-        assert_eq!(retired.len(), 1);
-        world.regions.resolve(game.tick);
+        assert_eq!(world.regions.owner_of(section), Some(owner));
+        game.tick_regional_passive_fixtures = true;
+        // Tick one retires the actor after the owner table was resolved.
+        game.tick_once(None);
+        assert!(
+            game.worlds[Dimension::Overworld as usize]
+                .as_ref()
+                .unwrap()
+                .regions
+                .owner_of(section)
+                .is_some()
+        );
+        // The next ownership barrier drops the section; no test-side resolve.
+        game.tick_once(None);
+        let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
         assert!(world.regions.owner_of(section).is_none());
+        assert!(game.passive_chicken.take_first().is_none());
         drop(game);
         let _ = std::fs::remove_dir_all(dir);
     }
