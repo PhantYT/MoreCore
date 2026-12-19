@@ -4807,11 +4807,12 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn regional_stationary_actor_sends_one_removal_to_socket_watcher() {
+    async fn regional_stationary_actor_socket(version: ProtocolVersion) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
-        use morecore_data::packets::{LoginS2C, PlayC2S, PlayS2C};
+        use morecore_data::packets::{
+            ConfigurationC2S, ConfigurationS2C, LoginC2S, LoginS2C, PlayC2S, PlayS2C,
+        };
         use morecore_protocol::{Reader, Write, frame::FrameDecoder};
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
@@ -4819,39 +4820,116 @@ mod tests {
             time::timeout,
         };
 
-        const V: ProtocolVersion = ProtocolVersion::V1_16_5;
         const ACTOR: i32 = 1_000_042;
-        async fn client(addr: std::net::SocketAddr, name: &str, observed: crossbeam_channel::Sender<bool>) {
+        async fn client(
+            addr: std::net::SocketAddr,
+            name: &str,
+            version: ProtocolVersion,
+            observed: crossbeam_channel::Sender<bool>,
+        ) {
             let mut socket = TcpStream::connect(addr).await.unwrap();
             let encoder = FrameEncoder::new(None, 4);
             let mut handshake = vec![0];
-            handshake.write_varint(V.protocol());
+            handshake.write_varint(version.protocol());
             handshake.write_string("127.0.0.1");
             Write::write_u16(&mut handshake, addr.port());
             handshake.write_varint(2);
             socket.write_all(&encoder.frame_to_vec(&handshake)).await.unwrap();
             let mut login = vec![0];
             login.write_string(name);
+            let modern = version.has_configuration_state();
+            if modern {
+                login.write_uuid(crate::profile::GameProfile::offline(name).uuid);
+            }
             socket.write_all(&encoder.frame_to_vec(&login)).await.unwrap();
             let mut decoder = FrameDecoder::new();
             let mut scratch = [0; 8192];
-            let mut logged_in = false;
+            #[derive(PartialEq, Eq)]
+            enum Phase {
+                Login,
+                Configuration,
+                Play,
+            }
+            let mut phase = Phase::Login;
+            let mut selected_pack = false;
+            let mut saw_registry = false;
+            let mut joined = false;
+            let mut loaded = false;
             loop {
                 while let Some(packet) = decoder.next_packet().unwrap() {
                     let mut r = Reader::new(&packet);
                     let id = Some(r.varint().unwrap());
-                    if !logged_in {
-                        assert_eq!(id, LoginS2C::Success.id(V));
-                        logged_in = true;
-                    } else if id == PlayS2C::Position.id(V) {
-                        r.bytes(33).unwrap();
+                    if phase == Phase::Login {
+                        assert_eq!(id, LoginS2C::Success.id(version));
+                        if modern {
+                            let mut reply = Vec::new();
+                            reply.write_varint(LoginC2S::LoginAcknowledged.id(version).unwrap());
+                            socket.write_all(&encoder.frame_to_vec(&reply)).await.unwrap();
+                            phase = Phase::Configuration;
+                        } else {
+                            phase = Phase::Play;
+                        }
+                        continue;
+                    }
+                    if phase == Phase::Configuration {
+                        let mut reply = Vec::new();
+                        if id == ConfigurationS2C::SelectKnownPacks.id(version) {
+                            let mut known = Vec::new();
+                            known.write_varint(1);
+                            known.write_string("minecraft");
+                            known.write_string("core");
+                            known.write_string(version.name());
+                            assert!(!selected_pack && r.rest() == known);
+                            selected_pack = true;
+                            reply.write_varint(ConfigurationC2S::SelectKnownPacks.id(version).unwrap());
+                            reply.extend_from_slice(&known);
+                        } else if id == ConfigurationS2C::RegistryData.id(version) {
+                            saw_registry = true;
+                            continue;
+                        } else if id == ConfigurationS2C::FinishConfiguration.id(version) {
+                            assert!(selected_pack && saw_registry && r.is_empty());
+                            reply.write_varint(ConfigurationC2S::FinishConfiguration.id(version).unwrap());
+                            phase = Phase::Play;
+                        } else {
+                            continue;
+                        }
+                        socket.write_all(&encoder.frame_to_vec(&reply)).await.unwrap();
+                        continue;
+                    }
+                    if id == PlayS2C::Login.id(version) {
+                        joined = true;
+                    }
+                    if modern && id == PlayS2C::ChunkBatchFinished.id(version) {
                         let mut ack = Vec::new();
-                        ack.write_varint(PlayC2S::TeleportConfirm.id(V).unwrap());
+                        ack.write_varint(PlayC2S::ChunkBatchReceived.id(version).unwrap());
+                        Write::write_f32(&mut ack, 8.0);
+                        socket.write_all(&encoder.frame_to_vec(&ack)).await.unwrap();
+                    }
+                    if modern && !loaded && joined && id == PlayS2C::MapChunk.id(version) {
+                        let mut ack = Vec::new();
+                        ack.write_varint(PlayC2S::PlayerLoaded.id(version).unwrap());
+                        socket.write_all(&encoder.frame_to_vec(&ack)).await.unwrap();
+                        loaded = true;
+                    }
+                    if id == PlayS2C::Position.id(version) {
+                        if !modern {
+                            r.bytes(33).unwrap();
+                        }
+                        let mut ack = Vec::new();
+                        ack.write_varint(PlayC2S::TeleportConfirm.id(version).unwrap());
                         ack.write_varint(r.varint().unwrap());
                         socket.write_all(&encoder.frame_to_vec(&ack)).await.unwrap();
-                    } else if id == PlayS2C::SpawnEntityLiving.id(V) && r.varint().unwrap() == ACTOR {
+                    } else if id
+                        == (if modern {
+                            PlayS2C::SpawnEntity
+                        } else {
+                            PlayS2C::SpawnEntityLiving
+                        })
+                        .id(version)
+                        && r.varint().unwrap() == ACTOR
+                    {
                         let _ = observed.send(true);
-                    } else if id == PlayS2C::EntityDestroy.id(V) {
+                    } else if id == PlayS2C::EntityDestroy.id(version) {
                         let count = r.varint().unwrap();
                         for _ in 0..count {
                             if r.varint().unwrap() == ACTOR {
@@ -4900,8 +4978,8 @@ mod tests {
         let network = tokio::spawn(crate::net::listen(listener, net, shutdown_rx));
         let (owner_tx, _owner_rx) = crossbeam_channel::unbounded();
         let (viewer_tx, viewer_rx) = crossbeam_channel::unbounded();
-        let owner = tokio::spawn(client(addr, "regionowner", owner_tx));
-        let viewer = tokio::spawn(client(addr, "regionviewer", viewer_tx));
+        let owner = tokio::spawn(client(addr, "regionowner", version, owner_tx));
+        let viewer = tokio::spawn(client(addr, "regionviewer", version, viewer_tx));
         let mut creator = None;
         let mut admitted = false;
         let mut disconnected = false;
@@ -4982,6 +5060,21 @@ mod tests {
         assert!(game.passive_chicken.take_first().is_none());
         drop(game);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_sends_one_removal_to_socket_watcher() {
+        regional_stationary_actor_socket(ProtocolVersion::V1_16_5).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_sends_one_removal_to_socket_watcher_1_21_4() {
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_4).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_sends_one_removal_to_socket_watcher_1_21_11() {
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_11).await;
     }
 
     #[test]
