@@ -4755,6 +4755,183 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_sends_one_removal_to_socket_watcher() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+        use morecore_data::packets::{LoginS2C, PlayC2S, PlayS2C};
+        use morecore_protocol::{Reader, Write, frame::FrameDecoder};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::{TcpListener, TcpStream},
+            time::timeout,
+        };
+
+        const V: ProtocolVersion = ProtocolVersion::V1_16_5;
+        const ACTOR: i32 = 1_000_042;
+        async fn client(addr: std::net::SocketAddr, name: &str, observed: crossbeam_channel::Sender<bool>) {
+            let mut socket = TcpStream::connect(addr).await.unwrap();
+            let encoder = FrameEncoder::new(None, 4);
+            let mut handshake = vec![0];
+            handshake.write_varint(V.protocol());
+            handshake.write_string("127.0.0.1");
+            Write::write_u16(&mut handshake, addr.port());
+            handshake.write_varint(2);
+            socket.write_all(&encoder.frame_to_vec(&handshake)).await.unwrap();
+            let mut login = vec![0];
+            login.write_string(name);
+            socket.write_all(&encoder.frame_to_vec(&login)).await.unwrap();
+            let mut decoder = FrameDecoder::new();
+            let mut scratch = [0; 8192];
+            let mut logged_in = false;
+            loop {
+                while let Some(packet) = decoder.next_packet().unwrap() {
+                    let mut r = Reader::new(&packet);
+                    let id = Some(r.varint().unwrap());
+                    if !logged_in {
+                        assert_eq!(id, LoginS2C::Success.id(V));
+                        logged_in = true;
+                    } else if id == PlayS2C::Position.id(V) {
+                        r.bytes(33).unwrap();
+                        let mut ack = Vec::new();
+                        ack.write_varint(PlayC2S::TeleportConfirm.id(V).unwrap());
+                        ack.write_varint(r.varint().unwrap());
+                        socket.write_all(&encoder.frame_to_vec(&ack)).await.unwrap();
+                    } else if id == PlayS2C::SpawnEntityLiving.id(V) && r.varint().unwrap() == ACTOR {
+                        let _ = observed.send(true);
+                    } else if id == PlayS2C::EntityDestroy.id(V) {
+                        let count = r.varint().unwrap();
+                        for _ in 0..count {
+                            if r.varint().unwrap() == ACTOR {
+                                let _ = observed.send(false);
+                            }
+                        }
+                    }
+                }
+                let n = socket.read(&mut scratch).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                decoder.feed(&scratch[..n]);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("morecore-region-wire-{:032x}", rand::random::<u128>()));
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut config = ServerConfig::from_parts(&dir, &props, &CoreFile::default()).unwrap();
+        config.online_mode = false;
+        config.compression_threshold = None;
+        config.view_distance = 2;
+        config.tick_threads = 1;
+        let config = Arc::new(config);
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+        let net = Arc::new(
+            NetShared::new(
+                config.clone(),
+                events_tx,
+                StatusStatic {
+                    motd: Text::literal("test"),
+                    max_players: 2,
+                    hide_online_players: true,
+                    favicon: None,
+                },
+                access,
+            )
+            .unwrap(),
+        );
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), &dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let network = tokio::spawn(crate::net::listen(listener, net, shutdown_rx));
+        let (owner_tx, _owner_rx) = crossbeam_channel::unbounded();
+        let (viewer_tx, viewer_rx) = crossbeam_channel::unbounded();
+        let owner = tokio::spawn(client(addr, "regionowner", owner_tx));
+        let viewer = tokio::spawn(client(addr, "regionviewer", viewer_tx));
+        let mut creator = None;
+        let mut admitted = false;
+        let mut disconnected = false;
+        let mut retired = Vec::new();
+        let mut spawn = 0;
+        let mut removal = 0;
+        let mut settle = 0;
+        for _ in 0..500 {
+            game.tick_once(None);
+            let live = &game.index;
+            let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+            let at = world.info.spawn;
+            if !admitted && let Some(region_id) = world.regions.owner_of(SectionPos::of(at.chunk())) {
+                let region = world.regions.get_mut(region_id).unwrap();
+                let ready = |name| {
+                    region
+                        .players
+                        .iter()
+                        .find(|p| {
+                            p.name() == name
+                                && p.awaiting_teleport.is_none()
+                                && p.view.sent.contains(&at.chunk())
+                        })
+                        .map(|p| p.id)
+                };
+                if let (Some(id), Some(_)) = (ready("regionowner"), ready("regionviewer")) {
+                    let actor = passive_fixture::PassiveMob::new(
+                        ACTOR,
+                        id,
+                        at,
+                        game.tick,
+                        passive_fixture::Species::Chicken,
+                        1,
+                    );
+                    assert!(region.admit_passive_actor(actor).is_ok());
+                    creator = Some(id);
+                    admitted = true;
+                }
+            }
+            if admitted {
+                for (_, region) in world.regions.iter_mut() {
+                    region.sweep_regional_passive_actors(
+                        game.tick,
+                        |id| live.contains_key(&id),
+                        &mut retired,
+                    );
+                    region.sync_stationary_test_actors();
+                }
+                for receipt in retired.drain(..) {
+                    Game::deliver_passive_retirement(world, receipt);
+                }
+            }
+            for event in viewer_rx.try_iter() {
+                if event {
+                    spawn += 1;
+                } else {
+                    removal += 1;
+                }
+            }
+            if spawn != 0 && !disconnected {
+                owner.abort();
+                disconnected = true;
+            }
+            if removal > 0 {
+                settle += 1;
+                if settle == 20 {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = shutdown.send(true);
+        timeout(Duration::from_secs(5), network).await.unwrap().unwrap();
+        viewer.abort();
+        owner.abort();
+        assert!(creator.is_some_and(|id| !game.index.contains_key(&id)));
+        assert_eq!((spawn, removal, settle), (1, 1, 20));
+        assert!(game.passive_chicken.take_first().is_none());
+        drop(game);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn game_region_retires_stationary_actor_without_global_slot() {
         use crate::config::{core::CoreFile, properties::Properties};

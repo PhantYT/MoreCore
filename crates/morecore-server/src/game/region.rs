@@ -697,6 +697,15 @@ impl Region {
     /// At the resolved region barrier, retire expired actors and actors whose
     /// exact creator connection no longer belongs to the world. The caller
     /// owns that connection snapshot and must revoke visibility for the returned audiences.
+    #[cfg(test)]
+    pub(super) fn sync_stationary_test_actors(&mut self) {
+        for actor in &mut self.passive_actors {
+            for player in self.players.iter_mut() {
+                actor.sync(player, true, super::passive_fixture::ViewUpdate::Unchanged);
+            }
+        }
+    }
+
     #[allow(dead_code)] // Not wired to the global diagnostic actor.
     pub(super) fn sweep_regional_passive_actors(
         &mut self,
