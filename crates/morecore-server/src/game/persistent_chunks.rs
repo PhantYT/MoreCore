@@ -203,6 +203,24 @@ impl PersistentChunks {
     }
 
     #[cfg(test)]
+    fn reserve_dispatched_loopback(
+        &mut self,
+        owner: NonZeroU64,
+        pos: ChunkPos,
+        world: &WorldInfo,
+        trace: &LoopbackTrace,
+    ) -> io::Result<()> {
+        let seed = world
+            .seed
+            .ok_or_else(|| io::Error::other("loopback world seed is unknown"))?;
+        if !self.start_dispatched_native_compute(owner, seed, pos, world)? {
+            return Err(io::Error::other("loopback demand could not reserve target"));
+        }
+        trace.store(1, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    #[cfg(test)]
     fn advance_dispatched_loopback(
         &mut self,
         regions: &Regionizer<Region>,
@@ -233,15 +251,7 @@ impl PersistentChunks {
         // The temporary world's single lease lives until the game shuts down.
         let owner = NonZeroU64::MIN;
         match trace.load(Ordering::Acquire) {
-            0 => {
-                let seed = world
-                    .seed
-                    .ok_or_else(|| io::Error::other("loopback world seed is unknown"))?;
-                if !self.start_dispatched_native_compute(owner, seed, pos, world)? {
-                    return Err(io::Error::other("loopback demand could not reserve target"));
-                }
-                trace.store(1, Ordering::Release);
-            }
+            0 => self.reserve_dispatched_loopback(owner, pos, world, &trace)?,
             1 => {
                 let (ticket, _, _) = self
                     .native_fixture_slot
@@ -1550,6 +1560,42 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn dispatched_loopback_unknown_seed_does_not_reserve_or_write() {
+        use super::super::world_disk::WorldDisk;
+        use std::sync::atomic::{AtomicU8, Ordering};
+
+        let f = Fixture::new();
+        let mut world = WorldInfo::flat(Dimension::Nether, Default::default());
+        world.seed = None;
+        let mut storage = PersistentChunks::start(&f.0, world.dimension, true).unwrap();
+        let trace = std::sync::Arc::new(AtomicU8::new(0));
+        let target = ChunkPos::new(-2, -16);
+        let failure = storage
+            .reserve_dispatched_loopback(NonZeroU64::MIN, target, &world, &trace)
+            .unwrap_err();
+        assert_eq!(failure.to_string(), "loopback world seed is unknown");
+        assert_eq!(trace.load(Ordering::Acquire), 0);
+        assert!(storage.native_fixture_slot.is_none());
+        assert!(storage.native_compute.is_none());
+        assert!(storage.pending.is_empty());
+
+        let mut regions = Regionizer::<Region>::new(false);
+        storage.finish(&mut regions, &world, 0).unwrap();
+        assert!(!f.0.join("DIM-1/region/r.-1.-1.mca").exists());
+        let mut disk = WorldDisk::open_in_dimension(&f.0, world.dimension).unwrap();
+        assert!(
+            disk.load_chunk(
+                target,
+                world.dimension.min_y(),
+                world.dimension.height(),
+                world.default_biome()
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 
     #[test]

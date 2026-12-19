@@ -4374,7 +4374,7 @@ mod tests {
             storage: PersistentChunks,
             name: &str,
             version: ProtocolVersion,
-            spawn: BlockPos,
+            (spawn, expected_seed): (BlockPos, i64),
             expected_light: Option<&[u8]>,
             extra: Option<ChunkPos>,
         ) -> (Vec<u8>, Option<Vec<u8>>) {
@@ -4398,6 +4398,7 @@ mod tests {
             let (shutdown, shutdown_rx) = watch::channel(false);
             let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), dir).unwrap();
             let world = game.worlds[DIM as usize].as_mut().unwrap();
+            assert_eq!(world.info.seed, Some(expected_seed));
             world.info.spawn = spawn;
             let (chunks, _) = world.storage.as_mut().unwrap();
             *chunks = storage;
@@ -4561,7 +4562,7 @@ mod tests {
             storage,
             "NativeFirst",
             version,
-            spawn,
+            (spawn, seed),
             oracle.as_deref(),
             extra,
         )
@@ -4667,7 +4668,7 @@ mod tests {
             ordinary,
             "NativeSecond",
             version,
-            spawn,
+            (spawn, seed),
             oracle.as_deref(),
             extra,
         )
