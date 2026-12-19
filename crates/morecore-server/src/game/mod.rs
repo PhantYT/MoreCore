@@ -5051,8 +5051,14 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn owned_command_loopback_classifies_guest_and_operator() {
+    mod owned_dialogue {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/support/owned_dialogue.rs"
+        ));
+    }
+
+    async fn capture_owned_command_loopback() -> Vec<(&'static str, bool)> {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::packets::PlayC2S;
@@ -5139,12 +5145,51 @@ mod tests {
         timeout(Duration::from_secs(5), network).await.unwrap().unwrap();
         drop(game);
         std::fs::remove_dir_all(dir).unwrap();
+        observed
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owned_command_loopback_classifies_guest_and_operator() {
+        let observed = capture_owned_command_loopback().await;
         assert_eq!(
             observed,
             [
                 ("vault-report", false),
                 ("vault-info", true),
                 ("vault-report", true)
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires pinned Paper API, dependency libraries, and JDK 21"]
+    async fn owned_command_loopback_feeds_pinned_java_dialogue() {
+        let captured = capture_owned_command_loopback().await;
+        let mut frames: Vec<_> = captured
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, operator))| {
+                let role = if operator { "owner" } else { "guest" };
+                format!("{} {label} {role}", i + 1)
+            })
+            .collect();
+        // Direct harness control, not a fourth Play packet. The Java fixture
+        // retires the owner before routing this final command.
+        frames.push("4 vault-report retired".to_owned());
+        let requests: [&str; 4] = frames
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let actual = owned_dialogue::run_owned_dialogue(requests);
+        assert_eq!(
+            actual,
+            [
+                "OWNED 1 DENIED vault-report",
+                "OWNED 2 HANDLED vault-info",
+                "OWNED 3 HANDLED vault-report",
+                "OWNED 4 UNKNOWN vault-report",
             ]
         );
     }
