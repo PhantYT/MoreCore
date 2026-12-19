@@ -33,6 +33,9 @@ use super::native_chunk_admission::{
 use std::num::NonZeroU64;
 
 #[cfg(test)]
+type LoopbackTrace = std::sync::Arc<std::sync::atomic::AtomicU8>;
+
+#[cfg(test)]
 struct DispatchedNativeCompute {
     owner: NonZeroU64,
     ticket: Ticket,
@@ -159,7 +162,7 @@ pub(super) struct PersistentChunks {
     #[cfg(test)]
     native_save: Option<(NonZeroU64, bool, NativeSaveFence)>,
     #[cfg(test)]
-    native_loopback: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
+    native_loopback: [Option<(ChunkPos, LoopbackTrace)>; 2],
     failed_portal_loads: VecDeque<(ChunkPos, Instant)>,
     pub(super) pregen: Pregen,
 }
@@ -183,10 +186,12 @@ impl PersistentChunks {
     #[cfg(test)]
     pub(super) fn from_dispatched_loopback(
         io: StorageIo,
-        trace: std::sync::Arc<std::sync::atomic::AtomicU8>,
+        targets: [Option<(ChunkPos, LoopbackTrace)>; 2],
     ) -> Self {
         let mut chunks = Self::with_storage(io, true);
-        chunks.native_loopback = Some(trace);
+        assert!(targets[0].is_some());
+        assert!(!matches!((&targets[0], &targets[1]), (Some((a, _)), Some((b, _))) if a == b));
+        chunks.native_loopback = targets;
         chunks
     }
 
@@ -197,28 +202,35 @@ impl PersistentChunks {
         world: &WorldInfo,
     ) -> io::Result<()> {
         use std::sync::atomic::Ordering;
-        let Some(trace) = self.native_loopback.clone() else {
+        let targets = self.native_loopback.iter().flatten();
+        let phase = |trace: &LoopbackTrace| trace.load(Ordering::Acquire);
+        let selected = targets
+            .clone()
+            .find(|(_, trace)| matches!(phase(trace), 1 | 2))
+            .or_else(|| {
+                targets.clone().find(|(pos, trace)| {
+                    phase(trace) == 0
+                        && regions.iter().any(|(_, region)| {
+                            region.may_use(*pos)
+                                && !region.chunks.is_loaded(*pos)
+                                && region
+                                    .players
+                                    .iter()
+                                    .any(|p| !p.removed && p.view.next_pending(READ_AHEAD).any(|p| p == *pos))
+                        })
+                })
+            });
+        let Some((pos, trace)) = selected.cloned() else {
             return Ok(());
         };
-        let pos = super::storage_io::NativeNetherFixtureRoot::TARGET;
         // The temporary world's single lease lives until the game shuts down.
         let owner = NonZeroU64::MIN;
         match trace.load(Ordering::Acquire) {
             0 => {
-                let demanded = regions.iter().any(|(_, region)| {
-                    region.may_use(pos)
-                        && !region.chunks.is_loaded(pos)
-                        && region
-                            .players
-                            .iter()
-                            .any(|p| !p.removed && p.view.next_pending(READ_AHEAD).any(|p| p == pos))
-                });
-                if demanded {
-                    if !self.start_dispatched_native_compute(owner, 0, pos, world)? {
-                        return Err(io::Error::other("loopback demand could not reserve target"));
-                    }
-                    trace.store(1, Ordering::Release);
+                if !self.start_dispatched_native_compute(owner, 0, pos, world)? {
+                    return Err(io::Error::other("loopback demand could not reserve target"));
                 }
+                trace.store(1, Ordering::Release);
             }
             1 => {
                 let (ticket, _, _) = self
@@ -276,7 +288,7 @@ impl PersistentChunks {
             #[cfg(test)]
             native_save: None,
             #[cfg(test)]
-            native_loopback: None,
+            native_loopback: [None, None],
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
         }
@@ -861,6 +873,12 @@ impl PersistentChunks {
             }
         }
         admit_read_rounds(readers, &mut self.read_cursor, budget, |pos| {
+            #[cfg(test)]
+            if self.native_loopback.iter().flatten().any(|(target, trace)| {
+                *target == pos && trace.load(std::sync::atomic::Ordering::Acquire) != 3
+            }) {
+                return Ok(false);
+            }
             if self.loading.contains(&pos) {
                 return Ok(false);
             }

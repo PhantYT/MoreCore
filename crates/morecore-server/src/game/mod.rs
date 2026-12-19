@@ -4197,7 +4197,8 @@ mod tests {
             name: &str,
             version: ProtocolVersion,
             expected_light: Option<&[u8]>,
-        ) -> io::Result<Vec<u8>> {
+            extra: Option<ChunkPos>,
+        ) -> io::Result<(Vec<u8>, Option<Vec<u8>>)> {
             let mut socket = TcpStream::connect(addr).await?;
             let encoder = FrameEncoder::new(None, 4);
             let mut handshake = vec![0];
@@ -4230,6 +4231,8 @@ mod tests {
             let mut joined = false;
             let mut loaded = false;
             let mut target_terrain = None;
+            let mut primary = None;
+            let mut extra_packet = None;
             loop {
                 while let Some(packet) = decoder.next_packet().map_err(io::Error::other)? {
                     let mut r = Reader::new(&packet);
@@ -4295,16 +4298,28 @@ mod tests {
                         }
                         let x = r.i32().map_err(io::Error::other)?;
                         let z = r.i32().map_err(io::Error::other)?;
-                        if ChunkPos::new(x, z) == TARGET {
+                        let pos = ChunkPos::new(x, z);
+                        if extra == Some(pos) {
+                            extra_packet = Some(packet);
+                            if let Some(packet) = primary.take() {
+                                return Ok((packet, extra_packet));
+                            }
+                            continue;
+                        }
+                        if pos == TARGET {
                             let Some(expected_light) = expected_light else {
-                                return Ok(packet);
+                                if extra.is_none() || extra_packet.is_some() {
+                                    return Ok((packet, extra_packet));
+                                }
+                                primary = Some(packet);
+                                continue;
                             };
                             let split = terrain_prefix(&packet, version).len();
                             let actual =
                                 light_engine::decode_native_fixture_light(Reader::new(&packet[split..]))
                                     .map_err(io::Error::other)?;
                             if actual == expected_light {
-                                return Ok(packet);
+                                return Ok((packet, None));
                             }
                             // The terrain may arrive before the full relight.
                             // Wait for a later edge-complete target update.
@@ -4320,7 +4335,7 @@ mod tests {
                             && light_engine::decode_native_fixture_light(r).map_err(io::Error::other)?
                                 == expected_light
                         {
-                            return Ok(target_terrain.take().unwrap());
+                            return Ok((target_terrain.take().unwrap(), None));
                         }
                     }
                 }
@@ -4339,7 +4354,8 @@ mod tests {
             version: ProtocolVersion,
             spawn: BlockPos,
             expected_light: Option<&[u8]>,
-        ) -> Vec<u8> {
+            extra: Option<ChunkPos>,
+        ) -> (Vec<u8>, Option<Vec<u8>>) {
             let mut props = Properties::default();
             props.fill_defaults();
             let mut config = ServerConfig::from_parts(dir, &props, &CoreFile::default()).unwrap();
@@ -4378,7 +4394,11 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let network = task::spawn(crate::net::listen(listener, net, shutdown_rx));
             let running = task::spawn_blocking(move || game.run());
-            let packet = timeout(DEADLINE, receive_target(addr, name, version, expected_light)).await;
+            let packet = timeout(
+                DEADLINE,
+                receive_target(addr, name, version, expected_light, extra),
+            )
+            .await;
             let _ = events_tx.send(GameEvent::Shutdown);
             let _ = shutdown.send(true);
             timeout(DEADLINE, network).await.unwrap().unwrap();
@@ -4461,14 +4481,42 @@ mod tests {
             .map(|&pos| read_slot(pos).unwrap())
             .collect::<Vec<_>>();
         assert!(read_slot(TARGET).is_none());
+        let extra = (version == ProtocolVersion::V1_21_11 && !check_light).then_some(ChunkPos::new(-3, -16));
+        let negative = ChunkPos::new(-2, -15);
+        if let Some(pos) = extra {
+            assert!(read_slot(pos).is_none());
+            assert!(read_slot(negative).is_none());
+        }
         let oracle = check_light.then(light_engine::native_fixture_java_light);
         let dispatch_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
         // All versions use a fresh ordinary worker; the donor fixture worker
         // is gone, so its synchronous missing-load path cannot serve TARGET.
         assert!(worker.finish().unwrap().is_empty());
         let ordinary = storage_io::StorageIo::start_in_dimension(root.path().to_owned(), 96, DIM).unwrap();
-        let storage = PersistentChunks::from_dispatched_loopback(ordinary, Arc::clone(&dispatch_trace));
-        let first = play_fixture(&dir.0, storage, "NativeFirst", version, spawn, oracle.as_deref()).await;
+        let extra_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let storage = PersistentChunks::from_dispatched_loopback(
+            ordinary,
+            [
+                Some((TARGET, Arc::clone(&dispatch_trace))),
+                extra.map(|pos| (pos, Arc::clone(&extra_trace))),
+            ],
+        );
+        let (first, extra_first) = play_fixture(
+            &dir.0,
+            storage,
+            "NativeFirst",
+            version,
+            spawn,
+            oracle.as_deref(),
+            extra,
+        )
+        .await;
+        if let Some(pos) = extra {
+            assert_eq!(extra_trace.load(std::sync::atomic::Ordering::Acquire), 3);
+            assert!(extra_first.is_some());
+            assert!(read_slot(pos).is_some());
+            assert!(read_slot(negative).is_none());
+        }
         assert_eq!(
             dispatch_trace.load(std::sync::atomic::Ordering::Acquire),
             3,
@@ -4498,12 +4546,15 @@ mod tests {
         // terrain prefix (coordinates, heightmaps, sections/biomes and block
         // entity count) without relying on asynchronous light completion.
         fn terrain_prefix(packet: &[u8], version: ProtocolVersion) -> &[u8] {
+            terrain_prefix_at(packet, version, TARGET)
+        }
+        fn terrain_prefix_at(packet: &[u8], version: ProtocolVersion, pos: ChunkPos) -> &[u8] {
             if !version.chunk_packet_has_light() {
                 return packet;
             }
             let mut r = Reader::new(packet);
             assert_eq!(r.varint().ok(), PlayS2C::MapChunk.id(version));
-            assert_eq!(ChunkPos::new(r.i32().unwrap(), r.i32().unwrap()), TARGET);
+            assert_eq!(ChunkPos::new(r.i32().unwrap(), r.i32().unwrap()), pos);
             if version.heightmaps_as_nbt() {
                 // 1.21.4 has the modern inline light field but still sends
                 // nameless NBT heightmaps, unlike the numbered 1.21.11 table.
@@ -4533,16 +4584,24 @@ mod tests {
 
         let persisted = std::fs::read(&path).unwrap();
         let ordinary = PersistentChunks::start(root.path(), DIM, true).unwrap();
-        let second = play_fixture(
+        let (second, extra_second) = play_fixture(
             &dir.0,
             ordinary,
             "NativeSecond",
             version,
             spawn,
             oracle.as_deref(),
+            extra,
         )
         .await;
         assert_eq!(terrain_prefix(&second, version), terrain_prefix(&first, version));
+        if let Some(pos) = extra {
+            assert_eq!(
+                terrain_prefix_at(&extra_second.unwrap(), version, pos),
+                terrain_prefix_at(&extra_first.unwrap(), version, pos),
+            );
+            assert!(read_slot(negative).is_none());
+        }
         assert!(
             positions
                 .iter()
