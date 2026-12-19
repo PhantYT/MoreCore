@@ -4871,6 +4871,7 @@ mod tests {
         Disconnect,
         ChangeDimension,
         SameWorldHandoff,
+        BridgeSplit,
     }
 
     async fn regional_stationary_actor_socket(version: ProtocolVersion, departure: RegionalActorDeparture) {
@@ -5053,6 +5054,8 @@ mod tests {
         let mut departed = false;
         let mut handed_off = None;
         let mut handoff_settle = 0;
+        let mut bridge: Option<(SectionPos, bool)> = None;
+        let mut split_settle = 0;
         let mut spawn = 0;
         let mut removal = 0;
         let mut settle = 0;
@@ -5118,7 +5121,7 @@ mod tests {
                         owner.abort();
                         departed = true;
                     }
-                    RegionalActorDeparture::SameWorldHandoff => {
+                    RegionalActorDeparture::SameWorldHandoff | RegionalActorDeparture::BridgeSplit => {
                         assert_eq!((spawn, removal), (1, 0));
                         assert!(!owner.is_finished());
                         let destination = BlockPos::new(at.x + 512, at.y, at.z);
@@ -5136,16 +5139,46 @@ mod tests {
                         let region = game.index[&id].1;
                         let origin = world.regions.owner_of(SectionPos::of(at.chunk())).unwrap();
                         let player = game.player(id);
-                        if Some(region) != handed_off
-                            && region != origin
-                            && world.regions.owner_of(SectionPos::of(destination.chunk())) == Some(region)
+                        let start = SectionPos::of(at.chunk());
+                        let end = SectionPos::of(destination.chunk());
+                        let ready = world.regions.owner_of(end) == Some(region)
                             && player.awaiting_teleport.is_none()
-                            && player.view.sent.contains(&destination.chunk())
-                        {
+                            && player.view.sent.contains(&destination.chunk());
+                        if let Some((middle, released)) = bridge {
+                            if !released {
+                                if region == origin && ready {
+                                    assert_eq!(world.regions.owner_of(middle), Some(origin));
+                                    let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                                    world.regions.get_mut(origin).unwrap().sections.remove_ref(middle);
+                                    bridge = Some((middle, true));
+                                }
+                            } else if ready && region != origin && world.regions.owner_of(middle).is_none() {
+                                split_settle += 1;
+                                if split_settle == 20 {
+                                    owner.abort();
+                                    departed = true;
+                                }
+                            } else {
+                                split_settle = 0;
+                            }
+                        } else if ready && Some(region) != handed_off && region != origin {
                             handoff_settle += 1;
                             if handoff_settle == 20 {
-                                owner.abort();
-                                departed = true;
+                                if departure == RegionalActorDeparture::BridgeSplit {
+                                    assert_eq!((end.x - start.x, end.z - start.z), (4, 0));
+                                    let middle = SectionPos::new(start.x + 2, start.z);
+                                    assert!(world.regions.owner_of(middle).is_none());
+                                    let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                                    let sections = &mut world.regions.get_mut(origin).unwrap().sections;
+                                    // A unique cardinal bridge; retain both stubs after removing the middle.
+                                    for x in start.x + 1..end.x {
+                                        sections.add_ref(SectionPos::new(x, start.z));
+                                    }
+                                    bridge = Some((middle, false));
+                                } else {
+                                    owner.abort();
+                                    departed = true;
+                                }
                             }
                         } else {
                             handoff_settle = 0;
@@ -5178,6 +5211,10 @@ mod tests {
         assert_eq!((spawn, removal, settle), (1, 1, 20));
         if departure == RegionalActorDeparture::SameWorldHandoff {
             assert_eq!(handoff_settle, 20);
+        }
+        if departure == RegionalActorDeparture::BridgeSplit {
+            assert!(bridge.is_some_and(|(_, released)| released));
+            assert_eq!(split_settle, 20);
         }
         assert!(game.passive_chicken.take_first().is_none());
         drop(game);
@@ -5212,6 +5249,12 @@ mod tests {
             RegionalActorDeparture::SameWorldHandoff,
         )
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_survives_bridge_section_split() {
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_11, RegionalActorDeparture::BridgeSplit)
+            .await;
     }
 
     #[test]
