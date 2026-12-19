@@ -3094,6 +3094,8 @@ fn unix_millis() -> i64 {
 struct WorldSession {
     path: PathBuf,
     token: String,
+    #[cfg(test)]
+    generation: std::num::NonZeroU64,
     // Preserve the claimed inode while this lease is alive, even if its name disappears.
     #[cfg(unix)]
     claimed: File,
@@ -3110,6 +3112,22 @@ impl WorldSession {
         root: &Path,
         fence: impl FnOnce(&Path) -> io::Result<()>,
     ) -> Result<Self, PersistentLevelError> {
+        #[cfg(test)]
+        let generation = {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let mut id = NEXT.load(Ordering::Relaxed);
+            loop {
+                let next = id
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("test world session generations exhausted"))?;
+                match NEXT.compare_exchange_weak(id, next, Ordering::Relaxed, Ordering::Relaxed) {
+                    Ok(_) => break,
+                    Err(actual) => id = actual,
+                }
+            }
+            std::num::NonZeroU64::new(id).expect("session generations start at one")
+        };
         #[cfg(unix)]
         let claimed_root = File::open(root)?;
         let path = root.join(SESSION_FILE);
@@ -3126,6 +3144,8 @@ impl WorldSession {
         let session = Self {
             path,
             token,
+            #[cfg(test)]
+            generation,
             #[cfg(unix)]
             claimed,
             #[cfg(unix)]
@@ -7924,6 +7944,31 @@ mod tests {
         let reopened = f.open().unwrap();
         assert_eq!(reopened.metadata(), saved);
         assert_eq!(reopened.level.data().get("WorldGenSettings"), Some(&genesis));
+    }
+
+    #[test]
+    fn managed_session_reopen_retains_seed_but_not_test_generation() {
+        let f = Fixture::new();
+        let initial = f.open().unwrap();
+        let root = initial.world_root().to_owned();
+        drop(initial);
+
+        let path = root.join(LEVEL_FILE);
+        let mut data = LevelData::read(&path).unwrap();
+        data.set_imported_generation_seed(42).unwrap();
+        data.write_atomic(&path).unwrap();
+
+        let first = f.open().unwrap();
+        let generation = first._session.generation;
+        assert_eq!(first.seed(), Some(42));
+        assert!(matches!(f.open(), Err(PersistentLevelError::Locked)));
+        assert_eq!(first._session.generation, generation);
+        drop(first);
+
+        let next = f.open().unwrap();
+        assert_eq!(next.world_root(), root.as_path());
+        assert_eq!(next.seed(), Some(42));
+        assert_ne!(next._session.generation, generation);
     }
 
     #[test]
