@@ -150,7 +150,10 @@ def main():
     parser.add_argument("paper", type=Path)
     parser.add_argument("libs", type=Path)
     parser.add_argument("--startup-abi-only", action="store_true", help="run the owned Paper scheduler/STARTUP witness")
+    parser.add_argument("--command-dialogue", action="store_true", help="run the fixed owned stdin dialogue")
     args = parser.parse_args()
+    if args.command_dialogue and args.startup_abi_only:
+        parser.error("select only one fixture mode")
     base = Path(__file__).resolve().parent
     javac = args.jdk.resolve() / "bin" / ("javac.exe" if os.name == "nt" else "javac")
     java = args.jdk.resolve() / "bin" / ("java.exe" if os.name == "nt" else "java")
@@ -193,7 +196,8 @@ def main():
         (scratch / "bStats" / "config.yml").write_text(
             "enabled: false\nserverUuid: '00000000-0000-4000-8000-000000000001'\n", encoding="utf-8")
         run(java, "-cp", os.pathsep.join([str(out), cp]), "PaperOwnedBootstrapProbe",
-            witness, scratch / "owned-placeholder.jar", scratch / "data")
+            witness, scratch / "owned-placeholder.jar", scratch / "data",
+            *(["--command-dialogue"] if args.command_dialogue else []))
 
 
 if __name__ == "__main__":

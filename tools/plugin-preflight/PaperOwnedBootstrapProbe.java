@@ -41,7 +41,17 @@ public final class PaperOwnedBootstrapProbe {
         private UnsupportedOperationException denied() { return new UnsupportedOperationException("No plugin loader operations admitted"); }
     }
 
+    // Owned test-only finite dialogue. No input can choose a command, sender or argument.
+    private static void fixtureFrame(String expected) throws java.io.IOException {
+        for (byte octet : (expected + "\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+            if (System.in.read() != (octet & 255))
+                throw new java.io.IOException("unexpected owned command fixture frame");
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length != 3 && (args.length != 4 || !args[3].equals("--command-dialogue")))
+            throw new IllegalArgumentException("unexpected fixture arguments");
+        boolean dialogue = args.length == 4;
         var main = PaperOwnedConfiguredLoader.OWNED_MAIN;
         var api = JavaPlugin.class.getClassLoader();
         var primary = Thread.currentThread();
@@ -174,7 +184,9 @@ public final class PaperOwnedBootstrapProbe {
                         commands.publish(plugin);
                         var echoCalls = plugin.getClass().getMethod("echoCalls");
                         var exactArgs = new String[] {"alpha beta", "", "снег"};
+                        if (dialogue) fixtureFrame("1 vault-report guest");
                         expect(commands.dispatch(guest, "vault-report", exactArgs), BukkitCommandsHost.Result.DENIED);
+                        if (dialogue) System.out.println("OWNED 1 DENIED vault-report");
                         if (!echoCalls.invoke(plugin).equals(0)) throw new AssertionError("denied label invoked");
                         expect(commands.dispatch(guest, "vault-info", empty), BukkitCommandsHost.Result.DENIED);
                         expect(commands.dispatch(op, "vault-convert", empty), BukkitCommandsHost.Result.UNKNOWN);
@@ -189,14 +201,18 @@ public final class PaperOwnedBootstrapProbe {
                                 retainedManager.getPermission("vault.update");
                                 throw new AssertionError("ambient PluginManager access admitted");
                             } catch (IllegalStateException expected) { }
+                            if (dialogue) fixtureFrame("2 vault-info owner");
                             expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.HANDLED);
+                            if (dialogue) System.out.println("OWNED 2 HANDLED vault-info");
                             if (Thread.currentThread().getContextClassLoader() != old)
                                 throw new AssertionError("dispatch did not restore host loader");
                         } finally {
                             Thread.currentThread().setContextClassLoader(loader);
                         }
                         if (!output.equals(List.of("owned permission service"))) throw new AssertionError(output);
+                        if (dialogue) fixtureFrame("3 vault-report owner");
                         expect(commands.dispatch(op, "vault-report", exactArgs), BukkitCommandsHost.Result.HANDLED);
+                        if (dialogue) System.out.println("OWNED 3 HANDLED vault-report");
                         if (!echoCalls.invoke(plugin).equals(1) ||
                                 !output.equals(List.of("owned permission service", "vault-report: 3")) ||
                                 !java.util.Arrays.equals(exactArgs, new String[] {"alpha beta", "", "снег"}))
@@ -215,10 +231,15 @@ public final class PaperOwnedBootstrapProbe {
                     }
                     if (plugin.isEnabled() || !stage.invoke(plugin).equals(3)) throw new AssertionError("disable");
                     expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.UNKNOWN);
+                    if (dialogue) fixtureFrame("4 vault-report retired");
                     expect(commands.dispatch(op, "vault-report", new String[] {"alpha beta", "", "снег"}),
                         BukkitCommandsHost.Result.UNKNOWN);
                     if (!plugin.getClass().getMethod("echoCalls").invoke(plugin).equals(1))
                         throw new AssertionError("retired label invoked");
+                    if (dialogue) {
+                        if (System.in.read() != -1) throw new java.io.IOException("extra owned fixture input");
+                        System.out.println("OWNED 4 UNKNOWN vault-report");
+                    }
                     if (!org.bukkit.event.HandlerList.getRegisteredListeners(plugin).isEmpty())
                         throw new AssertionError("retired global handler list retains owner");
                     try {
