@@ -181,11 +181,6 @@ impl PersistentChunks {
     }
 
     #[cfg(test)]
-    pub(super) fn from_native_fixture_storage(io: StorageIo) -> Self {
-        Self::with_storage(io, true)
-    }
-
-    #[cfg(test)]
     pub(super) fn from_dispatched_loopback(
         io: StorageIo,
         trace: std::sync::Arc<std::sync::atomic::AtomicU8>,

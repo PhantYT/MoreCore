@@ -4463,22 +4463,15 @@ mod tests {
         assert!(read_slot(TARGET).is_none());
         let oracle = check_light.then(light_engine::native_fixture_java_light);
         let dispatch_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
-        let storage = if version == ProtocolVersion::V1_21_11 {
-            assert!(worker.finish().unwrap().is_empty());
-            let ordinary =
-                storage_io::StorageIo::start_in_dimension(root.path().to_owned(), 96, DIM).unwrap();
-            PersistentChunks::from_dispatched_loopback(ordinary, Arc::clone(&dispatch_trace))
-        } else {
-            PersistentChunks::from_native_fixture_storage(worker)
-        };
+        // All versions use a fresh ordinary worker; the donor fixture worker
+        // is gone, so its synchronous missing-load path cannot serve TARGET.
+        assert!(worker.finish().unwrap().is_empty());
+        let ordinary = storage_io::StorageIo::start_in_dimension(root.path().to_owned(), 96, DIM).unwrap();
+        let storage = PersistentChunks::from_dispatched_loopback(ordinary, Arc::clone(&dispatch_trace));
         let first = play_fixture(&dir.0, storage, "NativeFirst", version, spawn, oracle.as_deref()).await;
         assert_eq!(
             dispatch_trace.load(std::sync::atomic::Ordering::Acquire),
-            if version == ProtocolVersion::V1_21_11 {
-                3
-            } else {
-                0
-            },
+            3,
             "target packet must follow ChunkView demand, native compute and exact save acknowledgement"
         );
         assert!(
