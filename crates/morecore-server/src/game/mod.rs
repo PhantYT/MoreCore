@@ -4193,30 +4193,40 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_16_5, false, false).await;
+        native_fixture_loopback(ProtocolVersion::V1_16_5, false, false, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_modern_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, false, false).await;
+        native_fixture_loopback(ProtocolVersion::V1_21_11, false, false, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_1_21_4_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_4, false, false).await;
+        native_fixture_loopback(ProtocolVersion::V1_21_4, false, false, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_recalculates_java_light_before_and_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, true, false).await;
+        native_fixture_loopback(ProtocolVersion::V1_21_11, true, false, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_preserves_enrolled_existing_terrain() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, false, true).await;
+        native_fixture_loopback(ProtocolVersion::V1_21_11, false, true, false).await;
     }
 
-    async fn native_fixture_loopback(version: ProtocolVersion, check_light: bool, mixed: bool) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_fixture_modern_loopback_reenrolls_durable_target_after_restart() {
+        native_fixture_loopback(ProtocolVersion::V1_21_11, false, false, true).await;
+    }
+
+    async fn native_fixture_loopback(
+        version: ProtocolVersion,
+        check_light: bool,
+        mixed: bool,
+        reenroll: bool,
+    ) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::{
@@ -4418,7 +4428,7 @@ mod tests {
             (spawn, expected_seed): (BlockPos, i64),
             expected_light: Option<&[u8]>,
             extra: Option<ChunkPos>,
-        ) -> (Vec<u8>, Option<Vec<u8>>) {
+        ) -> (Vec<u8>, Option<Vec<u8>>, std::num::NonZeroU64) {
             let config = Arc::new(fixture_config(dir));
             let (events_tx, events_rx) = crossbeam_channel::unbounded();
             let access = AccessControl::start(dir, false, events_tx.clone()).unwrap();
@@ -4442,7 +4452,8 @@ mod tests {
             assert_eq!(world.info.seed, Some(expected_seed));
             world.info.spawn = spawn;
             let (chunks, _) = world.storage.as_mut().unwrap();
-            chunks.configure_native_loopback(world.test_session_generation.unwrap(), targets);
+            let generation = world.test_session_generation.unwrap();
+            chunks.configure_native_loopback(generation, targets);
 
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -4457,9 +4468,10 @@ mod tests {
             let _ = shutdown.send(true);
             timeout(DEADLINE, network).await.unwrap().unwrap();
             timeout(DEADLINE, running).await.unwrap().unwrap().unwrap();
-            packet
+            let (target, extra) = packet
                 .expect("local client did not receive target on time")
-                .unwrap()
+                .unwrap();
+            (target, extra, generation)
         }
 
         let dir = std::env::temp_dir().join(format!(
@@ -4595,7 +4607,7 @@ mod tests {
             Some((TARGET, Arc::clone(&dispatch_trace))),
             extra.map(|pos| (pos, Arc::clone(&extra_trace))),
         ];
-        let (first, extra_first) = play_fixture(
+        let (first, extra_first, first_generation) = play_fixture(
             &dir.0,
             targets,
             "NativeFirst",
@@ -4700,9 +4712,10 @@ mod tests {
         drop(disk);
 
         let persisted = std::fs::read(&path).unwrap();
-        let (second, extra_second) = play_fixture(
+        let second_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let (second, extra_second, second_generation) = play_fixture(
             &dir.0,
-            [None, None],
+            [reenroll.then(|| (TARGET, Arc::clone(&second_trace))), None],
             "NativeSecond",
             version,
             (spawn, seed),
@@ -4710,6 +4723,14 @@ mod tests {
             extra,
         )
         .await;
+        if reenroll {
+            assert_ne!(first_generation, second_generation);
+            assert_eq!(
+                second_trace.load(std::sync::atomic::Ordering::Acquire),
+                4,
+                "fresh managed session must admit the re-enrolled target as already present"
+            );
+        }
         assert_eq!(terrain_prefix(&second, version), terrain_prefix(&first, version));
         if let Some(pos) = extra {
             assert_eq!(
