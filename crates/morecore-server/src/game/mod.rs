@@ -907,6 +907,8 @@ pub struct Game {
     inject_region_tick_fault: Option<fn(&mut Region, &Shared<'_>)>,
     #[cfg(test)]
     tick_regional_passive_fixtures: bool,
+    #[cfg(test)]
+    owned_command_ingress: Option<crossbeam_channel::Sender<(&'static str, bool)>>,
     player_records: FxHashMap<PlayerId, OnlineRecord>,
     autosave: autosave::Autosave,
     manual_checkpoint: Option<ManualCheckpoint>,
@@ -1051,6 +1053,8 @@ impl Game {
             inject_region_tick_fault: None,
             #[cfg(test)]
             tick_regional_passive_fixtures: false,
+            #[cfg(test)]
+            owned_command_ingress: None,
             player_io,
             restore_joins: VecDeque::new(),
             player_records: FxHashMap::default(),
@@ -5019,6 +5023,104 @@ mod tests {
             }
             decoder.feed(&scratch[..n]);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owned_command_loopback_classifies_guest_and_operator() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+        use morecore_data::packets::PlayC2S;
+        use morecore_protocol::Write;
+        use tokio::{io::AsyncWriteExt, net::TcpListener, time::timeout};
+
+        let dir =
+            std::env::temp_dir().join(format!("morecore-owned-ingress-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut ops = ops::Ops::default();
+        ops.set(
+            crate::profile::GameProfile::offline("fixtureop").uuid,
+            "fixtureop",
+            Some(4),
+        );
+        std::fs::write(dir.join("ops.json"), ops.encode().unwrap()).unwrap();
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut config = ServerConfig::from_parts(&dir, &props, &CoreFile::default()).unwrap();
+        config.online_mode = false;
+        config.compression_threshold = None;
+        config.view_distance = 2;
+        config.tick_threads = 1;
+        let config = Arc::new(config);
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+        let net = Arc::new(
+            NetShared::new(
+                config.clone(),
+                events_tx,
+                StatusStatic {
+                    motd: Text::literal("test"),
+                    max_players: 2,
+                    hide_online_players: true,
+                    favicon: None,
+                },
+                access,
+            )
+            .unwrap(),
+        );
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), &dir).unwrap();
+        let (sent, captured) = crossbeam_channel::bounded(3);
+        game.owned_command_ingress = Some(sent);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let network = tokio::spawn(crate::net::listen(listener, net, shutdown_rx));
+
+        let mut observed = Vec::new();
+        for (name, commands) in [
+            ("fixtureguest", &["VAULT-REPORT"][..]),
+            ("fixtureop", &["vault-info", "vault-report"][..]),
+        ] {
+            let client = tokio::spawn(async move {
+                let version = ProtocolVersion::V1_21_11;
+                let (mut socket, encoder, _decoder) =
+                    connect_fixture_play(addr, name, version).await.unwrap();
+                for command in commands {
+                    let mut frame = Vec::new();
+                    frame.write_varint(PlayC2S::ChatCommand.id(version).unwrap());
+                    frame.write_string(command);
+                    socket.write_all(&encoder.frame_to_vec(&frame)).await.unwrap();
+                }
+                socket
+            });
+            let expected = observed.len() + commands.len();
+            for _ in 0..500 {
+                game.tick_once(None);
+                observed.extend(captured.try_iter());
+                if observed.len() >= expected {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                observed.len(),
+                expected,
+                "missing or duplicate command capture for {name}"
+            );
+            let socket = timeout(Duration::from_secs(5), client).await.unwrap().unwrap();
+            drop(socket);
+        }
+        let _ = shutdown.send(true);
+        timeout(Duration::from_secs(5), network).await.unwrap().unwrap();
+        drop(game);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            observed,
+            [
+                ("vault-report", false),
+                ("vault-info", true),
+                ("vault-report", true)
+            ]
+        );
     }
 
     async fn regional_stationary_actor_socket(version: ProtocolVersion, departure: RegionalActorDeparture) {

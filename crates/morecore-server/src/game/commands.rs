@@ -5570,6 +5570,19 @@ pub(super) fn run_measured(
     }
     let rest = parts.next().unwrap_or("").trim();
     let args: Vec<&str> = rest.split_whitespace().collect();
+    #[cfg(test)]
+    if let Some(capture) = &g.owned_command_ingress
+        && let Source::Player(i) = src
+        && let Some(label) = ["vault-info", "vault-report"].into_iter().find(|&v| v == label)
+        && args.is_empty()
+    {
+        let player = g.player(i);
+        let current = g.net.access.operator_level(player.profile.uuid);
+        let operator = pinned_vault_player_allowed(Some((player.version, level, current)));
+        capture
+            .try_send((label, operator))
+            .expect("fixture command capture capacity");
+    }
     // Give the local console a useful readiness diagnostic, but don't
     // advertise the absent route to clients or start a worker.
     if label == "vault-info" && src == Source::Console && !g.pinned_vault_active() {
