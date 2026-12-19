@@ -203,7 +203,8 @@ public final class OwnedPapiEnvelope {
             }
             require(stream.read() == -1);
         }
-        var loader = new ClassLoader(null) {
+        byte[] fixtureBytes = allowed.remove("proof.PaperAncestry");
+        var host = new ClassLoader(null) {
             @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
                 var bytes = allowed.get(name);
                 if (bytes == null) throw new ClassNotFoundException(name);
@@ -219,14 +220,15 @@ public final class OwnedPapiEnvelope {
                 return type;
             }
         };
-        var fixture = Class.forName("proof.PaperAncestry", false, loader);
-        var api = Class.forName("org.bukkit.plugin.java.JavaPlugin", false, loader);
+        var fixtureLoader = paperChild(host, "proof.PaperAncestry", fixtureBytes);
+        var fixture = Class.forName("proof.PaperAncestry", false, fixtureLoader);
+        var api = Class.forName("org.bukkit.plugin.java.JavaPlugin", false, host);
         require(fixture.getSuperclass() == api && fixture.asSubclass(api) == fixture);
-        require(fixture.getClassLoader() == loader && api.getClassLoader() == loader);
+        require(fixture.getClassLoader() == fixtureLoader && api.getClassLoader() == host);
         for (String name : new String[]{"org.bukkit.Server", "java.lang.System",
                 "me.clip.placeholderapi.PlaceholderAPIPlugin"}) {
             try {
-                loader.loadClass(name);
+                host.loadClass(name);
                 throw new AssertionError("Unexpected fallback for " + name);
             } catch (ClassNotFoundException expected) { }
         }
@@ -236,30 +238,46 @@ public final class OwnedPapiEnvelope {
         // Extract just its exact entry class, not its resources or dependencies.
         String pluginName = "me.clip.placeholderapi.PlaceholderAPIPlugin";
         String entryName = pluginName.replace('.', '/') + ".class";
+        byte[] entryBytes;
         try (var archive = new java.util.zip.ZipFile("/sealed/PlaceholderAPI.jar")) {
             var entry = archive.getEntry(entryName);
             require(entry != null && !entry.isDirectory() && entry.getSize() > 0 && entry.getSize() <= 65536);
             try (var input = archive.getInputStream(entry)) {
-                byte[] entryBytes = input.readNBytes(65537);
+                entryBytes = input.readNBytes(65537);
                 require(entryBytes.length == entry.getSize());
-                allowed.put(pluginName, entryBytes);
             }
         }
-        try {
+        {
+            var loader = paperChild(host, pluginName, entryBytes);
             var stock = Class.forName(pluginName, false, loader);
             require(stock.getSuperclass() == api && stock.getClassLoader() == loader);
             require(ClassLoader.getSystemResource(entryName) == null);
             for (String denied : new String[] {"me.clip.placeholderapi.PlaceholderAPI",
-                    "org.bukkit.Server", "java.lang.System"}) {
+                    "org.bukkit.Server", "java.lang.System", "proof.PaperAncestry",
+                    "org.bukkit.plugin.PluginBase", "net.kyori.adventure.key.Namespaced"}) {
                 try {
                     Class.forName(denied, false, loader);
                     throw new AssertionError("Unexpected fallback for " + denied);
                 } catch (ClassNotFoundException expected) { }
             }
             System.out.println("PASS: exact sealed stock PlaceholderAPI entry loaded without initialization.");
-        } finally {
-            allowed.remove(pluginName);
+            require(Class.forName("org.bukkit.plugin.PluginBase", false, host) == api.getSuperclass());
+            System.out.println("PASS: sealed stock child shares only the exact Paper entry ancestry identity.");
         }
+    }
+
+    private static ClassLoader paperChild(ClassLoader host, String ownName, byte[] bytes) {
+        return new ClassLoader(null) {
+            @Override protected synchronized Class<?> loadClass(String name, boolean resolve)
+                    throws ClassNotFoundException {
+                if (name.equals("org.bukkit.plugin.java.JavaPlugin")) return host.loadClass(name);
+                if (!name.equals(ownName)) throw new ClassNotFoundException(name);
+                Class<?> type = findLoadedClass(name);
+                if (type == null) type = defineClass(name, bytes, 0, bytes.length);
+                if (resolve) resolveClass(type);
+                return type;
+            }
+        };
     }
 
     public static void main(String[] args) throws Throwable {
