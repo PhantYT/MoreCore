@@ -3726,6 +3726,51 @@ pub fn find_pregen_spawn_nearby(source: &Path, selected: &str, coords: [i32; 3])
     ))
 }
 
+/// Inspect one potential selected-stage Nether target in a stopped Java world.
+pub fn inspect_pregen_nether_gap(source: &Path, x: i32, z: i32) -> Result<String, String> {
+    use super::world_disk::WorldDisk;
+    use morecore_types::ChunkPos;
+
+    let allowed = -crate::offline_nether_batch::MAX_NETHER_PREVIEW_CENTER
+        ..=crate::offline_nether_batch::MAX_NETHER_PREVIEW_CENTER;
+    if !allowed.contains(&x) || !allowed.contains(&z) {
+        return Err("Nether gap coordinates leave no room for the neighboring window.".into());
+    }
+    let source = checked_import_source(source)?;
+    let (_, level) = ImportLevelSnapshot::capture(&source.join(LEVEL_FILE))?;
+    if level.data_version() != Some(DATA_VERSION_1_21_11) || canonical_noise(&level).is_none() {
+        return Err("Expected a supported Java 1.21.11 vanilla noise world.".into());
+    }
+    let seed = level.generation_seed().ok_or("Missing saved generation seed.")?;
+    let dimension = Dimension::Nether;
+    let mut disk = WorldDisk::open_existing_root(source, dimension).map_err(|e| e.to_string())?;
+    let mut read = |x, z| {
+        disk.load_chunk(
+            ChunkPos::new(x, z),
+            dimension.min_y(),
+            dimension.height(),
+            import_default_biome(dimension, FlatSettings::default().biome),
+        )
+        .map_err(|error| format!("Cannot verify Nether chunk {x} {z}: {error}"))
+    };
+    if read(x, z)?.is_some() {
+        return Ok(format!(
+            "Nether chunk {x} {z}: present. No generation or writes.\n"
+        ));
+    }
+    let mut saved = 0;
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            if (dx, dz) != (0, 0) && read(x + dx, z + dz)?.is_some() {
+                saved += 1;
+            }
+        }
+    }
+    Ok(format!(
+        "Nether chunk {x} {z}: absent; seed {seed}; verified saved neighbors {saved}/8. Coverage alone does not establish seam compatibility or vanilla parity. No generation or writes.\n"
+    ))
+}
+
 /// Report the native terrain guard for one coordinate without importing a world.
 pub fn inspect_pregen_terrain_edit(
     source: &Path,
@@ -7122,6 +7167,30 @@ mod tests {
                 Some(&source_gen)
             );
         }
+        let nether_region = vanilla.0.join("DIM-1/region/r.0.0.mca");
+        let nether_before = fs::read(&nether_region).unwrap();
+        let gap = inspect_pregen_nether_gap(&vanilla.0, 1, 0).unwrap();
+        assert!(
+            gap.contains("absent; seed -42; verified saved neighbors 1/8"),
+            "{gap}"
+        );
+        assert!(
+            inspect_pregen_nether_gap(&vanilla.0, 0, 0)
+                .unwrap()
+                .contains(": present")
+        );
+        assert_eq!(fs::read(&nether_region).unwrap(), nether_before);
+        assert!(!vanilla.0.join("DIM-1/region/r.-1.-1.mca").exists());
+        assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
+        let invalid_region = vanilla.0.join("DIM-1/region/r.1.0.mca");
+        fs::write(&invalid_region, b"invalid").unwrap();
+        assert!(
+            inspect_pregen_nether_gap(&vanilla.0, 32, 0)
+                .unwrap_err()
+                .contains("Cannot verify Nether chunk 32 0")
+        );
+        assert_eq!(fs::read(&invalid_region).unwrap(), b"invalid");
+        fs::remove_file(invalid_region).unwrap();
         assert!(import_flat_overworld(&vanilla.0, &destination).is_err());
         let mut disk = WorldDisk::open(&vanilla.0).unwrap();
         let mut chunk = Chunk::new(ChunkPos::new(0, 0), -64, 384, flat.biome);

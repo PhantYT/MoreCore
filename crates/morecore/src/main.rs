@@ -304,6 +304,24 @@ fn main() {
                 ),
             )
         }
+        Some("world-check-nether-gap") => {
+            fn usage() -> ! {
+                eprintln!(
+                    "Usage: morecore world-check-nether-gap <chunk-X> <chunk-Z> <stopped-source-world>"
+                );
+                std::process::exit(2)
+            }
+            let mut coord = || {
+                args.next()
+                    .and_then(|s| s.to_str()?.parse::<i32>().ok())
+                    .unwrap_or_else(|| usage())
+            };
+            let (x, z) = (coord(), coord());
+            let (Some(source), None) = (args.next(), args.next()) else {
+                usage();
+            };
+            Some(morecore_server::game::persistent_level::inspect_pregen_nether_gap(Path::new(&source), x, z))
+        }
         Some("world-check-edit") => {
             fn usage() -> ! {
                 eprintln!(
