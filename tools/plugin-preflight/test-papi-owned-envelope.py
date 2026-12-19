@@ -57,6 +57,13 @@ PAPER_HOST_NAMES = (
     "net.kyori.adventure.audience.ForwardingAudience",
     "net.kyori.adventure.audience.Audience", "net.kyori.adventure.pointer.Pointered",
 )
+PAPER_REGISTRATION_NAMES = (
+    "io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager",
+    "io.papermc.paper.plugin.lifecycle.event.LifecycleEvent",
+    "io.papermc.paper.plugin.lifecycle.event.handler.LifecycleEventHandler",
+    "io.papermc.paper.plugin.lifecycle.event.handler.configuration.LifecycleEventHandlerConfiguration",
+    "io.papermc.paper.plugin.lifecycle.event.types.LifecycleEventType",
+)
 OWNED_JAVA = r"""
 import java.util.HashMap;
 import java.util.Locale;
@@ -197,6 +204,7 @@ public final class OwnedPapiEnvelope {
     private static void provePaperAncestry(String pin, boolean verifyHost) throws Exception {
         byte[] envelope = readSealed("paper-ancestry.bin", pin, verifyHost ? 131072 : 65536);
         var allowed = new java.util.HashMap<String, byte[]>();
+        var registration = new java.util.HashMap<String, byte[]>();
         try (var stream = new java.io.DataInputStream(new java.io.ByteArrayInputStream(envelope))) {
             for (String name : new String[]{ "org.bukkit.plugin.java.JavaPlugin", "org.bukkit.plugin.PluginBase",
                     "org.bukkit.plugin.Plugin", "org.bukkit.command.TabExecutor", "org.bukkit.command.TabCompleter",
@@ -218,6 +226,18 @@ public final class OwnedPapiEnvelope {
                 byte[] bytes = stream.readNBytes(size);
                 require(bytes.length == size && ClassLoader.getSystemResource(name.replace('.', '/') + ".class") == null);
                 require(allowed.putIfAbsent(name, bytes) == null);
+            }
+            if (verifyHost) for (String name : new String[]{
+                    "io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager",
+                    "io.papermc.paper.plugin.lifecycle.event.LifecycleEvent",
+                    "io.papermc.paper.plugin.lifecycle.event.handler.LifecycleEventHandler",
+                    "io.papermc.paper.plugin.lifecycle.event.handler.configuration.LifecycleEventHandlerConfiguration",
+                    "io.papermc.paper.plugin.lifecycle.event.types.LifecycleEventType"}) {
+                int size = stream.readInt();
+                require(size > 0 && size <= envelope.length);
+                byte[] bytes = stream.readNBytes(size);
+                require(bytes.length == size && ClassLoader.getSystemResource(name.replace('.', '/') + ".class") == null);
+                require(registration.putIfAbsent(name, bytes) == null);
             }
             require(stream.read() == -1);
         }
@@ -261,6 +281,7 @@ public final class OwnedPapiEnvelope {
                         missing.getCause() instanceof ClassNotFoundException);
             }
             System.out.println("PASS: jailed host refuses exact Paper Server lookup on an unadmitted descriptor.");
+            provePaperRegistration(registration);
         } else mustNotLoad(host, "org.bukkit.Server");
         for (String name : new String[]{"java.lang.System",
                 "me.clip.placeholderapi.PlaceholderAPIPlugin"}) {
@@ -303,6 +324,48 @@ public final class OwnedPapiEnvelope {
             require(Class.forName("org.bukkit.plugin.PluginBase", false, host) == api.getSuperclass());
             System.out.println("PASS: sealed stock child shares only the exact Paper entry ancestry identity.");
         }
+    }
+
+    private static void provePaperRegistration(java.util.Map<String, byte[]> entries) throws Exception {
+        var loader = new ClassLoader(null) {
+            @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+                var bytes = entries.get(name);
+                if (bytes == null) throw new ClassNotFoundException(name);
+                return defineClass(name, bytes, 0, bytes.length);
+            }
+            @Override protected synchronized Class<?> loadClass(String name, boolean resolve)
+                    throws ClassNotFoundException {
+                if (name.equals("java.lang.Object") || name.equals("java.lang.String"))
+                    return super.loadClass(name, resolve);
+                if (!entries.containsKey(name)) throw new ClassNotFoundException(name);
+                Class<?> type = findLoadedClass(name);
+                if (type == null) type = findClass(name);
+                if (resolve) resolveClass(type);
+                return type;
+            }
+        };
+        String base = "io.papermc.paper.plugin.lifecycle.event.";
+        var manager = Class.forName(base + "LifecycleEventManager", false, loader);
+        var type = Class.forName(base + "types.LifecycleEventType", false, loader);
+        var handler = Class.forName(base + "handler.LifecycleEventHandler", false, loader);
+        var config = Class.forName(base + "handler.configuration.LifecycleEventHandlerConfiguration", false, loader);
+        var event = Class.forName(base + "LifecycleEvent", false, loader);
+        for (var api : new Class<?>[]{manager, type, handler, config, event}) {
+            require(api.isInterface() && api.getClassLoader() == loader);
+        }
+        var lookup = java.lang.invoke.MethodHandles.publicLookup();
+        var pair = java.lang.invoke.MethodType.methodType(void.class, type, handler);
+        var configured = java.lang.invoke.MethodType.methodType(void.class, config);
+        require(lookup.findVirtual(manager, "registerEventHandler", pair).type().equals(pair.insertParameterTypes(0, manager)));
+        require(lookup.findVirtual(manager, "registerEventHandler", configured).type().equals(configured.insertParameterTypes(0, manager)));
+        try {
+            lookup.findVirtual(manager, "registerEventHandler", java.lang.invoke.MethodType.methodType(void.class, event));
+            throw new AssertionError("Unexpected Paper registration overload");
+        } catch (NoSuchMethodException expected) { }
+        mustNotLoad(loader, "java.lang.System");
+        mustNotLoad(loader, "org.bukkit.Server");
+        mustNotLoad(loader, "me.clip.placeholderapi.PlaceholderAPIPlugin");
+        System.out.println("PASS: isolated host resolves both exact Paper registration overloads without invocation.");
     }
 
     private static void mustNotLoad(ClassLoader loader, String name) throws Exception {
@@ -509,6 +572,7 @@ def child(outer, java, archive=None, api_inputs=None):
                 with zipfile.ZipFile(names[0]) as paper, zipfile.ZipFile(names[2]) as adventure:
                     entries.extend(jar.read(name.replace(".", "/") + ".class") for jar, name in
                                    zip([paper] * 4 + [adventure] * 3, PAPER_HOST_NAMES, strict=True))
+                    entries.extend(paper.read(name.replace(".", "/") + ".class") for name in PAPER_REGISTRATION_NAMES)
             paper_classes = scratch / "paper-ancestry.bin"
             paper_classes.write_bytes(b"".join(struct.pack(">I", len(entry)) + entry for entry in entries))
             paper_classes.chmod(0o400)
