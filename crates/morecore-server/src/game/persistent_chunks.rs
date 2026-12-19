@@ -1902,6 +1902,87 @@ mod tests {
     }
 
     #[test]
+    fn same_root_reopen_rejects_old_managed_save_receipt_but_reads_durable_chunk() {
+        use super::super::{persistent_level::PersistentLevel, world::Chunks};
+        use morecore_types::GameMode;
+
+        let fixture = Fixture::new();
+        fs::create_dir(&fixture.0).unwrap();
+        let dim = Dimension::Nether;
+        let open = || {
+            PersistentLevel::open_in_dimension(
+                &fixture.0,
+                &Default::default(),
+                "Managed receipt test",
+                GameMode::Survival,
+                dim,
+            )
+            .unwrap()
+        };
+        let initial = open();
+        let root = initial.world_root().to_owned();
+        drop(initial);
+        let path = root.join("level.dat");
+        let mut data = super::super::level_data::LevelData::read(&path).unwrap();
+        let seed = 42;
+        data.set_imported_generation_seed(seed).unwrap();
+        data.write_atomic(&path).unwrap();
+        let first = open();
+        let old_owner = first.test_session_generation();
+        assert_eq!(first.seed(), Some(seed));
+        let world = WorldInfo::flat(dim, Default::default());
+        let target = ChunkPos::new(-1, -16);
+        let mut io = PersistentChunks::start_disk(first.open_terrain_disk().unwrap(), true).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        assert!(
+            io.start_dispatched_native_compute(old_owner, seed, target, &world)
+                .unwrap()
+        );
+        wait_for_poll(&mut io, &mut regions, &world);
+        let probe = io.native_fixture_slot.as_ref().unwrap().0;
+        let start = Instant::now();
+        let save = loop {
+            if let Some(ticket) = io
+                .submit_dispatched_native_save(Some(old_owner), probe, target)
+                .unwrap()
+            {
+                break ticket;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        wait_for_poll(&mut io, &mut regions, &world);
+        let (ticket, pos, completion) = io.native_fixture_slot.take().unwrap();
+        assert_eq!((ticket, pos), (save, target));
+        let completion = completion.unwrap();
+        assert_eq!(completion.ticket, save);
+        assert!(matches!(&completion.result, Ok(DiskReply::ChunkSaved(saved))
+            if saved.has_disk_revision() && saved.chunk().pos() == target && saved.chunk().dimension() == dim));
+        let (owner, revoked, mut fence) = io.native_save.take().unwrap();
+        assert_eq!(owner, old_owner);
+        assert!(!revoked);
+        io.finish_admitted().unwrap();
+        drop(first);
+
+        let next = open();
+        assert_eq!(next.world_root(), root.as_path());
+        assert_eq!(next.seed(), Some(seed));
+        assert_ne!(next.test_session_generation(), old_owner);
+        let mut cache = Chunks::default();
+        assert!(matches!(
+            fence.publish(Some(next.test_session_generation()), completion, &mut cache, 1),
+            Ok(false)
+        ));
+        assert!(!cache.is_loaded(target));
+        let mut disk = next.open_terrain_disk().unwrap();
+        assert!(
+            disk.load_chunk(target, dim.min_y(), dim.height(), world.default_biome())
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
     fn native_fixture_probe_reserves_only_exact_coordinate_while_normal_worker_loads_neighbor() {
         let f = Fixture::new();
         let world = WorldInfo::flat(Dimension::Nether, Default::default());
