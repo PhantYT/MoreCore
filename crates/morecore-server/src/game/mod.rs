@@ -4872,6 +4872,7 @@ mod tests {
         ChangeDimension,
         SameWorldHandoff,
         BridgeSplit,
+        EndPortal,
     }
 
     async fn regional_stationary_actor_socket(version: ProtocolVersion, departure: RegionalActorDeparture) {
@@ -4893,6 +4894,7 @@ mod tests {
             name: &str,
             version: ProtocolVersion,
             observed: crossbeam_channel::Sender<bool>,
+            mut movement: Option<tokio::sync::oneshot::Receiver<[f64; 3]>>,
         ) {
             let mut socket = TcpStream::connect(addr).await.unwrap();
             let encoder = FrameEncoder::new(None, 4);
@@ -5005,7 +5007,20 @@ mod tests {
                         }
                     }
                 }
-                let n = socket.read(&mut scratch).await.unwrap();
+                let n = tokio::select! {
+                    pos = async { movement.as_mut().unwrap().await }, if movement.is_some() => {
+                        let mut packet = Vec::new();
+                        packet.write_varint(PlayC2S::Position.id(version).unwrap());
+                        for coord in pos.unwrap() {
+                            Write::write_f64(&mut packet, coord);
+                        }
+                        packet.push(1); // on ground; no horizontal collision
+                        socket.write_all(&encoder.frame_to_vec(&packet)).await.unwrap();
+                        movement = None;
+                        continue;
+                    }
+                    result = socket.read(&mut scratch) => result.unwrap(),
+                };
                 if n == 0 {
                     break;
                 }
@@ -5021,7 +5036,10 @@ mod tests {
         config.compression_threshold = None;
         config.view_distance = 2;
         config.tick_threads = 1;
-        config.multiworld = departure == RegionalActorDeparture::ChangeDimension;
+        config.multiworld = matches!(
+            departure,
+            RegionalActorDeparture::ChangeDimension | RegionalActorDeparture::EndPortal
+        );
         let config = Arc::new(config);
         let (events_tx, events_rx) = crossbeam_channel::unbounded();
         let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
@@ -5047,8 +5065,16 @@ mod tests {
         let network = tokio::spawn(crate::net::listen(listener, net, shutdown_rx));
         let (owner_tx, _owner_rx) = crossbeam_channel::unbounded();
         let (viewer_tx, viewer_rx) = crossbeam_channel::unbounded();
-        let owner = tokio::spawn(client(addr, "regionowner", version, owner_tx));
-        let viewer = tokio::spawn(client(addr, "regionviewer", version, viewer_tx));
+        let (movement_tx, movement_rx) = tokio::sync::oneshot::channel();
+        let mut movement_tx = Some(movement_tx);
+        let owner = tokio::spawn(client(
+            addr,
+            "regionowner",
+            version,
+            owner_tx,
+            (departure == RegionalActorDeparture::EndPortal).then_some(movement_rx),
+        ));
+        let viewer = tokio::spawn(client(addr, "regionviewer", version, viewer_tx, None));
         let mut creator = None;
         let mut admitted = false;
         let mut departed = false;
@@ -5059,6 +5085,7 @@ mod tests {
         let mut spawn = 0;
         let mut removal = 0;
         let mut settle = 0;
+        let mut portal_placed = false;
         for _ in 0..500 {
             game.tick_once(None);
             let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
@@ -5099,8 +5126,46 @@ mod tests {
             }
             if spawn != 0 && !departed {
                 let id = creator.unwrap();
-                assert_eq!(game.index[&id].0, Dimension::Overworld);
+                if departure != RegionalActorDeparture::EndPortal {
+                    assert_eq!(game.index[&id].0, Dimension::Overworld);
+                }
                 match departure {
+                    RegionalActorDeparture::EndPortal => {
+                        let (dimension, region) = game.index[&id];
+                        assert!(!owner.is_finished());
+                        if dimension == Dimension::End {
+                            assert!(portal_placed);
+                            departed = true;
+                        } else {
+                            assert_eq!((dimension, spawn, removal), (Dimension::Overworld, 1, 0));
+                            let feet = BlockPos::new(at.x + 3, at.y, at.z);
+                            let target = [
+                                f64::from(feet.x) + 0.5,
+                                f64::from(feet.y),
+                                f64::from(feet.z) + 0.5,
+                            ];
+                            let player = game.player(id);
+                            if player.awaiting_teleport.is_none() && player.view.sent.contains(&feet.chunk())
+                            {
+                                if let Some(tx) = movement_tx.take() {
+                                    tx.send(target).unwrap();
+                                } else if !portal_placed && player.pos == target {
+                                    let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                                    let region = world.regions.get_mut(region).unwrap();
+                                    assert!(
+                                        region
+                                            .chunks
+                                            .set_block(
+                                                feet,
+                                                morecore_data::BlockState::parse("end_portal").unwrap()
+                                            )
+                                            .is_some()
+                                    );
+                                    portal_placed = true;
+                                }
+                            }
+                        }
+                    }
                     RegionalActorDeparture::ChangeDimension => {
                         let spawn = game.worlds[Dimension::Nether as usize]
                             .as_ref()
@@ -5201,6 +5266,13 @@ mod tests {
                 !owner.is_finished(),
                 "creator socket disconnected during transfer"
             );
+        } else if departure == RegionalActorDeparture::EndPortal {
+            assert!(portal_placed && departed);
+            assert_eq!(game.index[&creator].0, Dimension::End);
+            assert!(
+                !owner.is_finished(),
+                "creator socket disconnected during portal travel"
+            );
         } else {
             assert!(!game.index.contains_key(&creator));
         }
@@ -5255,6 +5327,11 @@ mod tests {
     async fn regional_stationary_actor_survives_bridge_section_split() {
         regional_stationary_actor_socket(ProtocolVersion::V1_21_11, RegionalActorDeparture::BridgeSplit)
             .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_retires_after_creator_contacts_end_portal() {
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_11, RegionalActorDeparture::EndPortal).await;
     }
 
     #[test]
