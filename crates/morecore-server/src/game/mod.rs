@@ -1876,8 +1876,7 @@ impl Game {
                 .expect("validated passive target");
             self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Hurt);
             if exhausted {
-                self.retire_passive_binding(&entity);
-                self.sync_chicken(&mut entity, false, passive_fixture::ViewUpdate::Unchanged);
+                self.retire_test_passive(&mut entity);
             } else {
                 assert!(
                     self.passive_chicken.restore(entity).is_ok(),
@@ -1916,14 +1915,26 @@ impl Game {
         let Some(mut entity) = self.passive_chicken.take_first() else {
             return false;
         };
-        self.retire_passive_binding(&entity);
-        self.sync_chicken(&mut entity, false, passive_fixture::ViewUpdate::Unchanged);
+        self.retire_test_passive(&mut entity);
         true
     }
 
-    fn retire_passive_binding(&mut self, entity: &passive_fixture::PassiveMob) {
-        if self.passive_chicken.retire_taken(entity) {
-            self.net.set_passive_target(None);
+    fn retire_test_passive(&mut self, entity: &mut passive_fixture::PassiveMob) {
+        if !self.passive_chicken.retire_taken(entity) {
+            return;
+        }
+        self.net.set_passive_target(None);
+        let mut retired = entity.take_retirement();
+        if let Some(world) = &mut self.worlds[Dimension::Overworld as usize] {
+            for player in world
+                .regions
+                .iter_mut()
+                .flat_map(|(_, region)| region.players.iter_mut())
+            {
+                if let Some(id) = retired.take_for(player.id).filter(|_| !player.conn.is_closed()) {
+                    player.conn.send_remove_entity(id);
+                }
+            }
         }
     }
 
@@ -2067,15 +2078,14 @@ impl Game {
         } else {
             passive_fixture::ViewUpdate::Unchanged
         };
-        if !active {
-            self.retire_passive_binding(&entity);
-        }
-        self.sync_chicken(&mut entity, active, update);
         if active {
+            self.sync_chicken(&mut entity, true, update);
             assert!(
                 self.passive_chicken.restore(entity).is_ok(),
                 "checked passive actor lease"
             );
+        } else {
+            self.retire_test_passive(&mut entity);
         }
     }
 
