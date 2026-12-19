@@ -698,8 +698,13 @@ impl Region {
     /// exact creator connection no longer belongs to the world. The caller
     /// owns that connection snapshot and must revoke visibility for the returned audiences.
     #[cfg(test)]
-    pub(super) fn sync_stationary_test_actors(&mut self) {
+    pub(super) fn sync_stationary_test_actors(
+        &mut self,
+        mut retain: impl FnMut(PlayerId) -> bool,
+        revoked: &mut Vec<(PlayerId, i32)>,
+    ) {
         for actor in &mut self.passive_actors {
+            actor.prune_fixture_viewers(&mut retain, revoked);
             for player in self.players.iter_mut() {
                 actor.sync(player, true, super::passive_fixture::ViewUpdate::Unchanged);
             }

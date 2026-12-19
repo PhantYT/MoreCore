@@ -2696,10 +2696,12 @@ impl Game {
     #[cfg(test)]
     fn advance_regional_passive_fixtures(&mut self) {
         let live = &self.index;
+        let mut revocations = Vec::new();
         for world in self.worlds.iter_mut().flatten() {
             let dimension = world.info.dimension;
             let mut retired = Vec::new();
-            for (_, region) in world.regions.iter_mut() {
+            let mut revoked = Vec::new();
+            for (region_id, region) in world.regions.iter_mut() {
                 region.sweep_regional_passive_actors(
                     self.tick,
                     |creator| {
@@ -2708,10 +2710,30 @@ impl Game {
                     },
                     &mut retired,
                 );
-                region.sync_stationary_test_actors();
+                region.sync_stationary_test_actors(
+                    |viewer| live.get(&viewer) == Some(&(dimension, region_id)),
+                    &mut revoked,
+                );
             }
             for receipt in retired {
                 Self::deliver_passive_retirement(world, receipt);
+            }
+            revocations.extend(
+                revoked
+                    .into_iter()
+                    .map(|(viewer, wire)| (dimension, viewer, wire)),
+            );
+        }
+        for (dimension, viewer, wire) in revocations {
+            if self
+                .index
+                .get(&viewer)
+                .is_some_and(|(current, _)| *current == dimension)
+            {
+                let player = self.player_mut(viewer);
+                if !player.conn.is_closed() {
+                    player.conn.send_remove_entity(wire);
+                }
             }
         }
     }
@@ -4929,6 +4951,7 @@ mod tests {
         SameWorldHandoff,
         BridgeSplit,
         EndPortal,
+        WatcherRoundTrip,
     }
 
     /// Local fixture login, leaving any buffered Play packets with the caller.
@@ -5265,6 +5288,8 @@ mod tests {
         ));
         let viewer = tokio::spawn(client(addr, "regionviewer", version, viewer_tx, None));
         let mut creator = None;
+        let mut watcher = None;
+        let mut watcher_phase = 0;
         let mut admitted = false;
         let mut departed = false;
         let mut handed_off = None;
@@ -5292,7 +5317,7 @@ mod tests {
                         })
                         .map(|p| p.id)
                 };
-                if let (Some(id), Some(_)) = (ready("regionowner"), ready("regionviewer")) {
+                if let (Some(id), Some(watching)) = (ready("regionowner"), ready("regionviewer")) {
                     let actor = passive_fixture::PassiveMob::new(
                         ACTOR,
                         id,
@@ -5303,6 +5328,7 @@ mod tests {
                     );
                     assert!(region.admit_passive_actor(actor).is_ok());
                     creator = Some(id);
+                    watcher = Some(watching);
                     admitted = true;
                 }
             }
@@ -5319,6 +5345,47 @@ mod tests {
                     assert_eq!(game.index[&id].0, Dimension::Overworld);
                 }
                 match departure {
+                    RegionalActorDeparture::WatcherRoundTrip => {
+                        let watcher = watcher.unwrap();
+                        assert!(!owner.is_finished() && !viewer.is_finished());
+                        let (_, origin) = game.index[&id];
+                        let (world, region) = game.index[&watcher];
+                        assert_eq!(world, Dimension::Overworld);
+                        match watcher_phase {
+                            0 => {
+                                assert_eq!((spawn, removal, region), (1, 0, origin));
+                                game.teleport(
+                                    watcher,
+                                    [
+                                        f64::from(at.x + 512) + 0.5,
+                                        f64::from(at.y),
+                                        f64::from(at.z) + 0.5,
+                                    ],
+                                    0.0,
+                                    0.0,
+                                );
+                                watcher_phase = 1;
+                            }
+                            1 if removal == 1 => {
+                                assert_eq!(spawn, 1);
+                                assert_ne!(region, origin);
+                                game.teleport(
+                                    watcher,
+                                    [f64::from(at.x) + 0.5, f64::from(at.y), f64::from(at.z) + 0.5],
+                                    0.0,
+                                    0.0,
+                                );
+                                watcher_phase = 2;
+                            }
+                            2 if spawn == 2 => {
+                                assert_eq!((removal, region), (1, origin));
+                                assert!(game.player(watcher).awaiting_teleport.is_none());
+                                watcher_phase = 3;
+                                departed = true;
+                            }
+                            _ => assert!(spawn <= 2 && removal <= 1),
+                        }
+                    }
                     RegionalActorDeparture::EndPortal => {
                         let (dimension, region) = game.index[&id];
                         assert!(!owner.is_finished());
@@ -5440,7 +5507,7 @@ mod tests {
                     }
                 }
             }
-            if removal > 0 {
+            if removal > 0 && (departure != RegionalActorDeparture::WatcherRoundTrip || watcher_phase == 3) {
                 settle += 1;
                 if settle == 20 {
                     break;
@@ -5462,6 +5529,10 @@ mod tests {
                 !owner.is_finished(),
                 "creator socket disconnected during portal travel"
             );
+        } else if departure == RegionalActorDeparture::WatcherRoundTrip {
+            assert_eq!(watcher_phase, 3);
+            assert_eq!(game.index[&creator], game.index[&watcher.unwrap()]);
+            assert!(!owner.is_finished() && !viewer.is_finished());
         } else {
             assert!(!game.index.contains_key(&creator));
         }
@@ -5469,7 +5540,12 @@ mod tests {
         timeout(Duration::from_secs(5), network).await.unwrap().unwrap();
         viewer.abort();
         owner.abort();
-        assert_eq!((spawn, removal, settle), (1, 1, 20));
+        let expected_spawns = if departure == RegionalActorDeparture::WatcherRoundTrip {
+            2
+        } else {
+            1
+        };
+        assert_eq!((spawn, removal, settle), (expected_spawns, 1, 20));
         if departure == RegionalActorDeparture::SameWorldHandoff {
             assert_eq!(handoff_settle, 20);
         }
@@ -5521,6 +5597,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_stationary_actor_retires_after_creator_contacts_end_portal() {
         regional_stationary_actor_socket(ProtocolVersion::V1_21_11, RegionalActorDeparture::EndPortal).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_reappears_once_after_watcher_round_trip() {
+        regional_stationary_actor_socket(
+            ProtocolVersion::V1_21_11,
+            RegionalActorDeparture::WatcherRoundTrip,
+        )
+        .await;
     }
 
     #[test]

@@ -698,6 +698,21 @@ impl PassiveMob {
         self.viewers.insert(viewer);
     }
 
+    #[cfg(test)]
+    pub(super) fn prune_fixture_viewers(
+        &mut self,
+        mut retain: impl FnMut(PlayerId) -> bool,
+        revoked: &mut Vec<(PlayerId, i32)>,
+    ) {
+        self.viewers.retain(|&id| {
+            let keep = retain(id);
+            if !keep {
+                revoked.push((id, self.id));
+            }
+            keep
+        });
+    }
+
     pub fn forget(&mut self, player: PlayerId) -> bool {
         self.viewers.remove(&player)
     }
