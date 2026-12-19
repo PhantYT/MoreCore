@@ -4248,8 +4248,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn native_fixture_modern_loopback_stops_on_unreadable_saved_target() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, false, false, false, true).await;
+    async fn native_fixture_modern_loopback_recovers_after_offline_region_restore() {
+        native_fixture_loopback(ProtocolVersion::V1_21_11, false, false, true, true).await;
     }
 
     async fn native_fixture_loopback(
@@ -4659,30 +4659,6 @@ mod tests {
             Some((TARGET, Arc::clone(&dispatch_trace))),
             extra.map(|pos| (pos, Arc::clone(&extra_trace))),
         ];
-        if unreadable {
-            // Damage only the target payload. The surrounding Anvil table and
-            // the spawn donor remain valid, so login reaches normal view demand.
-            let mut file = RegionFile::open_for_update(&path, region).unwrap();
-            file.write_chunk(TARGET, morecore_world::anvil::Compression::Uncompressed, 1, b"")
-                .unwrap();
-            drop(file);
-            let before = std::fs::read(&path).unwrap();
-            let error = play_fixture(
-                &dir.0,
-                targets,
-                "NativeUnreadable",
-                version,
-                (spawn, seed, true),
-                None,
-                None,
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(error.to_string(), "loopback generation was not admitted");
-            assert_eq!(dispatch_trace.load(std::sync::atomic::Ordering::Acquire), 1);
-            assert_eq!(std::fs::read(&path).unwrap(), before);
-            return;
-        }
         let (first, extra_first, first_generation) = play_fixture(
             &dir.0,
             targets,
@@ -4789,6 +4765,33 @@ mod tests {
         drop(disk);
 
         let persisted = std::fs::read(&path).unwrap();
+        if unreadable {
+            let failed_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
+            // Damage only the target payload. The surrounding Anvil table and
+            // the spawn donor remain valid, so login reaches normal view demand.
+            let mut file = RegionFile::open_for_update(&path, region).unwrap();
+            file.write_chunk(TARGET, morecore_world::anvil::Compression::Uncompressed, 1, b"")
+                .unwrap();
+            drop(file);
+            let before = std::fs::read(&path).unwrap();
+            let error = play_fixture(
+                &dir.0,
+                [Some((TARGET, Arc::clone(&failed_trace))), None],
+                "NativeUnreadable",
+                version,
+                (spawn, seed, true),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.to_string(), "loopback generation was not admitted");
+            assert_eq!(failed_trace.load(std::sync::atomic::Ordering::Acquire), 1);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            // The test operator restores the known healthy region offline,
+            // after both Game and its network task have fully stopped.
+            std::fs::write(&path, &persisted).unwrap();
+        }
         let second_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
         let (second, extra_second, second_generation) = play_fixture(
             &dir.0,
