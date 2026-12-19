@@ -610,7 +610,7 @@ impl<'a> SplitAudience<'a> {
 impl Region {
     /// Pin an already-owned section before admitting any regional actor.
     #[allow(dead_code)] // Not wired to the global diagnostic actor.
-    fn admit_passive_actor(&mut self, actor: PassiveMob) -> Result<(), Box<PassiveMob>> {
+    pub(super) fn admit_passive_actor(&mut self, actor: PassiveMob) -> Result<(), Box<PassiveMob>> {
         let section = SectionPos::of(actor.feet().chunk());
         if !self.sections.owns(section) || self.passive_actors.iter().any(|resident| resident.id == actor.id)
         {
@@ -698,7 +698,7 @@ impl Region {
     /// exact creator connection no longer belongs to the world. The caller
     /// owns that connection snapshot and must revoke visibility for the returned audiences.
     #[allow(dead_code)] // Not wired to the global diagnostic actor.
-    fn sweep_regional_passive_actors(
+    pub(super) fn sweep_regional_passive_actors(
         &mut self,
         tick: u64,
         mut creator_is_current: impl FnMut(PlayerId) -> bool,

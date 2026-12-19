@@ -4671,6 +4671,74 @@ mod tests {
     }
 
     #[test]
+    fn game_region_retires_stationary_actor_without_global_slot() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+
+        let mut properties = Properties::default();
+        properties.fill_defaults();
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-regional-passive-{:032x}",
+            rand::random::<u128>()
+        ));
+        let mut config = ServerConfig::from_parts(&dir, &properties, &CoreFile::default()).unwrap();
+        config.online_mode = false;
+        let config = Arc::new(config);
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+        let net = NetShared::new(
+            config.clone(),
+            events_tx,
+            StatusStatic {
+                motd: Text::literal("test"),
+                max_players: 0,
+                hide_online_players: true,
+                favicon: None,
+            },
+            access,
+        )
+        .unwrap();
+        let (shutdown, _) = watch::channel(false);
+        let mut game = Game::new(config, Arc::new(net), events_rx, shutdown, &dir).unwrap();
+
+        let at = BlockPos::new(0, 4, 0);
+        let section = SectionPos::of(at.chunk());
+        let mut actor =
+            passive_fixture::PassiveMob::new(42, 7, at, game.tick, passive_fixture::Species::Chicken, 1);
+        actor.remember_test_viewer(8);
+        let mut retired = Vec::new();
+        let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+        let initial = world.regions.create();
+        world.regions.get_mut(initial).unwrap().sections.add_ref(section);
+        world.regions.resolve(game.tick);
+        let owner = world.regions.owner_of(section).unwrap();
+        let region = world.regions.get_mut(owner).unwrap();
+        assert!(region.admit_passive_actor(actor).is_ok());
+        // Drop the setup owner reference; only the resident actor pins the section now.
+        region.sections.remove_ref(section);
+        world.regions.resolve(game.tick);
+        let owner = world
+            .regions
+            .owner_of(section)
+            .expect("resident pins its section");
+        let index = &game.index;
+        let region = world.regions.get_mut(owner).unwrap();
+        // The original creator is not a live connection in the Game index.
+        region.sweep_regional_passive_actors(game.tick, |creator| index.contains_key(&creator), &mut retired);
+        assert!(game.passive_chicken.take_first().is_none());
+        assert_eq!(retired.len(), 1);
+        assert_eq!(retired[0].take_for(9), None);
+        assert_eq!(retired[0].take_for(8), Some(42));
+        assert_eq!(retired[0].take_for(8), None);
+        region.sweep_regional_passive_actors(game.tick, |_| false, &mut retired);
+        assert_eq!(retired.len(), 1);
+        world.regions.resolve(game.tick);
+        assert!(world.regions.owner_of(section).is_none());
+        drop(game);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn internal_gravity_routes_committed_neighbor_changes_through_coordinator() {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
