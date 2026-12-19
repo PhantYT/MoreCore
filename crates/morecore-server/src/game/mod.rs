@@ -128,6 +128,32 @@ use crate::profile::GameProfile;
 /// Connection-scoped player id (assigned by the network layer, never reused).
 pub type PlayerId = u64;
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnedFixtureLabel {
+    Info,
+    Report,
+}
+
+#[cfg(test)]
+impl OwnedFixtureLabel {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "vault-info",
+            Self::Report => "vault-report",
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct OwnedFixtureIngress {
+    label: OwnedFixtureLabel,
+    id: PlayerId,
+    uuid: u128,
+    operator: bool,
+}
+
 /// A player who finished login (and configuration) and enters the game.
 pub struct JoinRequest {
     pub id: PlayerId,
@@ -908,7 +934,7 @@ pub struct Game {
     #[cfg(test)]
     tick_regional_passive_fixtures: bool,
     #[cfg(test)]
-    owned_command_ingress: Option<crossbeam_channel::Sender<(&'static str, bool)>>,
+    owned_command_ingress: Option<crossbeam_channel::Sender<OwnedFixtureIngress>>,
     player_records: FxHashMap<PlayerId, OnlineRecord>,
     autosave: autosave::Autosave,
     manual_checkpoint: Option<ManualCheckpoint>,
@@ -5107,12 +5133,59 @@ mod tests {
         ));
     }
 
-    async fn capture_owned_command_loopback() -> Vec<(&'static str, bool)> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FixtureOutcome {
+        Handled,
+        Denied,
+    }
+
+    fn deliver_owned_fixture_reply(
+        game: &mut Game,
+        pending: &mut [Option<OwnedFixtureIngress>],
+        ticket: usize,
+        label: OwnedFixtureLabel,
+        outcome: FixtureOutcome,
+    ) -> bool {
+        let Some(slot) = ticket.checked_sub(1).and_then(|i| pending.get_mut(i)) else {
+            return false;
+        };
+        let Some(req) = *slot else {
+            return false;
+        };
+        if req.label != label || req.operator != (outcome == FixtureOutcome::Handled) {
+            return false;
+        }
+        *slot = None;
+        if game.stopping || !game.index.contains_key(&req.id) {
+            return false;
+        }
+        let player = game.player(req.id);
+        if player.profile.uuid != req.uuid
+            || (req.operator && (player.op_level < 2 || game.net.access.operator_level(req.uuid) < 2))
+        {
+            return false;
+        }
+        let verdict = match outcome {
+            FixtureOutcome::Handled => "handled",
+            FixtureOutcome::Denied => "denied",
+        };
+        game.send_message(
+            req.id,
+            Text::literal(format!("owned-transport {ticket} {} {verdict}", label.as_str())),
+        );
+        true
+    }
+
+    async fn capture_owned_command_loopback(deliver: bool) -> Vec<(&'static str, bool)> {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
-        use morecore_data::packets::PlayC2S;
-        use morecore_protocol::Write;
-        use tokio::{io::AsyncWriteExt, net::TcpListener, time::timeout};
+        use morecore_data::packets::{PlayC2S, PlayS2C};
+        use morecore_protocol::{Reader, Write};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::timeout,
+        };
 
         let dir =
             std::env::temp_dir().join(format!("morecore-owned-ingress-{:032x}", rand::random::<u128>()));
@@ -5150,28 +5223,35 @@ mod tests {
         );
         let (shutdown, shutdown_rx) = watch::channel(false);
         let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), &dir).unwrap();
-        let (sent, captured) = crossbeam_channel::bounded(3);
+        let (sent, captured) = crossbeam_channel::bounded(if deliver { 4 } else { 3 });
         game.owned_command_ingress = Some(sent);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let network = tokio::spawn(crate::net::listen(listener, net, shutdown_rx));
 
         let mut observed = Vec::new();
+        let mut clients = Vec::new();
         for (name, commands) in [
             ("fixtureguest", &["VAULT-REPORT"][..]),
-            ("fixtureop", &["vault-info", "vault-report"][..]),
+            (
+                "fixtureop",
+                if deliver {
+                    &["vault-info", "vault-report", "vault-report"][..]
+                } else {
+                    &["vault-info", "vault-report"][..]
+                },
+            ),
         ] {
             let client = tokio::spawn(async move {
                 let version = ProtocolVersion::V1_21_11;
-                let (mut socket, encoder, _decoder) =
-                    connect_fixture_play(addr, name, version).await.unwrap();
+                let (mut socket, encoder, decoder) = connect_fixture_play(addr, name, version).await.unwrap();
                 for command in commands {
                     let mut frame = Vec::new();
                     frame.write_varint(PlayC2S::ChatCommand.id(version).unwrap());
                     frame.write_string(command);
                     socket.write_all(&encoder.frame_to_vec(&frame)).await.unwrap();
                 }
-                socket
+                (socket, decoder)
             });
             let expected = observed.len() + commands.len();
             for _ in 0..500 {
@@ -5188,18 +5268,124 @@ mod tests {
                 "missing or duplicate command capture for {name}"
             );
             let socket = timeout(Duration::from_secs(5), client).await.unwrap().unwrap();
-            drop(socket);
+            clients.push(socket);
         }
+        if deliver {
+            use FixtureOutcome::{Denied, Handled};
+            use OwnedFixtureLabel::{Info, Report};
+            let mut pending = observed.iter().copied().map(Some).collect::<Vec<_>>();
+            assert!(!deliver_owned_fixture_reply(
+                &mut game,
+                &mut pending,
+                1,
+                Info,
+                Denied
+            ));
+            assert!(!deliver_owned_fixture_reply(
+                &mut game,
+                &mut pending,
+                1,
+                Report,
+                Handled
+            ));
+            assert!(deliver_owned_fixture_reply(
+                &mut game,
+                &mut pending,
+                3,
+                Report,
+                Handled
+            ));
+            assert!(deliver_owned_fixture_reply(
+                &mut game,
+                &mut pending,
+                1,
+                Report,
+                Denied
+            ));
+            assert!(deliver_owned_fixture_reply(
+                &mut game,
+                &mut pending,
+                2,
+                Info,
+                Handled
+            ));
+            assert!(!deliver_owned_fixture_reply(
+                &mut game,
+                &mut pending,
+                2,
+                Info,
+                Handled
+            ));
+
+            // Queued SystemChat is written at the normal end-of-tick flush.
+            game.tick_once(None);
+
+            for ((socket, decoder), expected) in clients.iter_mut().zip([
+                &["owned-transport 1 vault-report denied"][..],
+                &[
+                    "owned-transport 3 vault-report handled",
+                    "owned-transport 2 vault-info handled",
+                ][..],
+            ]) {
+                let mut seen = Vec::new();
+                let mut scratch = [0; 8192];
+                let version = ProtocolVersion::V1_21_11;
+                let mut deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    while let Some(packet) = decoder.next_packet().unwrap() {
+                        let mut reader = Reader::new(&packet);
+                        if Some(reader.varint().unwrap()) != PlayS2C::SystemChat.id(version) {
+                            continue;
+                        }
+                        let payload = String::from_utf8_lossy(reader.rest());
+                        if payload.contains("owned-transport ") {
+                            let next = expected.get(seen.len()).expect("unexpected private response");
+                            assert!(payload.contains(*next), "misrouted reply: {payload}");
+                            seen.push(*next);
+                            if seen.len() == expected.len() {
+                                deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+                            }
+                        }
+                    }
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let Ok(result) = timeout(remaining, socket.read(&mut scratch)).await else {
+                        break;
+                    };
+                    let bytes = result.unwrap();
+                    assert_ne!(bytes, 0);
+                    decoder.feed(&scratch[..bytes]);
+                }
+                assert_eq!(seen.as_slice(), expected);
+            }
+
+            // A pending success cannot outlive its original connection.
+            game.remove_player(observed[3].id, "fixture disconnect", None);
+            assert!(!deliver_owned_fixture_reply(
+                &mut game,
+                &mut pending,
+                4,
+                Report,
+                Handled
+            ));
+            assert!(pending[3].is_none());
+        }
+        drop(clients);
         let _ = shutdown.send(true);
         timeout(Duration::from_secs(5), network).await.unwrap().unwrap();
         drop(game);
         std::fs::remove_dir_all(dir).unwrap();
         observed
+            .into_iter()
+            .map(|r| (r.label.as_str(), r.operator))
+            .collect()
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn owned_command_loopback_classifies_guest_and_operator() {
-        let observed = capture_owned_command_loopback().await;
+        let observed = capture_owned_command_loopback(false).await;
         assert_eq!(
             observed,
             [
@@ -5211,9 +5397,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owned_command_loopback_correlates_private_transport_replies() {
+        capture_owned_command_loopback(true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires pinned Paper API, dependency libraries, and JDK 21"]
     async fn owned_command_loopback_feeds_pinned_java_dialogue() {
-        let captured = capture_owned_command_loopback().await;
+        let captured = capture_owned_command_loopback(false).await;
         let mut frames: Vec<_> = captured
             .into_iter()
             .enumerate()

@@ -5573,14 +5573,23 @@ pub(super) fn run_measured(
     #[cfg(test)]
     if let Some(capture) = &g.owned_command_ingress
         && let Source::Player(i) = src
-        && let Some(label) = ["vault-info", "vault-report"].into_iter().find(|&v| v == label)
+        && let Some(label) = match label {
+            "vault-info" => Some(super::OwnedFixtureLabel::Info),
+            "vault-report" => Some(super::OwnedFixtureLabel::Report),
+            _ => None,
+        }
         && args.is_empty()
     {
         let player = g.player(i);
         let current = g.net.access.operator_level(player.profile.uuid);
         let operator = pinned_vault_player_allowed(Some((player.version, level, current)));
         capture
-            .try_send((label, operator))
+            .try_send(super::OwnedFixtureIngress {
+                label,
+                id: i,
+                uuid: player.profile.uuid,
+                operator,
+            })
             .expect("fixture command capture capacity");
     }
     // Give the local console a useful readiness diagnostic, but don't
