@@ -13,7 +13,7 @@ import zipfile
 
 PAPER_BUILD = "1.21.11-R0.1-20261212.192922-92"
 PAPER_SHA256 = "c577b181c11a8674310e56c92a91e31c010b7f04c9bd10b91c3be18374401070"
-PUBLIC, PROTECTED, STATIC, FINAL = 1, 4, 8, 16
+PUBLIC, PROTECTED, STATIC, FINAL, ABSTRACT = 1, 4, 8, 16, 1024
 
 LOADER = "io/papermc/paper/plugin/provider/classloader/ConfiguredPluginClassLoader"
 JAVA_PLUGIN = "org/bukkit/plugin/java/JavaPlugin"
@@ -21,7 +21,7 @@ PLUGIN = "org/bukkit/plugin/Plugin"
 MANAGER = "io/papermc/paper/plugin/lifecycle/event/LifecycleEventManager"
 
 
-def methods(data, *, linkage=False):
+def methods(data, *, linkage=False, fields=None):
     src = io.BytesIO(data)
 
     def read(n):
@@ -63,9 +63,14 @@ def methods(data, *, linkage=False):
             flags, name, desc = u2(), cp[u2()], cp[u2()]
             if members_are_methods:
                 result[name, desc] = flags
+            signatures = []
             for _ in range(u2()):
-                _, length = struct.unpack(">HI", read(6))
-                read(length)
+                attribute, length = struct.unpack(">HI", read(6))
+                body = read(length)
+                if not members_are_methods and fields is not None and cp[attribute] == b"Signature":
+                    signatures.append(cp[int.from_bytes(body, "big")] if length == 2 else None)
+            if not members_are_methods and fields is not None:
+                fields[name, desc] = flags, tuple(signatures)
     if linkage:
         return cp[classes[own]].decode("ascii"), ancestry, result
     return result
@@ -108,6 +113,41 @@ SPEC = {
         ("unregisterAll", f"(L{PLUGIN};)V", PUBLIC),
     ],
 }
+
+
+def prove_commands_lifecycle(archive):
+    """Check the real Paper J3 registrar route from bytes, without loading any class."""
+    lifecycle = "io/papermc/paper/plugin/lifecycle/event/"
+    types = lifecycle + "types/"
+    registrar = lifecycle + "registrar/"
+    brigadier = "io/papermc/paper/command/brigadier/"
+    commands = brigadier + "Commands"
+    event_type = types + "LifecycleEventType"
+    prioritized = event_type + "$Prioritizable"
+    events = types + "LifecycleEvents"
+    fields = {}
+    actual, _, _ = methods(archive.read(events + ".class"), linkage=True, fields=fields)
+    signature = (
+        f"L{prioritized}<L{lifecycle}LifecycleEventOwner;"
+        f"L{registrar}ReloadableRegistrarEvent<L{commands};>;>;"
+    )
+    if actual != events or fields.get((b"COMMANDS", f"L{prioritized};".encode())) != (
+            PUBLIC | STATIC | FINAL, (signature.encode(),)):
+        raise ValueError("unexpected Paper LifecycleEvents.COMMANDS field ABI")
+    for cls, name, desc, parent in (
+        (event_type, "newHandler",
+         f"(L{lifecycle}handler/LifecycleEventHandler;)"
+         f"L{lifecycle}handler/configuration/LifecycleEventHandlerConfiguration;", None),
+        (registrar + "RegistrarEvent", "registrar", f"()L{registrar}Registrar;",
+         lifecycle + "LifecycleEvent"),
+        (commands, "register", "(Ljava/lang/String;Ljava/lang/String;Ljava/util/Collection;"
+         f"L{brigadier}BasicCommand;)Ljava/util/Set;", registrar + "Registrar"),
+    ):
+        actual, ancestry, members = methods(archive.read(cls + ".class"), linkage=True)
+        if (actual != cls or (parent is not None and parent not in ancestry)
+                or members.get((name.encode(), desc.encode())) != PUBLIC | ABSTRACT):
+            raise ValueError(f"unexpected Paper command lifecycle ABI: {cls}.{name}{desc}")
+    print("PASS: Paper command lifecycle field, handler, registrar and BasicCommand ABI verified offline.")
 
 
 def prove_server_route(bukkit, server, unsafe):
@@ -293,6 +333,7 @@ def main():
                 actual = present.get((name.encode(), descriptor.encode()))
                 if actual is None or actual & (PUBLIC | PROTECTED | STATIC | FINAL) != flags:
                     parser.exit(1, f"FAIL: ABI mismatch {cls}.{name}{descriptor} flags={actual!r}\n")
+        prove_commands_lifecycle(archive)
     print(f"PASS: Paper API {PAPER_BUILD}, Java 21, "
           f"{sum(map(len, SPEC.values()))} member signatures, no classloading")
 
