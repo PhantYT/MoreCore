@@ -158,6 +158,8 @@ pub(super) struct PersistentChunks {
     native_compute: Option<DispatchedNativeCompute>,
     #[cfg(test)]
     native_save: Option<(NonZeroU64, bool, NativeSaveFence)>,
+    #[cfg(test)]
+    native_loopback: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
     failed_portal_loads: VecDeque<(ChunkPos, Instant)>,
     pub(super) pregen: Pregen,
 }
@@ -183,6 +185,78 @@ impl PersistentChunks {
         Self::with_storage(io, true)
     }
 
+    #[cfg(test)]
+    pub(super) fn from_dispatched_loopback(
+        io: StorageIo,
+        trace: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    ) -> Self {
+        let mut chunks = Self::with_storage(io, true);
+        chunks.native_loopback = Some(trace);
+        chunks
+    }
+
+    #[cfg(test)]
+    fn advance_dispatched_loopback(
+        &mut self,
+        regions: &Regionizer<Region>,
+        world: &WorldInfo,
+    ) -> io::Result<()> {
+        use std::sync::atomic::Ordering;
+        let Some(trace) = self.native_loopback.clone() else {
+            return Ok(());
+        };
+        let pos = super::storage_io::NativeNetherFixtureRoot::TARGET;
+        // The temporary world's single lease lives until the game shuts down.
+        let owner = NonZeroU64::MIN;
+        match trace.load(Ordering::Acquire) {
+            0 => {
+                let demanded = regions.iter().any(|(_, region)| {
+                    region.may_use(pos)
+                        && !region.chunks.is_loaded(pos)
+                        && region
+                            .players
+                            .iter()
+                            .any(|p| !p.removed && p.view.next_pending(READ_AHEAD).any(|p| p == pos))
+                });
+                if demanded {
+                    if !self.start_dispatched_native_compute(owner, 0, pos, world)? {
+                        return Err(io::Error::other("loopback demand could not reserve target"));
+                    }
+                    trace.store(1, Ordering::Release);
+                }
+            }
+            1 => {
+                let (ticket, _, _) = self
+                    .native_fixture_slot
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("loopback lost its probe"))?;
+                if self
+                    .submit_dispatched_native_save(Some(owner), *ticket, pos)?
+                    .is_some()
+                {
+                    trace.store(2, Ordering::Release);
+                } else if self.native_compute.is_none() {
+                    return Err(io::Error::other("loopback generation was not admitted"));
+                }
+            }
+            2 => {
+                let (ticket, _, reply) = self
+                    .native_fixture_slot
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("loopback lost its save"))?;
+                if reply.is_some() {
+                    self.take_dispatched_native_saved(Some(owner), *ticket, pos)
+                        .ok_or_else(|| io::Error::other("loopback durable save was not acknowledged"))?;
+                    // Normal ChunkView admission now rereads durable terrain, not the compute receipt.
+                    trace.store(3, Ordering::Release);
+                }
+            }
+            3 => {}
+            _ => unreachable!("invalid dispatched loopback phase"),
+        }
+        Ok(())
+    }
+
     fn with_storage(io: StorageIo, pregen_only: bool) -> Self {
         Self {
             io,
@@ -206,6 +280,8 @@ impl PersistentChunks {
             native_compute: None,
             #[cfg(test)]
             native_save: None,
+            #[cfg(test)]
+            native_loopback: None,
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
         }
@@ -753,6 +829,8 @@ impl PersistentChunks {
         // Writes get queue space before read-ahead. Limit total admitted work regardless of view
         // distance, number of players or count of pending chunks.
         self.queue_saves(regions, WRITE_BUDGET.min(CAPACITY - self.pending.len()))?;
+        #[cfg(test)]
+        self.advance_dispatched_loopback(regions, world)?;
         let budget = READ_BUDGET.min(CAPACITY - self.pending.len());
         if budget > 0 {
             self.queue_player_reads(regions, world, biome, budget)?;
