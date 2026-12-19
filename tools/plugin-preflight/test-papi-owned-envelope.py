@@ -50,6 +50,13 @@ PAPER_NAMES = (
     "org.bukkit.command.TabExecutor", "org.bukkit.command.TabCompleter", "org.bukkit.command.CommandExecutor",
     "io.papermc.paper.plugin.lifecycle.event.LifecycleEventOwner", "net.kyori.adventure.key.Namespaced",
 )
+PAPER_HOST_NAMES = (
+    "org.bukkit.Server", "org.bukkit.UnsafeValues",
+    "org.bukkit.plugin.messaging.PluginMessageRecipient",
+    "io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager",
+    "net.kyori.adventure.audience.ForwardingAudience",
+    "net.kyori.adventure.audience.Audience", "net.kyori.adventure.pointer.Pointered",
+)
 OWNED_JAVA = r"""
 import java.util.HashMap;
 import java.util.Locale;
@@ -187,8 +194,8 @@ public final class OwnedPapiEnvelope {
         System.out.println("PASS: fixed sealed owned lifecycle matched exact descriptors and refused re-enable.");
     }
 
-    private static void provePaperAncestry(String pin) throws Exception {
-        byte[] envelope = readSealed("paper-ancestry.bin", pin, 65536);
+    private static void provePaperAncestry(String pin, boolean verifyHost) throws Exception {
+        byte[] envelope = readSealed("paper-ancestry.bin", pin, verifyHost ? 131072 : 65536);
         var allowed = new java.util.HashMap<String, byte[]>();
         try (var stream = new java.io.DataInputStream(new java.io.ByteArrayInputStream(envelope))) {
             for (String name : new String[]{ "org.bukkit.plugin.java.JavaPlugin", "org.bukkit.plugin.PluginBase",
@@ -201,6 +208,17 @@ public final class OwnedPapiEnvelope {
                 require(bytes.length == size && ClassLoader.getSystemResource(name.replace('.', '/') + ".class") == null);
                 allowed.put(name, bytes);
             }
+            if (verifyHost) for (String name : new String[]{
+                    "org.bukkit.Server", "org.bukkit.UnsafeValues", "org.bukkit.plugin.messaging.PluginMessageRecipient",
+                    "io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager",
+                    "net.kyori.adventure.audience.ForwardingAudience", "net.kyori.adventure.audience.Audience",
+                    "net.kyori.adventure.pointer.Pointered"}) {
+                int size = stream.readInt();
+                require(size > 0 && size <= envelope.length);
+                byte[] bytes = stream.readNBytes(size);
+                require(bytes.length == size && ClassLoader.getSystemResource(name.replace('.', '/') + ".class") == null);
+                require(allowed.putIfAbsent(name, bytes) == null);
+            }
             require(stream.read() == -1);
         }
         byte[] fixtureBytes = allowed.remove("proof.PaperAncestry");
@@ -212,7 +230,8 @@ public final class OwnedPapiEnvelope {
             }
             @Override protected synchronized Class<?> loadClass(String name, boolean resolve)
                     throws ClassNotFoundException {
-                if (name.equals("java.lang.Object")) return super.loadClass(name, resolve);
+                if (name.equals("java.lang.Object") || (verifyHost && name.equals("java.util.function.BooleanSupplier")))
+                    return super.loadClass(name, resolve);
                 if (!allowed.containsKey(name)) throw new ClassNotFoundException(name);
                 Class<?> type = findLoadedClass(name);
                 if (type == null) type = findClass(name);
@@ -225,7 +244,25 @@ public final class OwnedPapiEnvelope {
         var api = Class.forName("org.bukkit.plugin.java.JavaPlugin", false, host);
         require(fixture.getSuperclass() == api && fixture.asSubclass(api) == fixture);
         require(fixture.getClassLoader() == fixtureLoader && api.getClassLoader() == host);
-        for (String name : new String[]{"org.bukkit.Server", "java.lang.System",
+        if (verifyHost) {
+            var server = Class.forName("org.bukkit.Server", false, host);
+            var unsafe = Class.forName("org.bukkit.UnsafeValues", false, host);
+            var manager = Class.forName("io.papermc.paper.plugin.lifecycle.event.LifecycleEventManager", false, host);
+            require(server.getClassLoader() == host && unsafe.getClassLoader() == host && manager.getClassLoader() == host);
+            // Exact lookup itself forces a wider linkage surface on this pinned API/JDK.
+            // Verify that the narrow loader refuses it, without expanding the fixture.
+            var lookup = java.lang.invoke.MethodHandles.publicLookup();
+            try {
+                lookup.findVirtual(server, "getUnsafe", java.lang.invoke.MethodType.methodType(unsafe));
+                throw new AssertionError("Unexpected Paper Server lookup admission");
+            } catch (IllegalAccessException expected) {
+                require(expected.getCause() instanceof NoClassDefFoundError missing &&
+                        "net/kyori/adventure/text/Component".equals(missing.getMessage()) &&
+                        missing.getCause() instanceof ClassNotFoundException);
+            }
+            System.out.println("PASS: jailed host refuses exact Paper Server lookup on an unadmitted descriptor.");
+        } else mustNotLoad(host, "org.bukkit.Server");
+        for (String name : new String[]{"java.lang.System",
                 "me.clip.placeholderapi.PlaceholderAPIPlugin"}) {
             try {
                 host.loadClass(name);
@@ -253,7 +290,9 @@ public final class OwnedPapiEnvelope {
             require(stock.getSuperclass() == api && stock.getClassLoader() == loader);
             require(ClassLoader.getSystemResource(entryName) == null);
             for (String denied : new String[] {"me.clip.placeholderapi.PlaceholderAPI",
-                    "org.bukkit.Server", "java.lang.System", "proof.PaperAncestry",
+                    "org.bukkit.Server", "org.bukkit.UnsafeValues", "org.bukkit.Bukkit",
+                    "io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader",
+                    "java.lang.System", "proof.PaperAncestry",
                     "org.bukkit.plugin.PluginBase", "net.kyori.adventure.key.Namespaced"}) {
                 try {
                     Class.forName(denied, false, loader);
@@ -264,6 +303,13 @@ public final class OwnedPapiEnvelope {
             require(Class.forName("org.bukkit.plugin.PluginBase", false, host) == api.getSuperclass());
             System.out.println("PASS: sealed stock child shares only the exact Paper entry ancestry identity.");
         }
+    }
+
+    private static void mustNotLoad(ClassLoader loader, String name) throws Exception {
+        try {
+            Class.forName(name, false, loader);
+            throw new AssertionError("Unexpected fallback for " + name);
+        } catch (ClassNotFoundException expected) { }
     }
 
     private static ClassLoader paperChild(ClassLoader host, String ownName, byte[] bytes) {
@@ -295,7 +341,7 @@ public final class OwnedPapiEnvelope {
             }
             System.out.println("PASS: jailed JVM verified sealed stock bytes off classpath; write refused.");
         }
-        if (args.length == 5) provePaperAncestry(args[4]);
+        if (args.length >= 5) provePaperAncestry(args[4], args.length == 6);
         if (args.length >= 1) {
             var path = java.nio.file.Path.of(args[0]);
             if (java.nio.file.Files.exists(path) || java.nio.file.Files.exists(java.nio.file.Path.of("/proc/self")) ||
@@ -332,7 +378,7 @@ public final class OwnedPapiEnvelope {
 """
 
 
-def jailed_run(scratch, outside, stock, paper_classes):
+def jailed_run(scratch, outside, stock, paper_classes, verify_host):
     # This fixed system JRE is the only one available in the jail; no caller path is mounted.
     jre = "/usr/lib/jvm/java-21-openjdk-amd64"
     jail = scratch / "jail"
@@ -388,7 +434,7 @@ def jailed_run(scratch, outside, stock, paper_classes):
         subprocess.run(["/usr/bin/setpriv", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all",
                         "--no-new-privs", f"{jre}/bin/java", "-XX:-UsePerfData",
                         "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-cp", "/work", "OwnedPapiEnvelope", str(outside), pin, lifecycle_pin,
-                        *([PROFILE["RUNTIME_PIN"]] if stock is not None else []), *extra],
+                        *([PROFILE["RUNTIME_PIN"]] if stock is not None else []), *extra, *(["host-only"] if verify_host else [])],
                        env={**ENV, "LD_LIBRARY_PATH": f"{jre}/lib:{jre}/lib/server"}, stdin=subprocess.DEVNULL,
                        close_fds=True, preexec_fn=confine, timeout=5, check=True)
 
@@ -433,13 +479,15 @@ def child(outer, java, archive=None, api_inputs=None):
         outside = scratch / "outside-jail-witness"
         outside.write_text("synthetic host-only marker", encoding="utf-8")
         paper_classes = None
+        verify_host = api_inputs is not None and len(api_inputs) == 3
         if api_inputs is not None:
             import struct
             import zipfile
             names = []
-            for path, size, expected in zip(api_inputs, (2811197, 11368), (
+            for path, size, expected in zip(api_inputs, (2811197, 11368, 454911)[:len(api_inputs)], (
                     "c577b181c11a8674310e56c92a91e31c010b7f04c9bd10b91c3be18374401070",
-                    "eec172d63db77b40eb7abeeb25f65eedea89bd30264d057b68b12fecb731be5e"), strict=True):
+                    "eec172d63db77b40eb7abeeb25f65eedea89bd30264d057b68b12fecb731be5e",
+                    "551e536b9ea868f30e72c7900a309b35124ee7d4889fa3b3aed0910299751a26")[:len(api_inputs)], strict=True):
                 PROFILE["require"](path.is_file() and not path.is_symlink(), "expected regular API artifact")
                 with path.open("rb") as stream:
                     raw = stream.read(size + 1)
@@ -457,21 +505,25 @@ def child(outer, java, archive=None, api_inputs=None):
                 entries = [jar.read(name.replace(".", "/") + ".class") for jar, name in
                            zip([paper] * 7 + [key], PAPER_NAMES, strict=True)]
             entries.append((scratch / "proof/PaperAncestry.class").read_bytes())
+            if verify_host:
+                with zipfile.ZipFile(names[0]) as paper, zipfile.ZipFile(names[2]) as adventure:
+                    entries.extend(jar.read(name.replace(".", "/") + ".class") for jar, name in
+                                   zip([paper] * 4 + [adventure] * 3, PAPER_HOST_NAMES, strict=True))
             paper_classes = scratch / "paper-ancestry.bin"
             paper_classes.write_bytes(b"".join(struct.pack(">I", len(entry)) + entry for entry in entries))
             paper_classes.chmod(0o400)
-        jailed_run(scratch, outside, stock, paper_classes)
+        jailed_run(scratch, outside, stock, paper_classes, verify_host)
     print(DONE)
 
 
 def main():
-    if len(sys.argv) in (4, 5, 7) and sys.argv[1] == "--child":
+    if len(sys.argv) in (4, 5, 7, 8) and sys.argv[1] == "--child":
         child(sys.argv[2], Path(sys.argv[3]).resolve(strict=True),
               Path(sys.argv[4]) if len(sys.argv) >= 5 else None,
-              tuple(map(Path, sys.argv[5:])) if len(sys.argv) == 7 else None)
+              tuple(map(Path, sys.argv[5:])) if len(sys.argv) >= 7 else None)
         return
-    if len(sys.argv) not in (2, 3, 5) or sys.platform != "linux":
-        raise SystemExit("usage: test-papi-owned-envelope.py /absolute/jdk/bin/java [/absolute/official-shaded-PAPI.jar [/absolute/Paper.jar /absolute/adventure-key.jar]] (Linux)")
+    if len(sys.argv) not in (2, 3, 5, 6) or sys.platform != "linux":
+        raise SystemExit("usage: test-papi-owned-envelope.py /absolute/jdk/bin/java [/absolute/official-shaded-PAPI.jar [/absolute/Paper.jar /absolute/adventure-key.jar [/absolute/adventure-api.jar]]] (Linux)")
     java = Path(sys.argv[1]).resolve(strict=True)
     outer = os.readlink("/proc/self/ns/net")
     # A same-namespace invocation must fail before attempting to open a JVM.
