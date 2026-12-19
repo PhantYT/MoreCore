@@ -231,6 +231,35 @@ public final class OwnedPapiEnvelope {
             } catch (ClassNotFoundException expected) { }
         }
         System.out.println("PASS: fixed sealed first-party class has genuine Paper JavaPlugin ancestry without initialization.");
+
+        // The archive was SHA-verified, sealed, and kept off the classpath.
+        // Extract just its exact entry class, not its resources or dependencies.
+        String pluginName = "me.clip.placeholderapi.PlaceholderAPIPlugin";
+        String entryName = pluginName.replace('.', '/') + ".class";
+        try (var archive = new java.util.zip.ZipFile("/sealed/PlaceholderAPI.jar")) {
+            var entry = archive.getEntry(entryName);
+            require(entry != null && !entry.isDirectory() && entry.getSize() > 0 && entry.getSize() <= 65536);
+            try (var input = archive.getInputStream(entry)) {
+                byte[] entryBytes = input.readNBytes(65537);
+                require(entryBytes.length == entry.getSize());
+                allowed.put(pluginName, entryBytes);
+            }
+        }
+        try {
+            var stock = Class.forName(pluginName, false, loader);
+            require(stock.getSuperclass() == api && stock.getClassLoader() == loader);
+            require(ClassLoader.getSystemResource(entryName) == null);
+            for (String denied : new String[] {"me.clip.placeholderapi.PlaceholderAPI",
+                    "org.bukkit.Server", "java.lang.System"}) {
+                try {
+                    Class.forName(denied, false, loader);
+                    throw new AssertionError("Unexpected fallback for " + denied);
+                } catch (ClassNotFoundException expected) { }
+            }
+            System.out.println("PASS: exact sealed stock PlaceholderAPI entry loaded without initialization.");
+        } finally {
+            allowed.remove(pluginName);
+        }
     }
 
     public static void main(String[] args) throws Throwable {
