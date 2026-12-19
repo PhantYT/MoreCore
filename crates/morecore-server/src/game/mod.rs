@@ -4355,15 +4355,7 @@ mod tests {
             }
         }
 
-        async fn play_fixture(
-            dir: &Path,
-            storage: PersistentChunks,
-            name: &str,
-            version: ProtocolVersion,
-            spawn: BlockPos,
-            expected_light: Option<&[u8]>,
-            extra: Option<ChunkPos>,
-        ) -> (Vec<u8>, Option<Vec<u8>>) {
+        fn fixture_config(dir: &Path) -> ServerConfig {
             let mut props = Properties::default();
             props.fill_defaults();
             let mut config = ServerConfig::from_parts(dir, &props, &CoreFile::default()).unwrap();
@@ -4374,7 +4366,19 @@ mod tests {
             config.dimension = DIM;
             config.view_distance = 2;
             config.tick_threads = 1;
-            let config = Arc::new(config);
+            config
+        }
+
+        async fn play_fixture(
+            dir: &Path,
+            storage: PersistentChunks,
+            name: &str,
+            version: ProtocolVersion,
+            spawn: BlockPos,
+            expected_light: Option<&[u8]>,
+            extra: Option<ChunkPos>,
+        ) -> (Vec<u8>, Option<Vec<u8>>) {
+            let config = Arc::new(fixture_config(dir));
             let (events_tx, events_rx) = crossbeam_channel::unbounded();
             let access = AccessControl::start(dir, false, events_tx.clone()).unwrap();
             let net = Arc::new(
@@ -4429,12 +4433,40 @@ mod tests {
         }
         let dir = Cleanup(dir);
         // A joined player's read-ahead can fill the normal bounded storage budget.
-        let (mut worker, root) = storage_io::StorageIo::start_native_nether_fixture(96).unwrap();
+        let seed = if mixed { 42 } else { 0 };
+        let config = fixture_config(&dir.0);
+        let metadata = PersistentLevel::open_in_dimension(
+            &dir.0,
+            &config.flat_for(DIM),
+            "MoreCore",
+            config.game_mode,
+            DIM,
+        )
+        .unwrap();
+        let root = metadata.world_root().to_owned();
+        assert_eq!(metadata.seed(), Some(0));
+        drop(metadata);
+        if mixed {
+            let path = root.join("level.dat");
+            let mut level = level_data::LevelData::read(&path).unwrap();
+            level.set_imported_generation_seed(seed).unwrap();
+            level.write_atomic(&path).unwrap();
+            let reopened = PersistentLevel::open_in_dimension(
+                &dir.0,
+                &config.flat_for(DIM),
+                "MoreCore",
+                config.game_mode,
+                DIM,
+            )
+            .unwrap();
+            assert_eq!(reopened.seed(), Some(seed));
+        }
+        let mut worker = storage_io::StorageIo::start_in_dimension(root.clone(), 96, DIM).unwrap();
         let biome = biome_by_name("nether_wastes").unwrap();
         let neighbor = ChunkPos::new(-2, -16);
         let region = RegionPos::from_chunk(neighbor);
         assert_eq!(region, RegionPos::from_chunk(TARGET));
-        let path = root.path().join("DIM-1/region").join(region.file_name());
+        let path = root.as_path().join("DIM-1/region").join(region.file_name());
         let mut spawn = BlockPos::new(-17, 41, -245);
         let mut donors = if check_light {
             assert_eq!(version, ProtocolVersion::V1_21_11);
@@ -4497,7 +4529,7 @@ mod tests {
         }
         let read_slot = |pos| {
             let region = RegionPos::from_chunk(pos);
-            let path = root.path().join("DIM-1/region").join(region.file_name());
+            let path = root.as_path().join("DIM-1/region").join(region.file_name());
             RegionFile::open(&path, region).unwrap().read_chunk(pos).unwrap()
         };
         let before = positions
@@ -4512,10 +4544,10 @@ mod tests {
         }
         let oracle = check_light.then(light_engine::native_fixture_java_light);
         let dispatch_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
-        // All versions use a fresh ordinary worker; the donor fixture worker
-        // is gone, so its synchronous missing-load path cannot serve TARGET.
+        // The client uses a fresh ordinary worker on the same managed world.
+        // No worker has a synchronous native-generation shortcut.
         assert!(worker.finish().unwrap().is_empty());
-        let ordinary = storage_io::StorageIo::start_in_dimension(root.path().to_owned(), 96, DIM).unwrap();
+        let ordinary = storage_io::StorageIo::start_in_dimension(root.as_path().to_owned(), 96, DIM).unwrap();
         let extra_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
         let storage = PersistentChunks::from_dispatched_loopback(
             ordinary,
@@ -4554,12 +4586,32 @@ mod tests {
                 .zip(&before)
                 .all(|(&pos, prior)| read_slot(pos).as_ref() == Some(prior))
         );
-        let mut disk = world_disk::WorldDisk::open_in_dimension(root.path(), DIM).unwrap();
+        let mut disk = world_disk::WorldDisk::open_in_dimension(root.as_path(), DIM).unwrap();
         let chunk = disk
             .load_chunk(TARGET, DIM.min_y(), DIM.height(), biome)
             .unwrap()
             .unwrap();
-        assert_eq!(chunk.chunk().block(-11, 38, -245).block().name, "magma_block");
+        if mixed {
+            let staged = crate::offline_nether_batch::stage_selected_nether_stages_preview(seed, TARGET, 2)
+                .unwrap()
+                .center;
+            let zero = crate::offline_nether_batch::stage_selected_nether_stages_preview(0, TARGET, 2)
+                .unwrap()
+                .center;
+            let mut differs_from_zero = false;
+            for x in TARGET.x * 16..TARGET.x * 16 + 16 {
+                for z in TARGET.z * 16..TARGET.z * 16 + 16 {
+                    for y in DIM.min_y()..DIM.min_y() + DIM.height() as i32 {
+                        let actual = chunk.chunk().block(x, y, z);
+                        assert_eq!(actual, staged.block(x, y, z));
+                        differs_from_zero |= actual != zero.block(x, y, z);
+                    }
+                }
+            }
+            assert!(differs_from_zero);
+        } else {
+            assert_eq!(chunk.chunk().block(-11, 38, -245).block().name, "magma_block");
+        }
         assert!(chunk.chunk().block_light().iter().all(|layer| layer.is_dark()));
         let body = chunk_packets(chunk.chunk(), version)
             .into_iter()
@@ -4609,7 +4661,7 @@ mod tests {
         drop(disk);
 
         let persisted = std::fs::read(&path).unwrap();
-        let ordinary = PersistentChunks::start(root.path(), DIM, true).unwrap();
+        let ordinary = PersistentChunks::start(root.as_path(), DIM, true).unwrap();
         let (second, extra_second) = play_fixture(
             &dir.0,
             ordinary,

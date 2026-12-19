@@ -234,7 +234,10 @@ impl PersistentChunks {
         let owner = NonZeroU64::MIN;
         match trace.load(Ordering::Acquire) {
             0 => {
-                if !self.start_dispatched_native_compute(owner, 0, pos, world)? {
+                let seed = world
+                    .seed
+                    .ok_or_else(|| io::Error::other("loopback world seed is unknown"))?;
+                if !self.start_dispatched_native_compute(owner, seed, pos, world)? {
                     return Err(io::Error::other("loopback demand could not reserve target"));
                 }
                 trace.store(1, Ordering::Release);
