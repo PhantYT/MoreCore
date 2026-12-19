@@ -1983,6 +1983,82 @@ mod tests {
     }
 
     #[test]
+    fn managed_native_probe_rejects_unreadable_region_without_regeneration() {
+        use super::super::{persistent_level::PersistentLevel, world_disk::StoredChunk};
+        use morecore_types::GameMode;
+
+        let fixture = Fixture::new();
+        fs::create_dir(&fixture.0).unwrap();
+        let dim = Dimension::Nether;
+        let level = PersistentLevel::open_in_dimension(
+            &fixture.0,
+            &Default::default(),
+            "Native read failure test",
+            GameMode::Survival,
+            dim,
+        )
+        .unwrap();
+        let region_dir = level.world_root().join("DIM-1/region");
+        fs::create_dir_all(&region_dir).unwrap();
+        let bad_path = region_dir.join("r.-1.-1.mca");
+        let bad_bytes = b"truncated header";
+        fs::write(&bad_path, bad_bytes).unwrap();
+
+        let world = WorldInfo::flat(dim, Default::default());
+        let target = ChunkPos::new(-1, -16);
+        let healthy = ChunkPos::new(0, -16);
+        let mut disk = level.open_terrain_disk().unwrap();
+        disk.save_chunk(&mut StoredChunk::new(world.flat_generator().generate(healthy)))
+            .unwrap();
+        let good_path = region_dir.join("r.0.-1.mca");
+        let good_bytes = fs::read(&good_path).unwrap();
+
+        let owner = level.test_session_generation();
+        let mut io = PersistentChunks::start_disk(disk, true).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        assert!(
+            io.start_dispatched_native_compute(owner, 42, target, &world)
+                .unwrap()
+        );
+        assert!(io.loading.contains(&target));
+        wait_for_poll(&mut io, &mut regions, &world);
+        let reply = io.native_fixture_slot.as_ref().unwrap().2.as_ref().unwrap();
+        assert!(matches!(&reply.result, Err(fail) if matches!(
+            &fail.work, DiskWork::ProbeSavedTerrain { pos, dimension, .. }
+                if *pos == target && *dimension == dim
+        )));
+
+        assert!(matches!(
+            io.poll_dispatched_native_compute(Some(owner)),
+            NativeDispatchProgress::Rejected
+        ));
+        assert!(!io.loading.contains(&target));
+        assert!(io.native_fixture_slot.is_none());
+        assert!(io.native_compute.is_none());
+        assert!(io.native_save.is_none());
+
+        let healthy_read = io
+            .io
+            .submit(DiskWork::LoadChunk {
+                pos: healthy,
+                dimension: dim,
+                default_biome: world.default_biome(),
+            })
+            .map_err(|error| error.why)
+            .unwrap();
+        let done = io.io.wait().unwrap();
+        assert_eq!(done.ticket, healthy_read);
+        assert!(matches!(
+            done.result, Ok(DiskReply::Chunk { pos, chunk: Some(chunk) })
+                if pos == healthy && chunk.chunk().pos() == healthy && chunk.chunk().dimension() == dim
+        ));
+        assert_eq!(regions.iter().count(), 0);
+        io.finish_admitted().unwrap();
+        assert_eq!(fs::read(bad_path).unwrap(), bad_bytes);
+        assert_eq!(fs::read(good_path).unwrap(), good_bytes);
+    }
+
+    #[test]
     fn native_fixture_probe_reserves_only_exact_coordinate_while_normal_worker_loads_neighbor() {
         let f = Fixture::new();
         let world = WorldInfo::flat(Dimension::Nether, Default::default());
