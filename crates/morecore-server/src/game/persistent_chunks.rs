@@ -27,6 +27,7 @@ use super::{
 #[cfg(test)]
 use super::native_chunk_admission::{
     NativeComputeLane, NativeComputePoll, NativeGenerationReceipt, NativeProbeFence, NativeProbeOutcome,
+    NativeSaveFence,
 };
 #[cfg(test)]
 use std::num::NonZeroU64;
@@ -81,6 +82,8 @@ enum Pending {
     PregenSave(ChunkSaveToken),
     #[cfg(test)]
     NativeFixtureProbe(ChunkPos),
+    #[cfg(test)]
+    NativeFixtureSave(ChunkPos),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -153,6 +156,8 @@ pub(super) struct PersistentChunks {
     native_fixture_slot: Option<(Ticket, ChunkPos, Option<Completion>)>,
     #[cfg(test)]
     native_compute: Option<DispatchedNativeCompute>,
+    #[cfg(test)]
+    native_save: Option<(NonZeroU64, bool, NativeSaveFence)>,
     failed_portal_loads: VecDeque<(ChunkPos, Instant)>,
     pub(super) pregen: Pregen,
 }
@@ -199,6 +204,8 @@ impl PersistentChunks {
             native_fixture_slot: None,
             #[cfg(test)]
             native_compute: None,
+            #[cfg(test)]
+            native_save: None,
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
         }
@@ -314,7 +321,7 @@ impl PersistentChunks {
                 Pending::PortalLoad(_) => portal += 1,
                 Pending::RestoreProbe { .. } => {}
                 #[cfg(test)]
-                Pending::NativeFixtureProbe(_) => {}
+                Pending::NativeFixtureProbe(_) | Pending::NativeFixtureSave(_) => {}
                 Pending::Save(_) => save += 1,
                 Pending::Pregen(_) | Pending::PregenAudit(_, _) | Pending::PregenSave(_) => pregen += 1,
             }
@@ -458,7 +465,11 @@ impl PersistentChunks {
     #[cfg(test)]
     fn take_native_fixture_probe(&mut self, ticket: Ticket) -> Option<Completion> {
         let (expected, pos, reply) = self.native_fixture_slot.as_ref()?;
-        if self.native_compute.is_some() || ticket != *expected || reply.is_none() {
+        if self.native_compute.is_some()
+            || self.native_save.is_some()
+            || ticket != *expected
+            || reply.is_none()
+        {
             return None;
         }
         self.loading.remove(pos);
@@ -558,6 +569,96 @@ impl PersistentChunks {
         self.native_fixture_slot = None;
         self.native_compute = None;
         Some(receipt)
+    }
+
+    #[cfg(test)]
+    fn submit_dispatched_native_save(
+        &mut self,
+        owner: Option<NonZeroU64>,
+        ticket: Ticket,
+        pos: ChunkPos,
+    ) -> io::Result<Option<Ticket>> {
+        let Some((reserved, coord, _)) = self.native_fixture_slot.as_ref() else {
+            return Ok(None);
+        };
+        if (*reserved, *coord) != (ticket, pos) || self.native_save.is_some() {
+            return Ok(None);
+        }
+        self.poll_dispatched_native_compute(owner);
+        let Some(job) = self.native_compute.as_mut() else {
+            return Ok(None);
+        };
+        let Some(receipt) = job.ready.take() else {
+            return Ok(None);
+        };
+        let expected_owner = job.owner;
+        let key = receipt.key();
+        let submission = receipt.submit_new(owner, key, &mut self.io);
+        self.native_compute = None;
+        match submission {
+            Ok(Some(fence)) => {
+                let ticket = fence.ticket();
+                self.pending.insert(ticket, Pending::NativeFixtureSave(pos));
+                self.native_fixture_slot = Some((ticket, pos, None));
+                self.native_save = Some((expected_owner, false, fence));
+                Ok(Some(ticket))
+            }
+            // A rejected one-shot save cannot be retried from this volatile receipt.
+            other => {
+                self.native_fixture_slot = None;
+                self.loading.remove(&pos);
+                match other {
+                    Err(error) => Err(io::Error::other(format!("native save not admitted: {error:?}"))),
+                    _ => Ok(None),
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn observe_dispatched_native_save_owner(&mut self, current: Option<NonZeroU64>) {
+        if let Some((owner, revoked, _)) = &mut self.native_save {
+            *revoked |= current != Some(*owner);
+        }
+    }
+
+    #[cfg(test)]
+    fn take_dispatched_native_saved(
+        &mut self,
+        owner: Option<NonZeroU64>,
+        ticket: Ticket,
+        pos: ChunkPos,
+    ) -> Option<Box<super::world_disk::StoredChunk>> {
+        let (reserved, coord, _) = self.native_fixture_slot.as_ref()?;
+        if (*reserved, *coord) != (ticket, pos) || self.native_save.is_none() {
+            return None;
+        }
+        self.observe_dispatched_native_save_owner(owner);
+        let done = self.native_fixture_slot.as_mut()?.2.take()?;
+        let (_, revoked, mut fence) = self.native_save.take()?;
+        self.native_fixture_slot = None;
+        self.loading.remove(&pos);
+        if revoked || !fence.acknowledge(owner, &done) {
+            return None;
+        }
+        match done.result {
+            Ok(DiskReply::ChunkSaved(saved)) => Some(saved),
+            _ => unreachable!("acknowledge requires a durable save"),
+        }
+    }
+
+    #[cfg(test)]
+    fn native_fixture_save_matches(reply: &Completion, pos: ChunkPos) -> bool {
+        match &reply.result {
+            Ok(DiskReply::ChunkSaved(saved)) => {
+                saved.has_disk_revision()
+                    && saved.chunk().pos() == pos
+                    && saved.chunk().dimension() == Dimension::Nether
+            }
+            Err(failure) => matches!(&failure.work, DiskWork::SaveChunk(saved)
+                if saved.chunk().pos() == pos && saved.chunk().dimension() == Dimension::Nether),
+            _ => false,
+        }
     }
 
     #[cfg(test)]
@@ -935,11 +1036,35 @@ impl PersistentChunks {
                 return Err(io::Error::other("mismatched native fixture probe reply"));
             }
         }
+        #[cfg(test)]
+        if let Some(Pending::NativeFixtureSave(pos)) = self.pending.get(&work.ticket) {
+            if !Self::native_fixture_save_matches(&work, *pos) {
+                return Err(io::Error::other("mismatched native fixture save reply"));
+            }
+            let Some((ticket, coord, reply)) = self.native_fixture_slot.as_mut() else {
+                return Err(io::Error::other("missing native fixture save reservation"));
+            };
+            if *ticket != work.ticket || *coord != *pos || reply.is_some() || self.native_save.is_none() {
+                return Err(io::Error::other("mismatched native fixture save reservation"));
+            }
+            let ticket = work.ticket;
+            if closing {
+                self.loading.remove(pos);
+                self.native_fixture_slot = None;
+                self.native_save = None;
+            } else {
+                *reply = Some(work);
+            }
+            self.pending.remove(&ticket);
+            return Ok(());
+        }
         let pending = self
             .pending
             .remove(&work.ticket)
             .ok_or_else(|| io::Error::other("unknown world IO completion"))?;
         match pending {
+            #[cfg(test)]
+            Pending::NativeFixtureSave(_) => unreachable!("handled before completion dispatch"),
             #[cfg(test)]
             Pending::NativeFixtureProbe(pos) => {
                 let Some((ticket, reserved, reply)) = self.native_fixture_slot.as_mut() else {
@@ -1156,6 +1281,13 @@ impl PersistentChunks {
             #[cfg(test)]
             if let Some(Pending::NativeFixtureProbe(pos)) = pending.get(&completion.ticket) {
                 if Self::native_fixture_reply_matches(&completion, *pos) {
+                    pending.remove(&completion.ticket);
+                    continue;
+                }
+            }
+            #[cfg(test)]
+            if let Some(Pending::NativeFixtureSave(pos)) = pending.get(&completion.ticket) {
+                if completion.result.is_ok() && Self::native_fixture_save_matches(&completion, *pos) {
                     pending.remove(&completion.ticket);
                     continue;
                 }
@@ -1515,6 +1647,85 @@ mod tests {
         }
         assert_eq!(regions.iter().count(), 0);
         assert!(!f.0.join("DIM-1/region/r.-1.-1.mca").exists());
+    }
+
+    #[test]
+    fn dispatched_native_save_retains_reservation_through_exact_durable_readback() {
+        use super::super::{world::Chunks, world_disk::StoredChunk};
+        let dim = Dimension::Nether;
+        let world = WorldInfo::flat(dim, Default::default());
+        let target = ChunkPos::new(-1, -16);
+        let neighbor = ChunkPos::new(-33, -16);
+        let owner = NonZeroU64::new(1).unwrap();
+        for revoke in [false, true] {
+            let f = Fixture::new();
+            let biome = world.default_biome();
+            let mut disk = WorldDisk::open_in_dimension(&f.0, dim).unwrap();
+            disk.save_chunk(&mut StoredChunk::new(world.flat_generator().generate(neighbor)))
+                .unwrap();
+            assert!(
+                disk.load_chunk(target, dim.min_y(), dim.height(), biome)
+                    .unwrap()
+                    .is_none()
+            );
+            drop(disk);
+            let path = f.0.join("DIM-1/region/r.-2.-1.mca");
+            let neighbor_before = std::fs::read(&path).unwrap();
+            let mut io = PersistentChunks::start(&f.0, dim, true).unwrap();
+            let mut regions = Regionizer::<Region>::new(false);
+            assert!(
+                io.start_dispatched_native_compute(owner, 0, target, &world)
+                    .unwrap()
+            );
+            wait_for_poll(&mut io, &mut regions, &world);
+            let probe = io.native_fixture_slot.as_ref().unwrap().0;
+            let start = Instant::now();
+            let save = loop {
+                if let Some(ticket) = io
+                    .submit_dispatched_native_save(Some(owner), probe, target)
+                    .unwrap()
+                {
+                    break ticket;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let mut cache = Chunks::default();
+            assert!(
+                io.take_dispatched_native_saved(Some(owner), save, target)
+                    .is_none()
+            );
+            assert!(!cache.is_loaded(target));
+            assert!(!io.preload_portal(target, &world).unwrap());
+            assert!(io.preload_portal(neighbor, &world).unwrap());
+            wait_for_poll(&mut io, &mut regions, &world);
+            assert!(!io.loading.contains(&neighbor));
+            assert!(io.loading.contains(&target));
+            assert!(io.take_dispatched_native_saved(None, probe, target).is_none());
+            assert!(io.take_dispatched_native_saved(None, save, neighbor).is_none());
+            assert!(io.take_native_fixture_probe(save).is_none());
+            if revoke {
+                io.observe_dispatched_native_save_owner(NonZeroU64::new(2));
+            }
+            if let Some(saved) = io.take_dispatched_native_saved(Some(owner), save, target) {
+                assert!(cache.insert_stored(*saved, 1));
+            }
+            assert_eq!(cache.is_loaded(target), !revoke);
+            assert!(!io.loading.contains(&target));
+            assert!(
+                io.take_dispatched_native_saved(Some(owner), save, target)
+                    .is_none()
+            );
+            io.finish_admitted().unwrap();
+            assert_eq!(std::fs::read(path).unwrap(), neighbor_before);
+            let mut restarted = WorldDisk::open_in_dimension(&f.0, dim).unwrap();
+            assert!(
+                restarted
+                    .load_chunk(target, dim.min_y(), dim.height(), biome)
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
 
     #[test]

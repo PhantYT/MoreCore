@@ -193,6 +193,10 @@ pub(super) struct NativeSaveFence {
 }
 
 impl NativeGenerationReceipt {
+    pub(super) fn key(&self) -> NativeReadKey {
+        self.key
+    }
+
     pub(super) fn submit_new(
         self,
         owner: Option<NonZeroU64>,
@@ -216,6 +220,10 @@ impl NativeGenerationReceipt {
 }
 
 impl NativeSaveFence {
+    pub(super) fn ticket(&self) -> Ticket {
+        self.ticket
+    }
+
     /// Adopt exactly the snapshot attached to the accepted durable reply.
     /// Return unrelated completions unconsumed for the shared worker dispatcher.
     pub(super) fn publish(
