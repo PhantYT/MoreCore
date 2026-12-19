@@ -170,6 +170,8 @@ pub(super) struct PersistentChunks {
     native_save: Option<(NonZeroU64, bool, NativeSaveFence)>,
     #[cfg(test)]
     native_loopback: [Option<(ChunkPos, LoopbackTrace)>; 2],
+    #[cfg(test)]
+    native_loopback_owner: Option<NonZeroU64>,
     failed_portal_loads: VecDeque<(ChunkPos, Instant)>,
     pub(super) pregen: Pregen,
 }
@@ -191,10 +193,15 @@ impl PersistentChunks {
     }
 
     #[cfg(test)]
-    pub(super) fn configure_native_loopback(&mut self, targets: [Option<(ChunkPos, LoopbackTrace)>; 2]) {
+    pub(super) fn configure_native_loopback(
+        &mut self,
+        owner: NonZeroU64,
+        targets: [Option<(ChunkPos, LoopbackTrace)>; 2],
+    ) {
         assert!(targets[1].is_none() || targets[0].is_some());
         assert!(!matches!((&targets[0], &targets[1]), (Some((a, _)), Some((b, _))) if a == b));
-        assert!(self.native_loopback.iter().all(Option::is_none));
+        assert!(self.native_loopback_owner.is_none());
+        self.native_loopback_owner = Some(owner);
         // Preserve the fixture's read-only air behavior for unenrolled misses.
         self.pregen_only = true;
         self.native_loopback = targets;
@@ -246,8 +253,9 @@ impl PersistentChunks {
         let Some((pos, trace)) = selected.cloned() else {
             return Ok(());
         };
-        // The temporary world's single lease lives until the game shuts down.
-        let owner = NonZeroU64::MIN;
+        let owner = self
+            .native_loopback_owner
+            .ok_or_else(|| io::Error::other("loopback world session was not bound"))?;
         match trace.load(Ordering::Acquire) {
             0 => self.reserve_dispatched_loopback(owner, pos, world, &trace)?,
             1 => {
@@ -318,6 +326,8 @@ impl PersistentChunks {
             native_save: None,
             #[cfg(test)]
             native_loopback: [None, None],
+            #[cfg(test)]
+            native_loopback_owner: None,
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
         }

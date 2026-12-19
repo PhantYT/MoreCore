@@ -2369,6 +2369,11 @@ impl PersistentLevel {
         &self.root
     }
 
+    #[cfg(test)]
+    pub(super) fn test_session_generation(&self) -> std::num::NonZeroU64 {
+        self._session.generation
+    }
+
     /// Hand off a disk rooted in the admitted session, not a path for the
     /// worker to reopen independently after checking the imported spawn.
     pub(super) fn open_terrain_disk(&self) -> Result<super::world_disk::WorldDisk, String> {

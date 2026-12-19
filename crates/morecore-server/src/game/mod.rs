@@ -521,6 +521,8 @@ struct WorldRuntime {
     regions: Regionizer<Region>,
     lighting: LightEngine,
     storage: Option<(PersistentChunks, LevelIo)>,
+    #[cfg(test)]
+    test_session_generation: Option<std::num::NonZeroU64>,
     gravity: Option<Box<morecore_world::gravity::GravityQueue>>,
 }
 
@@ -535,6 +537,8 @@ impl WorldRuntime {
         let mut info = WorldInfo::flat(dim, flat.clone());
         let mut profiles = None;
         let mut imported_difficulty = None;
+        #[cfg(test)]
+        let mut test_session_generation = None;
         let storage = if let Some(dir) = save_dir {
             let level = if config.pregen_only {
                 PersistentLevel::open_pregen_in_dimension(dir, dim)
@@ -544,6 +548,10 @@ impl WorldRuntime {
                 PersistentLevel::open_in_dimension(dir, &flat, "MoreCore", config.game_mode, dim)
             }
             .map_err(|e| format!("cannot open the managed MoreCore world {}: {e}", dim.key()))?;
+            #[cfg(test)]
+            {
+                test_session_generation = Some(level.test_session_generation());
+            }
             let metadata = level.metadata();
             if config.use_imported_difficulty {
                 imported_difficulty = level.native_difficulty();
@@ -608,6 +616,8 @@ impl WorldRuntime {
                 lighting: LightEngine::new()
                     .map_err(|error| format!("cannot start light workers: {error}"))?,
                 storage,
+                #[cfg(test)]
+                test_session_generation,
                 gravity: (config.gravity_integration && !config.persistent_world && !config.pregen_only)
                     .then(|| {
                         Box::new(
@@ -4432,7 +4442,7 @@ mod tests {
             assert_eq!(world.info.seed, Some(expected_seed));
             world.info.spawn = spawn;
             let (chunks, _) = world.storage.as_mut().unwrap();
-            chunks.configure_native_loopback(targets);
+            chunks.configure_native_loopback(world.test_session_generation.unwrap(), targets);
 
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -5684,6 +5694,7 @@ mod tests {
             regions: Regionizer::new(false),
             lighting: LightEngine::new().unwrap(),
             storage: None,
+            test_session_generation: None,
             gravity: None,
         };
         // At a section boundary the 3x3 window claims four distinct sections.
