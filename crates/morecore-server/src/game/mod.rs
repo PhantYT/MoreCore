@@ -4845,7 +4845,14 @@ mod tests {
         }
     }
 
-    async fn regional_stationary_actor_socket(version: ProtocolVersion, transfer: bool) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RegionalActorDeparture {
+        Disconnect,
+        ChangeDimension,
+        SameWorldHandoff,
+    }
+
+    async fn regional_stationary_actor_socket(version: ProtocolVersion, departure: RegionalActorDeparture) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::packets::{
@@ -4992,7 +4999,7 @@ mod tests {
         config.compression_threshold = None;
         config.view_distance = 2;
         config.tick_threads = 1;
-        config.multiworld = transfer;
+        config.multiworld = departure == RegionalActorDeparture::ChangeDimension;
         let config = Arc::new(config);
         let (events_tx, events_rx) = crossbeam_channel::unbounded();
         let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
@@ -5023,6 +5030,8 @@ mod tests {
         let mut creator = None;
         let mut admitted = false;
         let mut departed = false;
+        let mut handed_off = None;
+        let mut handoff_settle = 0;
         let mut spawn = 0;
         let mut removal = 0;
         let mut settle = 0;
@@ -5065,26 +5074,63 @@ mod tests {
                 }
             }
             if spawn != 0 && !departed {
-                if transfer {
-                    let id = creator.unwrap();
-                    assert_eq!(game.index[&id].0, Dimension::Overworld);
-                    let spawn = game.worlds[Dimension::Nether as usize]
-                        .as_ref()
-                        .unwrap()
-                        .info
-                        .spawn;
-                    let pos = [
-                        f64::from(spawn.x) + 0.5,
-                        f64::from(spawn.y),
-                        f64::from(spawn.z) + 0.5,
-                    ];
-                    game.teleport_in_dimension(id, Dimension::Nether, pos, 0.0, 0.0)
-                        .unwrap();
-                    assert_eq!(game.index[&id].0, Dimension::Nether);
-                } else {
-                    owner.abort();
+                let id = creator.unwrap();
+                assert_eq!(game.index[&id].0, Dimension::Overworld);
+                match departure {
+                    RegionalActorDeparture::ChangeDimension => {
+                        let spawn = game.worlds[Dimension::Nether as usize]
+                            .as_ref()
+                            .unwrap()
+                            .info
+                            .spawn;
+                        let pos = [
+                            f64::from(spawn.x) + 0.5,
+                            f64::from(spawn.y),
+                            f64::from(spawn.z) + 0.5,
+                        ];
+                        game.teleport_in_dimension(id, Dimension::Nether, pos, 0.0, 0.0)
+                            .unwrap();
+                        assert_eq!(game.index[&id].0, Dimension::Nether);
+                        departed = true;
+                    }
+                    RegionalActorDeparture::Disconnect => {
+                        owner.abort();
+                        departed = true;
+                    }
+                    RegionalActorDeparture::SameWorldHandoff => {
+                        assert_eq!((spawn, removal), (1, 0));
+                        assert!(!owner.is_finished());
+                        let destination = BlockPos::new(at.x + 512, at.y, at.z);
+                        if handed_off.is_none() {
+                            let old_region = game.index[&id].1;
+                            let pos = [
+                                f64::from(destination.x) + 0.5,
+                                f64::from(destination.y),
+                                f64::from(destination.z) + 0.5,
+                            ];
+                            game.teleport(id, pos, 0.0, 0.0);
+                            handed_off = Some(old_region);
+                        }
+                        let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                        let region = game.index[&id].1;
+                        let origin = world.regions.owner_of(SectionPos::of(at.chunk())).unwrap();
+                        let player = game.player(id);
+                        if Some(region) != handed_off
+                            && region != origin
+                            && world.regions.owner_of(SectionPos::of(destination.chunk())) == Some(region)
+                            && player.awaiting_teleport.is_none()
+                            && player.view.sent.contains(&destination.chunk())
+                        {
+                            handoff_settle += 1;
+                            if handoff_settle == 20 {
+                                owner.abort();
+                                departed = true;
+                            }
+                        } else {
+                            handoff_settle = 0;
+                        }
+                    }
                 }
-                departed = true;
             }
             if removal > 0 {
                 settle += 1;
@@ -5095,7 +5141,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let creator = creator.expect("regional actor was never admitted");
-        if transfer {
+        if departure == RegionalActorDeparture::ChangeDimension {
             assert_eq!(game.index[&creator].0, Dimension::Nether);
             assert!(
                 !owner.is_finished(),
@@ -5109,6 +5155,9 @@ mod tests {
         viewer.abort();
         owner.abort();
         assert_eq!((spawn, removal, settle), (1, 1, 20));
+        if departure == RegionalActorDeparture::SameWorldHandoff {
+            assert_eq!(handoff_settle, 20);
+        }
         assert!(game.passive_chicken.take_first().is_none());
         drop(game);
         let _ = std::fs::remove_dir_all(dir);
@@ -5116,22 +5165,32 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_stationary_actor_sends_one_removal_to_socket_watcher() {
-        regional_stationary_actor_socket(ProtocolVersion::V1_16_5, false).await;
+        regional_stationary_actor_socket(ProtocolVersion::V1_16_5, RegionalActorDeparture::Disconnect).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_stationary_actor_sends_one_removal_to_socket_watcher_1_21_4() {
-        regional_stationary_actor_socket(ProtocolVersion::V1_21_4, false).await;
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_4, RegionalActorDeparture::Disconnect).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_stationary_actor_sends_one_removal_to_socket_watcher_1_21_11() {
-        regional_stationary_actor_socket(ProtocolVersion::V1_21_11, false).await;
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_11, RegionalActorDeparture::Disconnect).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_stationary_actor_retires_after_creator_changes_dimension() {
-        regional_stationary_actor_socket(ProtocolVersion::V1_21_11, true).await;
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_11, RegionalActorDeparture::ChangeDimension)
+            .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_survives_creator_same_world_handoff() {
+        regional_stationary_actor_socket(
+            ProtocolVersion::V1_21_11,
+            RegionalActorDeparture::SameWorldHandoff,
+        )
+        .await;
     }
 
     #[test]
