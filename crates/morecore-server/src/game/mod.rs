@@ -1924,16 +1924,19 @@ impl Game {
             return;
         }
         self.net.set_passive_target(None);
-        let mut retired = entity.take_retirement();
         if let Some(world) = &mut self.worlds[Dimension::Overworld as usize] {
-            for player in world
-                .regions
-                .iter_mut()
-                .flat_map(|(_, region)| region.players.iter_mut())
-            {
-                if let Some(id) = retired.take_for(player.id).filter(|_| !player.conn.is_closed()) {
-                    player.conn.send_remove_entity(id);
-                }
+            Self::deliver_passive_retirement(world, entity.take_retirement());
+        }
+    }
+
+    fn deliver_passive_retirement(world: &mut WorldRuntime, mut retired: passive_fixture::PassiveRetirement) {
+        for player in world
+            .regions
+            .iter_mut()
+            .flat_map(|(_, region)| region.players.iter_mut())
+        {
+            if let Some(id) = retired.take_for(player.id).filter(|_| !player.conn.is_closed()) {
+                player.conn.send_remove_entity(id);
             }
         }
     }

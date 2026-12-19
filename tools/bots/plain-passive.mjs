@@ -864,6 +864,8 @@ try {
     replacement.client.chat(spawnCommand)
     const third = c => c.events.find(e => e.event === 'chicken' && e.id !== first.id && e.id !== second)
     await until(() => viewers.every(third), 'New owner could not use the cleared fixture slot', viewers)
+    const thirdId = third(legacy).id
+    assert.ok(viewers.every(c => third(c).id === thirdId && count(c, 'chicken', thirdId) === 1))
     assert.equal(count(replacement, 'chicken', second), 0)
     assert.ok(viewers.every(c => count(c, 'remove', second) === 1))
     console.log('PASS passive owner disconnect: every version sees one removal and the slot can be reused.')
