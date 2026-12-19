@@ -39,6 +39,8 @@ public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin im
     private int stage;
     private int taskRuns;
     private int enableEvents;
+    private int echoCalls;
+    public int echoCalls() { return echoCalls; }
     public int enableEvents() { return enableEvents; }
     @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
     public void enabled(org.bukkit.event.server.PluginEnableEvent event) {
@@ -102,12 +104,21 @@ public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin im
             (java.util.function.Supplier<String>) () -> "owned permission service", this,
             org.bukkit.plugin.ServicePriority.Normal);
         getCommand("vault-info").setExecutor((sender, command, label, args) -> {
+            if ("vault-report".equals(label)) {
+                if (!java.util.Arrays.equals(args, new String[] {"alpha beta", "", "снег"}))
+                    throw new AssertionError("exact second-label arguments");
+                echoCalls++;
+                sender.sendMessage(label + ": " + args.length);
+                args[0] = "changed";
+                return true;
+            }
             var service = getServer().getServicesManager().load(java.util.function.Supplier.class);
             sender.sendMessage((String) service.get());
             teardownTask = getServer().getScheduler().runTask(this,
                 () -> { throw new AssertionError("teardown task ran"); });
             return true;
         });
+        getCommand("vault-report").setExecutor(getCommand("vault-info").getExecutor());
         getCommand("vault-convert").setExecutor((sender, command, label, args) -> {
             throw new AssertionError("Unexposed command invoked");
         });

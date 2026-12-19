@@ -139,6 +139,7 @@ public final class PaperOwnedBootstrapProbe {
                     try {
                         commands.stage(plugin, List.of(
                             new BukkitCommandsHost.Declaration("vault-info", "vault.admin", true),
+                            new BukkitCommandsHost.Declaration("vault-report", "vault.admin", true),
                             new BukkitCommandsHost.Declaration("vault-convert", "vault.admin", false)));
                         expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.UNKNOWN);
                         if (!stage.invoke(plugin).equals(0)) throw new AssertionError("initial");
@@ -171,6 +172,10 @@ public final class PaperOwnedBootstrapProbe {
                         scope.ticks.tick();
                         if (!taskRuns.invoke(plugin).equals(2)) throw new AssertionError("next tick deferral");
                         commands.publish(plugin);
+                        var echoCalls = plugin.getClass().getMethod("echoCalls");
+                        var exactArgs = new String[] {"alpha beta", "", "снег"};
+                        expect(commands.dispatch(guest, "vault-report", exactArgs), BukkitCommandsHost.Result.DENIED);
+                        if (!echoCalls.invoke(plugin).equals(0)) throw new AssertionError("denied label invoked");
                         expect(commands.dispatch(guest, "vault-info", empty), BukkitCommandsHost.Result.DENIED);
                         expect(commands.dispatch(op, "vault-convert", empty), BukkitCommandsHost.Result.UNKNOWN);
                         if (!output.isEmpty()) throw new AssertionError("denied/unexposed command invoked");
@@ -191,6 +196,11 @@ public final class PaperOwnedBootstrapProbe {
                             Thread.currentThread().setContextClassLoader(loader);
                         }
                         if (!output.equals(List.of("owned permission service"))) throw new AssertionError(output);
+                        expect(commands.dispatch(op, "vault-report", exactArgs), BukkitCommandsHost.Result.HANDLED);
+                        if (!echoCalls.invoke(plugin).equals(1) ||
+                                !output.equals(List.of("owned permission service", "vault-report: 3")) ||
+                                !java.util.Arrays.equals(exactArgs, new String[] {"alpha beta", "", "снег"}))
+                            throw new AssertionError("owned echo argv, invocation count or copy");
                     } finally {
                         commands.retire(plugin);
                         try {
@@ -205,6 +215,10 @@ public final class PaperOwnedBootstrapProbe {
                     }
                     if (plugin.isEnabled() || !stage.invoke(plugin).equals(3)) throw new AssertionError("disable");
                     expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.UNKNOWN);
+                    expect(commands.dispatch(op, "vault-report", new String[] {"alpha beta", "", "снег"}),
+                        BukkitCommandsHost.Result.UNKNOWN);
+                    if (!plugin.getClass().getMethod("echoCalls").invoke(plugin).equals(1))
+                        throw new AssertionError("retired label invoked");
                     if (!org.bukkit.event.HandlerList.getRegisteredListeners(plugin).isEmpty())
                         throw new AssertionError("retired global handler list retains owner");
                     try {
