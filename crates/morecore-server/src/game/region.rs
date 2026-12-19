@@ -621,6 +621,11 @@ impl Region {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) fn has_regional_fixture(&self) -> bool {
+        !self.passive_actors.is_empty()
+    }
+
     /// Revalidate a planned cardinal step at the resolved region barrier.
     /// The caller must have checked terrain for these exact two positions.
     #[allow(dead_code)] // Not wired to the global diagnostic actor.

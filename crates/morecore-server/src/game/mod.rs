@@ -1676,6 +1676,55 @@ impl Game {
         Ok(id)
     }
 
+    /// Staging seam: exercises coordinator ownership and ID allocation without
+    /// exposing a gameplay command or weakening any existing operator checks.
+    #[cfg(test)]
+    fn admit_stationary_regional_fixture(
+        &mut self,
+        creator: PlayerId,
+        dimension: Dimension,
+        feet: BlockPos,
+    ) -> Result<i32, &'static str> {
+        if !self.tick_regional_passive_fixtures
+            || self.config.persistent_world
+            || self.config.pregen_only
+            || dimension != Dimension::Overworld
+        {
+            return Err("The stationary fixture is not enabled for this world.");
+        }
+        let world = self.worlds[dimension as usize]
+            .as_mut()
+            .ok_or("Missing fixture world.")?;
+        world.validate_spawn_landing(feet)?;
+        let region_id = world
+            .regions
+            .owner_of(SectionPos::of(feet.chunk()))
+            .ok_or("Missing fixture section owner.")?;
+        if world
+            .regions
+            .iter()
+            .any(|(_, region)| region.has_regional_fixture())
+        {
+            return Err("A stationary regional fixture already exists.");
+        }
+        let id = self.next_entity_id;
+        if id <= 0 {
+            return Err("Entity id space is exhausted.");
+        }
+        let species = passive_fixture::Species::Chicken;
+        let canonical =
+            morecore_data::entity_type_by_name(species.name()).ok_or("Passive mob registry unavailable.")?;
+        let actor = passive_fixture::PassiveMob::new(id, creator, feet, self.tick, species, canonical);
+        world
+            .regions
+            .get_mut(region_id)
+            .ok_or("Missing fixture region.")?
+            .admit_passive_actor(actor)
+            .map_err(|_| "The stationary fixture section could not be pinned.")?;
+        self.next_entity_id = id.checked_add(1).unwrap_or(0);
+        Ok(id)
+    }
+
     fn step_test_chicken(&mut self, step: passive_fixture::Step) -> Result<BlockPos, &'static str> {
         let entity = self.passive_chicken.first().ok_or("No passive chicken exists.")?;
         let to = self.check_chicken_step(entity, step, false)?;
@@ -5689,24 +5738,53 @@ mod tests {
 
         let at = BlockPos::new(0, 4, 0);
         let section = SectionPos::of(at.chunk());
-        let actor =
-            passive_fixture::PassiveMob::new(42, 7, at, game.tick, passive_fixture::Species::Chicken, 1);
-        let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
-        let initial = world.regions.create();
-        world.regions.get_mut(initial).unwrap().sections.add_ref(section);
-        world.regions.resolve(game.tick);
-        let owner = world.regions.owner_of(section).unwrap();
-        let region = world.regions.get_mut(owner).unwrap();
-        assert!(region.admit_passive_actor(actor).is_ok());
-        // Drop the setup owner reference; only the resident actor pins the section now.
-        region.sections.remove_ref(section);
-        world.regions.resolve(game.tick);
-        let owner = world
-            .regions
-            .owner_of(section)
-            .expect("resident pins its section");
-        assert_eq!(world.regions.owner_of(section), Some(owner));
+        let next = game.next_entity_id;
+        let admit = |game: &mut Game| game.admit_stationary_regional_fixture(7, Dimension::Overworld, at);
+        assert!(admit(&mut game).is_err(), "disabled");
         game.tick_regional_passive_fixtures = true;
+        Arc::make_mut(&mut game.config).persistent_world = true;
+        assert!(admit(&mut game).is_err(), "persistent");
+        Arc::make_mut(&mut game.config).persistent_world = false;
+        Arc::make_mut(&mut game.config).pregen_only = true;
+        assert!(admit(&mut game).is_err(), "pregen-only");
+        Arc::make_mut(&mut game.config).pregen_only = false;
+        assert!(
+            game.admit_stationary_regional_fixture(7, Dimension::Nether, at)
+                .is_err()
+        );
+        assert!(admit(&mut game).is_err(), "unowned");
+        {
+            let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+            let initial = world.regions.create();
+            world.regions.get_mut(initial).unwrap().sections.add_ref(section);
+            world.regions.resolve(game.tick);
+        }
+        assert!(admit(&mut game).is_err(), "owned but not loaded");
+        assert_eq!(game.next_entity_id, next, "no rejected request spends an ID");
+        {
+            let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+            let owner = world.regions.owner_of(section).unwrap();
+            let region = world.regions.get_mut(owner).unwrap();
+            assert!(region.chunks.load(at.chunk(), 2, &world.info));
+        }
+        assert!(
+            game.admit_stationary_regional_fixture(7, Dimension::Overworld, BlockPos::new(0, 5, 0))
+                .is_err(),
+            "unsafe footing"
+        );
+        assert_eq!(game.next_entity_id, next);
+        assert_eq!(admit(&mut game), Ok(next));
+        assert!(admit(&mut game).is_err(), "occupied");
+        assert_eq!(game.next_entity_id, next + 1);
+        let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+        let owner = world.regions.owner_of(section).unwrap();
+        world.regions.get_mut(owner).unwrap().sections.remove_ref(section);
+        world.regions.resolve(game.tick);
+        assert_eq!(
+            world.regions.owner_of(section),
+            Some(owner),
+            "resident pins its section"
+        );
         // Tick one retires the actor after the owner table was resolved.
         game.tick_once(None);
         assert!(
