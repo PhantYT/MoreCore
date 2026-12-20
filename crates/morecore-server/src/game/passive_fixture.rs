@@ -212,6 +212,8 @@ impl Species {
 pub(super) struct PassiveMob {
     pub id: i32,
     creator: PlayerId,
+    #[cfg(test)]
+    cardinal_anchor: Option<BlockPos>,
     fed: bool,
     glowing: bool,
     sparring: bool,
@@ -275,6 +277,8 @@ impl PassiveMob {
         Self {
             id,
             creator,
+            #[cfg(test)]
+            cardinal_anchor: None,
             fed: false,
             glowing: false,
             sparring: false,
@@ -299,6 +303,30 @@ impl PassiveMob {
             end_tick: start.saturating_add(TIME_TO_LIVE),
             viewers: FxHashSet::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn arm_cardinal_anchor(&mut self, anchor: BlockPos) {
+        assert!(self.cardinal_anchor.replace(anchor).is_none());
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_cardinal_step(&mut self, tick: u64) -> Option<(Step, BlockPos, BlockPos)> {
+        let anchor = self.cardinal_anchor.take()?;
+        let dx = i64::from(anchor.x) - i64::from(self.feet.x);
+        let dz = i64::from(anchor.z) - i64::from(self.feet.z);
+        let step = match (dx, dz) {
+            (2.., 0) => Step::East,
+            (..=-2, 0) => Step::West,
+            (0, 2..) => Step::South,
+            (0, ..=-2) => Step::North,
+            _ => return None,
+        };
+        if anchor.y != self.feet.y {
+            return None;
+        }
+        let (from, to) = self.plan_step(step, tick).ok()?;
+        Some((step, from, to))
     }
 
     pub fn set_sparring(&mut self, enabled: bool) {

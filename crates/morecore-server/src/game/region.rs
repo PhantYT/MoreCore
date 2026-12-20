@@ -625,6 +625,26 @@ impl Region {
         !self.passive_actors.is_empty()
     }
 
+    #[cfg(test)]
+    pub(super) fn arm_regional_anchor(&mut self, wire: i32, creator: PlayerId, anchor: BlockPos) {
+        self.passive_actors
+            .iter_mut()
+            .find(|actor| actor.id == wire && actor.creator() == creator)
+            .expect("exact resident actor")
+            .arm_cardinal_anchor(anchor);
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_regional_anchor_step(
+        &mut self,
+        tick: u64,
+    ) -> Option<(i32, PlayerId, super::passive_fixture::Step, BlockPos, BlockPos)> {
+        self.passive_actors.iter_mut().find_map(|actor| {
+            let (step, from, to) = actor.take_cardinal_step(tick)?;
+            Some((actor.id, actor.creator(), step, from, to))
+        })
+    }
+
     /// Revalidate a planned cardinal step at the resolved region barrier.
     /// The caller must have checked terrain for these exact two positions.
     #[allow(dead_code)] // Not wired to the global diagnostic actor.

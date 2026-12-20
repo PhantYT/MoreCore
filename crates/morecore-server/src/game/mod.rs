@@ -934,8 +934,6 @@ pub struct Game {
     #[cfg(test)]
     tick_regional_passive_fixtures: bool,
     #[cfg(test)]
-    regional_fixture_step: Option<(i32, PlayerId, BlockPos, BlockPos)>,
-    #[cfg(test)]
     owned_command_ingress: Option<crossbeam_channel::Sender<OwnedFixtureIngress>>,
     player_records: FxHashMap<PlayerId, OnlineRecord>,
     autosave: autosave::Autosave,
@@ -1081,8 +1079,6 @@ impl Game {
             inject_region_tick_fault: None,
             #[cfg(test)]
             tick_regional_passive_fixtures: false,
-            #[cfg(test)]
-            regional_fixture_step: None,
             #[cfg(test)]
             owned_command_ingress: None,
             player_io,
@@ -2859,8 +2855,6 @@ impl Game {
     }
 
     fn advance_regional_passive_fixtures(&mut self) {
-        #[cfg(test)]
-        let step = self.regional_fixture_step.take();
         let live = &self.index;
         let mut revocations = Vec::new();
         for world in self.worlds.iter_mut().flatten() {
@@ -2880,8 +2874,9 @@ impl Game {
                 #[cfg(not(test))]
                 let stepped = None;
                 #[cfg(test)]
-                let stepped = step
-                    .filter(|&(_, creator, from, to)| {
+                let stepped = region
+                    .take_regional_anchor_step(self.tick)
+                    .filter(|&(_, creator, _, from, to)| {
                         dimension == Dimension::Overworld
                             && live.get(&creator) == Some(&(dimension, region_id))
                             && region.sections.owns(SectionPos::of(from.chunk()))
@@ -2894,15 +2889,9 @@ impl Game {
                                     && !player.dimension_switch_pending
                             })
                     })
-                    .and_then(|(wire, creator, from, to)| {
+                    .and_then(|(wire, creator, step, from, to)| {
                         region
-                            .apply_checked_regional_passive_step(
-                                wire,
-                                creator,
-                                (from, to),
-                                passive_fixture::Step::East,
-                                self.tick,
-                            )
+                            .apply_checked_regional_passive_step(wire, creator, (from, to), step, self.tick)
                             .then_some(wire)
                     });
                 region.sync_stationary_test_actors(
@@ -5838,6 +5827,7 @@ mod tests {
         let mut spawn = 0;
         let mut removal = 0;
         let mut moved = 0;
+        let mut anchor_settle = 0;
         let mut step_requested = false;
         let mut settle = 0;
         let mut portal_placed = false;
@@ -5960,11 +5950,15 @@ mod tests {
                             assert_eq!((spawn, removal), (1, 0));
                             if !step_requested {
                                 let to = step_destination.unwrap();
-                                let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                                let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
                                 assert_eq!(world.regions.owner_of(SectionPos::of(at.chunk())), Some(region));
                                 assert_eq!(world.regions.owner_of(SectionPos::of(to.chunk())), Some(region));
-                                game.regional_fixture_step =
-                                    Some((actor.load(Ordering::Acquire), id, at, to));
+                                let anchor = BlockPos::new(to.x + 1, to.y, to.z);
+                                world.regions.get_mut(region).unwrap().arm_regional_anchor(
+                                    actor.load(Ordering::Acquire),
+                                    id,
+                                    anchor,
+                                );
                                 step_requested = true;
                             }
                             if moved == 0 {
@@ -5981,6 +5975,11 @@ mod tests {
                                     .test_regional_actor_feet(actor.load(Ordering::Acquire)),
                                 Some(BlockPos::new(at.x + 1, at.y, at.z))
                             );
+                            if anchor_settle < 4 {
+                                anchor_settle += 1;
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                                continue;
+                            }
                             // Advance game time without waiting two minutes. Ticks at the
                             // expiry boundary still run the normal region and packet paths.
                             game.tick = expiry - 2;
