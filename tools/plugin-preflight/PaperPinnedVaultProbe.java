@@ -76,7 +76,7 @@ public final class PaperPinnedVaultProbe {
             SelfPermissionSnapshot selfPermission;
             void requireSelfPermission(SelfPermissionSnapshot expected) {
                 serviceView();
-                if (worker || selfPermission != expected || Thread.currentThread() != primary)
+                if (selfPermission != expected || Thread.currentThread() != primary)
                     throw new IllegalStateException("No matching self permission snapshot");
             }
             void requirePermissionFixture() {
@@ -200,11 +200,31 @@ public final class PaperPinnedVaultProbe {
                         commands.publish(plugin);
                         if (worker) {
                             wire.println("OK ENABLE");
+                            long lastSelfPermission = 0;
                             while (true) {
                                 var request = frame();
                                 if (request.equals("DISABLE")) break;
                                 if (request.equals("REGISTERED")) {
                                     wire.println("OK REGISTERED vault-info");
+                                    continue;
+                                }
+                                if (request.startsWith("SELF-PERM ")) {
+                                    var fields = request.split(" ", -1);
+                                    if (fields.length != 3 || !fields[1].matches("[1-9][0-9]{0,18}") ||
+                                            !(fields[2].equals("0") || fields[2].equals("1")))
+                                        throw new IllegalStateException("Invalid self permission frame");
+                                    long sequence = Long.parseLong(fields[1]);
+                                    if (sequence <= lastSelfPermission)
+                                        throw new IllegalStateException("Non-increasing self permission sequence");
+                                    lastSelfPermission = sequence;
+                                    scope.selfPermission = new SelfPermissionSnapshot(fields[2].equals("1"));
+                                    final boolean allowed;
+                                    try {
+                                        allowed = readSelfPermission(loader, plugin, retainedView);
+                                    } finally {
+                                        scope.selfPermission = null;
+                                    }
+                                    wire.println("OK SELF-PERM " + sequence + " " + (allowed ? "1" : "0"));
                                     continue;
                                 }
                                 final boolean operator = !request.equals("COMMAND vault-info GUEST");
