@@ -216,13 +216,27 @@ def isolated_owned(root, outer, supervisor):
 
 def launch_isolated(root, base):
     guards = runpy.run_path(str(base / "test-paper-pinned-vault.py"))
-    result = subprocess.run(
-        ["/usr/bin/unshare", "-Urnm", "/usr/bin/python3", "-I", str(Path(__file__).resolve()),
-         "--isolated-child", str(root), os.readlink("/proc/self/ns/net"), str(os.getpid())],
-        env=guards["ENV"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, close_fds=True, preexec_fn=guards["inherit_parent_death"](),
-        check=False, timeout=30, text=True,
-    )
+    def run_child():
+        return subprocess.run(
+            ["/usr/bin/unshare", "-Urnm", "/usr/bin/python3", "-I", str(Path(__file__).resolve()),
+             "--isolated-child", str(root), os.readlink("/proc/self/ns/net"), str(os.getpid())],
+            env=guards["ENV"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, close_fds=True, preexec_fn=guards["inherit_parent_death"](),
+            check=False, timeout=30, text=True,
+        )
+
+    # Check the real child's private-stage boundary before its network/Java probes.
+    extra = root / "probe" / "unexpected.fixture"
+    with extra.open("x", encoding="utf-8"):
+        pass
+    try:
+        rejected = run_child()
+        if rejected.returncode != 1 or rejected.stdout.splitlines() != ["Unexpected owned stage contents"]:
+            raise SystemExit(f"Unexpected malformed-stage result: {rejected.returncode}: {rejected.stdout}")
+    finally:
+        extra.unlink()
+    print("PASS: fixed owned child rejected unexpected staged entry")
+    result = run_child()
     print(result.stdout, end="")
     result.check_returncode()
     if sum(line.startswith("PASS: fresh net:[") and line.endswith(", only loopback, IPv4/IPv6 unreachable")
