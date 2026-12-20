@@ -52,3 +52,17 @@ python3 tools/datagen/datagen.py --official-reports reports-out
 Порядок ID встроенных реестров, которых нет в открытых данных (game_event, point_of_interest_type,
 block_entity_type, menu, command_argument_type для 1.16.5 и др.), пока не выгружается. Когда понадобятся —
 взять из официального `registries.json` (см. выше) и добавить в скрипт.
+
+## Проверка снимка Незера для Java-эталона
+
+Для тестового TSV вида `morecore-nether-prefix-v1` (1.21.11, seed 0, центр чанков
+0/-16) из корня репозитория:
+
+```bash
+python3 -I tools/datagen/verify-nether-prefix.py /path/to/prefix.tsv
+python3 -I tools/datagen/verify-nether-prefix.py --self-test
+```
+
+Проверяются порядок и координаты записей, полные состояния блоков и имена биомов
+по локальному каталогу 1.21.11. Команда не запускает Java, не меняет мир и не
+подтверждает совпадение генерации с ванилью.
