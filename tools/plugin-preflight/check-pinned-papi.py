@@ -144,7 +144,7 @@ def check_parse_surface(disassemble):
            "Map.remove:", "ExpansionUnregisterEvent", "PluginManager.callEvent:")
 
 
-def check_paper_startup(disassemble, paper, scratch):
+def stage_paper_pin(paper, scratch):
     paper_size = 2811197
     paper_digest = "c577b181c11a8674310e56c92a91e31c010b7f04c9bd10b91c3be18374401070"
     require(paper.is_file() and not paper.is_symlink(), "expected a local regular Paper API JAR")
@@ -153,6 +153,10 @@ def check_paper_startup(disassemble, paper, scratch):
     require(len(raw) == paper_size and sha256(raw).hexdigest() == paper_digest, "Paper API pin mismatch")
     staged_paper = Path(scratch) / "pinned-paper.jar"
     staged_paper.write_bytes(raw)
+    return staged_paper
+
+
+def check_paper_startup(disassemble, staged_paper):
 
     sched = "io.papermc.paper.threadedregions.scheduler."
     event = "org.bukkit.event.server.ServerLoadEvent"
@@ -212,6 +216,7 @@ def check(archive, java, runtime, paper):
     with tempfile.TemporaryDirectory(prefix="morecore-papi-static-") as tmp:
         staged = Path(tmp) / "pinned.jar"
         staged.write_bytes(data)
+        staged_paper = stage_paper_pin(paper, tmp) if paper is not None else None
         with ZipFile(staged) as jar:
             def read(name):
                 return jar.read(name).decode("utf-8").splitlines()
@@ -254,8 +259,8 @@ def check(archive, java, runtime, paper):
         if runtime:
             check_startup_guards(report)
             check_parse_surface(disassemble)
-            if paper is not None:
-                check_paper_startup(disassemble, paper, tmp)
+            if staged_paper is not None:
+                check_paper_startup(disassemble, staged_paper)
             print("PASS: shaded PlaceholderAPI 2.12.3 pin and four exact startup guards; not launched.")
             print("PASS: stock PlaceholderAPI percent parser and owned expansion lifecycle mapped statically.")
             return
