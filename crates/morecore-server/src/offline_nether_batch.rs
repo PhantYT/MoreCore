@@ -967,6 +967,73 @@ pub fn place_lit_nether_debris_neighborhood(
 }
 
 #[test]
+fn selected_nether_ores_then_debris_stay_within_owned_scratch() {
+    use morecore_data::BlockState;
+    use morecore_world::worldgen_ancient_debris::{
+        NetherAncientDebris, place_seeded_offline_nether_debris_pair,
+    };
+
+    // The existing carved-only native seam fixture uses this seed and position.
+    // Its exact output is not an oracle for this different, already decorated input.
+    let seed = 0;
+    let center = ChunkPos::new(0, -16);
+    let carved: [Chunk; 9] = stage_nether_batch(seed, &neighborhood(center).unwrap(), 1, true)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let prefix = decorate_nether_selected_from_carved(seed, center, carved.clone())
+        .unwrap()
+        .chunks;
+    let mut composed = prefix.clone();
+    let runs = place_seeded_offline_nether_debris_pair(&mut composed, seed).unwrap();
+    assert_eq!(runs[0].variant, NetherAncientDebris::Large);
+    assert_eq!(runs[1].variant, NetherAncientDebris::Small);
+    let writes: BTreeSet<_> = runs
+        .iter()
+        .flat_map(|run| run.plan.writes.iter().copied())
+        .collect();
+    assert!(!writes.is_empty());
+    let debris = BlockState::default_of("ancient_debris").unwrap();
+    let mut changes = BTreeSet::new();
+    for (before, after) in prefix.iter().zip(&composed) {
+        assert_eq!(before.pos(), after.pos());
+        for y in 0..128 {
+            for dz in 0..16 {
+                for dx in 0..16 {
+                    let x = before.pos().x * 16 + dx;
+                    let z = before.pos().z * 16 + dz;
+                    let old = before.block(x, y, z);
+                    let new = after.block(x, y, z);
+                    if old != new {
+                        assert!(matches!(old.block().name, "basalt" | "blackstone" | "netherrack"));
+                        assert_eq!(new, debris);
+                        changes.insert([x, y, z]);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(changes, writes);
+    let mut repeat = decorate_nether_selected_from_carved(seed, center, carved)
+        .unwrap()
+        .chunks;
+    let repeated = place_seeded_offline_nether_debris_pair(&mut repeat, seed).unwrap();
+    for (first, second) in runs.iter().zip(&repeated) {
+        assert_eq!(first.variant, second.variant);
+        assert_eq!(first.origin, second.origin);
+        assert_eq!(first.plan, second.plan);
+    }
+    let lit = finish_lit_seeded_nether_neighborhood(seed, center, composed).unwrap();
+    let relit = finish_lit_seeded_nether_neighborhood(seed, center, repeat).unwrap();
+    assert_eq!(lit.block_light(), relit.block_light());
+    for [x, y, z] in writes {
+        if ChunkPos::new(x.div_euclid(16), z.div_euclid(16)) == center {
+            assert_eq!(lit.block(x, y, z), debris);
+        }
+    }
+}
+
+#[test]
 fn owned_debris_neighborhood_retains_native_cross_chunk_writes() {
     use morecore_data::BlockState;
 
