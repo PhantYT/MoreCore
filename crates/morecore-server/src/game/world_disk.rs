@@ -125,6 +125,10 @@ impl StoredChunk {
         self.document.chunk()
     }
 
+    pub(super) fn disk_revision(&self) -> Option<RecordRevision> {
+        self.revision
+    }
+
     pub(super) fn has_disk_revision(&self) -> bool {
         self.revision.is_some()
     }
@@ -325,7 +329,7 @@ impl StoredChunk {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RecordRevision {
+pub(super) struct RecordRevision {
     compression: Compression,
     timestamp: u32,
     payload_digest: [u8; 32],
@@ -902,6 +906,15 @@ impl WorldDisk {
             document,
             revision: Some(revision),
         }))
+    }
+
+    /// Reobserve only the exact slot used by a read-only diagnostic.
+    pub(super) fn matches_observed_chunk(
+        &self,
+        pos: ChunkPos,
+        expected: Option<RecordRevision>,
+    ) -> Result<bool, WorldDiskError> {
+        Ok(self.read_chunk_image(pos, true)?.map(|(_, revision)| revision) == expected)
     }
 
     fn read_chunk_image(
@@ -3743,6 +3756,33 @@ mod tests {
             Err(WorldDiskError::StaleChunk(POS))
         ));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn read_only_chunk_revision_recheck_rejects_a_filled_gap_and_rewritten_record() {
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        let mut disk = f.open();
+        assert!(disk.matches_observed_chunk(POS, None).unwrap());
+        disk.save_chunk(&mut fresh()).unwrap();
+        assert!(!disk.matches_observed_chunk(POS, None).unwrap());
+        let revision = load(&mut disk).unwrap().unwrap().disk_revision();
+        assert!(revision.is_some());
+        assert!(disk.matches_observed_chunk(POS, revision).unwrap());
+
+        let payload = deflate(POS, &fresh().document.encode().unwrap()).unwrap();
+        let mut file = RegionFile::open_for_update(&path, region).unwrap();
+        file.write_chunk(
+            POS,
+            Compression::Zlib,
+            revision.unwrap().timestamp.wrapping_add(1),
+            &payload,
+        )
+        .unwrap();
+        drop(file);
+        let rewritten = fs::read(&path).unwrap();
+        assert!(!disk.matches_observed_chunk(POS, revision).unwrap());
+        assert_eq!(fs::read(path).unwrap(), rewritten);
     }
 
     #[test]

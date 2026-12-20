@@ -3742,23 +3742,38 @@ pub fn inspect_pregen_nether_gap(
         return Err("Nether gap coordinates leave no room for the neighboring window.".into());
     }
     let source = checked_import_source(source)?;
-    let (_, level) = ImportLevelSnapshot::capture(&source.join(LEVEL_FILE))?;
+    let level_path = source.join(LEVEL_FILE);
+    let (level_snapshot, level) = ImportLevelSnapshot::capture(&level_path)?;
     if level.data_version() != Some(DATA_VERSION_1_21_11) || canonical_noise(&level).is_none() {
         return Err("Expected a supported Java 1.21.11 vanilla noise world.".into());
     }
     let seed = level.generation_seed().ok_or("Missing saved generation seed.")?;
     let dimension = Dimension::Nether;
     let mut disk = WorldDisk::open_existing_root(source, dimension).map_err(|e| e.to_string())?;
+    let mut observations = Vec::with_capacity(9);
     let mut read = |x, z| {
-        disk.load_chunk(
-            ChunkPos::new(x, z),
-            dimension.min_y(),
-            dimension.height(),
-            import_default_biome(dimension, FlatSettings::default().biome),
-        )
-        .map_err(|error| format!("Cannot verify Nether chunk {x} {z}: {error}"))
+        let pos = ChunkPos::new(x, z);
+        let stored = disk
+            .load_chunk(
+                pos,
+                dimension.min_y(),
+                dimension.height(),
+                import_default_biome(dimension, FlatSettings::default().biome),
+            )
+            .map_err(|error| format!("Cannot verify Nether chunk {x} {z}: {error}"))?;
+        observations.push((pos, stored.as_ref().and_then(|saved| saved.disk_revision())));
+        Ok::<_, String>(stored)
     };
-    if read(x, z)?.is_some() {
+    if let Some(center) = read(x, z)? {
+        if !disk
+            .matches_observed_chunk(ChunkPos::new(x, z), center.disk_revision())
+            .map_err(|error| format!("Cannot recheck Nether chunk {x} {z}: {error}"))?
+        {
+            return Err(format!(
+                "Nether chunk {x} {z} changed during inspection; use a stopped copy."
+            ));
+        }
+        level_snapshot.verify(&level_path)?;
         return Ok(format!(
             "Nether chunk {x} {z}: present. No generation or writes.\n"
         ));
@@ -3822,6 +3837,19 @@ pub fn inspect_pregen_nether_gap(
     } else {
         String::new()
     };
+    // A consistency check, not a save lock. The stopped-source contract still applies.
+    for (pos, observed) in observations {
+        if !disk
+            .matches_observed_chunk(pos, observed)
+            .map_err(|error| format!("Cannot recheck Nether chunk {} {}: {error}", pos.x, pos.z))?
+        {
+            return Err(format!(
+                "Nether chunk {} {} changed during inspection; use a stopped copy.",
+                pos.x, pos.z
+            ));
+        }
+    }
+    level_snapshot.verify(&level_path)?;
     Ok(format!(
         "Nether chunk {x} {z}: absent; seed {seed}; verified saved neighbors {saved}/8. Inward saved faces: {}. Coverage alone does not establish seam compatibility or vanilla parity. No writes.{comparison}\n",
         faces.join(", "),
