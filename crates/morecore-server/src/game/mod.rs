@@ -5667,11 +5667,16 @@ mod tests {
         };
 
         use std::sync::atomic::{AtomicI32, Ordering};
+        enum Observation {
+            Spawn,
+            Move([f64; 3]),
+            Remove,
+        }
         async fn client(
             addr: std::net::SocketAddr,
             name: &str,
             version: ProtocolVersion,
-            observed: crossbeam_channel::Sender<bool>,
+            observed: crossbeam_channel::Sender<Observation>,
             actor: Arc<AtomicI32>,
             mut movement: Option<tokio::sync::oneshot::Receiver<[f64; 3]>>,
         ) {
@@ -5719,12 +5724,25 @@ mod tests {
                         .id(version)
                         && r.varint().unwrap() == actor.load(Ordering::Acquire)
                     {
-                        let _ = observed.send(true);
+                        let _ = observed.send(Observation::Spawn);
+                    } else if id
+                        == (if modern {
+                            PlayS2C::SyncEntityPosition
+                        } else {
+                            PlayS2C::EntityTeleport
+                        })
+                        .id(version)
+                        && r.varint().unwrap() == actor.load(Ordering::Acquire)
+                    {
+                        let pos = std::array::from_fn(|_| {
+                            f64::from_be_bytes(r.bytes(8).unwrap().try_into().unwrap())
+                        });
+                        let _ = observed.send(Observation::Move(pos));
                     } else if id == PlayS2C::EntityDestroy.id(version) {
                         let count = r.varint().unwrap();
                         for _ in 0..count {
                             if r.varint().unwrap() == actor.load(Ordering::Acquire) {
-                                let _ = observed.send(false);
+                                let _ = observed.send(Observation::Remove);
                             }
                         }
                     }
@@ -5818,6 +5836,8 @@ mod tests {
         let mut split_settle = 0;
         let mut spawn = 0;
         let mut removal = 0;
+        let mut moved = 0;
+        let mut step_requested = false;
         let mut settle = 0;
         let mut portal_placed = false;
         for _ in 0..500 {
@@ -5846,18 +5866,25 @@ mod tests {
                     creator = Some(id);
                     if departure == RegionalActorDeparture::Expire {
                         actor_expires_at = Some(game.tick + 2_400);
-                        game.regional_fixture_step =
-                            Some((allocated, id, at, BlockPos::new(at.x + 1, at.y, at.z)));
                     }
                     watcher = Some(watching);
                     admitted = true;
                 }
             }
             for event in viewer_rx.try_iter() {
-                if event {
-                    spawn += 1;
-                } else {
-                    removal += 1;
+                match event {
+                    Observation::Spawn => spawn += 1,
+                    Observation::Remove => removal += 1,
+                    Observation::Move(pos) => {
+                        assert!(departure == RegionalActorDeparture::Expire);
+                        assert!(step_requested);
+                        assert_eq!((spawn, moved, removal), (1, 0, 0));
+                        assert_eq!(
+                            pos,
+                            [f64::from(at.x) + 1.5, f64::from(at.y), f64::from(at.z) + 0.5]
+                        );
+                        moved += 1;
+                    }
                 }
             }
             if spawn != 0 && !departed {
@@ -5919,6 +5946,21 @@ mod tests {
                             .unwrap()
                             .has_regional_fixture();
                         if game.tick < expiry - 1 {
+                            assert!(actor_present);
+                            assert_eq!((spawn, removal), (1, 0));
+                            if !step_requested {
+                                game.regional_fixture_step = Some((
+                                    actor.load(Ordering::Acquire),
+                                    id,
+                                    at,
+                                    BlockPos::new(at.x + 1, at.y, at.z),
+                                ));
+                                step_requested = true;
+                            }
+                            if moved == 0 {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                                continue;
+                            }
                             assert_eq!(
                                 game.worlds[Dimension::Overworld as usize]
                                     .as_ref()
@@ -5929,8 +5971,6 @@ mod tests {
                                     .test_regional_actor_feet(actor.load(Ordering::Acquire)),
                                 Some(BlockPos::new(at.x + 1, at.y, at.z))
                             );
-                            assert!(actor_present);
-                            assert_eq!((spawn, removal), (1, 0));
                             // Advance game time without waiting two minutes. Ticks at the
                             // expiry boundary still run the normal region and packet paths.
                             game.tick = expiry - 2;
@@ -6087,6 +6127,7 @@ mod tests {
             );
         } else if departure == RegionalActorDeparture::Expire {
             assert!(departed);
+            assert_eq!(moved, 1);
             assert_eq!(game.index[&creator], game.index[&watcher.unwrap()]);
             assert!(!owner.is_finished() && !viewer.is_finished());
         } else if departure == RegionalActorDeparture::WatcherRoundTrip {
