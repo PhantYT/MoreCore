@@ -7481,6 +7481,42 @@ mod tests {
         );
         assert_eq!(fs::read(&comparison_region).unwrap(), same_bytes);
         let stone = BlockState::parse("minecraft:stone").unwrap();
+        // Vanilla's Nether chunk envelope is taller than its generated block
+        // range. Persist edits on either side of the diagnostic's upper boundary.
+        let mut tall = nether_disk
+            .load_chunk(comparison_pos, 0, 256, FlatSettings::default().biome)
+            .unwrap()
+            .unwrap();
+        assert_ne!(center.block(15, 128, 15), stone);
+        tall.chunk_mut().set_block(15, 128, 15, stone);
+        nether_disk.save_chunk(&mut tall).unwrap();
+        let upper_only_bytes = fs::read(&comparison_region).unwrap();
+        assert_ne!(upper_only_bytes, same_bytes);
+        let mut tall = nether_disk
+            .load_chunk(comparison_pos, 0, 256, FlatSettings::default().biome)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tall.chunk().block(15, 128, 15), stone);
+        assert_eq!(
+            compare_pregen_nether_center(&vanilla.0, comparison_pos.x, comparison_pos.z).unwrap(),
+            equal
+        );
+        assert_eq!(fs::read(&comparison_region).unwrap(), upper_only_bytes);
+        let previous_top = center.block(15, 127, 15);
+        assert_ne!(previous_top, stone);
+        tall.chunk_mut().set_block(15, 127, 15, stone);
+        nether_disk.save_chunk(&mut tall).unwrap();
+        let boundary_bytes = fs::read(&comparison_region).unwrap();
+        let boundary = compare_pregen_nether_center(&vanilla.0, comparison_pos.x, comparison_pos.z).unwrap();
+        assert_eq!(
+            boundary,
+            format!(
+                "Nether center 64 0: 1/32768 different block states at Y=0..127. First difference at 1039 127 15: saved minecraft:stone, scratch {previous_top}. Selected stages only; no vanilla parity claim. No files written.\n  1: saved minecraft:stone, scratch {previous_top}\n"
+            )
+        );
+        assert_eq!(fs::read(&comparison_region).unwrap(), boundary_bytes);
+        tall.chunk_mut().set_block(15, 127, 15, previous_top);
+        nether_disk.save_chunk(&mut tall).unwrap();
         assert_ne!(center.block(2, 60, 3), stone);
         // Keep the loaded document and its write revision when replacing a saved slot.
         let mut changed = nether_disk
