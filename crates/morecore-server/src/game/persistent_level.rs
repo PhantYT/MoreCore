@@ -3896,6 +3896,7 @@ pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<Str
         .map_err(|error| format!("Scratch preview unavailable: {error:?}"))?;
     let mut differences = 0;
     let mut first = None;
+    let mut pairs = std::collections::BTreeMap::new();
     for y in 0..dimension.logical_height() as i32 {
         for dz in 0..16 {
             for dx in 0..16 {
@@ -3903,6 +3904,7 @@ pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<Str
                 let right = scratch.center.block(dx, y, dz);
                 if left != right {
                     differences += 1;
+                    *pairs.entry((left, right)).or_insert(0_u32) += 1;
                     first.get_or_insert((x * 16 + dx, y, z * 16 + dz, left, right));
                 }
             }
@@ -3921,9 +3923,33 @@ pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<Str
     let first = first.map_or_else(String::new, |(x, y, z, saved, scratch)| {
         format!(" First difference at {x} {y} {z}: saved {saved}, scratch {scratch}.")
     });
-    Ok(format!(
+    let mut report = format!(
         "Nether center {x} {z}: {differences}/{cells} different block states at Y=0..127.{first} Selected stages only; no vanilla parity claim. No files written.\n"
-    ))
+    );
+    append_nether_difference_pairs(&mut report, pairs);
+    Ok(report)
+}
+
+fn append_nether_difference_pairs(
+    report: &mut String,
+    pairs: std::collections::BTreeMap<(BlockState, BlockState), u32>,
+) {
+    use std::{cmp::Reverse, fmt::Write};
+    const TOP: usize = 8;
+    let mut pairs: Vec<_> = pairs.into_iter().collect();
+    pairs.sort_unstable_by_key(|&(states, count)| (Reverse(count), states));
+    for &((saved, scratch), count) in pairs.iter().take(TOP) {
+        writeln!(report, "  {count}: saved {saved}, scratch {scratch}").unwrap();
+    }
+    if pairs.len() > TOP {
+        let omitted: u32 = pairs[TOP..].iter().map(|(_, count)| count).sum();
+        writeln!(
+            report,
+            "  {omitted}: other differences ({} pairs)",
+            pairs.len() - TOP
+        )
+        .unwrap();
+    }
 }
 
 fn nether_gap_face_mismatches(
@@ -7222,6 +7248,29 @@ mod tests {
     }
 
     #[test]
+    fn nether_difference_pairs_rank_and_cap_without_losing_counts() {
+        let mut pairs = std::collections::BTreeMap::new();
+        for index in 1..=10 {
+            pairs.insert((BlockState(index), BlockState::AIR), u32::from(index == 10) + 1);
+        }
+        let mut report = String::new();
+        append_nether_difference_pairs(&mut report, pairs);
+        let lines: Vec<_> = report.lines().collect();
+        assert_eq!(lines.len(), 9);
+        assert_eq!(
+            lines[0],
+            format!("  2: saved {}, scratch {}", BlockState(10), BlockState::AIR)
+        );
+        for (index, line) in (1..=7).zip(&lines[1..8]) {
+            assert_eq!(
+                *line,
+                format!("  1: saved {}, scratch {}", BlockState(index), BlockState::AIR)
+            );
+        }
+        assert_eq!(lines[8], "  2: other differences (2 pairs)");
+    }
+
+    #[test]
     fn pregen_noise_import_preserves_noise_metadata_and_refuses_flat_opening() {
         use crate::game::world_disk::{StoredChunk, WorldDisk};
         use morecore_types::ChunkPos;
@@ -7443,6 +7492,14 @@ mod tests {
         let changed_bytes = fs::read(&comparison_region).unwrap();
         let different = compare_pregen_nether_center(&vanilla.0, comparison_pos.x, comparison_pos.z).unwrap();
         assert!(different.contains("1/32768 different"), "{different}");
+        assert!(
+            different
+                .lines()
+                .any(|line| line.starts_with("  1: saved minecraft:stone, scratch "))
+        );
+        assert_eq!(different.lines().count(), 2);
+        assert_eq!(equal.lines().count(), 1);
+
         assert!(
             different.contains("First difference at 1026 60 3: saved minecraft:stone"),
             "{different}"
