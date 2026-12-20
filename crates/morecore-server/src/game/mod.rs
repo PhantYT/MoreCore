@@ -5141,6 +5141,7 @@ mod tests {
         EndPortal,
         WatcherRoundTrip,
         Expire,
+        ExpireArmed,
     }
 
     /// Local fixture login, leaving any buffered Play packets with the caller.
@@ -5835,7 +5836,10 @@ mod tests {
             game.tick_once(None);
             let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
             // The flat spawn is at x=0: exercise a real section boundary for the step.
-            let (at, step_destination) = if departure == RegionalActorDeparture::Expire {
+            let (at, step_destination) = if matches!(
+                departure,
+                RegionalActorDeparture::Expire | RegionalActorDeparture::ExpireArmed
+            ) {
                 let east = world.info.spawn;
                 let west = BlockPos::new(east.x - 1, east.y, east.z);
                 assert_ne!(SectionPos::of(west.chunk()), SectionPos::of(east.chunk()));
@@ -5864,7 +5868,10 @@ mod tests {
                     let allocated = game.admit_live_stationary_regional_fixture(id, at).unwrap();
                     actor.store(allocated, Ordering::Release);
                     creator = Some(id);
-                    if departure == RegionalActorDeparture::Expire {
+                    if matches!(
+                        departure,
+                        RegionalActorDeparture::Expire | RegionalActorDeparture::ExpireArmed
+                    ) {
                         actor_expires_at = Some(game.tick + 2_400);
                     }
                     watcher = Some(watching);
@@ -5932,6 +5939,34 @@ mod tests {
                                 departed = true;
                             }
                             _ => assert!(spawn <= 2 && removal <= 1),
+                        }
+                    }
+                    RegionalActorDeparture::ExpireArmed => {
+                        let expiry = actor_expires_at.unwrap();
+                        assert!(!owner.is_finished() && !viewer.is_finished());
+                        let (_, region) = game.index[&id];
+                        let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                        let wire = actor.load(Ordering::Acquire);
+                        if game.tick < expiry - 1 {
+                            assert_eq!((spawn, moved, removal), (1, 0, 0));
+                            game.tick = expiry - 2;
+                        } else if game.tick == expiry - 1 {
+                            assert_eq!((spawn, moved, removal), (1, 0, 0));
+                            let to = step_destination.unwrap();
+                            assert_eq!(world.regions.owner_of(SectionPos::of(at.chunk())), Some(region));
+                            assert_eq!(world.regions.owner_of(SectionPos::of(to.chunk())), Some(region));
+                            let region = world.regions.get_mut(region).unwrap();
+                            assert_eq!(region.test_regional_actor_feet(wire), Some(at));
+                            region.arm_regional_anchor(wire, id, BlockPos::new(to.x + 1, to.y, to.z));
+                            step_requested = true;
+                        } else {
+                            assert!(step_requested);
+                            assert_eq!(moved, 0);
+                            assert_eq!(
+                                world.regions.get(region).unwrap().test_regional_actor_feet(wire),
+                                None
+                            );
+                            departed = true;
                         }
                     }
                     RegionalActorDeparture::Expire => {
@@ -6134,9 +6169,12 @@ mod tests {
                 !owner.is_finished(),
                 "creator socket disconnected during portal travel"
             );
-        } else if departure == RegionalActorDeparture::Expire {
-            assert!(departed);
-            assert_eq!(moved, 1);
+        } else if matches!(
+            departure,
+            RegionalActorDeparture::Expire | RegionalActorDeparture::ExpireArmed
+        ) {
+            assert!(departed && step_requested);
+            assert_eq!(moved, usize::from(departure == RegionalActorDeparture::Expire));
             assert_eq!(game.index[&creator], game.index[&watcher.unwrap()]);
             assert!(!owner.is_finished() && !viewer.is_finished());
         } else if departure == RegionalActorDeparture::WatcherRoundTrip {
@@ -6221,6 +6259,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_stationary_actor_expires_once_with_both_sockets_live() {
         regional_stationary_actor_socket(ProtocolVersion::V1_21_11, RegionalActorDeparture::Expire).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_expiry_precedes_armed_anchor() {
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_11, RegionalActorDeparture::ExpireArmed)
+            .await;
     }
 
     #[test]
