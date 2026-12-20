@@ -3727,7 +3727,12 @@ pub fn find_pregen_spawn_nearby(source: &Path, selected: &str, coords: [i32; 3])
 }
 
 /// Inspect one potential selected-stage Nether target in a stopped Java world.
-pub fn inspect_pregen_nether_gap(source: &Path, x: i32, z: i32) -> Result<String, String> {
+pub fn inspect_pregen_nether_gap(
+    source: &Path,
+    x: i32,
+    z: i32,
+    compare_scratch: bool,
+) -> Result<String, String> {
     use super::world_disk::WorldDisk;
     use morecore_types::ChunkPos;
 
@@ -3760,6 +3765,7 @@ pub fn inspect_pregen_nether_gap(source: &Path, x: i32, z: i32) -> Result<String
     }
     let mut saved = 0;
     let mut faces = Vec::with_capacity(4);
+    let mut inward = Vec::with_capacity(4);
     for dz in -1..=1 {
         for dx in -1..=1 {
             if (dx, dz) == (0, 0) {
@@ -3793,12 +3799,71 @@ pub fn inspect_pregen_nether_gap(source: &Path, x: i32, z: i32) -> Result<String
                 }
             }
             faces.push(format!("{side}={air}/{} air", 16 * dimension.height()));
+            if compare_scratch {
+                inward.push((side, fixed_x, fixed_z, neighbor));
+            }
         }
     }
+    let comparison = if compare_scratch && !inward.is_empty() {
+        let scratch =
+            crate::offline_nether_batch::stage_selected_nether_stages_preview(seed, ChunkPos::new(x, z), 1)
+                .map_err(|error| format!("Scratch preview unavailable: {error:?}"))?;
+        let mut results = Vec::with_capacity(inward.len());
+        for (side, fixed_x, fixed_z, neighbor) in inward {
+            let mismatch = nether_gap_face_mismatches(&scratch.center, neighbor.chunk(), fixed_x, fixed_z);
+            results.push(format!("{side}={mismatch}/{}", 16 * dimension.height()));
+        }
+        format!(
+            " Scratch-to-saved adjacent air/non-air differences: {}. Selected stages only; adjacent cells need not match and these counts do not validate a seam.",
+            results.join(", ")
+        )
+    } else if compare_scratch {
+        " Scratch comparison skipped: no saved cardinal faces.".into()
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "Nether chunk {x} {z}: absent; seed {seed}; verified saved neighbors {saved}/8. Inward saved faces: {}. Coverage alone does not establish seam compatibility or vanilla parity. No generation or writes.\n",
+        "Nether chunk {x} {z}: absent; seed {seed}; verified saved neighbors {saved}/8. Inward saved faces: {}. Coverage alone does not establish seam compatibility or vanilla parity. No writes.{comparison}\n",
         faces.join(", "),
     ))
+}
+
+fn nether_gap_face_mismatches(
+    scratch: &morecore_world::chunk::Chunk,
+    neighbor: &morecore_world::chunk::Chunk,
+    fixed_x: Option<i32>,
+    fixed_z: Option<i32>,
+) -> usize {
+    let dimension = morecore_types::Dimension::Nether;
+    let mut mismatch = 0;
+    for y in dimension.min_y()..dimension.min_y() + dimension.height() as i32 {
+        for h in 0..16 {
+            let neighbor_air = neighbor
+                .block(fixed_x.unwrap_or(h), y, fixed_z.unwrap_or(h))
+                .is_air();
+            let scratch_air = scratch
+                .block(fixed_x.map_or(h, |x| 15 - x), y, fixed_z.map_or(h, |z| 15 - z))
+                .is_air();
+            mismatch += usize::from(neighbor_air != scratch_air);
+        }
+    }
+    mismatch
+}
+
+#[cfg(test)]
+#[test]
+fn nether_gap_comparison_uses_opposite_inward_faces() {
+    use morecore_types::ChunkPos;
+    use morecore_world::chunk::Chunk;
+    let mut scratch = Chunk::new(ChunkPos::new(1, 0), 0, 128, FlatSettings::default().biome);
+    let mut neighbor = Chunk::new(ChunkPos::new(0, 0), 0, 128, FlatSettings::default().biome);
+    let solid = BlockState::parse("minecraft:netherrack").unwrap();
+    scratch.set_block(0, 60, 2, solid);
+    scratch.set_block(15, 60, 4, solid);
+    neighbor.set_block(15, 60, 2, solid);
+    assert_eq!(nether_gap_face_mismatches(&scratch, &neighbor, Some(15), None), 0);
+    neighbor.set_block(15, 61, 2, solid);
+    assert_eq!(nether_gap_face_mismatches(&scratch, &neighbor, Some(15), None), 1);
 }
 
 /// Report the native terrain guard for one coordinate without importing a world.
@@ -7205,13 +7270,13 @@ mod tests {
         }
         let nether_region = vanilla.0.join("DIM-1/region/r.0.0.mca");
         let nether_before = fs::read(&nether_region).unwrap();
-        let gap = inspect_pregen_nether_gap(&vanilla.0, 1, 0).unwrap();
+        let gap = inspect_pregen_nether_gap(&vanilla.0, 1, 0, false).unwrap();
         assert!(
             gap.contains("absent; seed -42; verified saved neighbors 1/8"),
             "{gap}"
         );
         assert!(
-            inspect_pregen_nether_gap(&vanilla.0, 0, 0)
+            inspect_pregen_nether_gap(&vanilla.0, 0, 0, false)
                 .unwrap()
                 .contains(": present")
         );
@@ -7224,22 +7289,43 @@ mod tests {
             )),
             "{gap}"
         );
-        let other_side = inspect_pregen_nether_gap(&vanilla.0, -1, 0).unwrap();
+        let other_side = inspect_pregen_nether_gap(&vanilla.0, -1, 0, false).unwrap();
         assert!(
             other_side.contains(&format!("east={}/{} air", cells - 2, cells)),
             "{other_side}"
         );
+        let compared = inspect_pregen_nether_gap(&vanilla.0, 1, 0, true).unwrap();
+        let counts = compared
+            .split_once("Scratch-to-saved adjacent air/non-air differences: west=")
+            .unwrap_or_else(|| panic!("{compared}"))
+            .1;
+        let (mismatch, suffix) = counts.split_once('/').unwrap();
+        assert!((1..=cells).contains(&mismatch.parse::<u32>().unwrap()));
+        assert!(suffix.starts_with(&format!("{cells}. Selected stages only;")));
+        assert!(compared.contains("these counts do not validate a seam"));
+        let present = inspect_pregen_nether_gap(&vanilla.0, 0, 0, true).unwrap();
+        assert!(present.contains(": present") && !present.contains("Scratch"));
+        let empty = inspect_pregen_nether_gap(&vanilla.0, 2, 0, true).unwrap();
+        assert!(empty.contains("Scratch comparison skipped: no saved cardinal faces."));
         assert_eq!(fs::read(&nether_region).unwrap(), nether_before);
         assert!(!vanilla.0.join("DIM-1/region/r.-1.-1.mca").exists());
         assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
         let invalid_region = vanilla.0.join("DIM-1/region/r.1.0.mca");
         fs::write(&invalid_region, b"invalid").unwrap();
         assert!(
-            inspect_pregen_nether_gap(&vanilla.0, 32, 0)
+            inspect_pregen_nether_gap(&vanilla.0, 32, 0, true)
                 .unwrap_err()
                 .contains("Cannot verify Nether chunk 32 0")
         );
         assert_eq!(fs::read(&invalid_region).unwrap(), b"invalid");
+        assert!(
+            inspect_pregen_nether_gap(&vanilla.0, 31, 0, true)
+                .unwrap_err()
+                .contains("Cannot verify Nether chunk 32")
+        );
+        assert_eq!(fs::read(&invalid_region).unwrap(), b"invalid");
+        assert_eq!(fs::read(&nether_region).unwrap(), nether_before);
+        assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
         fs::remove_file(invalid_region).unwrap();
         assert!(import_flat_overworld(&vanilla.0, &destination).is_err());
         let mut disk = WorldDisk::open(&vanilla.0).unwrap();

@@ -307,7 +307,7 @@ fn main() {
         Some("world-check-nether-gap") => {
             fn usage() -> ! {
                 eprintln!(
-                    "Usage: morecore world-check-nether-gap <chunk-X> <chunk-Z> <stopped-source-world>"
+                    "Usage: morecore world-check-nether-gap <chunk-X> <chunk-Z> <stopped-source-world> [--compare-scratch]"
                 );
                 std::process::exit(2)
             }
@@ -317,10 +317,22 @@ fn main() {
                     .unwrap_or_else(|| usage())
             };
             let (x, z) = (coord(), coord());
-            let (Some(source), None) = (args.next(), args.next()) else {
+            let Some(source) = args.next() else {
                 usage();
             };
-            Some(morecore_server::game::persistent_level::inspect_pregen_nether_gap(Path::new(&source), x, z))
+            let compare = match (args.next(), args.next()) {
+                (None, None) => false,
+                (Some(flag), None) if flag == "--compare-scratch" => true,
+                _ => usage(),
+            };
+            Some(
+                morecore_server::game::persistent_level::inspect_pregen_nether_gap(
+                    Path::new(&source),
+                    x,
+                    z,
+                    compare,
+                ),
+            )
         }
         Some("world-check-edit") => {
             fn usage() -> ! {
