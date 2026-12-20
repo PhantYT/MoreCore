@@ -73,6 +73,12 @@ public final class PaperPinnedVaultProbe {
             PaperOwnedTickScheduler ticks;
             PaperOwnedPluginManager plugins;
             boolean permissionFixture; // Enabled only during the one-shot read-only probe.
+            SelfPermissionSnapshot selfPermission;
+            void requireSelfPermission(SelfPermissionSnapshot expected) {
+                serviceView();
+                if (worker || selfPermission != expected || Thread.currentThread() != primary)
+                    throw new IllegalStateException("No matching self permission snapshot");
+            }
             void requirePermissionFixture() {
                 serviceView();
                 if (worker || !permissionFixture || Thread.currentThread() != primary)
@@ -104,9 +110,15 @@ public final class PaperPinnedVaultProbe {
                     case "getPluginCommand" -> scope.owner == null ? null :
                         (PluginCommand) commands.forOwner(scope.owner, (String) values[0]);
                     case "getPlayer" -> {
-                        scope.requirePermissionFixture();
                         if (!java.util.Arrays.equals(method.getParameterTypes(), new Class<?>[] {String.class}))
                             throw new UnsupportedOperationException("Only a string snapshot lookup is admitted");
+                        if (scope.selfPermission != null) {
+                            final var request = scope.selfPermission;
+                            scope.requireSelfPermission(request);
+                            yield selfPermissionPlayer(api, (String) values[0], request,
+                                () -> scope.requireSelfPermission(request));
+                        }
+                        scope.requirePermissionFixture();
                         yield permissionFixturePlayer(api, (String) values[0], scope::requirePermissionFixture);
                     }
                     case "getName" -> "MoreCorePinnedVaultProbe";
@@ -248,6 +260,32 @@ public final class PaperPinnedVaultProbe {
                             server.getPlayer("fixture-miner");
                             throw new AssertionError("Snapshot lookup after closure admitted");
                         } catch (IllegalStateException expected) { }
+                        org.bukkit.entity.Player previous = null;
+                        for (boolean allowed : new boolean[] {true, false, true}) {
+                            var snapshot = new SelfPermissionSnapshot(allowed);
+                            scope.selfPermission = snapshot;
+                            try {
+                                if (previous != null) {
+                                    try {
+                                        previous.hasPermission("vault.admin");
+                                        throw new AssertionError("Previous lookup survived a new snapshot");
+                                    } catch (IllegalStateException expected) { }
+                                }
+                                if (readSelfPermission(loader, plugin, retainedView) != allowed)
+                                    throw new AssertionError("Genuine Vault returned a different self permission");
+                                previous = server.getPlayer(SELF_PERMISSION_PLAYER);
+                                if (previous == null || previous.hasPermission("vault.update") ||
+                                        server.getPlayer("fixture-miner") != null)
+                                    throw new AssertionError("Self permission snapshot exposed other data");
+                            } finally {
+                                scope.selfPermission = null;
+                            }
+                        }
+                        try {
+                            previous.hasPermission("vault.admin");
+                            throw new AssertionError("Self permission survived its request");
+                        } catch (IllegalStateException expected) { }
+                        System.out.println("PASS: genuine Vault reads a fixed request-scoped self permission; stale players refused");
                         probeEconomy = readOnlyEconomyProbe(loader, plugin, retainedView, commands, op, output);
                         }
                     } finally {
@@ -294,6 +332,40 @@ public final class PaperPinnedVaultProbe {
         }
         System.out.println("PASS: pinned genuine Vault command and lifecycle");
     }
+    private static final String SELF_PERMISSION_PLAYER = "fixture-self";
+    private record SelfPermissionSnapshot(boolean allowed) { }
+
+    private static org.bukkit.entity.Player selfPermissionPlayer(ClassLoader api, String name,
+            SelfPermissionSnapshot request, Runnable gate) {
+        if (!SELF_PERMISSION_PLAYER.equals(name)) return null;
+        var player = org.bukkit.entity.Player.class;
+        return player.cast(Proxy.newProxyInstance(api, new Class<?>[] {player}, (self, method, values) -> {
+            gate.run();
+            if (method.equals(player.getMethod("hasPermission", String.class)))
+                return request.allowed() && "vault.admin".equals(values[0]);
+            throw new UnsupportedOperationException("Not a self permission snapshot method: " + method.getName());
+        }));
+    }
+
+    private static boolean readSelfPermission(ClassLoader loader, JavaPlugin plugin, ServicesManager view)
+            throws ReflectiveOperationException {
+        var permission = Class.forName("net.milkbowl.vault.permission.Permission", false, loader);
+        var selected = requireSuperPerms(loader, plugin, view, permission);
+        var has = permission.getMethod("playerHas", String.class, String.class, String.class);
+        return (boolean) has.invoke(selected, "fixture-world", SELF_PERMISSION_PLAYER, "vault.admin");
+    }
+
+    private static Object requireSuperPerms(ClassLoader loader, JavaPlugin plugin, ServicesManager view,
+            Class<?> permission) {
+        var provider = view.getRegistration(permission);
+        if (permission.getClassLoader() != loader || provider == null || provider.getPlugin() != plugin ||
+                provider.getProvider().getClass().getClassLoader() != loader ||
+                !provider.getProvider().getClass().getName().equals(
+                    "net.milkbowl.vault.permission.plugins.Permission_SuperPerms"))
+            throw new AssertionError("Expected genuine registered Vault SuperPerms");
+        return provider.getProvider();
+    }
+
     /** Immutable, temporary probe records, never live players or an operator-rights route. */
     private static org.bukkit.entity.Player permissionFixturePlayer(ClassLoader api, String name, Runnable gate) {
         final var permission = "fixture-miner".equals(name) ? java.util.Set.of("fixture.mine") :
@@ -311,13 +383,7 @@ public final class PaperPinnedVaultProbe {
     private static org.bukkit.entity.Player readOnlyPermissionProbe(ClassLoader loader, JavaPlugin plugin,
             ServicesManager view, Server server) throws ReflectiveOperationException {
         var permission = Class.forName("net.milkbowl.vault.permission.Permission", false, loader);
-        var provider = view.getRegistration(permission);
-        if (permission.getClassLoader() != loader || provider == null || provider.getPlugin() != plugin ||
-                provider.getProvider().getClass().getClassLoader() != loader ||
-                !provider.getProvider().getClass().getName().equals(
-                    "net.milkbowl.vault.permission.plugins.Permission_SuperPerms"))
-            throw new AssertionError("Expected genuine registered Vault SuperPerms");
-        var selected = provider.getProvider();
+        var selected = requireSuperPerms(loader, plugin, view, permission);
         var has = permission.getMethod("playerHas", String.class, String.class, String.class);
         if (!Boolean.TRUE.equals(has.invoke(selected, "fixture-world", "fixture-miner", "fixture.mine")) ||
                 !Boolean.FALSE.equals(has.invoke(selected, "fixture-world", "fixture-miner", "fixture.admin")) ||
