@@ -6196,12 +6196,26 @@ mod tests {
                             }
                         } else if ready && Some(region) != handed_off && region != origin {
                             handoff_settle += 1;
+                            if departure == RegionalActorDeparture::SameWorldHandoff {
+                                let wire = actor.load(Ordering::Acquire);
+                                let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                                let origin = world.regions.get_mut(origin).unwrap();
+                                assert_eq!(origin.test_regional_actor_feet(wire), Some(at));
+                                if handoff_settle == 1 {
+                                    let anchor = BlockPos::new(at.x + 2, at.y, at.z);
+                                    assert_eq!(at.chunk(), anchor.chunk());
+                                    origin.arm_regional_anchor(wire, id, anchor);
+                                } else {
+                                    assert!(origin.take_regional_anchor_step(game.tick).is_none());
+                                    assert_eq!(moved, 0);
+                                }
+                            }
                             if handoff_settle == 20 {
                                 if departure == RegionalActorDeparture::BridgeSplit {
                                     assert_eq!((end.x - start.x, end.z - start.z), (4, 0));
                                     let middle = SectionPos::new(start.x + 2, start.z);
-                                    assert!(world.regions.owner_of(middle).is_none());
                                     let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                                    assert!(world.regions.owner_of(middle).is_none());
                                     let sections = &mut world.regions.get_mut(origin).unwrap().sections;
                                     // A unique cardinal bridge; retain both stubs after removing the middle.
                                     for x in start.x + 1..end.x {
