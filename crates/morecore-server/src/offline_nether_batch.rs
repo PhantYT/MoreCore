@@ -1320,6 +1320,16 @@ mod selected_stages_tests {
             seams: 0,
             digest: 0,
         };
+        // The Java reference authenticates the per-stage write stream below.
+        // Independently verify its ordered overlay is exactly the terrain handed
+        // back to callers, including every untouched original coordinate.
+        let mut final_writes = std::collections::BTreeMap::new();
+        let mut stage_write = |[x, y, z]: [i32; 3], material| {
+            if x.div_euclid(16) == pos.x && z.div_euclid(16) == pos.z {
+                assert!((0..128).contains(&y));
+                final_writes.insert((x.rem_euclid(16), y, z.rem_euclid(16)), material);
+            }
+        };
         r.section("delta");
         for s in early.delta.searches {
             r.scan(s.x, s.z, s.height);
@@ -1327,6 +1337,7 @@ mod selected_stages_tests {
         for call in early.delta.attempts {
             r.candidate(call.origin, call.biome_accepted);
             for w in call.writes {
+                stage_write(w.at, w.state.block().name);
                 r.write(w.at, i32::from(w.state.block().name == "lava"));
             }
         }
@@ -1340,6 +1351,16 @@ mod selected_stages_tests {
             for call in run.attempts {
                 r.candidate(call.origin, call.biome_accepted);
                 for at in call.writes {
+                    stage_write(
+                        at,
+                        match state {
+                            2 => "basalt",
+                            3 => "blackstone",
+                            4 => "nether_gold_ore",
+                            5 => "nether_quartz_ore",
+                            _ => unreachable!(),
+                        },
+                    );
                     r.write(at, state);
                 }
             }
@@ -1349,6 +1370,7 @@ mod selected_stages_tests {
         for call in ores.magma {
             r.candidate(call.origin, true);
             for at in call.writes {
+                stage_write(at, "magma_block");
                 r.write(at, 0);
             }
         }
@@ -1364,10 +1386,33 @@ mod selected_stages_tests {
             for call in run.attempts {
                 r.candidate(call.origin, call.biome_accepted);
                 for at in call.writes {
+                    stage_write(
+                        at,
+                        match state {
+                            2 => "basalt",
+                            3 => "blackstone",
+                            4 => "nether_gold_ore",
+                            5 => "nether_quartz_ore",
+                            _ => unreachable!(),
+                        },
+                    );
                     r.write(at, state);
                 }
             }
             r.end(run.random.next_u64());
+        }
+        assert!(!final_writes.is_empty());
+        for y in 0..128 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let actual = center.block(x, y, z);
+                    if let Some(material) = final_writes.get(&(x, y, z)) {
+                        assert_eq!(actual.block().name, *material, "write at {x},{y},{z}");
+                    } else {
+                        assert_eq!(actual, before.block(x, y, z), "untouched {x},{y},{z}");
+                    }
+                }
+            }
         }
         let old = before.block_light();
         let new = center.block_light();
