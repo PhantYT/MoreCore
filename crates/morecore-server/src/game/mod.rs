@@ -5086,6 +5086,7 @@ mod tests {
         BridgeSplit,
         EndPortal,
         WatcherRoundTrip,
+        Expire,
     }
 
     /// Local fixture login, leaving any buffered Play packets with the caller.
@@ -5693,6 +5694,7 @@ mod tests {
         let mut creator = None;
         let mut watcher = None;
         let mut watcher_phase = 0;
+        let mut actor_expires_at = None;
         let mut admitted = false;
         let mut departed = false;
         let mut handed_off = None;
@@ -5727,6 +5729,9 @@ mod tests {
                     let allocated = game.admit_live_stationary_regional_fixture(id, at).unwrap();
                     actor.store(allocated, Ordering::Release);
                     creator = Some(id);
+                    if departure == RegionalActorDeparture::Expire {
+                        actor_expires_at = Some(game.tick + 2_400);
+                    }
                     watcher = Some(watching);
                     admitted = true;
                 }
@@ -5783,6 +5788,31 @@ mod tests {
                                 departed = true;
                             }
                             _ => assert!(spawn <= 2 && removal <= 1),
+                        }
+                    }
+                    RegionalActorDeparture::Expire => {
+                        let expiry = actor_expires_at.unwrap();
+                        assert!(!owner.is_finished() && !viewer.is_finished());
+                        let (_, region) = game.index[&id];
+                        let actor_present = game.worlds[Dimension::Overworld as usize]
+                            .as_ref()
+                            .unwrap()
+                            .regions
+                            .get(region)
+                            .unwrap()
+                            .has_regional_fixture();
+                        if game.tick < expiry - 1 {
+                            assert!(actor_present);
+                            assert_eq!((spawn, removal), (1, 0));
+                            // Advance game time without waiting two minutes. Ticks at the
+                            // expiry boundary still run the normal region and packet paths.
+                            game.tick = expiry - 2;
+                        } else if game.tick == expiry - 1 {
+                            assert!(actor_present);
+                            assert_eq!(removal, 0);
+                        } else {
+                            assert!(!actor_present);
+                            departed = true;
                         }
                     }
                     RegionalActorDeparture::EndPortal => {
@@ -5928,6 +5958,10 @@ mod tests {
                 !owner.is_finished(),
                 "creator socket disconnected during portal travel"
             );
+        } else if departure == RegionalActorDeparture::Expire {
+            assert!(departed);
+            assert_eq!(game.index[&creator], game.index[&watcher.unwrap()]);
+            assert!(!owner.is_finished() && !viewer.is_finished());
         } else if departure == RegionalActorDeparture::WatcherRoundTrip {
             assert_eq!(watcher_phase, 3);
             assert_eq!(game.index[&creator], game.index[&watcher.unwrap()]);
@@ -6005,6 +6039,11 @@ mod tests {
             RegionalActorDeparture::WatcherRoundTrip,
         )
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_stationary_actor_expires_once_with_both_sockets_live() {
+        regional_stationary_actor_socket(ProtocolVersion::V1_21_11, RegionalActorDeparture::Expire).await;
     }
 
     #[test]
