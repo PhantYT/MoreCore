@@ -264,6 +264,8 @@ def check(archive, java, runtime, paper):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--readiness", action="store_true",
+                        help="report disabled runtime readiness after all three static checks")
     parser.add_argument("--runtime", action="store_true", help="inspect the official shaded GitHub release")
     parser.add_argument("archive", type=Path)
     parser.add_argument("java", type=Path)
@@ -272,7 +274,17 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not args.runtime and (args.profile is not None or args.paper_api is not None):
         parser.error("--profile and --paper-api require --runtime")
+    if args.readiness and not (args.runtime and args.paper_api and args.profile):
+        parser.error("--readiness requires --runtime, --paper-api and --profile")
+    if args.readiness:
+        check_profile(args.profile.absolute())
     check(args.archive.absolute(), args.java.resolve(strict=True), args.runtime,
           args.paper_api.absolute() if args.paper_api is not None else None)
-    if args.profile is not None:
+    if args.profile is not None and not args.readiness:
         check_profile(args.profile.absolute())
+    if args.readiness:
+        print("READINESS: static pins, scheduler/listener ABI and config-only profile verified.")
+        print("RUNTIME: BLOCKED. Nothing was installed or enabled; static success is not admission.")
+        print("REQUIRED: genuine confined Server/getUnsafe bootstrap, then owned STARTUP, "
+              "reload/disable cleanup and a no-egress stock lifecycle proof under that profile.")
+        print("SCOPE: do not copy this profile to production or enable general Java plugin loading.")
