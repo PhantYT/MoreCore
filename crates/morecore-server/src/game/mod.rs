@@ -5201,7 +5201,14 @@ mod tests {
         true
     }
 
-    async fn capture_owned_command_loopback(deliver: bool) -> Vec<(&'static str, bool)> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum OwnedFixtureMode {
+        Capture,
+        SyntheticReplies,
+        PaperReplies,
+    }
+
+    async fn capture_owned_command_loopback(mode: OwnedFixtureMode) -> Vec<(&'static str, bool)> {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::packets::{PlayC2S, PlayS2C};
@@ -5248,6 +5255,7 @@ mod tests {
         );
         let (shutdown, shutdown_rx) = watch::channel(false);
         let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), &dir).unwrap();
+        let deliver = mode != OwnedFixtureMode::Capture;
         let (sent, captured) = crossbeam_channel::bounded(if deliver { 4 } else { 3 });
         game.owned_command_ingress = Some(sent);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -5313,27 +5321,62 @@ mod tests {
                 Report,
                 Handled
             ));
-            assert!(deliver_owned_fixture_reply(
-                &mut game,
-                &mut pending,
-                3,
-                Report,
-                Handled
-            ));
-            assert!(deliver_owned_fixture_reply(
-                &mut game,
-                &mut pending,
-                1,
-                Report,
-                Denied
-            ));
-            assert!(deliver_owned_fixture_reply(
-                &mut game,
-                &mut pending,
-                2,
-                Info,
-                Handled
-            ));
+            let mut replies = [(1, Report, Denied), (2, Info, Handled), (3, Report, Handled)];
+            if mode == OwnedFixtureMode::PaperReplies {
+                let requests = std::array::from_fn::<_, 4, _>(|index| {
+                    if index == 3 {
+                        // Retirement is a harness control, never a reply to the fourth Play command.
+                        return "4 vault-report retired".to_owned();
+                    }
+                    let ingress = observed[index];
+                    let role = if ingress.operator { "owner" } else { "guest" };
+                    format!("{} {} {role}", index + 1, ingress.label.as_str())
+                });
+                let mut worker = tokio::task::spawn_blocking(move || {
+                    owned_dialogue::run_owned_dialogue(requests.each_ref().map(String::as_str))
+                });
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+                let actual = loop {
+                    tokio::select! {
+                        report = &mut worker => break report.unwrap(),
+                        () = tokio::time::sleep(Duration::from_millis(50)) => {
+                            assert!(tokio::time::Instant::now() < deadline, "Paper fixture timed out");
+                            game.tick_once(None);
+                        }
+                    }
+                };
+                assert_eq!(actual.len(), 4);
+                assert_eq!(actual[3], "OWNED 4 UNKNOWN vault-report");
+                for (index, line) in actual[..3].iter().enumerate() {
+                    let mut fields = line.split(' ');
+                    assert_eq!(fields.next(), Some("OWNED"));
+                    let ticket: usize = fields.next().unwrap().parse().unwrap();
+                    assert_eq!(ticket, index + 1);
+                    let outcome = match fields.next() {
+                        Some("DENIED") => Denied,
+                        Some("HANDLED") => Handled,
+                        _ => panic!("unexpected Paper fixture outcome"),
+                    };
+                    let label = match fields.next() {
+                        Some("vault-info") => Info,
+                        Some("vault-report") => Report,
+                        _ => panic!("unexpected Paper fixture label"),
+                    };
+                    assert!(fields.next().is_none());
+                    replies[index] = (ticket, label, outcome);
+                }
+            }
+            // Transport delivery order is deliberately distinct from Java batch order.
+            for index in [2, 0, 1] {
+                let (ticket, label, outcome) = replies[index];
+                assert!(deliver_owned_fixture_reply(
+                    &mut game,
+                    &mut pending,
+                    ticket,
+                    label,
+                    outcome
+                ));
+            }
             assert!(!deliver_owned_fixture_reply(
                 &mut game,
                 &mut pending,
@@ -5410,7 +5453,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn owned_command_loopback_classifies_guest_and_operator() {
-        let observed = capture_owned_command_loopback(false).await;
+        let observed = capture_owned_command_loopback(OwnedFixtureMode::Capture).await;
         assert_eq!(
             observed,
             [
@@ -5423,13 +5466,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn owned_command_loopback_correlates_private_transport_replies() {
-        capture_owned_command_loopback(true).await;
+        capture_owned_command_loopback(OwnedFixtureMode::SyntheticReplies).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires pinned Paper API, dependency libraries, and JDK 21"]
     async fn owned_command_loopback_feeds_pinned_java_dialogue() {
-        let captured = capture_owned_command_loopback(false).await;
+        let captured = capture_owned_command_loopback(OwnedFixtureMode::Capture).await;
         let mut frames: Vec<_> = captured
             .into_iter()
             .enumerate()
@@ -5457,6 +5500,12 @@ mod tests {
                 "OWNED 4 UNKNOWN vault-report",
             ]
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires pinned Paper API, dependency libraries, and JDK 21"]
+    async fn owned_command_loopback_delivers_pinned_java_replies() {
+        capture_owned_command_loopback(OwnedFixtureMode::PaperReplies).await;
     }
 
     async fn regional_stationary_actor_socket(version: ProtocolVersion, departure: RegionalActorDeparture) {
