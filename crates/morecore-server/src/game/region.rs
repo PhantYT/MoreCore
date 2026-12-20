@@ -661,7 +661,7 @@ impl Region {
 
     /// Recheck caller-supplied creator identity and loaded terrain before moving.
     #[allow(dead_code)] // Not wired to the global diagnostic actor.
-    fn apply_checked_regional_passive_step(
+    pub(super) fn apply_checked_regional_passive_step(
         &mut self,
         id: i32,
         creator: PlayerId,
@@ -714,6 +714,14 @@ impl Region {
             .map(|mut actor| actor.take_retirement())
     }
 
+    #[cfg(test)]
+    pub(super) fn test_regional_actor_feet(&self, wire: i32) -> Option<BlockPos> {
+        self.passive_actors
+            .iter()
+            .find(|actor| actor.id == wire)
+            .map(PassiveMob::feet)
+    }
+
     /// At the resolved region barrier, retire expired actors and actors whose
     /// exact creator connection no longer belongs to the world. The caller
     /// owns that connection snapshot and must revoke visibility for the returned audiences.
@@ -721,11 +729,17 @@ impl Region {
         &mut self,
         mut retain: impl FnMut(PlayerId) -> bool,
         revoked: &mut Vec<(PlayerId, i32)>,
+        stepped: Option<i32>,
     ) {
         for actor in &mut self.passive_actors {
             actor.prune_fixture_viewers(&mut retain, revoked);
             for player in self.players.iter_mut() {
-                actor.sync(player, true, super::passive_fixture::ViewUpdate::Unchanged);
+                let update = if stepped == Some(actor.id) {
+                    super::passive_fixture::ViewUpdate::Step
+                } else {
+                    super::passive_fixture::ViewUpdate::Unchanged
+                };
+                actor.sync(player, true, update);
             }
         }
     }
