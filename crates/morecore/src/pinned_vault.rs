@@ -358,6 +358,73 @@ mod process_tests {
     use super::*;
     use std::io::BufRead;
 
+    #[derive(Clone, Copy)]
+    struct SelfPermissionRequest {
+        sequence: std::num::NonZeroU32,
+        allowed: bool,
+    }
+
+    impl SelfPermissionRequest {
+        fn frame(self) -> String {
+            format!("SELF-PERM {} {}", self.sequence, u8::from(self.allowed))
+        }
+
+        fn read(self, frame: &str) -> Option<bool> {
+            let (sequence, decision) = frame.strip_prefix("OK SELF-PERM ")?.split_once(' ')?;
+            if sequence != self.sequence.to_string() {
+                return None;
+            }
+            match decision {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => None,
+            }
+        }
+    }
+
+    #[test]
+    fn self_permission_reply_requires_exact_sequence_and_boolean() {
+        let request = SelfPermissionRequest {
+            sequence: 2_u32.try_into().unwrap(),
+            allowed: false,
+        };
+        assert_eq!(request.frame(), "SELF-PERM 2 0");
+        assert_eq!(request.read("OK SELF-PERM 2 0"), Some(false));
+        assert_eq!(request.read("OK SELF-PERM 2 1"), Some(true));
+        for wrong in [
+            "OK SELF-PERM 1 0",
+            "OK SELF-PERM 02 0",
+            "OK SELF-PERM 2 2",
+            "OK SELF-PERM 2 0 extra",
+            "OK SELF-PERM 2 0\r",
+            "OK SNAPSHOT 2 OK COMMAND 30",
+        ] {
+            assert_eq!(request.read(wrong), None);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires pinned Vault artifacts and local Linux worker confinement"]
+    fn supervised_pinned_vault_self_permission_round_trip() {
+        let artifacts = PathBuf::from(
+            std::env::var_os("MORECORE_TEST_VAULT_ARTIFACTS").expect("absolute pinned Vault artifacts"),
+        );
+        let active = Arc::new(AtomicBool::new(true));
+        let (lost, _closed) = crossbeam_channel::bounded(1);
+        let mut worker = ChildWorker::start(&artifacts, active, lost).expect("start supervised Vault");
+        for (sequence, allowed) in [(1_u32, true), (2, false), (3, true)] {
+            let request = SelfPermissionRequest {
+                sequence: sequence.try_into().unwrap(),
+                allowed,
+            };
+            let reply = worker.exchange(&request.frame(), EXCHANGE).unwrap();
+            assert_eq!(request.read(&reply), Some(allowed));
+        }
+        let info = worker.exchange("COMMAND vault-info OP 0", EXCHANGE).unwrap();
+        assert!(bind_host_snapshot(&info, 0).is_some());
+        worker.stop().expect("unregister Vault and reap the worker");
+    }
+
     #[test]
     fn forced_group_stop_cannot_leave_live_descendant() {
         let mut command = Command::new("/bin/sh");
