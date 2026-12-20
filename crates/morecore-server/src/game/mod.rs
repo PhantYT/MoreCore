@@ -5403,6 +5403,16 @@ mod tests {
             use FixtureOutcome::{Denied, Handled};
             use OwnedFixtureLabel::{Info, Report};
             let mut pending = observed.iter().copied().map(Some).collect::<Vec<_>>();
+            for invalid_ticket in [0, pending.len() + 1, usize::MAX] {
+                assert!(!deliver_owned_fixture_reply(
+                    &mut game,
+                    &mut pending,
+                    invalid_ticket,
+                    Info,
+                    Handled
+                ));
+            }
+            assert!(pending.iter().all(Option::is_some));
             assert!(!deliver_owned_fixture_reply(
                 &mut game,
                 &mut pending,
@@ -5527,6 +5537,36 @@ mod tests {
 
             // A pending success cannot outlive its original connection.
             game.remove_player(observed[3].id, "fixture disconnect", None);
+            // A replacement session has the same UUID but a different indexed ID.
+            let (mut replacement, mut replacement_decoder) = {
+                let replacement = tokio::spawn(async move {
+                    let (socket, _, decoder) =
+                        connect_fixture_play(addr, "fixtureop", ProtocolVersion::V1_21_11)
+                            .await
+                            .unwrap();
+                    (socket, decoder)
+                });
+                for _ in 0..500 {
+                    game.tick_once(None);
+                    if replacement.is_finished() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                timeout(Duration::from_secs(5), replacement)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+            let old = observed[3];
+            assert!(!game.index.contains_key(&old.id));
+            let replacement_id = game
+                .index
+                .keys()
+                .copied()
+                .find(|&id| game.player(id).profile.uuid == old.uuid)
+                .expect("replacement session indexed");
+            assert_ne!(replacement_id, old.id);
             assert!(!deliver_owned_fixture_reply(
                 &mut game,
                 &mut pending,
@@ -5535,6 +5575,38 @@ mod tests {
                 Handled
             ));
             assert!(pending[3].is_none());
+            assert!(!deliver_owned_fixture_reply(
+                &mut game,
+                &mut pending,
+                4,
+                Report,
+                Handled
+            ));
+            // Positive control proves the new socket drains this flush.
+            game.send_message(replacement_id, Text::literal("replacement-session-control"));
+            game.tick_once(None);
+            let mut bytes = [0; 8192];
+            timeout(Duration::from_secs(5), async {
+                loop {
+                    while let Some(packet) = replacement_decoder.next_packet().unwrap() {
+                        let mut reader = Reader::new(&packet);
+                        if Some(reader.varint().unwrap()) != PlayS2C::SystemChat.id(ProtocolVersion::V1_21_11)
+                        {
+                            continue;
+                        }
+                        let payload = String::from_utf8_lossy(reader.rest());
+                        assert!(!payload.contains("owned-transport "));
+                        if payload.contains("replacement-session-control") {
+                            return;
+                        }
+                    }
+                    let n = replacement.read(&mut bytes).await.unwrap();
+                    assert_ne!(n, 0);
+                    replacement_decoder.feed(&bytes[..n]);
+                }
+            })
+            .await
+            .expect("replacement socket did not receive control message");
         }
         if mode == OwnedFixtureMode::RegionalChickenDenied {
             // The same server-assigned operator sends a normal Play command.
