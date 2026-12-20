@@ -39,6 +39,13 @@ public final class BootstrapWitness extends org.bukkit.plugin.java.JavaPlugin im
     private int stage;
     private int taskRuns;
     private int enableEvents;
+    private int startupEvents;
+    public int startupEvents() { return startupEvents; }
+    public void started(org.bukkit.event.server.ServerLoadEvent event) {
+        if (event.getType() != org.bukkit.event.server.ServerLoadEvent.LoadType.STARTUP ||
+                !isEnabled() || stage != 2 || startupEvents++ != 0)
+            throw new AssertionError("expected a single active STARTUP callback");
+    }
     private int echoCalls;
     public int echoCalls() { return echoCalls; }
     public int enableEvents() { return enableEvents; }

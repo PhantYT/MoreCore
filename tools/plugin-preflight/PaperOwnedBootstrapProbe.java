@@ -118,6 +118,10 @@ public final class PaperOwnedBootstrapProbe {
                     var plugin = loader.loadClass(main, false, false, false).asSubclass(JavaPlugin.class)
                         .getConstructor().newInstance();
                     capability.seal(plugin);
+                    try {
+                        server.getUnsafe().createPluginLifecycleEventManager(plugin, () -> true);
+                        throw new AssertionError("constructor grant survived sealing");
+                    } catch (IllegalStateException expected) { }
                     if (plugin.getServer() != server || plugin.getDescription() != description
                             || plugin.getPluginMeta() != description || !(plugin.getPluginLoader() instanceof InertPluginLoader)
                             || plugin.getLogger() != logger || !plugin.getDataFolder().equals(new File(args[2])))
@@ -146,6 +150,20 @@ public final class PaperOwnedBootstrapProbe {
                     scope.plugins = new PaperOwnedPluginManager(plugin);
                     var retainedManager = scope.plugins.view();
                     var retainedView = scope.view;
+                    var startupType = org.bukkit.event.server.ServerLoadEvent.class;
+                    var startupHandlers = org.bukkit.event.server.ServerLoadEvent.getHandlerList();
+                    var startupCallback = plugin.getClass().getMethod("started", startupType);
+                    var startup = new org.bukkit.plugin.RegisteredListener((org.bukkit.event.Listener) plugin,
+                        (listener, event) -> {
+                            if (listener != plugin || Thread.currentThread() != primary ||
+                                    Thread.currentThread().getContextClassLoader() != loader)
+                                throw new AssertionError("foreign startup delivery");
+                            try {
+                                startupCallback.invoke(plugin, startupType.cast(event));
+                            } catch (ReflectiveOperationException error) {
+                                throw new org.bukkit.event.EventException(error);
+                            }
+                        }, org.bukkit.event.EventPriority.MONITOR, plugin, false);
                     try {
                         commands.stage(plugin, List.of(
                             new BukkitCommandsHost.Declaration("vault-info", "vault.admin", true),
@@ -181,6 +199,19 @@ public final class PaperOwnedBootstrapProbe {
                         if (!taskRuns.invoke(plugin).equals(1)) throw new AssertionError("first host tick");
                         scope.ticks.tick();
                         if (!taskRuns.invoke(plugin).equals(2)) throw new AssertionError("next tick deferral");
+                        // Trusted fixture only: never publish a new PluginManager registration route.
+                        if (startupHandlers.getRegisteredListeners().length != 0)
+                            throw new AssertionError("unexpected startup listener");
+                        startupHandlers.register(startup);
+                        var startupEvent = new org.bukkit.event.server.ServerLoadEvent(
+                            org.bukkit.event.server.ServerLoadEvent.LoadType.STARTUP);
+                        var startupListeners = startupHandlers.getRegisteredListeners();
+                        if (startupListeners.length != 1 || startupListeners[0] != startup ||
+                                startupListeners[0].getPlugin() != plugin)
+                            throw new AssertionError("startup registration identity");
+                        startupListeners[0].callEvent(startupEvent);
+                        if (!plugin.getClass().getMethod("startupEvents").invoke(plugin).equals(1))
+                            throw new AssertionError("expected exactly one startup callback");
                         commands.publish(plugin);
                         var echoCalls = plugin.getClass().getMethod("echoCalls");
                         var exactArgs = new String[] {"alpha beta", "", "снег"};
@@ -218,6 +249,7 @@ public final class PaperOwnedBootstrapProbe {
                                 !java.util.Arrays.equals(exactArgs, new String[] {"alpha beta", "", "снег"}))
                             throw new AssertionError("owned echo argv, invocation count or copy");
                     } finally {
+                        startupHandlers.unregister(startup);
                         commands.retire(plugin);
                         try {
                             if (plugin.isEnabled()) plugin.setEnabled(false);
@@ -230,6 +262,9 @@ public final class PaperOwnedBootstrapProbe {
                         }
                     }
                     if (plugin.isEnabled() || !stage.invoke(plugin).equals(3)) throw new AssertionError("disable");
+                    if (startupHandlers.getRegisteredListeners().length != 0 ||
+                            !plugin.getClass().getMethod("startupEvents").invoke(plugin).equals(1))
+                        throw new AssertionError("startup listener survived retirement");
                     expect(commands.dispatch(op, "vault-info", empty), BukkitCommandsHost.Result.UNKNOWN);
                     if (dialogue) fixtureFrame("4 vault-report retired");
                     expect(commands.dispatch(op, "vault-report", new String[] {"alpha beta", "", "снег"}),
@@ -256,6 +291,7 @@ public final class PaperOwnedBootstrapProbe {
                 }
             }
         }
+        System.out.println("PASS: same owned Paper constructor and STARTUP callback; grant and listener retired");
         System.out.println("PASS: official Paper API normal constructor, binding, owned command/service/scheduler/event/permission ABI and retirement");
     }
     private static void expect(BukkitCommandsHost.Result actual, BukkitCommandsHost.Result expected) {
