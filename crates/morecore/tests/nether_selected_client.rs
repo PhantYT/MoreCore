@@ -58,3 +58,39 @@ fn selected_nether_client_decodes_native_fixture_without_a_world() {
         "PASS 1.21.11 generated Nether client: 65536 block states, 73728 native light cells, walkable fixture floor."
     );
 }
+
+#[test]
+fn nether_gap_cli_rejects_invalid_input_without_creating_world() {
+    // All calls use the binary entry point, not just the gap inspection API.
+    let world = std::env::temp_dir().join(format!(
+        "morecore-nether-gap-cli-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    assert!(!world.exists());
+
+    for (x, flag, code, error) in [
+        ("wat", None, 2, "Usage: morecore world-check-nether-gap"),
+        (
+            "0",
+            Some("--unknown"),
+            2,
+            "Usage: morecore world-check-nether-gap",
+        ),
+        ("1874998", Some("--compare-scratch"), 1, "leave no room"),
+        ("-1", Some("--compare-scratch"), 1, "World operation failed:"),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_morecore"));
+        command.args(["world-check-nether-gap", x, "-16"]).arg(&world);
+        command.args(flag);
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(error), "unexpected diagnostic: {stderr}");
+        assert!(!world.exists());
+    }
+}
