@@ -4540,6 +4540,65 @@ mod tests {
     }
 
     #[test]
+    fn regional_passive_checked_step_survives_section_prune_and_target_obstruction() {
+        use super::super::{
+            passive_fixture::{Species, Step},
+            regions::Regionizer,
+            world::WorldInfo,
+        };
+        use morecore_world::FlatSettings;
+
+        let west = BlockPos::new(-1, 4, 0);
+        let east = BlockPos::new(0, 4, 0);
+        let source = SectionPos::of(west.chunk());
+        let target = SectionPos::of(east.chunk());
+        let mut world = Regionizer::<Region>::new(false);
+        let id = world.create();
+        world.get_mut(id).unwrap().sections.add_ref(source);
+        world.resolve(1);
+        let region = world.get_mut(id).unwrap();
+        let flat = WorldInfo::flat_overworld(FlatSettings::default());
+        assert!(region.chunks.load(west.chunk(), 2, &flat));
+        assert!(
+            region
+                .admit_passive_actor(PassiveMob::new(42, 7, west, 100, Species::Chicken, 1))
+                .is_ok()
+        );
+        region.sections.remove_ref(source);
+        assert!(!region.apply_checked_regional_passive_step(42, 7, (west, east), Step::East, 200));
+        assert_eq!(region.passive_actors[0].feet(), west);
+
+        let other = world.create();
+        world.get_mut(other).unwrap().sections.add_ref(target);
+        world.resolve(200);
+        let owner = world.owner_of(source).unwrap();
+        assert_eq!(world.owner_of(target), Some(owner));
+        let region = world.get_mut(owner).unwrap();
+        assert!(region.chunks.load(east.chunk(), 2, &flat));
+        assert!(!region.apply_checked_regional_passive_step(42, 7, (east, west), Step::East, 201));
+        assert!(region.apply_checked_regional_passive_step(42, 7, (west, east), Step::East, 201));
+        region.sections.remove_ref(target);
+        world.resolve(401);
+        assert_eq!(world.owner_of(source), None);
+        let owner = world.owner_of(target).unwrap();
+        let region = world.get_mut(owner).unwrap();
+        let next = BlockPos::new(1, 4, 0);
+        let head = BlockPos::new(1, 5, 0);
+        let stone = BlockState::parse("stone").unwrap();
+        assert_eq!(region.chunks.set_block(head, stone), Some(BlockState::AIR));
+        assert!(!region.apply_checked_regional_passive_step(42, 7, (east, next), Step::East, 402));
+        assert_eq!(region.passive_actors[0].feet(), east);
+        assert_eq!(region.chunks.set_block(head, BlockState::AIR), Some(stone));
+        // A refused move must not consume the exact in-tick step opportunity.
+        assert!(region.apply_checked_regional_passive_step(42, 7, (east, next), Step::East, 402));
+        let actor = region.withdraw_passive_actor(42).unwrap();
+        assert_eq!((actor.id, actor.creator(), actor.feet()), (42, 7, next));
+        assert!(actor.expired(2500));
+        world.resolve(501);
+        assert_eq!(world.owner_of(target), None);
+    }
+
+    #[test]
     fn regional_passive_pin_survives_prune_until_exact_withdrawal() {
         use super::super::{passive_fixture::Species, regions::Regionizer};
 
