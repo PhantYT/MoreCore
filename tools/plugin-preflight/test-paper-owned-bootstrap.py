@@ -9,7 +9,10 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import runpy
+import stat
 import subprocess
+import sys
 import tempfile
 
 PAPER_SHA256 = "c577b181c11a8674310e56c92a91e31c010b7f04c9bd10b91c3be18374401070"
@@ -151,14 +154,101 @@ def copy_pinned(src, dst, sha):
     return dst
 
 
+# This entry point has no caller-supplied main class, plugin archive or JVM flags.
+def isolated_owned(root, outer, supervisor):
+    base = Path(__file__).resolve().parent
+    guards = runpy.run_path(str(base / "test-paper-pinned-vault.py"))
+    guards["arm_parent_death"](supervisor)
+    root_info = root.lstat()
+    if (root.parent != Path("/tmp") or not root.name.startswith("morecore-paper-owned-")
+            or not stat.S_ISDIR(root_info.st_mode) or stat.S_IMODE(root_info.st_mode) != 0o700
+            or root_info.st_uid != os.getuid() or root.resolve(strict=True) != root
+            or {p.name for p in root.iterdir()} != {"dev", "tmp", "probe", "lib", "lib64"}):
+        raise SystemExit("Expected private fixed owned stage")
+    probe = root / "probe"
+    if (probe.is_symlink() or not probe.is_dir()
+            or {p.name for p in probe.iterdir()} != {"host", "witness", "BootstrapWitness.java",
+                "paper.jar", "data", "bStats", *DEPENDENCIES}
+            or any(p.is_symlink() for p in probe.iterdir())
+            or any(not (root / name).is_dir() or (root / name).is_symlink()
+                for name in ("dev", "tmp"))
+            or any(not (root / name).is_symlink()
+                or os.readlink(root / name) != f"usr/{name}" for name in ("lib", "lib64"))):
+        raise SystemExit("Unexpected owned stage contents")
+    guards["PROFILE"]["require_isolated"](outer)
+    if any(stat.S_ISSOCK(os.fstat(fd).st_mode) for fd in (0, 1, 2)):
+        raise SystemExit("Inherited socket on stdio")
+    for fd in (int(name) for name in os.listdir("/proc/self/fd") if int(name) > 2):
+        try:
+            os.fstat(fd)
+        except OSError:
+            continue
+        raise SystemExit(f"Inherited descriptor: {fd}")
+    env = guards["ENV"]
+    jre = guards["JRE"]
+
+    def mount(*args):
+        subprocess.run(["/usr/bin/mount", *args], env=env, check=True, timeout=5)
+
+    mount("--make-rprivate", "/")
+    for source in ("/usr/lib", "/usr/lib64", "/usr/bin/setpriv", "/etc/java-21-openjdk"):
+        target = root / source.lstrip("/")
+        if Path(source).is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.touch()
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+        mount("--bind", source, str(target))
+        mount("-o", "remount,bind,ro,nosuid,nodev", str(target))
+    for dev in ("null", "random", "urandom"):
+        target = root / "dev" / dev
+        target.touch()
+        mount("--bind", f"/dev/{dev}", str(target))
+    paths = ["/probe/host", "/probe/paper.jar", *[f"/probe/{name}" for name in DEPENDENCIES]]
+    os.chroot(root)
+    os.chdir("/probe")
+    os.execve("/usr/bin/setpriv", ["setpriv", "--bounding-set=-all", "--inh-caps=-all",
+               "--ambient-caps=-all", "--no-new-privs", f"{jre}/bin/java", "-XX:-UsePerfData",
+               "-Djava.io.tmpdir=/tmp", "-Duser.home=/tmp", "-cp", ":".join(paths),
+               "PaperOwnedBootstrapProbe", "/probe/witness", "/probe/owned-placeholder.jar",
+               "/probe/data"], env)
+
+
+def launch_isolated(root, base):
+    guards = runpy.run_path(str(base / "test-paper-pinned-vault.py"))
+    result = subprocess.run(
+        ["/usr/bin/unshare", "-Urnm", "/usr/bin/python3", "-I", str(Path(__file__).resolve()),
+         "--isolated-child", str(root), os.readlink("/proc/self/ns/net"), str(os.getpid())],
+        env=guards["ENV"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, close_fds=True, preexec_fn=guards["inherit_parent_death"](),
+        check=False, timeout=30, text=True,
+    )
+    print(result.stdout, end="")
+    result.check_returncode()
+    if sum(line.startswith("PASS: fresh net:[") and line.endswith(", only loopback, IPv4/IPv6 unreachable")
+           for line in result.stdout.splitlines()) != 1:
+        raise SystemExit("Missing exact offline namespace proof")
+    marker = "PASS: same owned Paper constructor and STARTUP callback; grant and listener retired"
+    if result.stdout.splitlines().count(marker) != 1:
+        raise SystemExit("Missing exact owned STARTUP proof")
+
+
 def main():
+    if sys.argv[1:2] == ["--isolated-child"] and len(sys.argv) == 5:
+        isolated_owned(Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("jdk", type=Path)
     parser.add_argument("paper", type=Path)
     parser.add_argument("libs", type=Path)
     parser.add_argument("--startup-abi-only", action="store_true", help="run the owned Paper scheduler/STARTUP witness")
     parser.add_argument("--command-dialogue", action="store_true", help="run the fixed owned stdin dialogue")
+    parser.add_argument("--isolated-owned", action="store_true", help="run the fixed owned witness in an offline Linux namespace")
     args = parser.parse_args()
+    if args.isolated_owned and (args.startup_abi_only or args.command_dialogue):
+        parser.error("select only one fixture mode")
+    if args.isolated_owned and (sys.platform != "linux" or args.jdk.resolve() != Path("/usr/lib/jvm/java-21-openjdk-amd64")):
+        parser.error("the isolated fixture requires the system Linux JDK21")
     if args.command_dialogue and args.startup_abi_only:
         parser.error("select only one fixture mode")
     base = Path(__file__).resolve().parent
@@ -166,10 +256,26 @@ def main():
     java = args.jdk.resolve() / "bin" / ("java.exe" if os.name == "nt" else "java")
     env = {key: value for key, value in os.environ.items()
            if key not in {"CLASSPATH", "JDK_JAVA_OPTIONS", "JDK_JAVAC_OPTIONS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"}}
-    with tempfile.TemporaryDirectory(prefix="morecore-paper-owned-") as temp:
-        scratch = Path(temp)
+    with tempfile.TemporaryDirectory(prefix="morecore-paper-owned-",
+                                     dir="/tmp" if args.isolated_owned else None) as temp:
+        root = Path(temp)
+        scratch = root
+        if args.isolated_owned:
+            for directory in ("dev", "tmp", "probe"):
+                (root / directory).mkdir()
+            for directory in ("lib", "lib64"):
+                (root / directory).symlink_to(f"usr/{directory}")
+            scratch = root / "probe"
         def run(*cmd):
-            subprocess.run([str(x) for x in cmd], cwd=scratch, env=env, check=True, timeout=30)
+            if args.isolated_owned and cmd[0] == javac:
+                cmd = (java, "-XX:-UsePerfData", "-m", "jdk.compiler/com.sun.tools.javac.Main", *cmd[1:])
+            kwargs = {"env": env}
+            if args.isolated_owned:
+                guards = runpy.run_path(str(base / "test-paper-pinned-vault.py"))
+                kwargs = {"env": {"PATH": "/usr/bin:/bin", "LANG": "C", "HOME": str(root)},
+                          "stdin": subprocess.DEVNULL, "close_fds": True,
+                          "preexec_fn": guards["inherit_parent_death"]()}
+            subprocess.run([str(x) for x in cmd], cwd=scratch, check=True, timeout=30, **kwargs)
 
         paper = copy_pinned(args.paper, scratch / "paper.jar", PAPER_SHA256)
         libs = [copy_pinned(args.libs / name, scratch / name, pin) for name, pin in DEPENDENCIES.items()]
@@ -202,6 +308,9 @@ def main():
         (scratch / "data" / "config.yml").write_text("update-check: false\n", encoding="utf-8")
         (scratch / "bStats" / "config.yml").write_text(
             "enabled: false\nserverUuid: '00000000-0000-4000-8000-000000000001'\n", encoding="utf-8")
+        if args.isolated_owned:
+            launch_isolated(root, base)
+            return
         run(java, "-cp", os.pathsep.join([str(out), cp]), "PaperOwnedBootstrapProbe",
             witness, scratch / "owned-placeholder.jar", scratch / "data",
             *(["--command-dialogue"] if args.command_dialogue else []))
