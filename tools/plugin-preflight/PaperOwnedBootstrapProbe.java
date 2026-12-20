@@ -48,6 +48,64 @@ public final class PaperOwnedBootstrapProbe {
                 throw new java.io.IOException("unexpected owned command fixture frame");
     }
 
+    // Fixed first-party fixture only; does not add a PluginManager event route.
+    private static void cancellableRegistry(JavaPlugin owner) throws Exception {
+        var handlers = new org.bukkit.event.HandlerList();
+        var registry = new java.util.HashSet<String>();
+        var callbacks = new ArrayList<String>();
+        final class Change extends org.bukkit.event.Event implements org.bukkit.event.Cancellable {
+            final boolean reject;
+            final boolean removing;
+            private boolean cancelled;
+            Change(boolean reject, boolean removing) {
+                this.reject = reject;
+                this.removing = removing;
+            }
+            public org.bukkit.event.HandlerList getHandlers() { return handlers; }
+            public boolean isCancelled() { return cancelled; }
+            public void setCancelled(boolean value) { cancelled = value; }
+        }
+        var listener = (org.bukkit.event.Listener) owner;
+        var veto = new org.bukkit.plugin.RegisteredListener(listener, (who, raw) -> {
+            var change = (Change) raw;
+            if (who != listener || registry.contains("owned"))
+                throw new AssertionError("event observed a premature or stale entry");
+            callbacks.add("check");
+            if (change.reject) change.setCancelled(true);
+        }, org.bukkit.event.EventPriority.LOW, owner, false);
+        var accepted = new org.bukkit.plugin.RegisteredListener(listener, (who, raw) -> {
+            if (who != listener || ((Change) raw).isCancelled())
+                throw new AssertionError("cancelled event was delivered");
+            callbacks.add(((Change) raw).removing ? "removed" : "accepted");
+        }, org.bukkit.event.EventPriority.NORMAL, owner, true);
+        handlers.register(accepted); // Reverse insertion order: Paper sorts by priority.
+        try {
+            handlers.register(veto);
+            for (boolean reject : new boolean[] {true, false}) {
+                var change = new Change(reject, false);
+                for (var registered : change.getHandlers().getRegisteredListeners())
+                    registered.callEvent(change);
+                if (!change.isCancelled() && !registry.add("owned"))
+                    throw new AssertionError("duplicate registry entry");
+                if (registry.contains("owned") == reject)
+                    throw new AssertionError("registry admission did not honor cancellation");
+            }
+            if (!registry.remove("owned")) throw new AssertionError("missing accepted entry");
+            var removed = new Change(false, true);
+            for (var registered : removed.getHandlers().getRegisteredListeners())
+                registered.callEvent(removed);
+            if (!callbacks.equals(List.of("check", "check", "accepted", "check", "removed")))
+                throw new AssertionError(callbacks);
+        } finally {
+            registry.clear();
+            handlers.unregister(veto);
+            handlers.unregister(accepted);
+        }
+        if (handlers.getRegisteredListeners().length != 0 || !registry.isEmpty())
+            throw new AssertionError("registry fixture did not retire");
+        System.out.println("PASS: fixed owned Paper registry observes cancellation and removal order");
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length != 3 && (args.length != 4 || !args[3].equals("--command-dialogue")))
             throw new IllegalArgumentException("unexpected fixture arguments");
@@ -241,6 +299,7 @@ public final class PaperOwnedBootstrapProbe {
                             Thread.currentThread().setContextClassLoader(loader);
                         }
                         if (!output.equals(List.of("owned permission service"))) throw new AssertionError(output);
+                        if (!dialogue) cancellableRegistry(plugin);
                         if (dialogue) fixtureFrame("3 vault-report owner");
                         expect(commands.dispatch(op, "vault-report", exactArgs), BukkitCommandsHost.Result.HANDLED);
                         if (dialogue) System.out.println("OWNED 3 HANDLED vault-report");
