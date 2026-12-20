@@ -3759,15 +3759,45 @@ pub fn inspect_pregen_nether_gap(source: &Path, x: i32, z: i32) -> Result<String
         ));
     }
     let mut saved = 0;
+    let mut faces = Vec::with_capacity(4);
     for dz in -1..=1 {
         for dx in -1..=1 {
-            if (dx, dz) != (0, 0) && read(x + dx, z + dz)?.is_some() {
-                saved += 1;
+            if (dx, dz) == (0, 0) {
+                continue;
             }
+            let neighbor = read(x + dx, z + dz)?;
+            saved += usize::from(neighbor.is_some());
+            // Only cardinal neighbors share a face; sample their inward side.
+            let (side, fixed_x, fixed_z) = match (dx, dz) {
+                (0, -1) => ("north", None, Some(15)),
+                (-1, 0) => ("west", Some(15), None),
+                (1, 0) => ("east", Some(0), None),
+                (0, 1) => ("south", None, Some(0)),
+                _ => continue,
+            };
+            let Some(neighbor) = neighbor else {
+                faces.push(format!("{side}=missing"));
+                continue;
+            };
+            let chunk = neighbor.chunk();
+            let min_y = dimension.min_y();
+            let max_y = min_y + dimension.height() as i32;
+            let mut air = 0;
+            for y in min_y..max_y {
+                for horizontal in 0..16 {
+                    air += usize::from(
+                        chunk
+                            .block(fixed_x.unwrap_or(horizontal), y, fixed_z.unwrap_or(horizontal))
+                            .is_air(),
+                    );
+                }
+            }
+            faces.push(format!("{side}={air}/{} air", 16 * dimension.height()));
         }
     }
     Ok(format!(
-        "Nether chunk {x} {z}: absent; seed {seed}; verified saved neighbors {saved}/8. Coverage alone does not establish seam compatibility or vanilla parity. No generation or writes.\n"
+        "Nether chunk {x} {z}: absent; seed {seed}; verified saved neighbors {saved}/8. Inward saved faces: {}. Coverage alone does not establish seam compatibility or vanilla parity. No generation or writes.\n",
+        faces.join(", "),
     ))
 }
 
@@ -7133,6 +7163,12 @@ mod tests {
             chunk.set_block(3, 69, 3, BlockState::parse(floor).unwrap());
             chunk.set_block(4, 69, 3, BlockState::parse(floor).unwrap());
             chunk.set_block(4, 71, 3, BlockState::parse(floor).unwrap());
+            if dim == Dimension::Nether {
+                let state = BlockState::parse(floor).unwrap();
+                chunk.set_block(15, 70, 5, state);
+                chunk.set_block(0, 70, 5, state);
+                chunk.set_block(0, 70, 6, state);
+            }
             WorldDisk::open_in_dimension(&vanilla.0, dim)
                 .unwrap()
                 .save_chunk(&mut StoredChunk::new(chunk))
@@ -7178,6 +7214,20 @@ mod tests {
             inspect_pregen_nether_gap(&vanilla.0, 0, 0)
                 .unwrap()
                 .contains(": present")
+        );
+        let cells = 16 * Dimension::Nether.height();
+        assert!(
+            gap.contains(&format!(
+                "north=missing, west={}/{} air, east=missing, south=missing",
+                cells - 1,
+                cells
+            )),
+            "{gap}"
+        );
+        let other_side = inspect_pregen_nether_gap(&vanilla.0, -1, 0).unwrap();
+        assert!(
+            other_side.contains(&format!("east={}/{} air", cells - 2, cells)),
+            "{other_side}"
         );
         assert_eq!(fs::read(&nether_region).unwrap(), nether_before);
         assert!(!vanilla.0.join("DIM-1/region/r.-1.-1.mca").exists());
