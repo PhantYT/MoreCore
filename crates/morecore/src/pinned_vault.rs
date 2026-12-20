@@ -34,8 +34,18 @@ const SOURCES: &[(&str, &str)] = &[
     embedded!("test-paper-pinned-vault.py"),
 ];
 
+#[derive(Debug)]
+enum VaultRequest {
+    Info(Source, u16),
+    #[cfg(all(test, target_os = "linux"))]
+    FixtureSelfPermission {
+        allowed: bool,
+        response: crossbeam_channel::Sender<Option<bool>>,
+    },
+}
+
 pub(crate) struct PinnedVault {
-    queue: crossbeam_channel::Sender<(Source, u16)>,
+    queue: crossbeam_channel::Sender<VaultRequest>,
     stop: crossbeam_channel::Sender<()>,
     thread: Option<JoinHandle<Result<(), String>>>,
     active: Arc<AtomicBool>,
@@ -255,24 +265,47 @@ impl PinnedVault {
         let thread = thread::Builder::new()
             .name("morecore-vault-worker".into())
             .spawn(move || {
+                #[cfg(all(test, target_os = "linux"))]
+                let mut sequence = 0_u32;
                 loop {
                     crossbeam_channel::select_biased! {
                         recv(shutdown) -> _ => break,
                         recv(closed) -> _ => return Err("Pinned Vault worker exited".into()),
                         recv(receiver) -> request => {
-                            let Ok((source, online)) = request else { break };
-                            let request = format!("COMMAND vault-info OP {online}");
-                            let outcome = worker
-                                .exchange(&request, EXCHANGE)
-                                .ok()
-                                .and_then(|frame| bind_host_snapshot(&frame, online));
-                            let failed = outcome.is_none();
-                            if state.load(Ordering::Acquire) {
-                                let _ = events.send(GameEvent::PinnedVaultInfo(source, outcome));
-                            }
-                            if failed {
-                                state.store(false, Ordering::Release);
-                                return Err("Pinned Vault command IPC failed".into());
+                            let Ok(request) = request else { break };
+                            match request {
+                                VaultRequest::Info(source, online) => {
+                                    let request = format!("COMMAND vault-info OP {online}");
+                                    let outcome = worker
+                                        .exchange(&request, EXCHANGE)
+                                        .ok()
+                                        .and_then(|frame| bind_host_snapshot(&frame, online));
+                                    let failed = outcome.is_none();
+                                    if state.load(Ordering::Acquire) {
+                                        let _ = events.send(GameEvent::PinnedVaultInfo(source, outcome));
+                                    }
+                                    if failed {
+                                        state.store(false, Ordering::Release);
+                                        return Err("Pinned Vault command IPC failed".into());
+                                    }
+                                }
+                                #[cfg(all(test, target_os = "linux"))]
+                                VaultRequest::FixtureSelfPermission { allowed, response } => {
+                                    sequence = sequence.checked_add(1).ok_or("Vault fixture sequence exhausted")?;
+                                    let request = process_tests::SelfPermissionRequest {
+                                        sequence: sequence.try_into().expect("nonzero allocated sequence"),
+                                        allowed,
+                                    };
+                                    let outcome = worker.exchange(&request.frame(), EXCHANGE).ok()
+                                        .and_then(|frame| request.read(&frame));
+                                    if state.load(Ordering::Acquire) {
+                                        let _ = response.try_send(outcome);
+                                    }
+                                    if outcome.is_none() {
+                                        state.store(false, Ordering::Release);
+                                        return Err("Pinned Vault fixture permission IPC failed".into());
+                                    }
+                                }
                             }
                         }
                     }
@@ -293,7 +326,7 @@ impl PinnedVault {
         let queue = self.queue.clone();
         game.set_pinned_vault_info(
             self.active.clone(),
-            Box::new(move |source, online| queue.try_send((source, online)).is_ok()),
+            Box::new(move |source, online| queue.try_send(VaultRequest::Info(source, online)).is_ok()),
         );
     }
 
@@ -359,17 +392,17 @@ mod process_tests {
     use std::io::BufRead;
 
     #[derive(Clone, Copy)]
-    struct SelfPermissionRequest {
-        sequence: std::num::NonZeroU32,
-        allowed: bool,
+    pub(super) struct SelfPermissionRequest {
+        pub(super) sequence: std::num::NonZeroU32,
+        pub(super) allowed: bool,
     }
 
     impl SelfPermissionRequest {
-        fn frame(self) -> String {
+        pub(super) fn frame(self) -> String {
             format!("SELF-PERM {} {}", self.sequence, u8::from(self.allowed))
         }
 
-        fn read(self, frame: &str) -> Option<bool> {
+        pub(super) fn read(self, frame: &str) -> Option<bool> {
             let (sequence, decision) = frame.strip_prefix("OK SELF-PERM ")?.split_once(' ')?;
             if sequence != self.sequence.to_string() {
                 return None;
@@ -423,6 +456,56 @@ mod process_tests {
         let info = worker.exchange("COMMAND vault-info OP 0", EXCHANGE).unwrap();
         assert!(bind_host_snapshot(&info, 0).is_some());
         worker.stop().expect("unregister Vault and reap the worker");
+    }
+
+    #[test]
+    #[ignore = "requires pinned Vault artifacts and local Linux worker confinement"]
+    fn pinned_vault_host_queue_correlates_fixture_permissions_and_info() {
+        let artifacts = PathBuf::from(
+            std::env::var_os("MORECORE_TEST_VAULT_ARTIFACTS").expect("absolute pinned Vault artifacts"),
+        );
+        let (events, received) = crossbeam_channel::unbounded();
+        let host = PinnedVault::start(&artifacts, events).expect("start production Vault supervisor");
+        let sender = host.queue.clone();
+        let mut decisions = Vec::new();
+        for (index, allowed) in [true, false, true].into_iter().enumerate() {
+            if index == 1 {
+                sender.try_send(VaultRequest::Info(Source::Console, 7)).unwrap();
+            }
+            let (response, receive) = crossbeam_channel::bounded(1);
+            sender
+                .try_send(VaultRequest::FixtureSelfPermission { allowed, response })
+                .unwrap();
+            decisions.push((allowed, receive));
+        }
+        for (expected, receive) in decisions {
+            assert_eq!(receive.recv_timeout(START).unwrap(), Some(expected));
+            assert_eq!(
+                receive.recv_timeout(EXCHANGE),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+            );
+        }
+        assert!(matches!(
+            received.recv_timeout(START).unwrap(),
+            GameEvent::PinnedVaultInfo(Source::Console, Some(text))
+                if text.ends_with("\n[MoreCore] Online at request: 7")
+        ));
+        assert!(received.try_recv().is_err());
+        let active = host.active.clone();
+        host.stop().expect("unregister Vault and reap the worker");
+        assert!(!active.load(Ordering::Acquire));
+        let (response, receive) = crossbeam_channel::bounded(1);
+        assert!(matches!(
+            sender.try_send(VaultRequest::FixtureSelfPermission {
+                allowed: true,
+                response
+            }),
+            Err(crossbeam_channel::TrySendError::Disconnected(_))
+        ));
+        assert_eq!(
+            receive.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Disconnected)
+        );
     }
 
     #[test]
