@@ -4633,6 +4633,52 @@ mod tests {
     }
 
     #[test]
+    fn denied_regional_anchor_is_consumed_before_obstacle_clears() {
+        use super::super::{
+            passive_fixture::{Species, Step},
+            regions::Regionizer,
+            world::WorldInfo,
+        };
+        use morecore_world::FlatSettings;
+
+        let from = BlockPos::new(0, 4, 0);
+        let to = BlockPos::new(1, 4, 0);
+        let head = BlockPos::new(1, 5, 0);
+        let anchor = BlockPos::new(2, 4, 0);
+        let section = SectionPos::of(from.chunk());
+        let mut world = Regionizer::<Region>::new(false);
+        let id = world.create();
+        world.get_mut(id).unwrap().sections.add_ref(section);
+        world.resolve(1);
+        let region = world.get_mut(id).unwrap();
+        let flat = WorldInfo::flat_overworld(FlatSettings::default());
+        assert!(region.chunks.load(from.chunk(), 2, &flat));
+        assert!(
+            region
+                .admit_passive_actor(PassiveMob::new(42, 7, from, 100, Species::Chicken, 1))
+                .is_ok()
+        );
+
+        let stone = BlockState::parse("stone").unwrap();
+        assert_eq!(region.chunks.set_block(head, stone), Some(BlockState::AIR));
+        region.arm_regional_anchor(42, 7, anchor);
+        let (wire, creator, step, start, end) = region.take_regional_anchor_step(200).unwrap();
+        assert_eq!((wire, creator, step, start, end), (42, 7, Step::East, from, to));
+        assert!(!region.apply_checked_regional_passive_step(wire, creator, (start, end), step, 200));
+        assert_eq!(region.test_regional_actor_feet(42), Some(from));
+
+        assert_eq!(region.chunks.set_block(head, BlockState::AIR), Some(stone));
+        assert!(region.take_regional_anchor_step(201).is_none());
+        assert_eq!(region.test_regional_actor_feet(42), Some(from));
+
+        // A fresh intent can still move through the now-clear terrain.
+        region.arm_regional_anchor(42, 7, anchor);
+        let (wire, creator, step, start, end) = region.take_regional_anchor_step(201).unwrap();
+        assert!(region.apply_checked_regional_passive_step(wire, creator, (start, end), step, 201));
+        assert_eq!(region.test_regional_actor_feet(42), Some(to));
+    }
+
+    #[test]
     fn regional_passive_pin_survives_prune_until_exact_withdrawal() {
         use super::super::{passive_fixture::Species, regions::Regionizer};
 
