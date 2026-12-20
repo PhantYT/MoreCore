@@ -3856,6 +3856,76 @@ pub fn inspect_pregen_nether_gap(
     ))
 }
 
+/// Compare the generated-height blocks of one saved Nether center to a detached stage preview.
+pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<String, String> {
+    use super::world_disk::WorldDisk;
+    use morecore_types::ChunkPos;
+    use morecore_world::chunk_nbt::ChunkNbt;
+
+    let allowed = -crate::offline_nether_batch::MAX_NETHER_PREVIEW_CENTER
+        ..=crate::offline_nether_batch::MAX_NETHER_PREVIEW_CENTER;
+    if !allowed.contains(&x) || !allowed.contains(&z) {
+        return Err("Nether center coordinates leave no room for the neighboring window.".into());
+    }
+    let source = checked_import_source(source)?;
+    let level_path = source.join(LEVEL_FILE);
+    let (snapshot, level) = ImportLevelSnapshot::capture(&level_path)?;
+    if level.data_version() != Some(DATA_VERSION_1_21_11) || canonical_noise(&level).is_none() {
+        return Err("Expected a supported Java 1.21.11 vanilla noise world.".into());
+    }
+    let seed = level.generation_seed().ok_or("Missing saved generation seed.")?;
+    let dimension = Dimension::Nether;
+    let pos = ChunkPos::new(x, z);
+    let disk = WorldDisk::open_existing_root(source, dimension).map_err(|error| error.to_string())?;
+    let (raw, revision) = disk
+        .read_chunk_image(pos, true)
+        .map_err(|error| format!("Cannot read Nether center {x} {z}: {error}"))?
+        .ok_or_else(|| format!("Nether center {x} {z} is absent."))?;
+    let terrain = canonical_import_record_in_dimension(&raw, pos, false, dimension)?
+        .ok_or_else(|| format!("Nether center {x} {z} is not fully generated."))?;
+    let saved = ChunkNbt::decode_in_dimension(
+        &terrain,
+        pos,
+        dimension.min_y(),
+        dimension.height(),
+        import_default_biome(dimension, FlatSettings::default().biome),
+        dimension,
+    )
+    .map_err(|error| error.to_string())?;
+    let scratch = crate::offline_nether_batch::stage_selected_nether_stages_preview(seed, pos, 1)
+        .map_err(|error| format!("Scratch preview unavailable: {error:?}"))?;
+    let mut differences = 0;
+    let mut first = None;
+    for y in 0..dimension.logical_height() as i32 {
+        for dz in 0..16 {
+            for dx in 0..16 {
+                let left = saved.chunk().block(dx, y, dz);
+                let right = scratch.center.block(dx, y, dz);
+                if left != right {
+                    differences += 1;
+                    first.get_or_insert((x * 16 + dx, y, z * 16 + dz, left, right));
+                }
+            }
+        }
+    }
+    if !disk
+        .matches_observed_chunk(pos, Some(revision))
+        .map_err(|error| format!("Cannot recheck Nether center {x} {z}: {error}"))?
+    {
+        return Err(format!(
+            "Nether center {x} {z} changed during inspection; use a stopped copy."
+        ));
+    }
+    snapshot.verify(&level_path)?;
+    let cells = 256 * dimension.logical_height();
+    let first = first.map_or_else(String::new, |(x, y, z, saved, scratch)| {
+        format!(" First difference at {x} {y} {z}: saved {saved}, scratch {scratch}.")
+    });
+    Ok(format!(
+        "Nether center {x} {z}: {differences}/{cells} different block states at Y=0..127.{first} Selected stages only; no vanilla parity claim. No files written.\n"
+    ))
+}
+
 fn nether_gap_face_mismatches(
     scratch: &morecore_world::chunk::Chunk,
     neighbor: &morecore_world::chunk::Chunk,
@@ -7338,12 +7408,59 @@ mod tests {
         assert_eq!(fs::read(&nether_region).unwrap(), nether_before);
         assert!(!vanilla.0.join("DIM-1/region/r.-1.-1.mca").exists());
         assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
+        let comparison_pos = ChunkPos::new(64, 0);
+        let comparison_region = vanilla.0.join("DIM-1/region/r.2.0.mca");
+        assert!(
+            compare_pregen_nether_center(&vanilla.0, comparison_pos.x, comparison_pos.z)
+                .unwrap_err()
+                .contains("is absent")
+        );
+        assert!(!comparison_region.exists());
+        let center =
+            crate::offline_nether_batch::stage_selected_nether_stages_preview(-42, comparison_pos, 1)
+                .unwrap()
+                .center;
+        let mut nether_disk = WorldDisk::open_in_dimension(&vanilla.0, Dimension::Nether).unwrap();
+        nether_disk
+            .save_chunk(&mut StoredChunk::new(center.clone()))
+            .unwrap();
+        let same_bytes = fs::read(&comparison_region).unwrap();
+        let equal = compare_pregen_nether_center(&vanilla.0, comparison_pos.x, comparison_pos.z).unwrap();
+        assert!(
+            equal.contains("0/32768 different") && !equal.contains("First difference"),
+            "{equal}"
+        );
+        assert_eq!(fs::read(&comparison_region).unwrap(), same_bytes);
+        let stone = BlockState::parse("minecraft:stone").unwrap();
+        assert_ne!(center.block(2, 60, 3), stone);
+        // Keep the loaded document and its write revision when replacing a saved slot.
+        let mut changed = nether_disk
+            .load_chunk(comparison_pos, 0, 256, FlatSettings::default().biome)
+            .unwrap()
+            .unwrap();
+        changed.chunk_mut().set_block(2, 60, 3, stone);
+        nether_disk.save_chunk(&mut changed).unwrap();
+        let changed_bytes = fs::read(&comparison_region).unwrap();
+        let different = compare_pregen_nether_center(&vanilla.0, comparison_pos.x, comparison_pos.z).unwrap();
+        assert!(different.contains("1/32768 different"), "{different}");
+        assert!(
+            different.contains("First difference at 1026 60 3: saved minecraft:stone"),
+            "{different}"
+        );
+        assert_eq!(fs::read(&comparison_region).unwrap(), changed_bytes);
+        assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
+        fs::remove_file(comparison_region).unwrap();
         let invalid_region = vanilla.0.join("DIM-1/region/r.1.0.mca");
         fs::write(&invalid_region, b"invalid").unwrap();
         assert!(
             inspect_pregen_nether_gap(&vanilla.0, 32, 0, true)
                 .unwrap_err()
                 .contains("Cannot verify Nether chunk 32 0")
+        );
+        assert!(
+            compare_pregen_nether_center(&vanilla.0, 32, 0)
+                .unwrap_err()
+                .contains("Cannot read Nether center 32 0")
         );
         assert_eq!(fs::read(&invalid_region).unwrap(), b"invalid");
         assert!(

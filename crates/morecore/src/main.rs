@@ -334,6 +334,30 @@ fn main() {
                 ),
             )
         }
+        Some("world-compare-nether-center") => {
+            fn usage() -> ! {
+                eprintln!(
+                    "Usage: morecore world-compare-nether-center <chunk-X> <chunk-Z> <stopped-source-world>"
+                );
+                std::process::exit(2)
+            }
+            let mut coord = || {
+                args.next()
+                    .and_then(|s| s.to_str()?.parse::<i32>().ok())
+                    .unwrap_or_else(|| usage())
+            };
+            let (x, z) = (coord(), coord());
+            let (Some(source), None) = (args.next(), args.next()) else {
+                usage();
+            };
+            Some(
+                morecore_server::game::persistent_level::compare_pregen_nether_center(
+                    Path::new(&source),
+                    x,
+                    z,
+                ),
+            )
+        }
         Some("world-check-edit") => {
             fn usage() -> ! {
                 eprintln!(

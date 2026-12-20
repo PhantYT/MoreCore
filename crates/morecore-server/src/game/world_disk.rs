@@ -917,7 +917,7 @@ impl WorldDisk {
         Ok(self.read_chunk_image(pos, true)?.map(|(_, revision)| revision) == expected)
     }
 
-    fn read_chunk_image(
+    pub(super) fn read_chunk_image(
         &self,
         pos: ChunkPos,
         allow_external: bool,
