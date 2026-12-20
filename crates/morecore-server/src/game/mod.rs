@@ -5238,6 +5238,12 @@ mod tests {
         Capture,
         SyntheticReplies,
         PaperReplies,
+        RegionalChickenDenied,
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_chicken_command_refuses_default_offline_operator_without_mutation() {
+        capture_owned_command_loopback(OwnedFixtureMode::RegionalChickenDenied).await;
     }
 
     async fn capture_owned_command_loopback(mode: OwnedFixtureMode) -> Vec<(&'static str, bool)> {
@@ -5287,7 +5293,10 @@ mod tests {
         );
         let (shutdown, shutdown_rx) = watch::channel(false);
         let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), &dir).unwrap();
-        let deliver = mode != OwnedFixtureMode::Capture;
+        let deliver = matches!(
+            mode,
+            OwnedFixtureMode::SyntheticReplies | OwnedFixtureMode::PaperReplies
+        );
         let (sent, captured) = crossbeam_channel::bounded(if deliver { 4 } else { 3 });
         game.owned_command_ingress = Some(sent);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -5471,6 +5480,48 @@ mod tests {
                 Handled
             ));
             assert!(pending[3].is_none());
+        }
+        if mode == OwnedFixtureMode::RegionalChickenDenied {
+            // The same server-assigned operator sends a normal Play command.
+            // Switching off authentication for this loopback fixture must not
+            // make the experimental production route available.
+            assert!(observed[1].operator);
+            let before = game.next_entity_id;
+            let (socket, decoder) = &mut clients[1];
+            let version = ProtocolVersion::V1_21_11;
+            let mut frame = Vec::new();
+            frame.write_varint(PlayC2S::ChatCommand.id(version).unwrap());
+            frame.write_string("morecore test-regional-chicken spawn");
+            let encoder = FrameEncoder::new(None, 4);
+            socket.write_all(&encoder.frame_to_vec(&frame)).await.unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let mut denied = false;
+            let mut bytes = [0; 8192];
+            while !denied && tokio::time::Instant::now() < deadline {
+                game.tick_once(None);
+                if let Ok(result) = timeout(Duration::from_millis(10), socket.read(&mut bytes)).await {
+                    let n = result.unwrap();
+                    assert_ne!(n, 0, "operator socket closed before command refusal");
+                    decoder.feed(&bytes[..n]);
+                }
+                while let Some(packet) = decoder.next_packet().unwrap() {
+                    let mut reader = Reader::new(&packet);
+                    if Some(reader.varint().unwrap()) == PlayS2C::SystemChat.id(version) {
+                        let contents = String::from_utf8_lossy(reader.rest());
+                        assert!(!contents.contains("Spawned stationary regional chicken"));
+                        denied |= contents.contains("The regional chicken requires explicit opt-in");
+                    }
+                }
+            }
+            assert!(denied, "command did not return the disabled-profile diagnostic");
+            assert_eq!(game.next_entity_id, before);
+            let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+            assert!(
+                !world
+                    .regions
+                    .iter()
+                    .any(|(_, region)| region.has_regional_fixture())
+            );
         }
         drop(clients);
         let _ = shutdown.send(true);
