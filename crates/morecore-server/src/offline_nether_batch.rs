@@ -2110,3 +2110,77 @@ fn diagnostic_neighborhood_relights_without_using_recorded_donor_light() {
             if pos == positions[8]
     ));
 }
+
+#[test]
+#[ignore = "exports a detached oracle input to an explicitly selected new scratch file"]
+fn export_selected_nether_debris_prefix_raster() {
+    use std::fmt::Write as _;
+    use std::io::Write as _;
+
+    let output = std::path::PathBuf::from(
+        std::env::var_os("MORECORE_TEST_NETHER_PREFIX_RASTER").expect("absolute new scratch file"),
+    );
+    assert!(output.is_absolute());
+    let seed = 0;
+    let center = ChunkPos::new(0, -16);
+    let positions = neighborhood(center).unwrap();
+    let carved: [Chunk; 9] = stage_nether_batch(seed, &positions, 1, true)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let prefix = decorate_nether_selected_from_carved(seed, center, carved)
+        .unwrap()
+        .chunks;
+
+    // UTF-8 TSV with LF. Chunk order is z then x; within each chunk each
+    // raster is y, z, x. Biomes are at absolute quart coordinates, not blocks.
+    let mut raster = String::new();
+    writeln!(
+        raster,
+        "morecore-nether-prefix-v1\tminecraft:the_nether\t1.21.11\t{seed}\t{}\t{}\t0\t128\t9",
+        center.x, center.z
+    )
+    .unwrap();
+    for (chunk, pos) in prefix.iter().zip(positions) {
+        assert_eq!(chunk.pos(), pos);
+        assert_eq!((chunk.min_y(), chunk.height()), (0, 128));
+        writeln!(raster, "chunk\t{}\t{}", pos.x, pos.z).unwrap();
+        for y in 0..128 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let state = chunk.block(x, y, z);
+                    writeln!(
+                        raster,
+                        "block\t{}\t{y}\t{}\t{state}",
+                        pos.x * 16 + x,
+                        pos.z * 16 + z
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        for y in 0..32 {
+            for z in 0..4 {
+                for x in 0..4 {
+                    let id = chunk.biome(x * 4, y * 4, z * 4);
+                    let name = morecore_data::BIOMES[usize::from(id)];
+                    writeln!(
+                        raster,
+                        "biome\t{}\t{y}\t{}\tminecraft:{name}",
+                        pos.x * 4 + x,
+                        pos.z * 4 + z
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+    writeln!(raster, "end\t294912\t4608").unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)
+        .unwrap();
+    file.write_all(raster.as_bytes()).unwrap();
+    file.sync_all().unwrap();
+}
