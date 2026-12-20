@@ -698,6 +698,22 @@ impl Region {
         Some(actor)
     }
 
+    pub(super) fn retire_owned_regional_fixture(
+        &mut self,
+        creator: PlayerId,
+        wire: i32,
+    ) -> Option<PassiveRetirement> {
+        if !self
+            .passive_actors
+            .iter()
+            .any(|actor| actor.id == wire && actor.creator() == creator)
+        {
+            return None;
+        }
+        self.withdraw_passive_actor(wire)
+            .map(|mut actor| actor.take_retirement())
+    }
+
     /// At the resolved region barrier, retire expired actors and actors whose
     /// exact creator connection no longer belongs to the world. The caller
     /// owns that connection snapshot and must revoke visibility for the returned audiences.
@@ -4388,6 +4404,38 @@ mod tests {
         assert_eq!(retired.len(), 1);
         assert_eq!((retired[0].wire_id, retired[0].creator), (42, 7));
         assert!(!region.apply_checked_regional_passive_step(42, 7, (to, from), Step::West, 202));
+    }
+
+    #[test]
+    fn regional_removal_matches_exact_creator_and_wire_once() {
+        use crate::game::{passive_fixture::Species, regions::Regionizer};
+
+        let feet = BlockPos::new(0, 4, 0);
+        let section = SectionPos::of(feet.chunk());
+        let mut world = Regionizer::<Region>::new(false);
+        let initial = world.create();
+        world.get_mut(initial).unwrap().sections.add_ref(section);
+        world.resolve(1);
+        let owner = world.owner_of(section).unwrap();
+        let region = world.get_mut(owner).unwrap();
+        assert!(
+            region
+                .admit_passive_actor(PassiveMob::new(42, 7, feet, 100, Species::Chicken, 1))
+                .is_ok()
+        );
+        assert!(region.retire_owned_regional_fixture(8, 42).is_none());
+        assert!(region.retire_owned_regional_fixture(7, 41).is_none());
+        region.passive_actors[0].remember_test_viewer(51);
+        let mut receipt = region.retire_owned_regional_fixture(7, 42).unwrap();
+        assert_eq!((receipt.wire_id, receipt.creator), (42, 7));
+        assert!(region.retire_owned_regional_fixture(7, 42).is_none());
+        assert_eq!(receipt.take_for(52), None);
+        assert_eq!(receipt.take_for(51), Some(42));
+        assert_eq!(receipt.take_for(51), None);
+        assert!(!region.has_regional_fixture());
+        region.sections.remove_ref(section);
+        world.resolve(201);
+        assert!(world.owner_of(section).is_none());
     }
 
     #[test]

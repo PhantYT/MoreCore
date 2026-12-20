@@ -6562,7 +6562,20 @@ pub(super) fn run_measured(
                     Err(message) => error(g, src, Text::literal(message)),
                 }
             }
-            (_, ["test-regional-chicken", "spawn"]) => error(
+            (Source::Player(player), ["test-regional-chicken", "remove", wire]) => {
+                match wire.parse::<i32>().ok().filter(|id| *id > 0) {
+                    Some(id) => match g.remove_regional_chicken(player, id) {
+                        Ok(()) => reply(
+                            g,
+                            src,
+                            Text::literal(format!("Removed stationary regional chicken {id}.")),
+                        ),
+                        Err(message) => error(g, src, Text::literal(message)),
+                    },
+                    None => error(g, src, Text::literal("Expected a positive regional chicken ID.")),
+                }
+            }
+            (_, ["test-regional-chicken", "spawn"] | ["test-regional-chicken", "remove", _]) => error(
                 g,
                 src,
                 Text::literal("This command requires an in-game operator."),
@@ -6570,7 +6583,7 @@ pub(super) fn run_measured(
             _ => error(
                 g,
                 src,
-                Text::literal("Usage: /morecore test-regional-chicken spawn"),
+                Text::literal("Usage: /morecore test-regional-chicken <spawn|remove ID>"),
             ),
         },
         "morecore" if args.first() == Some(&"test-chicken") => match args.as_slice() {

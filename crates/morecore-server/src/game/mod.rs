@@ -1710,7 +1710,7 @@ impl Game {
         self.config.regional_chicken_enabled()
     }
 
-    fn spawn_regional_chicken(&mut self, creator: PlayerId) -> Result<i32, &'static str> {
+    fn check_regional_chicken_operator(&self, creator: PlayerId) -> Result<(), &'static str> {
         if !self.config.regional_chicken_enabled() {
             return Err(
                 "The regional chicken requires explicit opt-in, a volatile world and direct online-mode loopback.",
@@ -1727,6 +1727,35 @@ impl Game {
         {
             return Err("The regional chicken requires a local level-four operator.");
         }
+        Ok(())
+    }
+
+    fn remove_regional_chicken(&mut self, creator: PlayerId, wire: i32) -> Result<(), &'static str> {
+        self.check_regional_chicken_operator(creator)?;
+        let &(dimension, owner) = self.index.get(&creator).ok_or("Missing creator session.")?;
+        let world = self.worlds[dimension as usize]
+            .as_mut()
+            .ok_or("Missing creator world.")?;
+        let region = world.regions.get_mut(owner).ok_or("Missing creator region.")?;
+        let index = region.player_index(creator).ok_or("Missing creator player.")?;
+        let player = &region.players[index];
+        if player.removed
+            || player.conn.is_closed()
+            || player.awaiting_teleport.is_some()
+            || player.dimension_switch_pending
+        {
+            return Err("Missing live creator session.");
+        }
+        let receipt = region
+            .retire_owned_regional_fixture(creator, wire)
+            .ok_or("No matching regional chicken in your current region.")?;
+        Self::deliver_passive_retirement(world, receipt);
+        Ok(())
+    }
+
+    fn spawn_regional_chicken(&mut self, creator: PlayerId) -> Result<i32, &'static str> {
+        self.check_regional_chicken_operator(creator)?;
+        let p = self.player(creator);
         let [x, y, z] = p.pos;
         if !p.pos.iter().all(|coordinate| coordinate.is_finite())
             || x.abs() >= 29_999_982.0
