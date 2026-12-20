@@ -1751,6 +1751,31 @@ impl Game {
         Ok(id)
     }
 
+    #[cfg(test)]
+    fn admit_live_stationary_regional_fixture(
+        &mut self,
+        creator: PlayerId,
+        feet: BlockPos,
+    ) -> Result<i32, &'static str> {
+        let &(dimension, owner) = self.index.get(&creator).ok_or("Missing creator session.")?;
+        let world = self.worlds[dimension as usize]
+            .as_ref()
+            .ok_or("Missing creator world.")?;
+        let region = world.regions.get(owner).ok_or("Missing creator region.")?;
+        let index = region.player_index(creator).ok_or("Missing creator player.")?;
+        let player = &region.players[index];
+        if player.removed
+            || player.conn.is_closed()
+            || player.awaiting_teleport.is_some()
+            || player.dimension_switch_pending
+            || !player.view.sent.contains(&feet.chunk())
+            || world.regions.owner_of(SectionPos::of(feet.chunk())) != Some(owner)
+        {
+            return Err("Creator does not have a live view of that section.");
+        }
+        self.admit_stationary_regional_fixture(creator, dimension, feet)
+    }
+
     fn step_test_chicken(&mut self, step: passive_fixture::Step) -> Result<BlockPos, &'static str> {
         let entity = self.passive_chicken.first().ok_or("No passive chicken exists.")?;
         let to = self.check_chicken_step(entity, step, false)?;
@@ -5445,12 +5470,13 @@ mod tests {
             time::timeout,
         };
 
-        const ACTOR: i32 = 1_000_042;
+        use std::sync::atomic::{AtomicI32, Ordering};
         async fn client(
             addr: std::net::SocketAddr,
             name: &str,
             version: ProtocolVersion,
             observed: crossbeam_channel::Sender<bool>,
+            actor: Arc<AtomicI32>,
             mut movement: Option<tokio::sync::oneshot::Receiver<[f64; 3]>>,
         ) {
             let Some((mut socket, encoder, mut decoder)) = connect_fixture_play(addr, name, version).await
@@ -5495,13 +5521,13 @@ mod tests {
                             PlayS2C::SpawnEntityLiving
                         })
                         .id(version)
-                        && r.varint().unwrap() == ACTOR
+                        && r.varint().unwrap() == actor.load(Ordering::Acquire)
                     {
                         let _ = observed.send(true);
                     } else if id == PlayS2C::EntityDestroy.id(version) {
                         let count = r.varint().unwrap();
                         for _ in 0..count {
-                            if r.varint().unwrap() == ACTOR {
+                            if r.varint().unwrap() == actor.load(Ordering::Acquire) {
                                 let _ = observed.send(false);
                             }
                         }
@@ -5567,14 +5593,23 @@ mod tests {
         let (viewer_tx, viewer_rx) = crossbeam_channel::unbounded();
         let (movement_tx, movement_rx) = tokio::sync::oneshot::channel();
         let mut movement_tx = Some(movement_tx);
+        let actor = Arc::new(AtomicI32::new(-1));
         let owner = tokio::spawn(client(
             addr,
             "regionowner",
             version,
             owner_tx,
+            Arc::clone(&actor),
             (departure == RegionalActorDeparture::EndPortal).then_some(movement_rx),
         ));
-        let viewer = tokio::spawn(client(addr, "regionviewer", version, viewer_tx, None));
+        let viewer = tokio::spawn(client(
+            addr,
+            "regionviewer",
+            version,
+            viewer_tx,
+            Arc::clone(&actor),
+            None,
+        ));
         let mut creator = None;
         let mut watcher = None;
         let mut watcher_phase = 0;
@@ -5606,15 +5641,11 @@ mod tests {
                         .map(|p| p.id)
                 };
                 if let (Some(id), Some(watching)) = (ready("regionowner"), ready("regionviewer")) {
-                    let actor = passive_fixture::PassiveMob::new(
-                        ACTOR,
-                        id,
-                        at,
-                        game.tick,
-                        passive_fixture::Species::Chicken,
-                        1,
-                    );
-                    assert!(region.admit_passive_actor(actor).is_ok());
+                    let next = game.next_entity_id;
+                    assert!(game.admit_live_stationary_regional_fixture(0, at).is_err());
+                    assert_eq!(game.next_entity_id, next, "missing creator does not spend ID");
+                    let allocated = game.admit_live_stationary_regional_fixture(id, at).unwrap();
+                    actor.store(allocated, Ordering::Release);
                     creator = Some(id);
                     watcher = Some(watching);
                     admitted = true;
