@@ -1702,16 +1702,50 @@ impl Game {
         Ok(id)
     }
 
-    /// Staging seam: exercises coordinator ownership and ID allocation without
-    /// exposing a gameplay command or weakening any existing operator checks.
-    #[cfg(test)]
+    fn regional_passive_active(&self) -> bool {
+        #[cfg(test)]
+        if self.tick_regional_passive_fixtures {
+            return true;
+        }
+        self.config.regional_chicken_enabled()
+    }
+
+    fn spawn_regional_chicken(&mut self, creator: PlayerId) -> Result<i32, &'static str> {
+        if !self.config.regional_chicken_enabled() {
+            return Err(
+                "The regional chicken requires explicit opt-in, a volatile world and direct online-mode loopback.",
+            );
+        }
+        let &(dimension, _) = self.index.get(&creator).ok_or("Missing creator session.")?;
+        if dimension != Dimension::Overworld {
+            return Err("The regional chicken requires the Overworld.");
+        }
+        let p = self.player(creator);
+        if p.op_level < 4
+            || self.net.access.operator_level(p.profile.uuid) < 4
+            || !p.address.to_canonical().is_loopback()
+        {
+            return Err("The regional chicken requires a local level-four operator.");
+        }
+        let [x, y, z] = p.pos;
+        if !p.pos.iter().all(|coordinate| coordinate.is_finite())
+            || x.abs() >= 29_999_982.0
+            || z.abs() >= 29_999_984.0
+            || !(0.0..256.0).contains(&y)
+        {
+            return Err("The regional chicken location is outside the supported Overworld bounds.");
+        }
+        let feet = BlockPos::new(x.floor() as i32 + 2, y.round() as i32, z.floor() as i32);
+        self.admit_live_stationary_regional_fixture(creator, feet)
+    }
+
     fn admit_stationary_regional_fixture(
         &mut self,
         creator: PlayerId,
         dimension: Dimension,
         feet: BlockPos,
     ) -> Result<i32, &'static str> {
-        if !self.tick_regional_passive_fixtures
+        if !self.regional_passive_active()
             || self.config.persistent_world
             || self.config.pregen_only
             || dimension != Dimension::Overworld
@@ -1751,7 +1785,6 @@ impl Game {
         Ok(id)
     }
 
-    #[cfg(test)]
     fn admit_live_stationary_regional_fixture(
         &mut self,
         creator: PlayerId,
@@ -2752,8 +2785,7 @@ impl Game {
         if self.config.gravity_integration {
             self.advance_gravity();
         }
-        #[cfg(test)]
-        if self.tick_regional_passive_fixtures {
+        if self.regional_passive_active() {
             self.advance_regional_passive_fixtures();
         }
         TickTiming::advance(&mut timing, TickPhase::PortalAndLighting);
@@ -2793,7 +2825,6 @@ impl Game {
         }
     }
 
-    #[cfg(test)]
     fn advance_regional_passive_fixtures(&mut self) {
         let live = &self.index;
         let mut revocations = Vec::new();

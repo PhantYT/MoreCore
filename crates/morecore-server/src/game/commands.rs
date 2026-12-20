@@ -6551,6 +6551,28 @@ pub(super) fn run_measured(
                 ),
             }
         }
+        "morecore" if args.first() == Some(&"test-regional-chicken") => match (src, args.as_slice()) {
+            (Source::Player(player), ["test-regional-chicken", "spawn"]) => {
+                match g.spawn_regional_chicken(player) {
+                    Ok(id) => reply(
+                        g,
+                        src,
+                        Text::literal(format!("Spawned stationary regional chicken {id}.")),
+                    ),
+                    Err(message) => error(g, src, Text::literal(message)),
+                }
+            }
+            (_, ["test-regional-chicken", "spawn"]) => error(
+                g,
+                src,
+                Text::literal("This command requires an in-game operator."),
+            ),
+            _ => error(
+                g,
+                src,
+                Text::literal("Usage: /morecore test-regional-chicken spawn"),
+            ),
+        },
         "morecore" if args.first() == Some(&"test-chicken") => match args.as_slice() {
             ["test-chicken", "spawn"] | ["test-chicken", "spawn", "cow"] => {
                 let species = if args.last() == Some(&"cow") {

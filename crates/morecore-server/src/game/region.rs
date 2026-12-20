@@ -621,7 +621,6 @@ impl Region {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(super) fn has_regional_fixture(&self) -> bool {
         !self.passive_actors.is_empty()
     }
@@ -702,7 +701,6 @@ impl Region {
     /// At the resolved region barrier, retire expired actors and actors whose
     /// exact creator connection no longer belongs to the world. The caller
     /// owns that connection snapshot and must revoke visibility for the returned audiences.
-    #[cfg(test)]
     pub(super) fn sync_stationary_test_actors(
         &mut self,
         mut retain: impl FnMut(PlayerId) -> bool,

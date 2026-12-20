@@ -80,6 +80,7 @@ pub struct ServerConfig {
     overworld_flat: Option<FlatSettings>,
     pub persistent_world: bool,
     /// Opt-in falling blocks, ignored in persistent worlds.
+    experimental_regional_chicken: bool,
     pub(crate) gravity_integration: bool,
     pub(crate) falling_concrete_powder: bool,
     pub(crate) falling_water_sources: bool,
@@ -274,6 +275,16 @@ fn create_default_file(path: &Path, text: &str) -> Result<(), ConfigError> {
 }
 
 impl ServerConfig {
+    pub(crate) fn regional_chicken_enabled(&self) -> bool {
+        self.experimental_regional_chicken
+            && self.online_mode
+            && self.bind.ip().is_loopback()
+            && matches!(self.proxy, ProxyMode::None)
+            && self.proxy_protocol.is_none()
+            && !self.persistent_world
+            && !self.pregen_only
+    }
+
     /// Loads (and creates missing) configuration files in `dir`. Like vanilla, the files are written
     /// before the EULA check, so they can be edited before the first real start.
     pub fn load(dir: &Path) -> Result<Self, ConfigError> {
@@ -482,6 +493,7 @@ impl ServerConfig {
                 && core.world.experimental_falling_concrete_powder
                 && core.world.experimental_falling_powder_water_contact
                 && !core.world.persistent,
+            experimental_regional_chicken: core.world.experimental_regional_chicken,
             gravity_integration: core.world.experimental_falling_blocks && !core.world.persistent,
             falling_concrete_powder: core.world.experimental_falling_blocks
                 && core.world.experimental_falling_concrete_powder
@@ -1089,6 +1101,53 @@ fn parse_flat(world: &core::WorldSection) -> Result<FlatSettings, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_chicken_requires_explicit_authenticated_loopback_volatile_profile() {
+        let mut props = Properties::parse("server-ip=127.0.0.1\nonline-mode=true\n");
+        props.fill_defaults();
+        let base = CoreFile::default();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &base).unwrap();
+        assert!(!config.regional_chicken_enabled());
+
+        let enabled: CoreFile = toml::from_str("[world]\nexperimental-regional-chicken = true").unwrap();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &enabled).unwrap();
+        assert!(config.regional_chicken_enabled());
+
+        let persistent: CoreFile =
+            toml::from_str("[world]\nexperimental-regional-chicken = true\npersistent = true").unwrap();
+        let persistent = ServerConfig::from_parts(Path::new("."), &props, &persistent).unwrap();
+        assert!(!persistent.regional_chicken_enabled());
+
+        for refused in [
+            ServerConfig {
+                online_mode: false,
+                ..config.clone()
+            },
+            ServerConfig {
+                bind: "0.0.0.0:25565".parse().unwrap(),
+                ..config.clone()
+            },
+            ServerConfig {
+                proxy: ProxyMode::BungeeCord { tokens: vec![] },
+                ..config.clone()
+            },
+            ServerConfig {
+                proxy_protocol: Some(vec![]),
+                ..config.clone()
+            },
+            ServerConfig {
+                persistent_world: true,
+                ..config.clone()
+            },
+            ServerConfig {
+                pregen_only: true,
+                ..config.clone()
+            },
+        ] {
+            assert!(!refused.regional_chicken_enabled());
+        }
+    }
 
     #[test]
     fn bridge_configuration_is_disabled_by_default_and_refuses_activation() {

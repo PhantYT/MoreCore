@@ -698,7 +698,6 @@ impl PassiveMob {
         self.viewers.insert(viewer);
     }
 
-    #[cfg(test)]
     pub(super) fn prune_fixture_viewers(
         &mut self,
         mut retain: impl FnMut(PlayerId) -> bool,

@@ -64,3 +64,15 @@ experimental-retained-chest-transfer = true
 происходят только после подтверждения обоих файлов.
 
 MoreCore не связан с Mojang Studios или Microsoft. Minecraft — товарный знак Mojang Synergies AB.
+
+### Локальное превью региональной курицы
+
+В отдельном тестовом экземпляре MoreCore можно включить
+`[world] experimental-regional-chicken = true` в `morecore.toml`.
+По умолчанию режим выключен. Для него нужны прямой `online-mode=true`,
+привязка сервера к loopback, отключённые прокси и несохраняемый Overworld.
+Авторизованный локальный оператор уровня 4 может вызвать
+`/morecore test-regional-chicken spawn`.
+Курица неподвижна, не участвует в бою и не сохраняется.
+Она исчезает по истечении двух минут игровых тиков, выходе создателя
+или его переходе в другое измерение. Старый `/morecore test-chicken` не меняется.
