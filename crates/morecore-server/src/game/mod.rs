@@ -2884,7 +2884,8 @@ impl Game {
                     .filter(|&(_, creator, from, to)| {
                         dimension == Dimension::Overworld
                             && live.get(&creator) == Some(&(dimension, region_id))
-                            && SectionPos::of(from.chunk()) == SectionPos::of(to.chunk())
+                            && region.sections.owns(SectionPos::of(from.chunk()))
+                            && region.sections.owns(SectionPos::of(to.chunk()))
                             && region.player_index(creator).is_some_and(|index| {
                                 let player = &region.players[index];
                                 !player.removed
@@ -5843,7 +5844,15 @@ mod tests {
         for _ in 0..500 {
             game.tick_once(None);
             let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
-            let at = world.info.spawn;
+            // The flat spawn is at x=0: exercise a real section boundary for the step.
+            let (at, step_destination) = if departure == RegionalActorDeparture::Expire {
+                let east = world.info.spawn;
+                let west = BlockPos::new(east.x - 1, east.y, east.z);
+                assert_ne!(SectionPos::of(west.chunk()), SectionPos::of(east.chunk()));
+                (west, Some(east))
+            } else {
+                (world.info.spawn, None)
+            };
             if !admitted && let Some(region_id) = world.regions.owner_of(SectionPos::of(at.chunk())) {
                 let region = world.regions.get_mut(region_id).unwrap();
                 let ready = |name| {
@@ -5854,6 +5863,7 @@ mod tests {
                             p.name() == name
                                 && p.awaiting_teleport.is_none()
                                 && p.view.sent.contains(&at.chunk())
+                                && step_destination.is_none_or(|to| p.view.sent.contains(&to.chunk()))
                         })
                         .map(|p| p.id)
                 };
@@ -5949,12 +5959,12 @@ mod tests {
                             assert!(actor_present);
                             assert_eq!((spawn, removal), (1, 0));
                             if !step_requested {
-                                game.regional_fixture_step = Some((
-                                    actor.load(Ordering::Acquire),
-                                    id,
-                                    at,
-                                    BlockPos::new(at.x + 1, at.y, at.z),
-                                ));
+                                let to = step_destination.unwrap();
+                                let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                                assert_eq!(world.regions.owner_of(SectionPos::of(at.chunk())), Some(region));
+                                assert_eq!(world.regions.owner_of(SectionPos::of(to.chunk())), Some(region));
+                                game.regional_fixture_step =
+                                    Some((actor.load(Ordering::Acquire), id, at, to));
                                 step_requested = true;
                             }
                             if moved == 0 {
