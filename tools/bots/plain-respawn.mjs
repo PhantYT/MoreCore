@@ -20,6 +20,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-respawn-'))
 const binary = process.env.MC_PLAIN_RESPAWN_BINARY
   ? resolve(process.env.MC_PLAIN_RESPAWN_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const crossDimensionDeath = process.env.MC_PLAIN_RESPAWN_CROSS_DIMENSION === '1'
 const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
 const testDeathWorkbench = process.env.MC_PLAIN_RESPAWN_WORKBENCH === '1'
 const commandWeather = process.env.MC_PLAIN_RESPAWN_WEATHER === '1'
@@ -75,6 +76,7 @@ async function launch (label, experimental, { persistent = false, restart = fals
       '[world]\nexperimental-vitals = true\nexperimental-ground-items = true\nexperimental-ground-drops = true\n' +
       (persistent ? 'persistent = true\n' : '') +
       (experimental ? 'experimental-death = true\n' : '') +
+      (crossDimensionDeath ? 'multiworld = true\n' : '') +
       (experimental && testDeathWorkbench
         ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\nexperimental-workbench = true\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n'
         : '') +
@@ -662,8 +664,66 @@ async function checkPersistentWorldSpawn () {
   console.log('PASS 1.16.5/1.21.4/1.21.11: managed spawn checkpoint persisted and fresh clients reopened at the saved coordinates.')
 }
 
+async function checkCrossDimensionDeath (server, state, index, enabled) {
+  const wait = (ready, message) => until(ready, state.version + ': ' + message, () => problem(server, state))
+  const command = line => server.proc.stdin.write(line + '\n')
+  await wait(() => state.positions && state.health.length && state.chunks, 'initial Overworld spawn did not settle')
+  const normalSpawn = [...state.position]
+  const target = [index * 2 + 2, normalSpawn[1], 0]
+  if (enabled && index !== 1) {
+    command(`spawnpoint ${state.name} ${target.join(' ')} 32.5 -15`)
+    await wait(() => server.lines.some(line => line.includes('Personal spawn updated for this session.')), 'personal point was refused')
+  }
+  const respawn = () => state.bot._client.write('client_command', { actionId: 'perform_respawn' })
+  for (const [commandName, clientName] of [['nether', 'the_nether'], ['end', 'the_end']]) {
+    const before = state.respawns.length
+    const positionBefore = state.positions
+    command(`morecore dimension ${commandName} ${state.name}`)
+    await wait(() => state.respawns.length === before + 1 && state.positions > positionBefore &&
+      state.bot.game.dimension === clientName, 'did not enter ' + clientName)
+    await sleep(220)
+    const deaths = state.deaths.length
+    const damageMark = state.health.length
+    state.bot.chat('/morecore test-vitals damage 20')
+    await wait(() => state.health.slice(damageMark).some(p => p[0] === (enabled ? 0 : 1)), 'test damage did not arrive')
+    if (!enabled) {
+      respawn()
+      await sleep(250)
+      assert.equal(state.deaths.length, deaths)
+      assert.equal(state.respawns.length, before + 1)
+      assert.equal(state.bot.game.dimension, clientName)
+      // No second lethal simulation on the default-off client already at 1 HP.
+      break
+    }
+    await wait(() => state.deaths.length === deaths + 1, 'did not die in ' + clientName)
+    const expected = index === 1 ? normalSpawn : [target[0] + 0.5, target[1], target[2] + 0.5]
+    const beforeRespawn = state.health.length
+    respawn()
+    await wait(() => state.respawns.length === before + 2 && state.bot.game.dimension === 'overworld' &&
+      same(state.position, expected) && state.health.slice(beforeRespawn).some(p => same(p, [20, 20, 5])),
+    'did not revive at the exact Overworld point')
+    if (index !== 1) assert.deepEqual([state.yaw, state.pitch], [32.5, -15])
+    // Use the same TCP connection: the command is processed after the native
+    // client's teleport confirmation. Do not race it with the console.
+    const marker = `cross_respawn_${state.name}_${++state.fence}`
+    state.bot.chat('/me ' + marker)
+    await wait(() => state.messages.some(message => message.includes(marker)),
+      'respawn teleport acknowledgement fence not observed')
+  }
+  console.log(`PASS ${state.version}: cross-dimension death profile=${enabled ? 'opt-in' : 'default-off'}.`)
+}
+
 try {
-  if (persistentSpawn) {
+  if (crossDimensionDeath) {
+    for (const enabled of [false, true]) {
+      const server = await launch(enabled ? 'cross-on' : 'cross-off', enabled)
+      for (const profile of profiles) {
+        const state = enter(server, profile)
+        await checkCrossDimensionDeath(server, state, profile.index, enabled)
+      }
+      await stop(server, true)
+    }
+  } else if (persistentSpawn) {
     await checkPersistentWorldSpawn()
   } else if (commandSpawn || commandPersonal || commandImplicitSpawn || commandSpawnYaw || commandSpawnPitch || testObstructedSpawn || testMissingSpawnFloor || testMagmaSpawnFloor) {
     const server = await launch('setworldspawn', true)

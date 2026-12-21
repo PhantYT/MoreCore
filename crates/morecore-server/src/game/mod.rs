@@ -4429,6 +4429,18 @@ impl Game {
         if !self.config.experimental_death || self.player(id).vitals.is_alive() {
             return;
         }
+        // Until dimension-local beds/anchors are modeled, the supported
+        // volatile multiworld profile uses the player's validated Overworld
+        // point (or the Overworld spawn), not the death dimension's entry pad.
+        let dimension = if self.config.multiworld
+            && !self.config.persistent_world
+            && !self.config.pregen_only
+            && self.worlds[Dimension::Overworld as usize].is_some()
+        {
+            Dimension::Overworld
+        } else {
+            dimension
+        };
         let world = self.worlds[dimension as usize].as_ref().expect("indexed world");
         let (spawn, [yaw, pitch]) = if dimension == Dimension::Overworld {
             if let Some((personal, rotation)) = self
