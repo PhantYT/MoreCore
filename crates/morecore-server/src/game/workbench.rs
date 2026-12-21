@@ -1091,6 +1091,17 @@ impl Workbench {
                 let top = m.trailing_zeros() as usize;
                 top < 3
                     && m == (0b1001001 << top)
+                    && materials[top] == Some(Ingredient::Plank)
+                    && materials[top + 3] == Some(Ingredient::Stick)
+                    && materials[top + 6] == Some(Ingredient::Stick)
+            } =>
+            {
+                ("wooden_shovel", 1)
+            }
+            m if m.count_ones() == 3 && {
+                let top = m.trailing_zeros() as usize;
+                top < 3
+                    && m == (0b1001001 << top)
                     && matches!(materials[top], Some(Ingredient::Coal | Ingredient::Charcoal))
                     && materials[top + 3] == Some(Ingredient::Stick)
                     && materials[top + 6] == Some(Ingredient::SoulFireBase)

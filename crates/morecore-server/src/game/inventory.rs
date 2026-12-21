@@ -2888,6 +2888,47 @@ mod tests {
     }
 
     #[test]
+    fn exact_crafted_wooden_shovel_is_plain_but_generic_rewrite_is_not() {
+        use super::super::workbench::Workbench;
+        let plank = named("oak_planks", 2);
+        let sticks = named("stick", 3);
+        let shovel = named("wooden_shovel", 1);
+        for col in 0..3 {
+            let mut inv = Inventory::default();
+            inv.set_plain(36, plank);
+            inv.set_plain(37, sticks);
+            let before = inv.workbench_backpack().unwrap();
+            let mut bench = Workbench::new(1, morecore_types::BlockPos::new(0, 0, 0), before);
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(1 + col, 1));
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(4 + col, 1));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.craft_plan(false).is_none());
+            assert_eq!(inv.workbench_backpack(), Some(before));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(7 + col, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.contents().0[0], Some(shovel));
+            let edit = bench.craft_plan(false).unwrap();
+            assert!(inv.apply_workbench_backpack(&before, &edit.backpack));
+            assert_eq!(inv.get(36), Some(named("oak_planks", 1)));
+            assert_eq!(inv.get(37), Some(named("stick", 1)));
+            assert_eq!(inv.known_window_stack(44), Some((shovel, 1)));
+            assert!(!inv.apply_workbench_backpack(&before, &edit.backpack));
+            let mut modern_creative = inv.clone();
+            modern_creative.set_known(44, Some(shovel));
+            assert_eq!(modern_creative.get(44), Some(shovel));
+            assert!(modern_creative.known_window_stack(44).is_none());
+            inv.set(44, Some(shovel));
+            assert_eq!(inv.get(44), Some(shovel));
+            assert!(inv.known_window_stack(44).is_none());
+            assert!(inv.workbench_backpack().is_none());
+        }
+    }
+
+    #[test]
     fn hoe_wear_requires_issued_provenance_and_an_exact_current_single_use_token() {
         let tool = named("wooden_hoe", 1);
         let mut inv = Inventory::default();
