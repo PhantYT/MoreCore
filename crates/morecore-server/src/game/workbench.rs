@@ -935,6 +935,29 @@ impl Workbench {
         };
         let (output, count) = match mask {
             SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::Quartz) =>
+            {
+                ("quartz_block", 1)
+            }
+            m if {
+                let top = m.trailing_zeros() as usize;
+                top < 6
+                    && m == (0b1001 << top)
+                    && uniform(Ingredient::OrdinaryQuartzMasonry)
+                    && self.exact_material(&materials, |item| item == Ingredient::OrdinaryQuartzMasonry)
+                        == Some("quartz_block")
+            } =>
+            {
+                ("quartz_pillar", 2)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::OrdinaryQuartzMasonry)
+                    && self.exact_material(&materials, |item| item == Ingredient::OrdinaryQuartzMasonry)
+                        == Some("quartz_block") =>
+            {
+                ("quartz_bricks", 4)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
                 if uniform(Ingredient::BrewingStone) || uniform(Ingredient::PolishedBlackstone) =>
             {
                 let name = self.exact_material(&materials, |item| {
@@ -4435,6 +4458,54 @@ mod tests {
         assert!(bench.pickup(6, 1));
         assert!(bench.pickup(38, 0));
         assert!(bench.craft_plan(false).is_none());
+    }
+
+    #[test]
+    fn exact_quartz_workbench_matches_personal_recipes_at_all_offsets() {
+        for (input, shape, last_offset, output) in [
+            ("quartz", &[0, 1, 3, 4][..], 4, Some(("quartz_block", 1))),
+            ("quartz_block", &[0, 1, 3, 4][..], 4, Some(("quartz_bricks", 4))),
+            ("quartz_block", &[0, 3][..], 5, Some(("quartz_pillar", 2))),
+            ("quartz_block", &[0, 1][..], 1, None),
+            ("quartz_pillar", &[0, 1, 3, 4][..], 4, None),
+            ("chiseled_quartz_block", &[0, 3][..], 5, None),
+            ("smooth_quartz", &[0, 3][..], 5, None),
+        ] {
+            for offset in 0..=last_offset {
+                if shape.len() == 4 && offset == 2 {
+                    continue;
+                }
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(input, shape.len() as i32 + 1));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for &cell in shape {
+                    assert!(bench.pickup(1 + cell + offset, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                let expected = output.map(|(name, count)| item(name, count));
+                assert_eq!(bench.result(), expected);
+                if let Some(expected) = expected {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[35], Some(expected));
+                    assert_eq!(plan.backpack[27], Some(item(input, 1)));
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                }
+            }
+        }
+        for substitute in ["quartz_pillar", "smooth_quartz", "stick"] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("quartz_block", 2));
+            backpack[28] = Some(item(substitute, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (slot, cell) in [(37, 1), (38, 4)] {
+                assert!(bench.pickup(slot, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(slot, 0));
+            }
+            assert!(bench.result().is_none());
+        }
     }
 
     #[test]
