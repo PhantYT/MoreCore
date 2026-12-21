@@ -738,6 +738,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "morecore-api"
+version = "0.1.0-alpha.1"
+
+[[package]]
 name = "morecore-data"
 version = "0.1.0"
 dependencies = [
