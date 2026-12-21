@@ -626,30 +626,22 @@ impl Region {
     }
 
     #[cfg(test)]
-    pub(super) fn arm_regional_anchor(&mut self, wire: i32, creator: PlayerId, anchor: BlockPos) {
-        self.passive_actors
-            .iter_mut()
-            .find(|actor| actor.id == wire && actor.creator() == creator)
-            .expect("exact resident actor")
-            .arm_cardinal_anchor(anchor);
-    }
-
-    #[cfg(test)]
-    pub(super) fn try_arm_regional_anchor(
+    pub(super) fn try_arm_regional_step(
         &mut self,
         wire: i32,
         creator: PlayerId,
         expected_feet: BlockPos,
-        anchor: BlockPos,
+        step: super::passive_fixture::Step,
+        due: u64,
     ) -> bool {
         self.passive_actors
             .iter_mut()
-            .find(|actor| actor.id == wire && actor.creator() == creator && actor.feet() == expected_feet)
-            .is_some_and(|actor| actor.try_arm_cardinal_anchor(anchor))
+            .find(|actor| actor.id == wire && actor.creator() == creator)
+            .is_some_and(|actor| actor.try_arm_cardinal_step(expected_feet, step, due))
     }
 
     #[cfg(test)]
-    pub(super) fn take_regional_anchor_step(
+    pub(super) fn take_regional_cardinal_step(
         &mut self,
         tick: u64,
     ) -> Option<(i32, PlayerId, super::passive_fixture::Step, BlockPos, BlockPos)> {
@@ -4658,7 +4650,6 @@ mod tests {
         let from = BlockPos::new(0, 4, 0);
         let to = BlockPos::new(1, 4, 0);
         let head = BlockPos::new(1, 5, 0);
-        let anchor = BlockPos::new(2, 4, 0);
         let section = SectionPos::of(from.chunk());
         let mut world = Regionizer::<Region>::new(false);
         let id = world.create();
@@ -4675,20 +4666,28 @@ mod tests {
 
         let stone = BlockState::parse("stone").unwrap();
         assert_eq!(region.chunks.set_block(head, stone), Some(BlockState::AIR));
-        region.arm_regional_anchor(42, 7, anchor);
-        let (wire, creator, step, start, end) = region.take_regional_anchor_step(200).unwrap();
+        assert!(region.try_arm_regional_step(42, 7, from, Step::East, 200));
+        assert!(region.take_regional_cardinal_step(199).is_none());
+        assert!(!region.try_arm_regional_step(42, 7, from, Step::West, 200));
+        let (wire, creator, step, start, end) = region.take_regional_cardinal_step(200).unwrap();
         assert_eq!((wire, creator, step, start, end), (42, 7, Step::East, from, to));
         assert!(!region.apply_checked_regional_passive_step(wire, creator, (start, end), step, 200));
         assert_eq!(region.test_regional_actor_feet(42), Some(from));
 
         assert_eq!(region.chunks.set_block(head, BlockState::AIR), Some(stone));
-        assert!(region.take_regional_anchor_step(201).is_none());
+        assert!(region.take_regional_cardinal_step(201).is_none());
+        assert_eq!(region.test_regional_actor_feet(42), Some(from));
+
+        // A missed due tick is discarded, even if the terrain is now clear.
+        assert!(region.try_arm_regional_step(42, 7, from, Step::East, 201));
+        assert!(region.take_regional_cardinal_step(202).is_none());
+        assert!(region.take_regional_cardinal_step(203).is_none());
         assert_eq!(region.test_regional_actor_feet(42), Some(from));
 
         // A fresh intent can still move through the now-clear terrain.
-        region.arm_regional_anchor(42, 7, anchor);
-        let (wire, creator, step, start, end) = region.take_regional_anchor_step(201).unwrap();
-        assert!(region.apply_checked_regional_passive_step(wire, creator, (start, end), step, 201));
+        assert!(region.try_arm_regional_step(42, 7, from, Step::East, 203));
+        let (wire, creator, step, start, end) = region.take_regional_cardinal_step(203).unwrap();
+        assert!(region.apply_checked_regional_passive_step(wire, creator, (start, end), step, 203));
         assert_eq!(region.test_regional_actor_feet(42), Some(to));
     }
 

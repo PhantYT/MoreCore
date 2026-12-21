@@ -230,11 +230,18 @@ impl Species {
     }
 }
 
+#[cfg(test)]
+struct CardinalIntent {
+    from: BlockPos,
+    step: Step,
+    due: u64,
+}
+
 pub(super) struct PassiveMob {
     pub id: i32,
     creator: PlayerId,
     #[cfg(test)]
-    cardinal_anchor: Option<BlockPos>,
+    cardinal_intent: Option<CardinalIntent>,
     fed: bool,
     glowing: bool,
     sparring: bool,
@@ -299,7 +306,7 @@ impl PassiveMob {
             id,
             creator,
             #[cfg(test)]
-            cardinal_anchor: None,
+            cardinal_intent: None,
             fed: false,
             glowing: false,
             sparring: false,
@@ -327,36 +334,25 @@ impl PassiveMob {
     }
 
     #[cfg(test)]
-    pub(super) fn arm_cardinal_anchor(&mut self, anchor: BlockPos) {
-        assert!(self.try_arm_cardinal_anchor(anchor));
-    }
-
-    #[cfg(test)]
-    pub(super) fn try_arm_cardinal_anchor(&mut self, anchor: BlockPos) -> bool {
-        if self.cardinal_anchor.is_some() {
+    pub(super) fn try_arm_cardinal_step(&mut self, from: BlockPos, step: Step, due: u64) -> bool {
+        if self.cardinal_intent.is_some() || self.feet != from {
             return false;
         }
-        self.cardinal_anchor = Some(anchor);
+        self.cardinal_intent = Some(CardinalIntent { from, step, due });
         true
     }
 
     #[cfg(test)]
     pub(super) fn take_cardinal_step(&mut self, tick: u64) -> Option<(Step, BlockPos, BlockPos)> {
-        let anchor = self.cardinal_anchor.take()?;
-        let dx = i64::from(anchor.x) - i64::from(self.feet.x);
-        let dz = i64::from(anchor.z) - i64::from(self.feet.z);
-        let step = match (dx, dz) {
-            (2.., 0) => Step::East,
-            (..=-2, 0) => Step::West,
-            (0, 2..) => Step::South,
-            (0, ..=-2) => Step::North,
-            _ => return None,
-        };
-        if anchor.y != self.feet.y {
+        if tick < self.cardinal_intent.as_ref()?.due {
             return None;
         }
-        let (from, to) = self.plan_step(step, tick).ok()?;
-        Some((step, from, to))
+        let intent = self.cardinal_intent.take()?;
+        if tick != intent.due || self.feet != intent.from {
+            return None;
+        }
+        let (from, to) = self.plan_step(intent.step, tick).ok()?;
+        Some((intent.step, from, to))
     }
 
     pub fn set_sparring(&mut self, enabled: bool) {

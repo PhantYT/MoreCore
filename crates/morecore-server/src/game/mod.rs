@@ -1867,7 +1867,10 @@ impl Game {
         if !Self::regional_fixture_step_scope(region, creator, from, to) {
             return false;
         }
-        region.try_arm_regional_anchor(wire, creator, from, step.destination(to))
+        let Some(due) = self.tick.checked_add(1) else {
+            return false;
+        };
+        region.try_arm_regional_step(wire, creator, from, step, due)
     }
 
     #[cfg(test)]
@@ -2945,7 +2948,7 @@ impl Game {
                 let stepped = None;
                 #[cfg(test)]
                 let stepped = region
-                    .take_regional_anchor_step(self.tick)
+                    .take_regional_cardinal_step(self.tick)
                     .filter(|&(_, creator, _, from, to)| {
                         dimension == Dimension::Overworld
                             && live.get(&creator) == Some(&(dimension, region_id))
@@ -6141,7 +6144,13 @@ mod tests {
                             assert_eq!(world.regions.owner_of(SectionPos::of(to.chunk())), Some(region));
                             let region = world.regions.get_mut(region).unwrap();
                             assert_eq!(region.test_regional_actor_feet(wire), Some(at));
-                            region.arm_regional_anchor(wire, id, BlockPos::new(to.x + 1, to.y, to.z));
+                            assert!(region.try_arm_regional_step(
+                                wire,
+                                id,
+                                at,
+                                passive_fixture::Step::East,
+                                expiry
+                            ));
                             step_requested = true;
                         } else {
                             assert!(step_requested);
@@ -6335,11 +6344,11 @@ mod tests {
                                 let origin = world.regions.get_mut(origin).unwrap();
                                 assert_eq!(origin.test_regional_actor_feet(wire), Some(at));
                                 if handoff_settle == 1 {
-                                    let anchor = BlockPos::new(at.x + 2, at.y, at.z);
-                                    assert_eq!(at.chunk(), anchor.chunk());
-                                    origin.arm_regional_anchor(wire, id, anchor);
+                                    let step = passive_fixture::Step::East;
+                                    assert_eq!(at.chunk(), step.destination(at).chunk());
+                                    assert!(origin.try_arm_regional_step(wire, id, at, step, game.tick + 1));
                                 } else {
-                                    assert!(origin.take_regional_anchor_step(game.tick).is_none());
+                                    assert!(origin.take_regional_cardinal_step(game.tick).is_none());
                                     assert_eq!(moved, 0);
                                 }
                             }
