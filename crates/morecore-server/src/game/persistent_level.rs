@@ -3747,6 +3747,7 @@ pub fn inspect_pregen_nether_gap(
 ) -> Result<String, String> {
     use super::world_disk::WorldDisk;
     use morecore_types::ChunkPos;
+    use morecore_world::chunk_nbt::ChunkNbt;
 
     let allowed = -crate::offline_nether_batch::MAX_NETHER_PREVIEW_CENTER
         ..=crate::offline_nether_batch::MAX_NETHER_PREVIEW_CENTER;
@@ -3758,24 +3759,37 @@ pub fn inspect_pregen_nether_gap(
     let (level_snapshot, level) = ImportLevelSnapshot::capture(&level_path)?;
     let seed = nether_diagnostic_source_seed(&level)?;
     let dimension = Dimension::Nether;
-    let mut disk = WorldDisk::open_existing_root(source, dimension).map_err(|e| e.to_string())?;
+    let disk = WorldDisk::open_existing_root(source, dimension).map_err(|e| e.to_string())?;
     let mut observations = Vec::with_capacity(9);
     let mut read = |x, z| {
         let pos = ChunkPos::new(x, z);
-        let stored = disk
-            .load_chunk(
-                pos,
-                dimension.min_y(),
-                dimension.height(),
-                import_default_biome(dimension, FlatSettings::default().biome),
-            )
-            .map_err(|error| format!("Cannot verify Nether chunk {x} {z}: {error}"))?;
-        observations.push((pos, stored.as_ref().and_then(|saved| saved.disk_revision())));
-        Ok::<_, String>(stored)
+        let fail = |detail| format!("Cannot verify Nether chunk {x} {z}: {detail}");
+        let Some((raw, revision)) = disk
+            .read_chunk_image(pos, true)
+            .map_err(|e| fail(e.to_string()))?
+        else {
+            observations.push((pos, None));
+            return Ok::<_, String>(None);
+        };
+        let terrain = canonical_import_record_in_dimension(&raw, pos, false, dimension)
+            .map_err(&fail)?
+            .ok_or_else(|| fail("terrain is not fully generated".into()))?;
+        let document = ChunkNbt::decode_in_dimension(
+            &terrain,
+            pos,
+            dimension.min_y(),
+            dimension.height(),
+            import_default_biome(dimension, FlatSettings::default().biome),
+            dimension,
+        )
+        .map_err(|e| fail(e.to_string()))?;
+        observations.push((pos, Some(revision)));
+        Ok(Some(document))
     };
-    if let Some(center) = read(x, z)? {
+    if read(x, z)?.is_some() {
+        let (pos, revision) = observations[0];
         if !disk
-            .matches_observed_chunk(ChunkPos::new(x, z), center.disk_revision())
+            .matches_observed_chunk(pos, revision)
             .map_err(|error| format!("Cannot recheck Nether chunk {x} {z}: {error}"))?
         {
             return Err(format!(
@@ -7581,6 +7595,33 @@ mod tests {
                 .unwrap()
                 .contains(": present")
         );
+        {
+            use morecore_world::anvil::{Compression, RegionFile, RegionPos};
+            let pos = morecore_types::ChunkPos::new(0, 0);
+            let root = Compound::new()
+                .with("DataVersion", Tag::Int(DATA_VERSION_1_21_11))
+                .with("xPos", Tag::Int(0))
+                .with("yPos", Tag::Int(0))
+                .with("zPos", Tag::Int(0))
+                .with("Status", Tag::String("minecraft:noise".into()));
+            let mut raw = Vec::new();
+            morecore_nbt::write_named(&mut raw, "", &root).unwrap();
+            let mut region = RegionFile::open_for_update(&nether_region, RegionPos::from_chunk(pos)).unwrap();
+            region
+                .write_chunk(pos, Compression::Uncompressed, 1, &raw)
+                .unwrap();
+            drop(region);
+            let partial = fs::read(&nether_region).unwrap();
+            for (x, compare_scratch) in [(0, false), (1, true)] {
+                assert_eq!(
+                    inspect_pregen_nether_gap(&vanilla.0, x, 0, compare_scratch).unwrap_err(),
+                    "Cannot verify Nether chunk 0 0: terrain is not fully generated"
+                );
+            }
+            assert_eq!(fs::read(&nether_region).unwrap(), partial);
+            assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
+            fs::write(&nether_region, &nether_before).unwrap();
+        }
         let cells = 16 * Dimension::Nether.height();
         assert!(
             gap.contains(&format!(

@@ -125,6 +125,7 @@ impl StoredChunk {
         self.document.chunk()
     }
 
+    #[cfg(test)]
     pub(super) fn disk_revision(&self) -> Option<RecordRevision> {
         self.revision
     }
