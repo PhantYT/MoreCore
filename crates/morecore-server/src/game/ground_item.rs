@@ -27,6 +27,7 @@ pub(super) enum FallCell {
     Air,
     FullSolid,
     LowerSlab,
+    ClosedLowerTrapdoor,
     WoolCarpet,
     SnowLayerHeight(u8),
     Bed,
@@ -170,6 +171,7 @@ impl GroundItem {
         let occupied_cell = probe(BlockPos::new(x, occupied, z));
         let within_partial_cell = match occupied_cell {
             FallCell::LowerSlab => old_y >= f64::from(occupied) + 0.5 + FLOOR_CLEARANCE,
+            FallCell::ClosedLowerTrapdoor => old_y >= f64::from(occupied) + 3.0 / 16.0 + FLOOR_CLEARANCE,
             FallCell::WoolCarpet => old_y >= f64::from(occupied) + 1.0 / 16.0 + FLOOR_CLEARANCE,
             FallCell::SnowLayerHeight(height) => {
                 old_y >= f64::from(occupied) + f64::from(height) / 8.0 + FLOOR_CLEARANCE
@@ -198,6 +200,7 @@ impl GroundItem {
                 FallCell::Air => {}
                 FallCell::FullSolid
                 | FallCell::LowerSlab
+                | FallCell::ClosedLowerTrapdoor
                 | FallCell::WoolCarpet
                 | FallCell::SnowLayerHeight(_)
                 | FallCell::Bed
@@ -205,6 +208,7 @@ impl GroundItem {
                 | FallCell::SoulSand => {
                     let top = match cell {
                         FallCell::LowerSlab => 0.5,
+                        FallCell::ClosedLowerTrapdoor => 3.0 / 16.0,
                         FallCell::WoolCarpet => 1.0 / 16.0,
                         FallCell::Bed => 9.0 / 16.0,
                         FallCell::SnowLayerHeight(height) => f64::from(height) / 8.0,
@@ -616,6 +620,39 @@ mod tests {
             }
         }
         assert_eq!(item.pos, [-0.5, 64.125, -16.1]);
+        assert_eq!(item.stack(), Some(gold(3)));
+    }
+
+    #[test]
+    fn falling_drop_rests_on_closed_lower_trapdoor_then_resumes_on_removal() {
+        let mut item = GroundItem::new(1, 1, [0.5, 65.5, 0.5], gold(3), 0, -64, 319).unwrap();
+        item.enable_fall();
+        let probe = |pos: BlockPos, support| match pos.y {
+            64 => support,
+            63 => FallCell::FullSolid,
+            _ => FallCell::Air,
+        };
+        let closed = |pos| probe(pos, FallCell::ClosedLowerTrapdoor);
+        for _ in 0..20 {
+            if item.step_fall(closed) == FallStep::Rested {
+                break;
+            }
+        }
+        assert_eq!(item.pos[1], 64.3125);
+        assert_eq!(item.step_fall(closed), FallStep::Rested);
+        assert_eq!(
+            item.step_fall(|pos| probe(pos, FallCell::Unknown)),
+            FallStep::Frozen
+        );
+        assert_eq!(item.pos[1], 64.3125);
+        let bare = |pos| probe(pos, FallCell::Air);
+        assert_eq!(item.step_fall(bare), FallStep::Moved);
+        for _ in 0..20 {
+            if item.step_fall(bare) == FallStep::Rested {
+                break;
+            }
+        }
+        assert_eq!(item.pos[1], 64.125);
         assert_eq!(item.stack(), Some(gold(3)));
     }
 

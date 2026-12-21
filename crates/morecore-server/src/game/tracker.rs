@@ -130,6 +130,13 @@ fn ground_item_fall_cell(state: morecore_data::BlockState) -> FallCell {
     if info.has_fluid() {
         return FallCell::Fluid;
     }
+    if state.block().name.ends_with("_trapdoor") {
+        return match (state.get("half"), state.get("open"), state.get("waterlogged")) {
+            (Some("bottom"), Some("false"), Some("false")) => FallCell::ClosedLowerTrapdoor,
+            (_, _, Some("true")) => FallCell::Fluid,
+            _ => FallCell::Unknown,
+        };
+    }
     if state.block().name == "snow" {
         return match state.get("layers").and_then(|layers| layers.parse::<u8>().ok()) {
             Some(1) => FallCell::Air,
@@ -1105,6 +1112,24 @@ pub(super) mod tests {
             claim: claim_of(center, radius),
             inbox: VecDeque::new(),
             removed: false,
+        }
+    }
+
+    #[test]
+    fn falling_drops_classify_only_dry_closed_lower_trapdoor() {
+        for (properties, expected) in [
+            (
+                "half=bottom,open=false,waterlogged=false",
+                FallCell::ClosedLowerTrapdoor,
+            ),
+            ("half=top,open=false,waterlogged=false", FallCell::Unknown),
+            ("half=bottom,open=true,waterlogged=false", FallCell::Unknown),
+            ("half=bottom,open=false,waterlogged=true", FallCell::Fluid),
+        ] {
+            for block in ["oak_trapdoor", "iron_trapdoor"] {
+                let state = morecore_data::BlockState::parse(&format!("{block}[{properties}]")).unwrap();
+                assert_eq!(ground_item_fall_cell(state), expected);
+            }
         }
     }
 
