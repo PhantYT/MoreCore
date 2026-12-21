@@ -52,6 +52,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace
+      - name: Check draft C11 ABI layout
+        run: cc -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only tools/plugin-preflight/native-abi-header-layout.c
 
   bots:
     name: bots (1.16.5, 1.21.4, 1.21.11)
