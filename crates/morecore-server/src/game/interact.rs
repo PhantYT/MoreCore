@@ -7293,7 +7293,8 @@ impl Region {
             "powder_snow_bucket" if p.version != ProtocolVersion::V1_16_5 => {
                 block::toggle_use::fill_powder_snow_cauldron(before)
             }
-            "bucket" => block::toggle_use::bucket_cauldron(before, p.version != ProtocolVersion::V1_16_5),
+            "bucket" => block::toggle_use::bucket_cauldron(before, p.version != ProtocolVersion::V1_16_5)
+                .or_else(|| block::toggle_use::bucket_drain_lantern(before)),
             "glass_bottle" => block::toggle_use::bottle_water_cauldron(before),
             "wooden_shovel" | "stone_shovel" | "iron_shovel" | "golden_shovel" | "diamond_shovel"
             | "netherite_shovel" | "copper_shovel" => block::toggle_use::toggle_campfire(before, false)

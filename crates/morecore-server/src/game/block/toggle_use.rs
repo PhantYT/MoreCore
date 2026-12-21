@@ -921,6 +921,15 @@ pub(in crate::game) fn bucket_waterlog_lantern(state: BlockState) -> Option<Bloc
     .flatten()
 }
 
+/// Recover contained lantern water without replacing the mounted lantern.
+pub(in crate::game) fn bucket_drain_lantern(state: BlockState) -> Option<BlockState> {
+    (super::place::is_known_lantern(state)
+        && state.get("waterlogged") == Some("true")
+        && matches!(state.get("hanging"), Some("true" | "false")))
+    .then(|| state.with("waterlogged", "false"))
+    .flatten()
+}
+
 /// Fill a registered chain without changing its axis or finish.
 pub(in crate::game) fn bucket_waterlog_chain(state: BlockState) -> Option<BlockState> {
     (state.is_valid()
@@ -2301,10 +2310,13 @@ mod tests {
                 let wet = dry.with("waterlogged", "true").unwrap();
                 assert_eq!(bucket_waterlog_lantern(dry), Some(wet));
                 assert_eq!(bucket_waterlog_lantern(wet), None);
+                assert_eq!(bucket_drain_lantern(wet), Some(dry));
+                assert_eq!(bucket_drain_lantern(dry), None);
             }
         }
         for state in [parse("jack_o_lantern"), parse("iron_chain"), BlockState(u16::MAX)] {
             assert_eq!(bucket_waterlog_lantern(state), None);
+            assert_eq!(bucket_drain_lantern(state), None);
         }
     }
 

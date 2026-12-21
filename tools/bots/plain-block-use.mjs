@@ -4184,7 +4184,18 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(exact(enabled) && have(ceiling, 'stone') &&
       have(standing.offset(0, 1, 0), 'air') && actor.bot.inventory.slots[42]?.name === 'water_bucket',
     'repeat use changed the support, emitted free water, or consumed Creative bucket')
-    console.log(`PASS ${actor.version}: ${enabled ? 'bucket fills lanterns without altering mounts' : 'lantern bucket use remains disabled'}.`)
+    const empty = new Item(actor.bot.registry.itemsByName.bucket.id, 1)
+    actor.bot.inventory.updateSlot(42, empty)
+    actor.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(empty) })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      fill(standing, 1, [0.5, 1, 0.5])
+      fill(hanging, 2, [0.5, 0.5, 0])
+      await sendFence()
+      await wait(() => exact(false), 'empty bucket did not drain lanterns while preserving both mounts')
+      assert.ok(have(ceiling, 'stone') && have(standing.offset(0, 1, 0), 'air') &&
+        actor.bot.inventory.slots[42]?.name === 'bucket', 'drain changed support, emitted water, or consumed Creative bucket')
+    }
+    console.log(`PASS ${actor.version}: lantern bucket round-trip preserves mounts, support and held buckets (flag ${enabled}).`)
     return
   }
   if (wetLanternFixture) {
