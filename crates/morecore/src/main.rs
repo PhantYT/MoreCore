@@ -337,7 +337,7 @@ fn main() {
         Some("world-compare-nether-center") => {
             fn usage() -> ! {
                 eprintln!(
-                    "Usage: morecore world-compare-nether-center <chunk-X> <chunk-Z> <stopped-source-world> [--section <0..7>]"
+                    "Usage: morecore world-compare-nether-center <chunk-X> <chunk-Z> <stopped-source-world> [--section <0..7>] [--biomes]"
                 );
                 std::process::exit(2)
             }
@@ -348,25 +348,29 @@ fn main() {
             };
             let (x, z) = (coord(), coord());
             let source = args.next().unwrap_or_else(|| usage());
-            let section = match args.next() {
-                None => None,
-                Some(flag) if flag == "--section" => Some(
-                    args.next()
-                        .and_then(|s| s.to_str()?.parse::<u8>().ok())
-                        .filter(|&n| n < 8)
-                        .unwrap_or_else(|| usage()),
-                ),
-                Some(_) => usage(),
-            };
-            if args.next().is_some() {
-                usage();
+            let mut section = None;
+            let mut biomes = false;
+            while let Some(flag) = args.next() {
+                match flag.to_str() {
+                    Some("--section") if section.is_none() => {
+                        section = Some(
+                            args.next()
+                                .and_then(|s| s.to_str()?.parse::<u8>().ok())
+                                .filter(|&n| n < 8)
+                                .unwrap_or_else(|| usage()),
+                        );
+                    }
+                    Some("--biomes") if !biomes => biomes = true,
+                    _ => usage(),
+                }
             }
             Some(
-                morecore_server::game::persistent_level::compare_pregen_nether_center_with_section(
+                morecore_server::game::persistent_level::compare_pregen_nether_center_with_options(
                     Path::new(&source),
                     x,
                     z,
                     section,
+                    biomes,
                 ),
             )
         }

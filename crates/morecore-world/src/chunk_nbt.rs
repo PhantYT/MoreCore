@@ -211,6 +211,25 @@ pub fn validate_chunk_biome_data(document: &Compound, min_y: i32, height: u32) -
     })
 }
 
+/// Report which of the eight generated Nether sections explicitly contain
+/// a valid biome palette. Unlike full chunk decoding, missing data stays
+/// missing; this does not change import or fallback behavior.
+pub fn explicit_nether_biome_sections(document: &Compound) -> Result<[bool; 8]> {
+    let dimension = Dimension::Nether;
+    let (bottom, top) = section_bounds(dimension.min_y(), dimension.height())?;
+    let mut present = [false; 8];
+    for entry in checked_section_entries(document, bottom, top)? {
+        let y = section_y(entry)?;
+        if let Some(slot) = usize::try_from(y - bottom)
+            .ok()
+            .and_then(|index| present.get_mut(index))
+        {
+            *slot = read_section_biomes(entry)?.is_some();
+        }
+    }
+    Ok(present)
+}
+
 /// Screen block palettes one bounded section at a time without constructing a chunk.
 pub fn validate_chunk_block_data(document: &Compound, min_y: i32, height: u32) -> Result<()> {
     validate_chunk_section_data(document, min_y, height, "block_states", |section| {
@@ -1352,6 +1371,44 @@ mod tests {
         assert_eq!(retained.chunk().block(pos.x, pos.y, pos.z), chest);
         assert_eq!(retained.retained_plain_chest(pos), None);
         assert!(!retained.permits_terrain_edit());
+    }
+
+    #[test]
+    fn explicit_nether_biomes_distinguish_missing_and_upper_sections() {
+        let palette = || {
+            Compound::new().with(
+                "palette",
+                Tag::List(List::String(vec!["minecraft:nether_wastes".into()])),
+            )
+        };
+        let section = |y: i8| Compound::new().with("Y", Tag::Byte(y));
+        let with_palette = |y| section(y).with("biomes", palette());
+        let root = |sections| Compound::new().with("sections", Tag::List(List::Compound(sections)));
+        let mut complete: Vec<_> = (0..8).rev().map(with_palette).collect();
+        complete.push(section(8).with("biomes", Tag::Byte(1)));
+        assert_eq!(
+            explicit_nether_biome_sections(&root(complete.clone())).unwrap(),
+            [true; 8]
+        );
+
+        complete[4] = section(3);
+        let mut expected = [true; 8];
+        expected[3] = false;
+        assert_eq!(
+            explicit_nether_biome_sections(&root(complete.clone())).unwrap(),
+            expected
+        );
+
+        complete.remove(4);
+        assert_eq!(
+            explicit_nether_biome_sections(&root(complete.clone())).unwrap(),
+            expected
+        );
+        complete.push(section(3).with("biomes", Tag::Byte(1)));
+        assert!(explicit_nether_biome_sections(&root(complete)).is_err());
+
+        let outside = root(vec![with_palette(16)]);
+        assert!(explicit_nether_biome_sections(&outside).is_err());
     }
 
     #[test]

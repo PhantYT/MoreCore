@@ -3868,6 +3868,17 @@ pub fn compare_pregen_nether_center_with_section(
     z: i32,
     section: Option<u8>,
 ) -> Result<String, String> {
+    compare_pregen_nether_center_with_options(source, x, z, section, false)
+}
+
+/// Compare saved blocks, optionally sampling one band and comparing explicit biomes.
+pub fn compare_pregen_nether_center_with_options(
+    source: &Path,
+    x: i32,
+    z: i32,
+    section: Option<u8>,
+    biomes: bool,
+) -> Result<String, String> {
     use super::world_disk::WorldDisk;
     use morecore_types::ChunkPos;
     use morecore_world::chunk_nbt::ChunkNbt;
@@ -3898,6 +3909,22 @@ pub fn compare_pregen_nether_center_with_section(
         .ok_or_else(|| format!("Nether center {x} {z} is absent."))?;
     let terrain = canonical_import_record_in_dimension(&raw, pos, false, dimension)?
         .ok_or_else(|| format!("Nether center {x} {z} is not fully generated."))?;
+    let biome_coverage = if biomes {
+        let (_, document) = morecore_nbt::read_named(
+            &mut terrain.as_ref(),
+            morecore_nbt::ReadLimits {
+                max_depth: 64,
+                max_bytes: 32 * 1024 * 1024,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        Some(
+            morecore_world::chunk_nbt::explicit_nether_biome_sections(&document)
+                .map_err(|error| format!("Cannot inspect Nether biome coverage: {error}"))?,
+        )
+    } else {
+        None
+    };
     let saved = ChunkNbt::decode_in_dimension(
         &terrain,
         pos,
@@ -3972,7 +3999,51 @@ pub fn compare_pregen_nether_center_with_section(
             writeln!(report, "  {x} {y} {z}: saved {saved}, scratch {scratch}").unwrap();
         }
     }
+    if let Some(coverage) = biome_coverage {
+        report.push_str(&nether_biome_delta(coverage, saved.chunk(), &scratch.center)?);
+    }
     Ok(report)
+}
+
+fn nether_biome_delta(
+    coverage: [bool; 8],
+    saved: &morecore_world::chunk::Chunk,
+    scratch: &morecore_world::chunk::Chunk,
+) -> Result<String, String> {
+    let absent: Vec<_> = (0..8).filter(|&section| !coverage[section]).collect();
+    if !absent.is_empty() {
+        return Ok(format!(
+            "Nether biomes unavailable: missing explicit palettes in sections {absent:?}.\n"
+        ));
+    }
+
+    let pos = saved.pos();
+    let mut count = 0;
+    let mut first = None;
+    for y in 0..32 {
+        for z in 0..4 {
+            for x in 0..4 {
+                let name = |chunk: &morecore_world::chunk::Chunk| {
+                    morecore_data::BIOMES
+                        .get(usize::from(chunk.biome(x * 4, y * 4, z * 4)))
+                        .copied()
+                        .ok_or("Unknown canonical Nether biome ID.")
+                };
+                let (left, right) = (name(saved)?, name(scratch)?);
+                if left != right {
+                    count += 1;
+                    first.get_or_insert((pos.x * 4 + x, y, pos.z * 4 + z, left, right));
+                }
+            }
+        }
+    }
+
+    let first = first.map_or_else(String::new, |(x, y, z, left, right)| {
+        format!(" First at quart {x} {y} {z}: saved minecraft:{left}, scratch minecraft:{right}.")
+    });
+    Ok(format!(
+        "Nether biomes: {count}/512 differing quart cells.{first} Selected stages only; no vanilla parity claim.\n"
+    ))
 }
 
 fn append_nether_difference_pairs(
@@ -5706,6 +5777,38 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn nether_biome_delta_requires_coverage_and_counts_exact_quarts() {
+        let dimension = Dimension::Nether;
+        let pos = morecore_types::ChunkPos::new(-1, -2);
+        let id = |name| morecore_data::biome_by_name(name).unwrap();
+        let scratch = morecore_world::chunk::Chunk::new_in_dimension(
+            pos,
+            dimension.min_y(),
+            dimension.height(),
+            id("nether_wastes"),
+            dimension,
+        );
+        let mut saved = scratch.clone();
+        let complete = [true; 8];
+        assert!(
+            nether_biome_delta(complete, &saved, &scratch)
+                .unwrap()
+                .starts_with("Nether biomes: 0/512")
+        );
+        saved.set_biome(12, 124, 4, id("crimson_forest"));
+        saved.set_biome(0, 128, 0, id("crimson_forest"));
+        assert!(nether_biome_delta(complete, &saved, &scratch).unwrap().starts_with(
+            "Nether biomes: 1/512 differing quart cells. First at quart -1 31 -7: saved minecraft:crimson_forest, scratch minecraft:nether_wastes."
+        ));
+        let mut missing = complete;
+        missing[7] = false;
+        assert_eq!(
+            nether_biome_delta(missing, &saved, &scratch).unwrap(),
+            "Nether biomes unavailable: missing explicit palettes in sections [7].\n"
+        );
     }
 
     #[cfg(unix)]
@@ -7524,6 +7627,18 @@ mod tests {
             equal.contains("0/32768 different") && !equal.contains("First difference"),
             "{equal}"
         );
+        let equal_biomes = compare_pregen_nether_center_with_options(
+            &vanilla.0,
+            comparison_pos.x,
+            comparison_pos.z,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            equal_biomes.strip_prefix(&equal).unwrap(),
+            "Nether biomes: 0/512 differing quart cells. Selected stages only; no vanilla parity claim.\n"
+        );
         assert_eq!(fs::read(&comparison_region).unwrap(), same_bytes);
         let stone = BlockState::parse("minecraft:stone").unwrap();
         // Vanilla's Nether chunk envelope is taller than its generated block
@@ -7637,6 +7752,32 @@ mod tests {
         );
         assert_eq!(fs::read(&comparison_region).unwrap(), capped_bytes);
         assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
+        let original_biome = center.biome(12, 124, 4);
+        let id = |name| morecore_data::biome_by_name(name).unwrap();
+        let other = if original_biome == id("crimson_forest") {
+            id("nether_wastes")
+        } else {
+            id("crimson_forest")
+        };
+        capped.chunk_mut().set_biome(12, 124, 4, other);
+        nether_disk.save_chunk(&mut capped).unwrap();
+        let biome_bytes = fs::read(&comparison_region).unwrap();
+        let sampled_biomes = compare_pregen_nether_center_with_options(
+            &vanilla.0,
+            comparison_pos.x,
+            comparison_pos.z,
+            Some(7),
+            true,
+        )
+        .unwrap();
+        assert!(sampled_biomes.ends_with(&format!(
+            "Nether biomes: 1/512 differing quart cells. First at quart {} 31 {}: saved minecraft:{}, scratch minecraft:{}. Selected stages only; no vanilla parity claim.\n",
+            comparison_pos.x * 4 + 3, comparison_pos.z * 4 + 1,
+            morecore_data::BIOMES[usize::from(other)], morecore_data::BIOMES[usize::from(original_biome)],
+        )));
+        assert_eq!(fs::read(&comparison_region).unwrap(), biome_bytes);
+        assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
+
         fs::remove_file(comparison_region).unwrap();
         let invalid_region = vanilla.0.join("DIM-1/region/r.1.0.mca");
         fs::write(&invalid_region, b"invalid").unwrap();
