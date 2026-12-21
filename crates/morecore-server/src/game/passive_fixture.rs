@@ -241,6 +241,7 @@ pub(super) struct PassiveMob {
     creator: PlayerId,
     cardinal_intent: Option<CardinalIntent>,
     fed: bool,
+    egg_due: Option<u64>,
     glowing: bool,
     sparring: bool,
     spar_health: u8,
@@ -305,6 +306,7 @@ impl PassiveMob {
             creator,
             cardinal_intent: None,
             fed: false,
+            egg_due: None,
             glowing: false,
             sparring: false,
             spar_health: 4,
@@ -801,6 +803,22 @@ impl PassiveMob {
         }
     }
 
+    pub(super) const EGG_DELAY: u64 = 20;
+
+    // Arm only at the exact successful feed commit, on this actor instance.
+    pub(super) fn schedule_feed_egg(&mut self, now: u64) {
+        debug_assert!(self.fed && self.species == Species::Chicken);
+        self.egg_due = now.checked_add(Self::EGG_DELAY);
+    }
+
+    pub(super) fn take_due_egg(&mut self, now: u64) -> bool {
+        let Some(due) = self.egg_due.filter(|&due| now >= due) else {
+            return false;
+        };
+        self.egg_due = None;
+        now == due && !self.expired(now)
+    }
+
     pub fn face_actor(&mut self, [x, y, z]: [f64; 3], now: u64) -> bool {
         let (dx, dy, dz) = (x - self.pos[0], y - (self.pos[1] + EYE_HEIGHT), z - self.pos[2]);
         if ![dx, dy, dz].into_iter().all(f64::is_finite) {
@@ -967,6 +985,23 @@ impl PassiveMob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_chicken_egg_receipt_is_due_once_and_drops_late_attempt() {
+        let feet = BlockPos::new(0, 4, 0);
+        let mut chicken = chicken_fixture(10, 7, feet, 0, 1);
+        assert!(!chicken.take_due_egg(20));
+        chicken.mark_fed([0.5, 5.62, 0.5], 30);
+        chicken.schedule_feed_egg(30);
+        assert!(!chicken.take_due_egg(49));
+        assert!(chicken.take_due_egg(50));
+        assert!(!chicken.take_due_egg(50));
+        let mut late = chicken_fixture(11, 7, feet, 0, 1);
+        late.mark_fed([0.5, 5.62, 0.5], 30);
+        late.schedule_feed_egg(30);
+        assert!(!late.take_due_egg(51));
+        assert!(!late.take_due_egg(50));
+    }
 
     fn chicken_fixture(id: i32, creator: PlayerId, feet: BlockPos, start: u64, canonical: u16) -> PassiveMob {
         PassiveMob::new(id, creator, feet, start, Species::Chicken, canonical)

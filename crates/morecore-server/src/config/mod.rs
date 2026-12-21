@@ -80,6 +80,7 @@ pub struct ServerConfig {
     overworld_flat: Option<FlatSettings>,
     pub persistent_world: bool,
     experimental_cow_milking: bool,
+    experimental_chicken_egg: bool,
     /// Opt-in falling blocks, ignored in persistent worlds.
     experimental_regional_chicken: bool,
     experimental_regional_chicken_step: bool,
@@ -290,6 +291,16 @@ impl ServerConfig {
 
     pub(crate) fn cow_milking_enabled(&self) -> bool {
         self.experimental_cow_milking
+            && self.online_mode
+            && self.bind.ip().is_loopback()
+            && matches!(self.proxy, ProxyMode::None)
+            && self.proxy_protocol.is_none()
+            && !self.persistent_world
+            && !self.pregen_only
+    }
+
+    pub(crate) fn chicken_egg_enabled(&self) -> bool {
+        self.experimental_chicken_egg
             && self.online_mode
             && self.bind.ip().is_loopback()
             && matches!(self.proxy, ProxyMode::None)
@@ -523,6 +534,7 @@ impl ServerConfig {
             experimental_regional_chicken: core.world.experimental_regional_chicken,
             experimental_snowball_flight: core.world.experimental_snowball_flight,
             experimental_cow_milking: core.world.experimental_cow_milking,
+            experimental_chicken_egg: core.world.experimental_chicken_egg,
             experimental_regional_chicken_step: core.world.experimental_regional_chicken_step,
             gravity_integration: core.world.experimental_falling_blocks && !core.world.persistent,
             falling_concrete_powder: core.world.experimental_falling_blocks
