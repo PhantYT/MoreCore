@@ -11,6 +11,7 @@ use super::workbench::Backpack;
 const COOK_TICKS: i16 = 200;
 const COAL_TICKS: i16 = 1600;
 const COAL_BLOCK_TICKS: i16 = 16_000;
+const LAVA_BUCKET_TICKS: i16 = 20_000;
 const DRIED_KELP_BLOCK_TICKS: i16 = 4_000;
 const WOOD_FUEL_TICKS: i16 = 300;
 const FIRST_BACKPACK: usize = 3;
@@ -159,6 +160,7 @@ fn fuel_ticks(item: u16) -> Option<i16> {
     match ITEMS.get(usize::from(item))?.name {
         "coal" | "charcoal" => Some(COAL_TICKS),
         "coal_block" => Some(COAL_BLOCK_TICKS),
+        "lava_bucket" => Some(LAVA_BUCKET_TICKS),
         "dried_kelp_block" => Some(DRIED_KELP_BLOCK_TICKS),
         "crafting_table" | "bamboo_block" | "stripped_bamboo_block" => Some(WOOD_FUEL_TICKS),
         "oak_planks" | "spruce_planks" | "birch_planks" | "jungle_planks" | "acacia_planks"
@@ -755,8 +757,20 @@ impl Furnace {
         let output = recipe_output(debit_one(&mut backpack, self.sources[0]?)?)?;
         let (heat_after, fuel_duration) = match heat {
             Heat::FreshFuel(duration) => {
-                if fuel_ticks(debit_one(&mut backpack, self.sources[1]?)?) != Some(duration) {
+                let fuel_home = self.sources[1]?;
+                let fuel = backpack[fuel_home]?;
+                if fuel_ticks(fuel.item) != Some(duration) {
                     return None;
+                }
+                if fuel.item == item_by_name("lava_bucket")? {
+                    // This fuel occupies its original backpack slot with the
+                    // empty container; a result needs distinct capacity.
+                    if fuel != ItemStack::new(fuel.item, 1) {
+                        return None;
+                    }
+                    backpack[fuel_home] = Some(ItemStack::new(item_by_name("bucket")?, 1));
+                } else {
+                    debit_one(&mut backpack, fuel_home)?;
                 }
                 (duration - COOK_TICKS, duration)
             }
@@ -2504,6 +2518,46 @@ mod tests {
             assert!(!f.click(31, 1, 0));
             assert_eq!(f.backpack[28], Some(fuel));
         }
+    }
+
+    #[test]
+    fn lava_fuel_returns_one_empty_bucket_only_when_first_output_can_commit() {
+        let beef = item("beef", 2);
+        let lava = item("lava_bucket", 1);
+        let empty = item("bucket", 1);
+        let mut pack = [Some(item("stone", 64)); 36];
+        pack[27] = Some(beef);
+        pack[28] = Some(lava);
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), pack);
+        assert!(f.click(30, 1, 0));
+        assert!(f.click(31, 1, 0));
+        assert_eq!(f.properties(0)[0], 0);
+        for tick in 0..=200 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert_eq!(f.backpack, pack);
+        assert_eq!(f.properties(200)[0], 0);
+
+        f.backpack[35] = None;
+        for tick in 201..401 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(401).unwrap();
+        assert_eq!(f.backpack[28], Some(lava));
+        f.adopt(done);
+        assert_eq!(f.properties(401), [19_800, 20_000, 0, 200]);
+        assert_eq!(f.backpack[28], Some(empty));
+        assert_eq!(f.backpack[27], Some(item("beef", 1)));
+        assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
+
+        let mut malformed = pack;
+        malformed[28] = Some(item("lava_bucket", 2));
+        malformed[35] = None;
+        let mut f = Furnace::new(2, BlockPos::new(0, 0, 0), malformed);
+        f.sources = [Some(27), Some(28)];
+        assert!(f.plan(Heat::FreshFuel(LAVA_BUCKET_TICKS)).is_none());
+        assert_eq!(f.backpack, malformed);
+        assert_eq!(fuel_ticks(empty.item), None);
     }
 
     #[test]

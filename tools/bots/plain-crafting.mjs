@@ -138,8 +138,9 @@ const testCauldronOffhand = process.env.MC_PLAIN_SURVIVAL_CAULDRON_OFFHAND === '
 const testCauldronTopup = process.env.MC_PLAIN_SURVIVAL_CAULDRON_TOPUP === '1'
 const testCauldronRefill = testCauldronTopup || testCauldronOffhand || process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
 const testCauldronPowder = process.env.MC_PLAIN_SURVIVAL_CAULDRON_POWDER_SNOW === '1'
+const testFurnaceLavaRemainder = process.env.MC_PLAIN_FURNACE_LAVA_REMAINDER === '1'
 const testCauldronLavaRefill = process.env.MC_PLAIN_SURVIVAL_CAULDRON_LAVA_REFILL === '1'
-const testCauldronLava = testCauldronLavaRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_LAVA_DRAW === '1'
+const testCauldronLava = testFurnaceLavaRemainder || testCauldronLavaRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_LAVA_DRAW === '1'
 const testCauldronWater = testCauldronPowder || testCauldronLava || testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
 const testWorkbenchHotbarResult = process.env.MC_PLAIN_WORKBENCH_HOTBAR_RESULT === '1'
 const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
@@ -362,7 +363,7 @@ async function launch (label, experimental, stems) {
     (testCauldronRefill && experimental ? 'experimental-survival-cauldron-refill = true\n' : '') +
     (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
     (testFurnace ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:furnace"\n' : '') +
-    (testFurnace && experimental ? 'experimental-furnace = true\nexperimental-vitals = true\nexperimental-food = true\n' : '') +
+    ((testFurnace || testFurnaceLavaRemainder) && experimental ? 'experimental-furnace = true\nexperimental-vitals = true\nexperimental-food = true\n' : '') +
     (testClayRepack && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceClay && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceSponge && experimental ? 'experimental-survival-mining = true\nexperimental-sponge-harvest = true\n' : '') +
@@ -4863,6 +4864,14 @@ async function check (server, state, index, enabled, stems) {
         creativeItem(testCauldronPowder ? 'powder_snow_bucket' : modernLava ? 'lava_bucket' : 'water_bucket')
         use(target)
         await wait(filled, 'creative setup did not fill exact cauldron')
+        const station = new Vec3(table.x + 1, table.y, table.z)
+        if (testFurnaceLavaRemainder && modernLava) {
+          state.bot._client.write('block_dig', { status: 0, location: station, face: 1, sequence: ++state.action })
+          await wait(() => state.bot.blockAt(station)?.name === 'air', 'creative setup did not clear furnace site')
+          creativeItem('furnace')
+          use(station.offset(0, -1, 0))
+          await wait(() => state.bot.blockAt(station)?.name === 'furnace', 'creative setup did not place furnace')
+        }
         creativeItem(null)
         await mode('survival')
 
@@ -4939,6 +4948,41 @@ async function check (server, state, index, enabled, stems) {
           await packetFence()
           assert.deepEqual(liveState(), { 36: 'iron_ingot:1',
             [bucketSlot]: expected ? 'lava_bucket:1' : 'bucket:1', 44: 'bucket:1' })
+          if (testFurnaceLavaRemainder && expected) {
+            assert.equal(bucketSlot, 41, 'lava furnace case uses a main-hand bucket')
+            await receiveFurnaceMaterial('beef', 2, 37, true)
+            state.bot._client.write('held_item_slot', { slotId: 6 })
+            let live = await open(station, true)
+            assert.equal(itemName(live.items[35]), 'lava_bucket:1')
+            live = await action(live, 31, 1, 0)
+            const first = state.packets.length
+            live = await action(live, 35, 1, 0)
+            assert.equal(itemName(live.items[1]), 'lava_bucket:1')
+            const id = live.windowId
+            const output = async after => {
+              const found = () => state.packets.slice(after).find(p => p.name === 'window_items' &&
+                p.windowId === id && itemName(p.items[2]) === 'cooked_beef:1')
+              await wait(found, 'lava fuel failed to cook on the real furnace window')
+              return found()
+            }
+            live = await output(first)
+            assert.equal(itemName(live.items[1]), null)
+            assert.equal(itemName(live.items[35]), 'bucket:1')
+            await wait(() => state.packets.slice(first).some(p => p.name === 'craft_progress_bar' &&
+              p.windowId === id && p.property === 1 && p.value === 20000), 'incorrect lava fuel duration')
+            live = await action(live, 2, 1, 0)
+            const second = state.packets.length
+            live = await action(live, 31, 1, 0)
+            assert.equal(itemName(live.items[1]), null)
+            live = await output(second)
+            assert.equal(itemName(live.items[35]), 'bucket:1', 'paid heat duplicated or consumed the returned container')
+            live = await action(live, 2, 1, 0)
+            await close(live)
+            assert.deepEqual(liveState(), { 36: 'iron_ingot:1', 41: 'bucket:1', 43: 'cooked_beef:2', 44: 'bucket:1' })
+            assertFurnaceGround()
+            console.log(`PASS ${state.version}: native crafted+cauldron-filled lava bucket returns once; paid heat cooks two real portions.`)
+            return
+          }
           if (testCauldronLavaRefill && expected) {
             const refill = server.label === 'lava-refill-on'
             const refillSeq = ++state.action
