@@ -316,7 +316,8 @@ const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN ===
 const testWorkbenchShiftOrigin = process.env.MC_PLAIN_WORKBENCH_SHIFT_ORIGIN === '1'
 const testWorkbenchShiftStage = testWorkbenchShiftOrigin || process.env.MC_PLAIN_WORKBENCH_SHIFT_STAGE === '1'
 const testShovelPath = process.env.MC_PLAIN_SURVIVAL_SHOVEL_PATH === '1'
-const testPumpkinPie = process.env.MC_PLAIN_WORKBENCH_PUMPKIN_PIE === '1'
+const testPumpkinPieShift = process.env.MC_PLAIN_WORKBENCH_PUMPKIN_PIE_SHIFT === '1'
+const testPumpkinPie = testPumpkinPieShift || process.env.MC_PLAIN_WORKBENCH_PUMPKIN_PIE === '1'
 const testStoneAxe = process.env.MC_PLAIN_WORKBENCH_STONE_AXE === '1'
 const testWorkbench = testPumpkinPie || testStoneAxe || testShovelPath || testWorkbenchHay || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchCoalBlock || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneMasonry || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchPickup || testWorkbenchCursorRemainder || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchObserver || testWorkbenchRabbitStew || testWorkbenchGoldenFruit || testWorkbenchFermentedEye || testWorkbenchBrickShapes || testWorkbenchBrickMasonry || testWorkbenchMagmaBlock || testWorkbenchSlimeStorage || testWorkbenchFishingRod || testWorkbenchSnowLayers || testWorkbenchMultiDyeBlends || testWorkbenchDyeBlends || testWorkbenchPrimaryDyes || testWorkbenchColoredCarpet || testWorkbenchAmethyst || testWorkbenchBuildingCompression || testWorkbenchPrismarine || testWorkbenchNetherite || testWorkbenchMealRecipes || testWorkbenchHoneycombBlock || testWorkbenchFireCharge || testWorkbenchMetalConversion || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
@@ -642,7 +643,9 @@ async function check (server, state, index, enabled, stems) {
       ? [['cobblestone', 3, 36, [1, 4]], ['blackstone', 2, 37, [2]], ['stick', 3, 38, [5, 7]]]
       : [['cobblestone', 2, 36, [1]], ['blackstone', 2, 37, [2]], ['stick', 3, 38, [5, 7]],
           ['cobbled_deepslate', 2, 39, [4]]]
-    const pieSources = [['pumpkin', 2, 36, 9], ['sugar', 2, 37, 1], ['egg', 2, 38, 5]]
+    const pieSources = testPumpkinPieShift
+      ? [['pumpkin', 3, 36, 9], ['sugar', 2, 37, 1], ['egg', 4, 38, 5]]
+      : [['pumpkin', 2, 36, 9], ['sugar', 2, 37, 1], ['egg', 2, 38, 5]]
     if (testPumpkinPie) {
       for (const [ingredient, amount, slot] of pieSources) {
         await receiveFurnaceMaterial(ingredient, amount, slot, slot !== 36)
@@ -731,10 +734,24 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(live.items[source]), `${ingredient}:${amount}`)
         assert.equal(itemName(live.items[0]), null, 'unfinished pie gave a result')
         live = await action(live, source, 0, 0)
-        live = await action(live, cell, 0, 1)
-        live = await action(live, source, 0, 0)
+        live = await action(live, cell, 0, testPumpkinPieShift ? 0 : 1)
+        if (!testPumpkinPieShift) live = await action(live, source, 0, 0)
       }
       assert.equal(itemName(live.items[0]), 'pumpkin_pie:1')
+      if (testPumpkinPieShift) {
+        live = await action(live, 0, 1, 0)
+        assert.equal(itemName(live.items[0]), null)
+        assert.equal(itemName(live.items[9]), 'pumpkin:1')
+        assert.equal(itemName(live.items[1]), null)
+        assert.equal(itemName(live.items[5]), 'egg:2')
+        assert.equal(itemName(live.items[45]), 'pumpkin_pie:2')
+        await verifyCursor(live, null)
+        await close(live)
+        assert.deepEqual(liveState(), { 36: 'pumpkin:1', 38: 'egg:2', 44: 'pumpkin_pie:2' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: shift-crafting pie stops at the limiting ingredient and returns exact surplus.`)
+        return
+      }
       live = await action(live, 0, 2, 8)
       assert.equal(itemName(live.items[45]), 'pumpkin_pie:1')
       assert.ok([0, 1, 5, 9].every(slot => itemName(live.items[slot]) === null))
