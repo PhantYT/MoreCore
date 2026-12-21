@@ -33,3 +33,117 @@ const _: () = {
     assert!(offset_of!(AbiHeader, struct_size) == 8);
     assert!(offset_of!(AbiHeader, reserved) == 12);
 };
+
+/// Why an already copied draft header failed its value checks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AbiHeaderError {
+    HeaderUnavailable,
+    ReservedNonZero,
+    MajorMismatch,
+    DeclaredSizeOutOfBounds,
+    RequiredPrefixUnavailable,
+}
+
+impl AbiHeader {
+    /// Check copied values against an independently known byte count and return the common minor.
+    ///
+    /// The caller supplies the minimum prefix required for its operation, including the header.
+    /// This does not read a buffer, validate a pointer or authorize reading any foreign memory.
+    pub fn check_values(
+        self,
+        available_bytes: u64,
+        host_major: u32,
+        host_minor: u32,
+        required_prefix_bytes: u32,
+    ) -> Result<u32, AbiHeaderError> {
+        const HEADER_BYTES: u32 = size_of::<AbiHeader>() as u32;
+        if available_bytes < u64::from(HEADER_BYTES) {
+            return Err(AbiHeaderError::HeaderUnavailable);
+        }
+        if self.reserved != 0 {
+            return Err(AbiHeaderError::ReservedNonZero);
+        }
+        if self.abi_major != host_major {
+            return Err(AbiHeaderError::MajorMismatch);
+        }
+        if self.struct_size < HEADER_BYTES || u64::from(self.struct_size) > available_bytes {
+            return Err(AbiHeaderError::DeclaredSizeOutOfBounds);
+        }
+        if self.struct_size < required_prefix_bytes {
+            return Err(AbiHeaderError::RequiredPrefixUnavailable);
+        }
+        Ok(self.abi_minor.min(host_minor))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copied_header_checks_bounds_and_negotiates_common_minor() {
+        let header = AbiHeader {
+            abi_major: 1,
+            abi_minor: 3,
+            struct_size: 24,
+            reserved: 0,
+        };
+        let check = |h: AbiHeader| h.check_values(24, 1, 2, 20);
+        assert_eq!(check(header), Ok(2));
+        assert_eq!(
+            check(AbiHeader {
+                abi_minor: 1,
+                ..header
+            }),
+            Ok(1)
+        );
+        assert_eq!(
+            header.check_values(15, 1, 2, 20),
+            Err(AbiHeaderError::HeaderUnavailable)
+        );
+        assert_eq!(
+            header.check_values(23, 1, 2, 20),
+            Err(AbiHeaderError::DeclaredSizeOutOfBounds)
+        );
+        assert_eq!(
+            header.check_values(24, 2, 2, 20),
+            Err(AbiHeaderError::MajorMismatch)
+        );
+        assert_eq!(
+            check(AbiHeader {
+                reserved: 1,
+                ..header
+            }),
+            Err(AbiHeaderError::ReservedNonZero)
+        );
+        assert_eq!(
+            check(AbiHeader {
+                struct_size: 15,
+                ..header
+            }),
+            Err(AbiHeaderError::DeclaredSizeOutOfBounds)
+        );
+        assert_eq!(
+            check(AbiHeader {
+                struct_size: 19,
+                ..header
+            }),
+            Err(AbiHeaderError::RequiredPrefixUnavailable)
+        );
+        assert_eq!(
+            check(AbiHeader {
+                struct_size: 20,
+                ..header
+            }),
+            Ok(2)
+        );
+        assert_eq!(
+            AbiHeader {
+                struct_size: 16,
+                ..header
+            }
+            .check_values(16, 1, 2, 16),
+            Ok(2)
+        );
+    }
+}
