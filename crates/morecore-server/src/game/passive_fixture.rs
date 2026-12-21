@@ -75,14 +75,14 @@ fn center(feet: BlockPos) -> [f64; 3] {
 }
 
 /// Search two fixed three-cell paths around a blocked forward cell. No queue,
-/// world mutation, region loading, or retained path to stale terrain.
+/// world mutation or region loading.
 fn select_shallow_detour(
     from: BlockPos,
     forward: Step,
     owner: [f64; 3],
     bounded: impl Fn(BlockPos) -> Option<BlockPos>,
     mut permitted: impl FnMut(BlockPos) -> bool,
-) -> Option<Step> {
+) -> Option<[Step; 3]> {
     let sides = match forward {
         Step::North | Step::South => [Step::East, Step::West],
         Step::East | Step::West => [Step::South, Step::North],
@@ -107,7 +107,7 @@ fn select_shallow_detour(
             && cells
                 .into_iter()
                 .all(|cell| bounded(cell).is_some_and(&mut permitted)))
-        .then_some(side)
+        .then_some([side, forward, forward])
     })
 }
 
@@ -170,6 +170,14 @@ impl TetherState {
     }
 }
 
+struct Detour {
+    owner_pos: [f64; 3],
+    feet: BlockPos,
+    due: u64,
+    forward: Step,
+    remaining: u8,
+}
+
 struct Wander {
     due: u64,
     heading: usize,
@@ -177,6 +185,7 @@ struct Wander {
     climb: bool,
     follow: bool,
     navigate: bool,
+    detour: Option<Detour>,
     lure: bool,
     tether: Option<TetherState>,
     retry: GoalRetry,
@@ -460,6 +469,7 @@ impl PassiveMob {
                 climb: false,
                 follow: false,
                 navigate: false,
+                detour: None,
                 lure: false,
                 tether: None,
                 retry: GoalRetry::default(),
@@ -471,12 +481,18 @@ impl PassiveMob {
 
     pub fn set_wander_avoidance(&mut self, avoid: bool) {
         if let Some(wander) = &mut self.wander {
+            if wander.avoid != avoid {
+                wander.detour = None;
+            }
             wander.avoid = avoid;
         }
     }
 
     pub fn set_wander_climbing(&mut self, climb: bool) {
         if let Some(wander) = &mut self.wander {
+            if wander.climb != climb {
+                wander.detour = None;
+            }
             wander.climb = climb;
         }
     }
@@ -502,6 +518,9 @@ impl PassiveMob {
 
     pub fn set_wander_following(&mut self, follow: bool) {
         if let Some(wander) = &mut self.wander {
+            if wander.follow != follow {
+                wander.detour = None;
+            }
             wander.follow = follow;
         }
     }
@@ -515,6 +534,7 @@ impl PassiveMob {
             && wander.navigate != navigate
         {
             wander.navigate = navigate;
+            wander.detour = None;
             wander.due = wander.retry.observe(now, WANDER_INTERVAL, false);
         }
     }
@@ -529,6 +549,9 @@ impl PassiveMob {
 
     pub fn set_wander_lure(&mut self, lure: bool) {
         if let Some(wander) = &mut self.wander {
+            if wander.lure != lure {
+                wander.detour = None;
+            }
             wander.lure = lure;
         }
     }
@@ -539,6 +562,9 @@ impl PassiveMob {
 
     pub fn set_tether(&mut self, enabled: bool) {
         if let Some(wander) = &mut self.wander {
+            if enabled != wander.tether.is_some() {
+                wander.detour = None;
+            }
             if enabled {
                 wander.tether.get_or_insert(TetherState::Dormant);
             } else {
@@ -575,12 +601,59 @@ impl PassiveMob {
         self.wander.as_ref().is_some_and(|wander| wander.navigate)
     }
 
-    pub fn follow_detour(&self, owner: [f64; 3], permitted: impl FnMut(BlockPos) -> bool) -> Option<Step> {
+    pub fn has_detour(&self) -> bool {
+        self.wander.as_ref().is_some_and(|wander| wander.detour.is_some())
+    }
+
+    pub fn clear_detour(&mut self) {
+        if let Some(wander) = &mut self.wander {
+            wander.detour = None;
+        }
+    }
+
+    pub fn continue_detour(
+        &mut self,
+        owner: [f64; 3],
+        now: u64,
+        mut permitted: impl FnMut(BlockPos) -> bool,
+    ) -> Option<Step> {
+        let eligible = !self.expired(now) && self.local_follow_target(owner);
+        let wander = self.wander.as_mut()?;
+        let mut path = wander.detour.take()?;
+        if !eligible
+            || !wander.navigate
+            || !wander.follow
+            || path.owner_pos != owner
+            || path.feet != self.feet
+            || path.due != now
+        {
+            return None;
+        }
+        let next = path.forward.destination(self.feet);
+        if !permitted(next) {
+            return None;
+        }
+        path.remaining -= 1;
+        path.feet = next;
+        path.due = now.saturating_add(WANDER_INTERVAL);
+        let forward = path.forward;
+        if path.remaining != 0 {
+            wander.detour = Some(path);
+        }
+        Some(forward)
+    }
+
+    pub fn follow_detour(
+        &mut self,
+        owner: [f64; 3],
+        now: u64,
+        permitted: impl FnMut(BlockPos) -> bool,
+    ) -> Option<Step> {
         if !self.is_navigating() {
             return None;
         }
         let forward = self.follow_candidates(owner)[0]?;
-        select_shallow_detour(
+        let [side, forward, _] = select_shallow_detour(
             self.feet,
             forward,
             owner,
@@ -589,7 +662,15 @@ impl PassiveMob {
                     .then_some(pos)
             },
             permitted,
-        )
+        )?;
+        self.wander.as_mut()?.detour = Some(Detour {
+            owner_pos: owner,
+            feet: side.destination(self.feet),
+            due: now.saturating_add(WANDER_INTERVAL),
+            forward,
+            remaining: 2,
+        });
+        Some(side)
     }
 
     /// The caller checks source overhead and the full elevated landing column.
@@ -1122,7 +1203,7 @@ mod tests {
             probes.push(cell);
             cell != BlockPos::new(1, 4, 1)
         });
-        assert_eq!(selected, Some(Step::North));
+        assert_eq!(selected, Some([Step::North, Step::East, Step::East]));
         assert_eq!(
             probes,
             [
@@ -1161,12 +1242,70 @@ mod tests {
             probes.push(cell);
             true
         });
-        assert_eq!(best, Some(Step::North));
+        assert_eq!(best, Some([Step::North, Step::East, Step::East]));
         assert_eq!(probes, [north, BlockPos::new(1, 4, -1), BlockPos::new(2, 4, -1)]);
         assert_eq!(
             select_shallow_detour(from, Step::East, owner, Some, |cell| cell != north),
-            Some(Step::South)
+            Some([Step::South, Step::East, Step::East])
         );
+    }
+
+    #[test]
+    fn bounded_detour_continues_around_corner_without_reversing() {
+        let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
+        let start = BlockPos::new(0, 4, 0);
+        let owner = [3.1, 4.0, -2.0];
+        let south = BlockPos::new(0, 4, 1);
+        let corner = BlockPos::new(1, 4, 1);
+        let end = BlockPos::new(2, 4, 1);
+        let configured = || {
+            let mut chicken = chicken_fixture(1, 21, start, 0, canonical);
+            chicken.set_wandering(true, 0);
+            chicken.set_wander_following(true);
+            chicken.set_wander_navigating(true, 0);
+            chicken
+        };
+        let prepare = || {
+            let mut chicken = configured();
+            assert_eq!(
+                chicken.follow_detour(owner, 20, |p| [south, corner, end].contains(&p)),
+                Some(Step::South)
+            );
+            chicken.commit_step(south, Step::South, 20);
+            assert_eq!(chicken.follow_candidates(owner)[0], Some(Step::North));
+            chicken
+        };
+        let mut chicken = prepare();
+        assert_eq!(
+            chicken.continue_detour(owner, 40, |p| p == corner),
+            Some(Step::East)
+        );
+        chicken.commit_step(corner, Step::East, 40);
+        assert_eq!(chicken.continue_detour(owner, 60, |p| p == end), Some(Step::East));
+        chicken.commit_step(end, Step::East, 60);
+        assert_eq!(
+            chicken.continue_detour(owner, 80, |_| panic!("already exhausted")),
+            None
+        );
+
+        let mut blocked = prepare();
+        assert_eq!(blocked.continue_detour(owner, 40, |_| false), None);
+        assert_eq!(
+            blocked.continue_detour(owner, 60, |_| panic!("must not retry")),
+            None
+        );
+        assert_eq!(
+            prepare().continue_detour([3.2, 4.0, -2.0], 40, |_| panic!("owner moved")),
+            None
+        );
+        assert_eq!(
+            prepare().continue_detour(owner, 41, |_| panic!("missed due tick")),
+            None
+        );
+        let mut mode = prepare();
+        mode.set_wander_following(false);
+        mode.set_wander_following(true);
+        assert_eq!(mode.continue_detour(owner, 40, |_| panic!("mode changed")), None);
     }
 
     #[test]

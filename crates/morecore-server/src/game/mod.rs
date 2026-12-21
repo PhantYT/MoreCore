@@ -2152,6 +2152,7 @@ impl Game {
             && !self.player(owner).conn.is_closed();
         let panicking = active && entity.has_panic();
         let movement = if panicking {
+            entity.clear_detour();
             entity
                 .due_panic_candidates(self.tick)
                 .into_iter()
@@ -2185,6 +2186,7 @@ impl Game {
                         || !player.view.sent.contains(&entity.feet().chunk())
                         || !entity.local_follow_target(player.pos)
                     {
+                        entity.clear_detour();
                         entity.observe_navigation_attempt(self.tick, false);
                         return return_home(&mut entity);
                     }
@@ -2195,11 +2197,13 @@ impl Game {
                                 .map(|entry| entry.name)
                         })
                     }) {
+                        entity.clear_detour();
                         entity.observe_navigation_attempt(self.tick, false);
                         return None;
                     }
                     let candidates = entity.follow_candidates(player.pos);
-                    if candidates.iter().all(Option::is_none) {
+                    if !entity.has_detour() && candidates.iter().all(Option::is_none) {
+                        entity.clear_detour();
                         entity.observe_navigation_attempt(self.tick, false);
                         return None;
                     }
@@ -2212,6 +2216,7 @@ impl Game {
                             region_at(goal),
                             player.view.sent.contains(&goal),
                         ) else {
+                            entity.clear_detour();
                             entity.observe_navigation_attempt(self.tick, false);
                             return return_home(&mut entity);
                         };
@@ -2219,18 +2224,21 @@ impl Game {
                             let chunk = pos.chunk();
                             scope.permits(region_at(chunk), player.view.sent.contains(&chunk))
                         };
-                        candidates
-                            .into_iter()
-                            .flatten()
-                            .filter(|&step| permits(step.destination(entity.feet())))
-                            .find_map(|step| step_to(&entity, step))
-                            .or_else(|| {
-                                entity
-                                    .follow_detour(player.pos, |pos| {
-                                        permits(pos) && world.validate_spawn_landing(pos).is_ok()
-                                    })
-                                    .and_then(|step| step_to(&entity, step))
-                            })
+                        let valid = |pos| permits(pos) && world.validate_spawn_landing(pos).is_ok();
+                        if let Some(step) = entity.continue_detour(player.pos, self.tick, valid) {
+                            step_to(&entity, step)
+                        } else {
+                            candidates
+                                .into_iter()
+                                .flatten()
+                                .filter(|&step| permits(step.destination(entity.feet())))
+                                .find_map(|step| step_to(&entity, step))
+                                .or_else(|| {
+                                    entity
+                                        .follow_detour(player.pos, self.tick, valid)
+                                        .and_then(|step| step_to(&entity, step))
+                                })
+                        }
                     } else {
                         candidates
                             .into_iter()
@@ -2239,8 +2247,13 @@ impl Game {
                     };
                     if next.is_some() {
                         entity.mark_owner_step();
+                    } else {
+                        entity.clear_detour();
                     }
-                    entity.observe_navigation_attempt(self.tick, next.is_none());
+                    entity.observe_navigation_attempt(
+                        self.tick,
+                        next.is_none() && candidates.iter().any(Option::is_some),
+                    );
                     next
                 } else {
                     entity
