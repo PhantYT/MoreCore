@@ -3897,6 +3897,7 @@ pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<Str
     let mut differences = 0;
     let mut first = None;
     let mut pairs = std::collections::BTreeMap::new();
+    let mut sections = [0_u32; Dimension::Nether.logical_height().div_ceil(16) as usize];
     for y in 0..dimension.logical_height() as i32 {
         for dz in 0..16 {
             for dx in 0..16 {
@@ -3904,6 +3905,7 @@ pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<Str
                 let right = scratch.center.block(dx, y, dz);
                 if left != right {
                     differences += 1;
+                    sections[(y / 16) as usize] += 1;
                     *pairs.entry((left, right)).or_insert(0_u32) += 1;
                     first.get_or_insert((x * 16 + dx, y, z * 16 + dz, left, right));
                 }
@@ -3927,6 +3929,15 @@ pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<Str
         "Nether center {x} {z}: {differences}/{cells} different block states at Y=0..127.{first} Selected stages only; no vanilla parity claim. No files written.\n"
     );
     append_nether_difference_pairs(&mut report, pairs);
+    if differences != 0 {
+        use std::fmt::Write;
+        report.push_str("Changed cells by height section:");
+        for (index, count) in sections.into_iter().enumerate().filter(|&(_, count)| count != 0) {
+            let from = index * 16;
+            write!(report, " Y={from}..{}={count}", from + 15).unwrap();
+        }
+        report.push('\n');
+    }
     Ok(report)
 }
 
@@ -7511,7 +7522,7 @@ mod tests {
         assert_eq!(
             boundary,
             format!(
-                "Nether center 64 0: 1/32768 different block states at Y=0..127. First difference at 1039 127 15: saved minecraft:stone, scratch {previous_top}. Selected stages only; no vanilla parity claim. No files written.\n  1: saved minecraft:stone, scratch {previous_top}\n"
+                "Nether center 64 0: 1/32768 different block states at Y=0..127. First difference at 1039 127 15: saved minecraft:stone, scratch {previous_top}. Selected stages only; no vanilla parity claim. No files written.\n  1: saved minecraft:stone, scratch {previous_top}\nChanged cells by height section: Y=112..127=1\n"
             )
         );
         assert_eq!(fs::read(&comparison_region).unwrap(), boundary_bytes);
@@ -7524,16 +7535,17 @@ mod tests {
             .unwrap()
             .unwrap();
         changed.chunk_mut().set_block(2, 60, 3, stone);
+        changed.chunk_mut().set_block(15, 127, 15, stone);
         nether_disk.save_chunk(&mut changed).unwrap();
         let changed_bytes = fs::read(&comparison_region).unwrap();
         let different = compare_pregen_nether_center(&vanilla.0, comparison_pos.x, comparison_pos.z).unwrap();
-        assert!(different.contains("1/32768 different"), "{different}");
+        assert!(different.contains("2/32768 different"), "{different}");
         assert!(
             different
                 .lines()
-                .any(|line| line.starts_with("  1: saved minecraft:stone, scratch "))
+                .any(|line| line.contains(": saved minecraft:stone, scratch "))
         );
-        assert_eq!(different.lines().count(), 2);
+        assert!(different.ends_with("Changed cells by height section: Y=48..63=1 Y=112..127=1\n"));
         assert_eq!(equal.lines().count(), 1);
 
         assert!(
