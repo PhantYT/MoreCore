@@ -46,7 +46,8 @@ const wetCeilingHangingSignFixture = process.env.MC_PLAIN_WET_CEILING_HANGING_SI
 const wetStandingSignSlab = process.env.MC_PLAIN_WET_STANDING_SIGN_SLAB === '1'
 const wetStandingSignFixture = wetStandingSignSlab || wetCeilingHangingSignFixture || wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
 const wetLadderSlab = process.env.MC_PLAIN_WET_LADDER_DOUBLE_SLAB === '1'
-const wetLadderFixture = wetLadderSlab || process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
+const wetLadderAndesite = process.env.MC_PLAIN_WET_LADDER_ANDESITE === '1'
+const wetLadderFixture = wetLadderAndesite || wetLadderSlab || process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const wetAmethystSlab = process.env.MC_PLAIN_WET_AMETHYST_SLAB_SUPPORT === '1'
 const wetAmethystBoundary = process.env.MC_PLAIN_WET_AMETHYST_BOUNDARY === '1'
 const wetAmethystFixture = wetAmethystBoundary || wetAmethystSlab || process.env.MC_PLAIN_WET_AMETHYST_SUPPORT === '1'
@@ -3890,7 +3891,7 @@ async function check (server, actor, viewer, enabled) {
       await wait(() => have(wall, 'stone_slab') && prop(wall, 'type', 'double') &&
         prop(wall, 'waterlogged', false), 'actual dry double slab backing did not form')
     } else {
-      await place('stone', 0, west(wet))
+      await place(wetLadderAndesite ? 'polished_andesite' : 'stone', 0, west(wet))
     }
     await place('stone', 0, east)
     await attach(wet, true)
@@ -3904,7 +3905,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(wet, 'ladder') && prop(wet, 'waterlogged', true) &&
       prop(wet, 'facing', 'east'), 'opposite adjacent stone incorrectly released wet ladder')
     await mine(west(wet))
-    console.log(`CONTROL ${actor.version}: actual ${wetLadderSlab ? 'double slab' : 'stone'} backing broken after opposite-face and dry-ladder controls (flag ${enabled}).`)
+    console.log(`CONTROL ${actor.version}: actual ${wetLadderSlab ? 'double slab' : wetLadderAndesite ? 'polished andesite' : 'stone'} backing broken after opposite-face and dry-ladder controls (flag ${enabled}).`)
     await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) :
       have(wet, 'ladder') && prop(wet, 'waterlogged', true) && prop(wet, 'facing', 'east'),
       'waterlogged ladder did not restore its source after the exact backing broke')
