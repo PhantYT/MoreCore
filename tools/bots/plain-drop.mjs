@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-drop-'))
 const binary = process.env.MC_PLAIN_DROP_BINARY
   ? resolve(process.env.MC_PLAIN_DROP_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testPartialPickup = process.env.MC_PLAIN_DROP_PARTIAL_PICKUP === '1'
 const dropPlate = process.env.MC_PLAIN_DROP_PRESSURE_PLATE
 if (dropPlate && !['oak', 'stone'].includes(dropPlate)) throw new Error('MC_PLAIN_DROP_PRESSURE_PLATE must be oak or stone')
 const testGroundState = process.env.MC_PLAIN_DROP_GROUND_STATE === '1'
@@ -117,7 +118,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, drops: [], metadata: [], removals: [], moves: [], slots: [], sequence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, drops: [], metadata: [], removals: [], moves: [], slots: [], collections: [], sequence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false
@@ -139,6 +140,7 @@ function enter (server, profile) {
   bot._client.on(state.legacy ? 'entity_teleport' : 'sync_entity_position', p => state.moves.push(p))
   bot._client.on('entity_metadata', p => state.metadata.push(p))
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
+  bot._client.on('collect', p => state.collections.push(p))
   bot._client.on('set_slot', p => state.slots.push(p))
   return state
 }
@@ -186,6 +188,59 @@ async function check (server, state, index, enabled) {
   const fail = () => problem(server, state)
   const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
   await teleport(server, state, anchor)
+
+  if (testPartialPickup) {
+    const bot = state.bot
+    const Item = prismarineItem(bot.registry)
+    const cobble = bot.registry.itemsByName.cobblestone.id
+    const stone = bot.registry.itemsByName.stone.id
+    const touch = [x + 2, 4, 5.5]
+    const metadataCounts = id => state.metadata.filter(p => p.entityId === id)
+      .flatMap(p => p.metadata.filter(e => e.key === (state.legacy ? 7 : 8) &&
+        e.value?.itemId === stone).map(e => e.value.itemCount))
+    const collectCounts = id => state.collections.filter(p => p.collectedEntityId === id)
+      .map(p => p.pickupItemCount)
+
+    bot.chat('/gamemode creative')
+    await wait(() => bot.game.gameMode === 'creative', 'cannot enter Creative for inventory setup')
+    for (let slot = 9; slot <= 44; slot++) {
+      if (slot !== 36) await bot.creative.setInventorySlot(slot, new Item(cobble, 64))
+    }
+    bot.chat('/gamemode survival')
+    await wait(() => bot.game.gameMode === 'survival', 'cannot return to Survival')
+    bot.chat('/morecore test-item stone 63')
+    await wait(() => state.drops.length === 1, 'trusted 63-stack did not spawn')
+    positionPacket(state, touch)
+    await wait(() => inventoryCount(state) === 63 && state.removals.includes(state.drops[0].entityId),
+      'trusted stack was not collected')
+    positionPacket(state, anchor)
+    await sleep(120)
+    bot.chat('/morecore test-item stone 5')
+    await wait(() => state.drops.length === 2, 'second stack did not spawn')
+    const id = state.drops[1].entityId
+    await wait(() => metadataCounts(id).includes(5), 'original ground count was not sent')
+    positionPacket(state, touch)
+    await wait(() => inventoryCount(state) === 64 && metadataCounts(id).includes(4),
+      'single free unit did not leave the same four-item remainder')
+    await sleep(250)
+    assert.deepEqual(collectCounts(id), [1])
+    assert.deepEqual(metadataCounts(id), [5, 4])
+    assert.ok(!state.removals.includes(id), 'partially collected item was removed')
+
+    positionPacket(state, anchor)
+    bot.chat('/gamemode creative')
+    await wait(() => bot.game.gameMode === 'creative', 'cannot free a fixture slot')
+    await bot.creative.setInventorySlot(9, null)
+    bot.chat('/gamemode survival')
+    await wait(() => bot.game.gameMode === 'survival', 'cannot resume Survival pickup')
+    positionPacket(state, touch)
+    await wait(() => inventoryCount(state) === 68 && state.removals.includes(id), 'four-item remainder was not collected')
+    assert.deepEqual(collectCounts(id), [1, 4])
+    assert.equal(state.removals.filter(item => item === id).length, 1)
+    assert.equal(state.drops.length, 2)
+    console.log(`PASS ${state.version}: partial pickup keeps the same entity until the remaining four items are collected.`)
+    return
+  }
 
   state.bot.chat('/morecore test-item stone 5')
   await wait(() => state.drops.length === 1, 'source stack not spawned')
@@ -455,7 +510,7 @@ async function check (server, state, index, enabled) {
 }
 
 try {
-  for (const enabled of dropPlate || (testSlabFall && slabFallMode !== '1') ? [true] : [false, true]) {
+  for (const enabled of testPartialPickup ? [false] : dropPlate || (testSlabFall && slabFallMode !== '1') ? [true] : [false, true]) {
     const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
     await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
     await stop(server, true)
