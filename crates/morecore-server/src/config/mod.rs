@@ -207,6 +207,7 @@ pub struct ServerConfig {
     pub experimental_farmland_water_edits: bool,
     pub experimental_farmland_tilling: bool,
     pub experimental_survival_farmland_tilling: bool,
+    pub experimental_survival_path_flatten: bool,
     pub farmland_moisture_interval_ticks: u64,
     pub experimental_repeaters: bool,
     pub experimental_comparators: bool,
@@ -893,6 +894,9 @@ impl ServerConfig {
             experimental_farmland_tilling: core.world.experimental_farmland_tilling && !core.world.persistent,
             experimental_survival_farmland_tilling: core.world.experimental_survival_farmland_tilling
                 && core.world.experimental_farmland_tilling
+                && !core.world.persistent,
+            experimental_survival_path_flatten: core.world.experimental_survival_path_flatten
+                && core.world.experimental_block_use
                 && !core.world.persistent,
             farmland_moisture_interval_ticks: core.world.farmland_moisture_interval_ticks.clamp(1, 2400),
             experimental_repeaters: core.world.experimental_repeaters
@@ -1766,6 +1770,20 @@ mod tests {
             core.world.experimental_survival_farmland_tilling = flags & 4 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_survival_farmland_tilling, flags == 5);
+        }
+    }
+
+    #[test]
+    fn survival_path_flatten_requires_both_flags_and_a_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..8 {
+            core.world.experimental_block_use = flags & 1 != 0;
+            core.world.persistent = flags & 2 != 0;
+            core.world.experimental_survival_path_flatten = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_survival_path_flatten, flags == 5);
         }
     }
 

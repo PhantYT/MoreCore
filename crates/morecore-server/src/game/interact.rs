@@ -5457,9 +5457,20 @@ impl Region {
                     _ => None,
                 };
                 edit.is_some_and(|edit| {
-                    if p.inventory
-                        .apply_workbench_backpack(&view.backpack, &edit.backpack)
-                    {
+                    let numbered_shovel = ctx.config.experimental_survival_path_flatten
+                        && p.game_mode == GameMode::Survival
+                        && matches!((click.mode, click.button, click.slot), (2, 0..=8, 0))
+                        && view.contents().0[0].is_some_and(|result| {
+                            morecore_data::item_by_name("wooden_shovel") == Some(result.item)
+                        });
+                    let committed = if numbered_shovel {
+                        p.inventory
+                            .apply_numbered_shovel_craft(&view.backpack, &edit, click.button as usize)
+                    } else {
+                        p.inventory
+                            .apply_workbench_backpack(&view.backpack, &edit.backpack)
+                    };
+                    if committed {
                         view.adopt(edit);
                         let _ = p.inventory.take_changes();
                         true
@@ -7720,6 +7731,30 @@ impl Region {
         let p = &self.players[i];
         let slot = p.inventory.hand_slot(hand);
         let held = p.inventory.get(slot);
+        if may_use_block
+            && ctx.config.experimental_survival_path_flatten
+            && hand == Hand::Main
+            && p.game_mode == GameMode::Survival
+            && self
+                .chunks
+                .loaded_terrain_block(pos)
+                .is_some_and(block::toggle_use::dirt_path_source)
+            && p.inventory
+                .main_hand()
+                .is_some_and(|item| morecore_data::item_by_name("wooden_shovel") == Some(item.item))
+        {
+            if !self.try_flatten_survival_path(ctx, i, pos, face) {
+                let slot = self.players[i].inventory.hand_slot(hand);
+                self.players[i].inventory.sync_slot(slot);
+                if self.may_use(pos.chunk())
+                    && self.players[i].view.sent.contains(&pos.chunk())
+                    && let Some(state) = self.chunks.loaded_terrain_block(pos)
+                {
+                    self.players[i].conn.send(&BlockUpdate { pos, state: state.0 });
+                }
+            }
+            return;
+        }
         let plant = (p.game_mode == GameMode::Survival)
             .then(|| held.and_then(|stack| ManualPlant::enabled(ctx.config, stack)))
             .flatten();
@@ -7981,6 +8016,60 @@ impl Region {
         if ctx.config.experimental_placement_sound {
             self.broadcast_placement_sound(ctx, self.players[player].id, target, crop);
         }
+        self.notify_block_changes(ctx, &change);
+        true
+    }
+
+    fn try_flatten_survival_path(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        let p = &self.players[player];
+        if !self.vetted_terrain_item_target(ctx, player, pos)
+            || p.open_workbench.is_some()
+            || !p.vitals.is_alive()
+            || pos.y >= ctx.world.max_y()
+        {
+            return false;
+        }
+        let Some(plan) = p.inventory.plan_shovel_wear() else {
+            return false;
+        };
+        let [x, y, z] = p.pos;
+        if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && p.view.sent.contains(&sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) {
+            return false;
+        }
+        let Some((state, above)) = self
+            .chunks
+            .loaded_terrain_block(pos)
+            .zip(self.chunks.loaded_terrain_block(pos.relative(Direction::Up)))
+        else {
+            return false;
+        };
+        let Some(new) = block::toggle_use::flatten_dirt_path(state, above, face) else {
+            return false;
+        };
+        let change = [(pos, new)];
+        if !self.can_change_blocks_raw(ctx, &change) {
+            return false;
+        }
+        let Some(old) = self.set_block(pos, new, ctx).filter(|old| *old != new) else {
+            return false;
+        };
+        // Same region owner; the terrain setter cannot mutate the actor inventory.
+        let committed = self.players[player].inventory.commit_shovel_wear(plan);
+        debug_assert!(committed);
+        self.publish_block_change(ctx, pos, old, new, None);
         self.notify_block_changes(ctx, &change);
         true
     }

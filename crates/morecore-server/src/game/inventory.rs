@@ -142,6 +142,13 @@ pub(super) struct HoeWearPlan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ShovelWearPlan {
+    slot: usize,
+    generation: u64,
+    stack: ItemStack,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PlainCursor {
     stack: ItemStack,
     source: usize,
@@ -174,6 +181,7 @@ pub struct Inventory {
     trusted_pickaxes: u64,
     /// Separate proof for server-issued ordinary hoes; generic writes revoke it.
     trusted_hoes: u64,
+    trusted_shovels: u64,
     /// Session-only proof of an operator-issued sword or iron armor piece.
     trusted_combat: u64,
     /// Fresh process-wide identity for the selected plain stack or trusted tool, or zero.
@@ -195,6 +203,7 @@ impl Default for Inventory {
             plain: 0,
             trusted_pickaxes: 0,
             trusted_hoes: 0,
+            trusted_shovels: 0,
             trusted_combat: 0,
             selected_generation: 0,
             offhand_generation: 0,
@@ -215,6 +224,7 @@ impl Clone for Inventory {
             plain: self.plain,
             trusted_pickaxes: self.trusted_pickaxes,
             trusted_hoes: self.trusted_hoes,
+            trusted_shovels: self.trusted_shovels,
             trusted_combat: self.trusted_combat,
             selected_generation: 0,
             offhand_generation: 0,
@@ -285,6 +295,7 @@ impl Inventory {
         self.plain &= !bit;
         self.trusted_pickaxes &= !bit;
         self.trusted_hoes &= !bit;
+        self.trusted_shovels &= !bit;
         self.trusted_combat &= !bit;
         if slot == self.selected_slot() {
             self.selected_generation = 0;
@@ -295,7 +306,10 @@ impl Inventory {
 
     fn refresh_selected_generation(&mut self) {
         self.selected_generation =
-            if (self.plain | self.trusted_pickaxes | self.trusted_hoes) & (1 << self.selected_slot()) == 0 {
+            if (self.plain | self.trusted_pickaxes | self.trusted_hoes | self.trusted_shovels)
+                & (1 << self.selected_slot())
+                == 0
+            {
                 0
             } else {
                 next_selected_generation()
@@ -428,6 +442,40 @@ impl Inventory {
             self.set_trusted_hoe(slot, stack);
         } else {
             self.set(slot, None);
+        }
+        true
+    }
+
+    pub(super) fn plan_shovel_wear(&self) -> Option<ShovelWearPlan> {
+        let slot = self.selected_slot();
+        let generation = self.selected_generation;
+        if generation == 0 || self.slot_reserved(slot) || self.trusted_shovels & (1 << slot) == 0 {
+            return None;
+        }
+        let stack = self.get(slot)?;
+        let item = morecore_data::item_by_name("wooden_shovel")?;
+        if stack != ItemStack::new(item, 1).with_damage(stack.damage) || stack.damage >= 59 {
+            return None;
+        }
+        Some(ShovelWearPlan {
+            slot,
+            generation,
+            stack,
+        })
+    }
+
+    pub(super) fn commit_shovel_wear(&mut self, plan: ShovelWearPlan) -> bool {
+        if self.plan_shovel_wear() != Some(plan) {
+            return false;
+        }
+        let damage = plan.stack.damage + 1;
+        if damage == 59 {
+            self.set(plan.slot, None);
+        } else {
+            // Keep the tool outside ordinary component-free windows after wear.
+            self.set(plan.slot, Some(plan.stack.with_damage(damage)));
+            self.trusted_shovels |= 1 << plan.slot;
+            self.refresh_selected_generation();
         }
         true
     }
@@ -1108,6 +1156,32 @@ impl Inventory {
     ) -> bool {
         self.workbench_backpack().as_ref() == Some(expected)
             && self.apply_prepared_chest_inventory(expected, updated)
+    }
+
+    /// Adopt an authoritative workbench result into the numbered hotbar slot.
+    /// No generic ordinary-stack write grants the separate shovel custody.
+    pub(super) fn apply_numbered_shovel_craft(
+        &mut self,
+        expected: &super::workbench::Backpack,
+        edit: &super::workbench::WorkbenchEdit,
+        key: usize,
+    ) -> bool {
+        let Some(item) = morecore_data::item_by_name("wooden_shovel") else {
+            return false;
+        };
+        if key >= 9
+            || expected[27 + key].is_some()
+            || edit.backpack[27 + key] != Some(ItemStack::new(item, 1))
+            || !self.apply_workbench_backpack(expected, &edit.backpack)
+        {
+            return false;
+        }
+        let slot = HOTBAR_START + key;
+        self.trusted_shovels |= 1 << slot;
+        if slot == self.selected_slot() {
+            self.refresh_selected_generation();
+        }
+        true
     }
 
     /// Adopt a verified durable transfer result under the caller's reservation.
@@ -2926,6 +3000,49 @@ mod tests {
             assert!(inv.known_window_stack(44).is_none());
             assert!(inv.workbench_backpack().is_none());
         }
+    }
+
+    #[test]
+    fn numbered_shovel_craft_wear_rejects_rewrites_and_breaks_exactly_once() {
+        use super::super::workbench::Workbench;
+        let mut inv = Inventory::default();
+        inv.set_plain(36, named("oak_planks", 1));
+        inv.set_plain(37, named("stick", 2));
+        let before = inv.workbench_backpack().unwrap();
+        let mut bench = Workbench::new(1, morecore_types::BlockPos::new(0, 0, 0), before);
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(1, 0));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(4, 1));
+        assert!(bench.pickup(7, 0));
+        let output = bench.craft_into_hotbar(2).unwrap();
+        let shovel = named("wooden_shovel", 1);
+        assert!(!inv.apply_numbered_shovel_craft(&before, &output, 1));
+        assert_eq!(inv.workbench_backpack(), Some(before));
+        assert!(inv.apply_numbered_shovel_craft(&before, &output, 2));
+        assert!(!inv.apply_numbered_shovel_craft(&before, &output, 2));
+        inv.select(2);
+        let token = inv.plan_shovel_wear().unwrap();
+        let mut generic = inv.clone();
+        generic.set_known(38, Some(shovel));
+        assert!(generic.plan_shovel_wear().is_none());
+        generic.set_plain(38, shovel);
+        assert!(generic.plan_shovel_wear().is_none());
+        let mut moved = inv.clone();
+        moved.swap_slots(38, 39);
+        moved.select(3);
+        assert!(moved.plan_shovel_wear().is_none());
+        inv.select(3);
+        inv.select(2);
+        assert!(!inv.commit_shovel_wear(token));
+        for damage in 0..59 {
+            assert_eq!(inv.main_hand(), Some(shovel.with_damage(damage)));
+            let plan = inv.plan_shovel_wear().unwrap();
+            assert!(inv.commit_shovel_wear(plan));
+            assert!(!inv.commit_shovel_wear(plan));
+        }
+        assert!(inv.main_hand().is_none());
+        assert!(inv.plan_shovel_wear().is_none());
     }
 
     #[test]

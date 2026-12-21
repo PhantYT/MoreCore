@@ -301,20 +301,22 @@ pub(in super::super) fn toggle_campfire(state: BlockState, light: bool) -> Optio
 }
 
 /// Flatten known exposed dirt-family terrain, not the bottom face or a covered block.
+pub(in super::super) fn dirt_path_source(state: BlockState) -> bool {
+    state.is_valid()
+        && matches!(
+            state.block().name,
+            "grass_block" | "dirt" | "podzol" | "coarse_dirt" | "mycelium" | "rooted_dirt"
+        )
+}
+
 pub(in super::super) fn flatten_dirt_path(
     state: BlockState,
     above: BlockState,
     face: Direction,
 ) -> Option<BlockState> {
-    if !state.is_valid() || !above.is_valid() || !above.is_air() || face == Direction::Down {
-        return None;
-    }
-    match state.block().name {
-        "grass_block" | "dirt" | "podzol" | "coarse_dirt" | "mycelium" | "rooted_dirt" => {
-            BlockState::default_of("dirt_path")
-        }
-        _ => None,
-    }
+    (dirt_path_source(state) && above.is_valid() && above.is_air() && face != Direction::Down)
+        .then(|| BlockState::default_of("dirt_path"))
+        .flatten()
 }
 
 /// Contain lava without replacing other fluids; older clients do not represent this state.
