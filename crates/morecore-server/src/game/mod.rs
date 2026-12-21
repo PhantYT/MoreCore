@@ -5462,7 +5462,7 @@ mod tests {
             mode,
             OwnedFixtureMode::SyntheticReplies | OwnedFixtureMode::PaperReplies
         );
-        let (sent, captured) = crossbeam_channel::bounded(if deliver { 4 } else { 3 });
+        let (sent, captured) = crossbeam_channel::bounded(if deliver { 5 } else { 3 });
         game.owned_command_ingress = Some(sent);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -5475,7 +5475,7 @@ mod tests {
             (
                 "fixtureop",
                 if deliver {
-                    &["vault-info", "vault-report", "vault-report"][..]
+                    &["vault-info", "vault-report", "vault-report", "vault-report"][..]
                 } else {
                     &["vault-info", "vault-report"][..]
                 },
@@ -5601,6 +5601,38 @@ mod tests {
                 Handled
             ));
 
+            // The fifth Play request was accepted while the live socket was
+            // operator. Change the durable access snapshot through the normal
+            // console command while the Game's cached operator level is stale.
+            let revoked = observed[4];
+            assert!(revoked.operator);
+            assert_eq!(revoked.id, observed[3].id);
+            commands::run(&mut game, commands::Source::Console, "deop fixtureop");
+            timeout(Duration::from_secs(5), async {
+                while game.net.access.operator_level(revoked.uuid) != 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("deop did not publish its access snapshot");
+            assert!(game.index.contains_key(&revoked.id));
+            assert!(game.player(revoked.id).op_level >= 2);
+            assert!(!deliver_owned_fixture_reply(
+                &mut game,
+                &mut pending,
+                5,
+                Report,
+                Handled
+            ));
+            assert!(pending[4].is_none());
+            assert!(!deliver_owned_fixture_reply(
+                &mut game,
+                &mut pending,
+                5,
+                Report,
+                Handled
+            ));
+
             // Queued SystemChat is written at the normal end-of-tick flush.
             game.tick_once(None);
 
@@ -5645,6 +5677,18 @@ mod tests {
                 assert_eq!(seen.as_slice(), expected);
             }
 
+            // Restore permission so the reconnect negative below isolates
+            // connection identity rather than failing merely because of deop.
+            commands::run(&mut game, commands::Source::Console, "op fixtureop");
+            timeout(Duration::from_secs(5), async {
+                while game.net.access.operator_level(revoked.uuid) < 2 {
+                    game.tick_once(None);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("op did not restore its access snapshot");
+
             // A pending success cannot outlive its original connection.
             game.remove_player(observed[3].id, "fixture disconnect", None);
             // A replacement session has the same UUID but a different indexed ID.
@@ -5677,6 +5721,7 @@ mod tests {
                 .find(|&id| game.player(id).profile.uuid == old.uuid)
                 .expect("replacement session indexed");
             assert_ne!(replacement_id, old.id);
+            assert!(game.player(replacement_id).op_level >= 2);
             assert!(!deliver_owned_fixture_reply(
                 &mut game,
                 &mut pending,
