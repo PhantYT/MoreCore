@@ -130,6 +130,13 @@ fn ground_item_fall_cell(state: morecore_data::BlockState) -> FallCell {
     if info.has_fluid() {
         return FallCell::Fluid;
     }
+    if state.block().name == "snow" {
+        return match state.get("layers").and_then(|layers| layers.parse::<u8>().ok()) {
+            Some(1) => FallCell::Air,
+            Some(layers @ 2..=8) => FallCell::SnowLayerHeight(layers - 1),
+            _ => FallCell::Unknown,
+        };
+    }
     if state.block().name == "soul_sand" {
         return FallCell::SoulSand;
     }
@@ -1099,6 +1106,21 @@ pub(super) mod tests {
             inbox: VecDeque::new(),
             removed: false,
         }
+    }
+
+    #[test]
+    fn falling_drops_use_snow_collision_not_visual_height() {
+        for layers in 1..=8 {
+            let state = morecore_data::BlockState::parse(&format!("snow[layers={layers}]")).unwrap();
+            let expected = if layers == 1 {
+                FallCell::Air
+            } else {
+                FallCell::SnowLayerHeight(layers - 1)
+            };
+            assert_eq!(ground_item_fall_cell(state), expected);
+        }
+        let block = morecore_data::BlockState::parse("snow_block").unwrap();
+        assert_eq!(ground_item_fall_cell(block), FallCell::FullSolid);
     }
 
     #[test]

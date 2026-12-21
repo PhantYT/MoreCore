@@ -28,7 +28,8 @@ const testFarmlandFall = process.env.MC_PLAIN_DROP_FARMLAND_FALL === '1'
 const testDirtPathFall = process.env.MC_PLAIN_DROP_DIRT_PATH_FALL === '1'
 const testSoulSandFall = process.env.MC_PLAIN_DROP_SOUL_SAND_FALL === '1'
 const testBedFall = process.env.MC_PLAIN_DROP_BED_FALL === '1'
-const testPartialFall = testBedFall || testCarpetFall || testFarmlandFall || testDirtPathFall || testSoulSandFall
+const testSnowFall = process.env.MC_PLAIN_DROP_SNOW_FALL === '1'
+const testPartialFall = testSnowFall || testBedFall || testCarpetFall || testFarmlandFall || testDirtPathFall || testSoulSandFall
 const testPlacement = process.env.MC_PLAIN_PLACEMENT_PROVENANCE === '1'
 const servers = []
 const clients = new Set()
@@ -245,8 +246,8 @@ async function check (server, state, index, enabled) {
     const pedestal = new Vec3(Math.floor(x), 4, 5)
     const slab = new Vec3(Math.floor(x), 4, 7)
     const isTop = !testPartialFall && slabFallMode === 'stone_top'
-    const surface = testBedFall ? 'bed mattress' : testSoulSandFall ? 'soul sand' : testDirtPathFall ? 'dirt path' : testFarmlandFall ? 'farmland' : 'wool carpet'
-    const slabName = testBedFall ? 'red_bed' : testSoulSandFall ? 'soul_sand' : testDirtPathFall ? (state.version === '1.16.5' ? 'grass_path' : 'dirt_path') : testFarmlandFall ? 'farmland' : testCarpetFall ? 'red_carpet' : slabFallMode === 'oak_bottom' ? 'oak_slab' : 'stone_slab'
+    const surface = testSnowFall ? 'three snow layers' : testBedFall ? 'bed mattress' : testSoulSandFall ? 'soul sand' : testDirtPathFall ? 'dirt path' : testFarmlandFall ? 'farmland' : 'wool carpet'
+    const slabName = testSnowFall ? 'snow' : testBedFall ? 'red_bed' : testSoulSandFall ? 'soul_sand' : testDirtPathFall ? (state.version === '1.16.5' ? 'grass_path' : 'dirt_path') : testFarmlandFall ? 'farmland' : testCarpetFall ? 'red_carpet' : slabFallMode === 'oak_bottom' ? 'oak_slab' : 'stone_slab'
     const side = slab.offset(1, 0, 0)
     const supports = [[2, 'cobblestone', pedestal]]
     if (isTop) supports.push([2, 'cobblestone', side])
@@ -269,6 +270,17 @@ async function check (server, state, index, enabled) {
         insideBlock: false, worldBorderHit: false, sequence: ++state.sequence
       })
       await wait(() => state.bot.blockAt(slab)?.name === slabName, 'real dirt path did not appear')
+    } else if (testSnowFall) {
+      await place(3, 'snow', slab, slab.offset(0, -1, 0), 1, 1)
+      assert.equal(Number(state.bot.blockAt(slab).getProperties().layers), 1)
+      for (const layers of [2, 3]) {
+        state.bot._client.write('block_place', {
+          hand: 0, location: slab, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+          insideBlock: false, worldBorderHit: false, sequence: ++state.sequence
+        })
+        await wait(() => Number(state.bot.blockAt(slab)?.getProperties().layers) === layers,
+          'real snow stack did not accumulate layer ' + layers)
+      }
     } else {
       await place(3, slabName, slab, isTop ? side : slab.offset(0, -1, 0), isTop ? 4 : 1, isTop ? 0.75 : 1)
     }
@@ -290,7 +302,7 @@ async function check (server, state, index, enabled) {
     }
     await wait(() => (testPartialFall ? Boolean(thrown()) : state.drops.length === 2) && inventoryCount(state) === 0, 'genuine elevated stack was not thrown')
     const { entityId: id } = testPartialFall ? thrown() : state.drops[1]
-    const land = () => state.moves.find(p => p.entityId === id && p.onGround && p.y === (testBedFall ? 4.6875 : testSoulSandFall ? 5 : testFarmlandFall || testDirtPathFall ? 5.0625 : testCarpetFall ? 4.1875 : isTop ? 5.125 : 4.625))
+    const land = () => state.moves.find(p => p.entityId === id && p.onGround && p.y === (testSnowFall ? 4.375 : testBedFall ? 4.6875 : testSoulSandFall ? 5 : testFarmlandFall || testDirtPathFall ? 5.0625 : testCarpetFall ? 4.1875 : isTop ? 5.125 : 4.625))
     await wait(land, 'thrown stack did not land on the exact surface top plus clearance')
     assert.deepEqual([land().x, land().z], [x, 7.25])
     const mark = state.moves.length
