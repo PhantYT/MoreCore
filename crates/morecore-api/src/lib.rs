@@ -58,6 +58,31 @@ pub enum AbiOperationError {
 }
 
 impl AbiHeader {
+    /// Check a host-held native ABI snapshot. The byte count comes from the
+    /// actual Rust slice, never from a second caller-supplied length.
+    ///
+    /// Reads only the 16-byte header. This is native-endian, not a wire or
+    /// file parser, and gives no permission to obtain a foreign slice or act
+    /// on the snapshot's payload. No alignment of the byte slice is required.
+    pub fn check_snapshot(
+        snapshot: &[u8],
+        host_major: u32,
+        host_minor: u32,
+        operation: AbiOperationRequirements,
+    ) -> Result<u32, AbiOperationError> {
+        let Some((header, _)) = snapshot.split_first_chunk::<16>() else {
+            return Err(AbiOperationError::Header(AbiHeaderError::HeaderUnavailable));
+        };
+        let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = *header;
+        Self {
+            abi_major: u32::from_ne_bytes([a, b, c, d]),
+            abi_minor: u32::from_ne_bytes([e, f, g, h]),
+            struct_size: u32::from_ne_bytes([i, j, k, l]),
+            reserved: u32::from_ne_bytes([m, n, o, p]),
+        }
+        .check_operation(snapshot.len() as u64, host_major, host_minor, operation)
+    }
+
     /// Check support for an operation using copied values only. A sufficiently
     /// large record cannot substitute for a mutually supported minor revision.
     pub fn check_operation(
@@ -115,6 +140,38 @@ impl AbiHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_snapshot_checks_actual_length_and_native_layout() {
+        let op = AbiOperationRequirements {
+            minimum_minor: 2,
+            required_prefix_bytes: 20,
+        };
+        let mut bytes = [0xff; 25];
+        let snapshot = &mut bytes[1..];
+        for (field, value) in snapshot.chunks_exact_mut(4).zip([1u32, 3, 24, 0]) {
+            field.copy_from_slice(&value.to_ne_bytes());
+        }
+        let check = |snapshot: &[u8]| AbiHeader::check_snapshot(snapshot, 1, 2, op);
+        assert_eq!(check(snapshot), Ok(2));
+        for len in 0..16 {
+            assert_eq!(
+                check(&snapshot[..len]),
+                Err(AbiOperationError::Header(AbiHeaderError::HeaderUnavailable))
+            );
+        }
+        for len in 16..24 {
+            assert_eq!(
+                check(&snapshot[..len]),
+                Err(AbiOperationError::Header(AbiHeaderError::DeclaredSizeOutOfBounds))
+            );
+        }
+        snapshot[12..16].copy_from_slice(&1u32.to_ne_bytes());
+        assert_eq!(
+            check(snapshot),
+            Err(AbiOperationError::Header(AbiHeaderError::ReservedNonZero))
+        );
+    }
 
     #[test]
     fn copied_operation_requires_both_the_common_minor_and_prefix() {
