@@ -509,6 +509,8 @@ enum Ingredient {
     SmoothRedSandstone,
     SugarCane,
     Sugar,
+    Pumpkin,
+    Egg,
     SpiderEye,
     MelonSlice,
     Wheat,
@@ -648,6 +650,8 @@ impl Ingredient {
             "smooth_red_sandstone" => Some(Self::SmoothRedSandstone),
             "sugar_cane" => Some(Self::SugarCane),
             "sugar" => Some(Self::Sugar),
+            "pumpkin" => Some(Self::Pumpkin),
+            "egg" => Some(Self::Egg),
             "spider_eye" => Some(Self::SpiderEye),
             "melon_slice" => Some(Self::MelonSlice),
             "wheat" => Some(Self::Wheat),
@@ -1902,6 +1906,13 @@ impl Workbench {
                 .all(|ingredient| materials.contains(&Some(ingredient))) =>
             {
                 ("rabbit_stew", 1)
+            }
+            m if m.count_ones() == 3
+                && [Ingredient::Pumpkin, Ingredient::Egg, Ingredient::Sugar]
+                    .into_iter()
+                    .all(|ingredient| materials.contains(&Some(ingredient))) =>
+            {
+                ("pumpkin_pie", 1)
             }
             m if m.count_ones() == 3
                 && materials.contains(&Some(Ingredient::SpiderEye))
@@ -7234,6 +7245,41 @@ mod tests {
                 assert_eq!(plan.backpack[27], Some(item("gold_nugget", 1)));
                 assert_eq!(plan.backpack[28], Some(item("melon_slice", 1)));
                 assert_eq!(plan.backpack[35], Some(item("glistering_melon_slice", 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
+    }
+
+    #[test]
+    fn exact_pumpkin_pie_workbench_conserves_shapeless_inputs() {
+        for (pumpkin, cells, extra, valid) in [
+            ("pumpkin", [1, 5, 9], false, true),
+            ("pumpkin", [6, 7, 2], false, true),
+            ("pumpkin", [1, 5, 9], true, false),
+            ("carved_pumpkin", [1, 5, 9], false, false),
+        ] {
+            let names = ["egg", "sugar", pumpkin];
+            let mut backpack = [None; BACKPACK];
+            for (slot, name) in (27..30).zip(names) {
+                backpack[slot] = Some(item(name, 2));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (source, cell) in [37, 38, 39].into_iter().zip(cells) {
+                assert!(bench.pickup(source, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(source, 0));
+            }
+            if extra {
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(3, 1));
+            }
+            assert_eq!(bench.result(), valid.then(|| item("pumpkin_pie", 1)));
+            if valid {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27..30], names.map(|name| Some(item(name, 1))));
+                assert_eq!(plan.backpack[35], Some(item("pumpkin_pie", 1)));
             } else {
                 assert!(bench.craft_plan(false).is_none());
             }
