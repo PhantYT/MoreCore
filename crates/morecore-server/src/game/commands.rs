@@ -1538,6 +1538,13 @@ fn options<'a>(
             "enable",
         ],
         ("scoreboard", ["players", "display"]) => &["name"],
+        ("scoreboard", ["players", "get" | "list"]) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
         ("scoreboard", ["players", "enable"]) => {
             return player_names()
                 .into_iter()
@@ -2244,6 +2251,17 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     use morecore_protocol::packets::scoreboard::{ScoreRender, ScoreSlot};
 
     let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
+    // Only the two read operations below resolve @s. Named holders (including
+    // offline and fake entries) and all mutation paths keep their old semantics.
+    let read_holder = |g: &Game, holder: &str| {
+        if holder == "@s" {
+            exact_player_target(g, src, holder)
+                .filter(|&id| !g.player(id).removed)
+                .map(|id| g.player(id).name().to_owned())
+        } else {
+            Some(holder.to_owned())
+        }
+    };
     let events = match args {
         ["players", "list"] => {
             const MAX_LISTED_HOLDERS: usize = 64;
@@ -2267,7 +2285,11 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             return;
         }
         ["players", "list", holder] => {
-            let Ok(scores) = g.scoreboard.holder_scores(holder) else {
+            let Some(holder) = read_holder(g, holder) else {
+                fail(g, "Expected a live player for @s.");
+                return;
+            };
+            let Ok(scores) = g.scoreboard.holder_scores(&holder) else {
                 fail(g, "Expected one literal scoreboard holder, not a selector.");
                 return;
             };
@@ -2402,7 +2424,11 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             g.scoreboard.enable_trigger(objective, &holder)
         }
         ["players", "get", holder, objective] => {
-            match g.scoreboard.get_score(objective, holder) {
+            let Some(holder) = read_holder(g, holder) else {
+                fail(g, "Expected a live player for @s.");
+                return;
+            };
+            match g.scoreboard.get_score(objective, &holder) {
                 Ok(value) => reply(g, src, Text::literal(format!("Scoreboard score: {value}"))),
                 Err(ScoreError::InvalidHolder) => {
                     fail(g, "Expected one literal scoreboard holder, not a selector.")

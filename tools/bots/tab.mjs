@@ -470,6 +470,22 @@ try {
     await complete(admin, numberFormat + 'b', numberFormat.length, 1, ['blank'])
     await complete(guest, numberFormat + 'b', numberFormat.length, 1, [])
     await complete(admin, numberFormat + 'f', numberFormat.length, 1, ['fixed'])
+    const selfScore = 'selfScoreQuery'
+    await expectCommand(admin, `/scoreboard objectives add ${selfScore} dummy`, /not displayed/)
+    await expectCommand(admin, `/scoreboard players set ${admin.username} ${selfScore} 17`, /Scoreboard updated/)
+    await expectCommand(admin, `/scoreboard players set ${guest.username} ${selfScore} 99`, /Scoreboard updated/)
+    for (const action of ['get', 'list']) {
+      const prefix = '/scoreboard players ' + action + ' '
+      await complete(admin, prefix + '@', prefix.length, 1, ['@s'])
+      await complete(guest, prefix + '@', prefix.length, 1, [])
+    }
+    await expectCommand(admin, `/scoreboard players get @s ${selfScore}`, /Scoreboard score: 17/)
+    await expectCommand(admin, '/scoreboard players list @s', new RegExp(selfScore + '=17'))
+    await expectCommand(admin, `/scoreboard players get @a ${selfScore}`, /not a selector/)
+    await expectCommand(admin, `/scoreboard players set @s ${selfScore} 55`, /not a selector/)
+    await expectCommand(admin, `/scoreboard players get @s ${selfScore}`, /Scoreboard score: 17/)
+    await expectCommand(guest, `/scoreboard players get @s ${selfScore}`, /command.unknown.command/)
+    await expectCommand(admin, `/scoreboard objectives remove ${selfScore}`, /Scoreboard updated/)
     const trigger = 'hintTrigger'
     await complete(guest, '/trigger hin', 9, 3, [])
     await expectCommand(admin, `/scoreboard objectives add ${trigger} trigger`, /not displayed/)
