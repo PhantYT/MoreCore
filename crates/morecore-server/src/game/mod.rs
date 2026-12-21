@@ -5820,12 +5820,24 @@ mod tests {
             };
             let old = observed[3];
             assert!(!game.index.contains_key(&old.id));
-            let replacement_id = game
-                .index
-                .keys()
-                .copied()
-                .find(|&id| game.player(id).profile.uuid == old.uuid)
-                .expect("replacement session indexed");
+            // The socket can finish configuration before Game handles its join event.
+            // Wait for that actual admission rather than assuming it arrived with the socket.
+            let replacement_id = timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(id) = game
+                        .index
+                        .keys()
+                        .copied()
+                        .find(|&id| game.player(id).profile.uuid == old.uuid)
+                    {
+                        break id;
+                    }
+                    game.tick_once(None);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("replacement session indexed");
             assert_ne!(replacement_id, old.id);
             assert!(game.player(replacement_id).op_level >= 2);
             assert!(!deliver_owned_fixture_reply(

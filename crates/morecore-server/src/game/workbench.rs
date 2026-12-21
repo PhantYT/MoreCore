@@ -476,6 +476,9 @@ enum Ingredient {
     MelonSlice,
     Wheat,
     CocoaBeans,
+    Prismarine,
+    PrismarineBricks,
+    DarkPrismarine,
     PrismarineShard,
     PrismarineCrystals,
     AmethystShard,
@@ -612,6 +615,9 @@ impl Ingredient {
             "melon_slice" => Some(Self::MelonSlice),
             "wheat" => Some(Self::Wheat),
             "cocoa_beans" => Some(Self::CocoaBeans),
+            "prismarine" => Some(Self::Prismarine),
+            "prismarine_bricks" => Some(Self::PrismarineBricks),
+            "dark_prismarine" => Some(Self::DarkPrismarine),
             "prismarine_shard" => Some(Self::PrismarineShard),
             "prismarine_crystals" => Some(Self::PrismarineCrystals),
             "amethyst_shard" => Some(Self::AmethystShard),
@@ -1346,6 +1352,13 @@ impl Workbench {
                     ingredient == Ingredient::OrdinaryQuartzMasonry
                 })?;
                 ("quartz_stairs", 4)
+            }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Prismarine) => ("prismarine_stairs", 4),
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::PrismarineBricks) => {
+                ("prismarine_brick_stairs", 4)
+            }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::DarkPrismarine) => {
+                ("dark_prismarine_stairs", 4)
             }
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::SmoothQuartz) => ("smooth_quartz_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Plank) => {
@@ -4808,6 +4821,51 @@ mod tests {
                 assert_eq!(plan.backpack[27], Some(item(input, 1)));
             } else {
                 assert!(bench.craft_plan(false).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn exact_prismarine_stairs_require_one_finish_in_either_mirror() {
+        for (outer, final_part, result) in [
+            ("prismarine", "prismarine", Some("prismarine_stairs")),
+            (
+                "prismarine_bricks",
+                "prismarine_bricks",
+                Some("prismarine_brick_stairs"),
+            ),
+            (
+                "dark_prismarine",
+                "dark_prismarine",
+                Some("dark_prismarine_stairs"),
+            ),
+            ("prismarine", "prismarine_bricks", None),
+            ("dark_prismarine", "prismarine", None),
+            ("prismarine_bricks", "prismarine_shard", None),
+        ] {
+            for cells in [[1, 4, 5, 7, 8], [3, 5, 6, 7, 8]] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(outer, 6));
+                backpack[28] = Some(item(final_part, 2));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                assert!(bench.result().is_none());
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(9, 1));
+                assert!(bench.pickup(38, 0));
+                assert_eq!(bench.result(), result.map(|name| item(name, 4)));
+                if let Some(name) = result {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[35], Some(item(name, 4)));
+                    assert_eq!(plan.backpack[27], Some(item(outer, 1)));
+                    assert_eq!(plan.backpack[28], Some(item(final_part, 1)));
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                }
             }
         }
     }
