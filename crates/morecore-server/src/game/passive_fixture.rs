@@ -611,6 +611,19 @@ impl PassiveMob {
         }
     }
 
+    /// Revoke a retained path as soon as its observed owner leaves the goal,
+    /// even between scheduled steps. Reacquiring that position is a new goal.
+    pub fn observe_detour_owner(&mut self, live_position: Option<[f64; 3]>) {
+        let changed = self
+            .wander
+            .as_ref()
+            .and_then(|wander| wander.detour.as_ref())
+            .is_some_and(|path| Some(path.owner_pos) != live_position);
+        if changed {
+            self.clear_detour();
+        }
+    }
+
     pub fn continue_detour(
         &mut self,
         owner: [f64; 3],
@@ -1302,6 +1315,17 @@ mod tests {
             prepare().continue_detour(owner, 41, |_| panic!("missed due tick")),
             None
         );
+        for interrupted in [None, Some([3.2, 4.0, -2.0])] {
+            let mut observed = prepare();
+            observed.observe_detour_owner(Some(owner));
+            assert!(observed.has_detour());
+            observed.observe_detour_owner(interrupted);
+            observed.observe_detour_owner(Some(owner));
+            assert_eq!(
+                observed.continue_detour(owner, 40, |_| panic!("interrupted path must not revive")),
+                None
+            );
+        }
         let mut mode = prepare();
         mode.set_wander_following(false);
         mode.set_wander_following(true);

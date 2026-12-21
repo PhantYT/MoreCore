@@ -2150,6 +2150,16 @@ impl Game {
             && self.index.contains_key(&owner)
             && !self.player(owner).removed
             && !self.player(owner).conn.is_closed();
+        if active && entity.has_detour() {
+            let player = self.player(owner);
+            let owner_ready = self.index[&owner].0 == Dimension::Overworld
+                && player.awaiting_teleport.is_none()
+                && !player.dimension_switch_pending
+                && player.vitals.is_alive()
+                && player.game_mode != morecore_types::GameMode::Spectator
+                && player.view.sent.contains(&entity.feet().chunk());
+            entity.observe_detour_owner(owner_ready.then_some(player.pos));
+        }
         let panicking = active && entity.has_panic();
         let movement = if panicking {
             entity.clear_detour();
