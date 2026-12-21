@@ -72,6 +72,7 @@ mod region_tick_fault;
 mod regions;
 mod respawn;
 mod scoreboard;
+mod snowball_flight;
 mod stand_fixture;
 pub mod storage_io;
 mod team;
@@ -951,6 +952,8 @@ pub struct Game {
     portal_build_available: bool,
     portal_tickets: FxHashMap<PlayerId, PortalTicket>,
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
+    snowball: Option<snowball_flight::LocalSnowball>,
+    snowball_ready_tick: u64,
     passive_chicken: actor_bindings::ActorSlots<passive_fixture::PassiveMob, 1>,
     owned_java_fixture: Option<Arc<std::sync::atomic::AtomicBool>>,
     pinned_vault: Option<PinnedVaultRoute>,
@@ -1100,6 +1103,8 @@ impl Game {
             portal_tickets: FxHashMap::default(),
             end_gateway_passages: FxHashMap::default(),
             passive_chicken: actor_bindings::ActorSlots::default(),
+            snowball: None,
+            snowball_ready_tick: 0,
             owned_java_fixture: None,
             pinned_vault: None,
             passive_stand: None,
@@ -2993,6 +2998,7 @@ impl Game {
         self.advance_end_gateways();
         self.refresh_test_chicken();
         self.refresh_test_stand();
+        self.advance_local_snowball();
         for world in self.worlds.iter_mut().flatten() {
             world.lighting.step(&mut world.regions, self.encoder);
         }
@@ -3724,6 +3730,8 @@ impl Game {
                 };
                 let (packet, stamp) = packet.unpack();
                 match packet {
+                    PlayPacket::UseItem { hand, sequence }
+                        if self.try_launch_local_snowball(id, hand, sequence) => {}
                     PlayPacket::InteractEntity { target } => {
                         if self.passive_chicken.first().is_some_and(|entity| {
                             entity.id == target && entity.species == passive_fixture::Species::Cow
@@ -3975,6 +3983,7 @@ impl Game {
             equipment_sent: Default::default(),
             block_ack: None,
             last_crop_harvest_sequence: None,
+            last_snowball_sequence: None,
             last_cake_bite_sequence: None,
             last_daylight_use_sequence: None,
             last_floor_bell_ring: None,
@@ -5477,6 +5486,7 @@ mod tests {
         PaperReplies,
         RegionalChickenDenied,
         RegionalChickenStep,
+        Snowball,
         CowMilk,
     }
 
@@ -5493,6 +5503,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cow_milking_loopback_requires_opt_in_and_exact_creating_operator() {
         capture_owned_command_loopback(OwnedFixtureMode::CowMilk).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owned_local_snowball_charges_only_one_authorized_main_hand_item() {
+        capture_owned_command_loopback(OwnedFixtureMode::Snowball).await;
     }
 
     async fn capture_owned_command_loopback(mode: OwnedFixtureMode) -> Vec<(&'static str, bool)> {
@@ -5896,7 +5911,10 @@ mod tests {
                     .any(|(_, region)| region.has_regional_fixture())
             );
         }
-        if mode == OwnedFixtureMode::RegionalChickenStep {
+        if matches!(
+            mode,
+            OwnedFixtureMode::RegionalChickenStep | OwnedFixtureMode::Snowball
+        ) {
             // The transport remains offline; swap only Game's config after login to
             // exercise the real command's profile predicate without Mojang traffic.
             assert!(observed[1].operator);
@@ -5906,6 +5924,7 @@ mod tests {
             let mut core = CoreFile::default();
             core.world.experimental_regional_chicken = true;
             core.world.experimental_regional_chicken_step = true;
+            core.world.experimental_snowball_flight = mode == OwnedFixtureMode::Snowball;
             let cfg = ServerConfig::from_parts(&dir, &canary_props, &core).unwrap();
             assert!(cfg.regional_chicken_step_enabled());
             let (socket, decoder) = &mut clients[1];
@@ -5946,39 +5965,138 @@ mod tests {
                     }
                 }
             };
-            game.config = Arc::new(cfg);
-            assert!(!game.tick_regional_passive_fixtures);
-            let to = passive_fixture::Step::East.destination(from);
-            let feet = |game: &Game, wire| {
-                game.worlds[Dimension::Overworld as usize]
-                    .as_ref()
-                    .unwrap()
-                    .regions
-                    .iter()
-                    .find_map(|(_, region)| region.test_regional_actor_feet(wire))
-            };
-            let wire = game.next_entity_id;
-            let mut frame = Vec::new();
-            frame.write_varint(PlayC2S::ChatCommand.id(version).unwrap());
-            frame.write_string("morecore test-regional-chicken spawn");
-            socket.write_all(&encoder.frame_to_vec(&frame)).await.unwrap();
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            while feet(&game, wire).is_none() {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "operator command did not admit actor"
-                );
+            if mode == OwnedFixtureMode::Snowball {
+                use morecore_protocol::packets::play::{Hand, ItemStack};
+                let item = morecore_data::item_by_name("snowball").unwrap();
+                let p = game.player_mut(owner);
+                p.game_mode = morecore_types::GameMode::Survival;
+                // The normal server-side ordinary-item insertion, not client-created data.
+                assert!(p.inventory.insert_plain_exact(ItemStack::new(item, 2)));
+                p.inventory.select(0);
+                p.yaw = -90.0;
+                p.pitch = 0.0;
+                let held = |game: &Game| {
+                    let inv = &game.player(owner).inventory;
+                    inv.get(inv.selected_slot())
+                };
+                assert_eq!(held(&game), Some(ItemStack::new(item, 2)));
+                assert!(!game.try_launch_local_snowball(owner, Hand::Main, 70));
+                assert_eq!(held(&game), Some(ItemStack::new(item, 2)));
+                game.config = Arc::new(cfg);
+                assert!(game.config.snowball_flight_enabled());
+                assert!(!game.try_launch_local_snowball(owner, Hand::Off, 71));
+                let next_id = game.next_entity_id;
+                let origin_chunk = {
+                    let [x, y, z] = game.player(owner).pos;
+                    BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32).chunk()
+                };
+                assert!(game.player_mut(owner).view.sent.remove(&origin_chunk));
+                assert!(!game.try_launch_local_snowball(owner, Hand::Main, 72));
+                assert_eq!(held(&game), Some(ItemStack::new(item, 2)));
+                assert_eq!(game.next_entity_id, next_id);
+                game.player_mut(owner).view.sent.insert(origin_chunk);
+                let mut packet = Vec::new();
+                packet.write_varint(PlayC2S::UseItem.id(version).unwrap());
+                packet.write_varint(0); // Main hand.
+                packet.write_varint(72);
+                Write::write_f32(&mut packet, -90.0);
+                Write::write_f32(&mut packet, 0.0);
+                let frame = encoder.frame_to_vec(&packet);
+                socket.write_all(&frame).await.unwrap();
+                socket.write_all(&frame).await.unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while game.snowball.is_none() {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "snowball was not admitted"
+                    );
+                    game.tick_once(None);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(game.next_entity_id, next_id + 1);
+                assert_eq!(held(&game), Some(ItemStack::new(item, 1)));
+                for _ in 0..24 {
+                    game.tick_once(None);
+                }
+                assert!(game.snowball.is_none());
+                assert!(!game.try_launch_local_snowball(owner, Hand::Main, 72));
+                assert_eq!(held(&game), Some(ItemStack::new(item, 1)));
+                assert_eq!(game.next_entity_id, next_id + 1);
+                let mut entity_events = Vec::new();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while !entity_events.contains(&"remove") && tokio::time::Instant::now() < deadline {
+                    if let Ok(result) = timeout(Duration::from_millis(10), socket.read(&mut bytes)).await {
+                        let n = result.unwrap();
+                        assert_ne!(n, 0);
+                        decoder.feed(&bytes[..n]);
+                    }
+                    while let Some(packet) = decoder.next_packet().unwrap() {
+                        let mut r = Reader::new(&packet);
+                        let kind = Some(r.varint().unwrap());
+                        if kind == PlayS2C::SpawnEntity.id(version) && r.varint().unwrap() == next_id {
+                            entity_events.push("spawn");
+                        } else if kind
+                            == (morecore_protocol::packets::play::TeleportEntity {
+                                entity_id: 0,
+                                pos: [0.0; 3],
+                                velocity: [0.0; 3],
+                                yaw: 0.0,
+                                pitch: 0.0,
+                                on_ground: false,
+                            })
+                            .id(version)
+                            && r.varint().unwrap() == next_id
+                        {
+                            entity_events.push("move");
+                        } else if kind == PlayS2C::EntityDestroy.id(version) {
+                            let count = r.varint().unwrap();
+                            if (0..count).any(|_| r.varint().unwrap() == next_id) {
+                                entity_events.push("remove");
+                            }
+                        }
+                    }
+                }
+                assert_eq!(entity_events.first(), Some(&"spawn"));
+                assert_eq!(entity_events.last(), Some(&"remove"));
+                assert_eq!(entity_events.iter().filter(|&&e| e == "spawn").count(), 1);
+                assert_eq!(entity_events.iter().filter(|&&e| e == "remove").count(), 1);
+                let moves = entity_events.iter().filter(|&&e| e == "move").count();
+                assert!((1..=20).contains(&moves));
+            } else {
+                game.config = Arc::new(cfg);
+                assert!(!game.tick_regional_passive_fixtures);
+                let to = passive_fixture::Step::East.destination(from);
+                let feet = |game: &Game, wire| {
+                    game.worlds[Dimension::Overworld as usize]
+                        .as_ref()
+                        .unwrap()
+                        .regions
+                        .iter()
+                        .find_map(|(_, region)| region.test_regional_actor_feet(wire))
+                };
+                let wire = game.next_entity_id;
+                let mut frame = Vec::new();
+                frame.write_varint(PlayC2S::ChatCommand.id(version).unwrap());
+                frame.write_string("morecore test-regional-chicken spawn");
+                socket.write_all(&encoder.frame_to_vec(&frame)).await.unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while feet(&game, wire).is_none() {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "operator command did not admit actor"
+                    );
+                    game.tick_once(None);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(feet(&game, wire), Some(from), "stationary on the admission tick");
+                let start = game.tick;
                 game.tick_once(None);
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            assert_eq!(feet(&game, wire), Some(from), "stationary on the admission tick");
-            let start = game.tick;
-            game.tick_once(None);
-            assert_eq!(game.tick, start + 1);
-            assert_eq!(feet(&game, wire), Some(to), "exact next tick");
-            for _ in 0..20 {
-                game.tick_once(None);
-                assert_eq!(feet(&game, wire), Some(to), "must not walk twice");
+                assert_eq!(game.tick, start + 1);
+                assert_eq!(feet(&game, wire), Some(to), "exact next tick");
+                for _ in 0..20 {
+                    game.tick_once(None);
+                    assert_eq!(feet(&game, wire), Some(to), "must not walk twice");
+                }
             }
         }
         if mode == OwnedFixtureMode::CowMilk {

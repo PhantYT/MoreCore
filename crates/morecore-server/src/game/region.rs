@@ -2088,7 +2088,19 @@ impl Region {
                     break;
                 }
                 let first = p.inbox.front().map(super::command_timing::QueuedPacket::packet);
-                if Self::ground_ids_needed(&self.chunks, p, ctx.config, first) != 0
+                let local_snowball = ctx.config.snowball_flight_enabled()
+                    && matches!(
+                        first,
+                        Some(PlayPacket::UseItem {
+                            hand: morecore_protocol::packets::play::Hand::Main,
+                            ..
+                        })
+                    )
+                    && p.inventory
+                        .get(p.inventory.selected_slot())
+                        .is_some_and(|stack| Some(stack.item) == morecore_data::item_by_name("snowball"));
+                if local_snowball
+                    || Self::ground_ids_needed(&self.chunks, p, ctx.config, first) != 0
                     || matches!(
                         first,
                         Some(PlayPacket::Command { .. } | PlayPacket::TabComplete { .. })

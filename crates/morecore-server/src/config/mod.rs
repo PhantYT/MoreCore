@@ -83,6 +83,7 @@ pub struct ServerConfig {
     /// Opt-in falling blocks, ignored in persistent worlds.
     experimental_regional_chicken: bool,
     experimental_regional_chicken_step: bool,
+    experimental_snowball_flight: bool,
     pub(crate) gravity_integration: bool,
     pub(crate) falling_concrete_powder: bool,
     pub(crate) falling_water_sources: bool,
@@ -277,6 +278,16 @@ fn create_default_file(path: &Path, text: &str) -> Result<(), ConfigError> {
 }
 
 impl ServerConfig {
+    pub(crate) fn snowball_flight_enabled(&self) -> bool {
+        self.experimental_snowball_flight
+            && self.online_mode
+            && self.bind.ip().is_loopback()
+            && matches!(self.proxy, ProxyMode::None)
+            && self.proxy_protocol.is_none()
+            && !self.persistent_world
+            && !self.pregen_only
+    }
+
     pub(crate) fn cow_milking_enabled(&self) -> bool {
         self.experimental_cow_milking
             && self.online_mode
@@ -510,6 +521,7 @@ impl ServerConfig {
                 && core.world.experimental_falling_powder_water_contact
                 && !core.world.persistent,
             experimental_regional_chicken: core.world.experimental_regional_chicken,
+            experimental_snowball_flight: core.world.experimental_snowball_flight,
             experimental_cow_milking: core.world.experimental_cow_milking,
             experimental_regional_chicken_step: core.world.experimental_regional_chicken_step,
             gravity_integration: core.world.experimental_falling_blocks && !core.world.persistent,

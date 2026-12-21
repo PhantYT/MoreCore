@@ -207,6 +207,7 @@ impl Default for ChunksSection {
 pub struct WorldSection {
     pub experimental_regional_chicken: bool,
     pub experimental_regional_chicken_step: bool,
+    pub experimental_snowball_flight: bool,
     pub experimental_cow_milking: bool,
     pub experimental_falling_blocks: bool,
     pub experimental_falling_concrete_powder: bool,
@@ -393,6 +394,7 @@ impl Default for WorldSection {
         Self {
             experimental_regional_chicken: false,
             experimental_regional_chicken_step: false,
+            experimental_snowball_flight: false,
             experimental_cow_milking: false,
             experimental_falling_blocks: false,
             experimental_falling_concrete_powder: false,

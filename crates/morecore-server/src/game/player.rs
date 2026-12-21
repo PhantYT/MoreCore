@@ -133,6 +133,7 @@ pub struct Player {
     /// Highest block change sequence to acknowledge at the end of the tick (1.19+ clients).
     pub block_ack: Option<i32>,
     /// Last accepted modern instant crop harvest for replay rejection.
+    pub(super) last_snowball_sequence: Option<i32>,
     pub(super) last_crop_harvest_sequence: Option<i32>,
     /// Last accepted modern cake bite, not persisted across sessions.
     pub(super) last_cake_bite_sequence: Option<i32>,

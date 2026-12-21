@@ -1083,6 +1083,7 @@ pub(super) mod tests {
             equipment_sent: Default::default(),
             block_ack: None,
             last_crop_harvest_sequence: None,
+            last_snowball_sequence: None,
             last_cake_bite_sequence: None,
             last_daylight_use_sequence: None,
             last_floor_bell_ring: None,
