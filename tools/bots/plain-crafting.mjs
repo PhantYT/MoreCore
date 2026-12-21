@@ -743,21 +743,28 @@ async function check (server, state, index, enabled, stems) {
       const origin = new Vec3(table.x, table.y, table.z)
       const positive = origin.offset(0, 1, -1)
       const refusal = origin.offset(0, 1, 1)
+      const covered = origin.offset(-1, 1, 0)
+      const cap = covered.offset(0, 1, 0)
       const name = p => state.bot.blockAt(p)?.name
       // The workbench fixture uses a full top layer of crafting tables.
       // Put exposed dirt above it without replacing the protected workstations.
-      for (const { x, y, z } of [positive, refusal]) {
+      for (const { x, y, z } of [positive, refusal, covered, cap]) {
         server.proc.stdin.write(`setblock ${x} ${y} ${z} minecraft:dirt\n`)
       }
-      await wait(() => name(positive) === 'dirt' && name(refusal) === 'dirt', 'fixture soil not placed')
+      await wait(() => name(positive) === 'dirt' && name(refusal) === 'dirt' && name(covered) === 'dirt' && name(cap) === 'dirt', 'fixture soil not placed')
       const use = (location, direction) => client.write('block_place', {
-        hand: 0, location, direction, cursorX: 0.5, cursorY: direction === 1 ? 1 : 0, cursorZ: 0.5,
+        hand: 0, location, direction, cursorX: direction === 5 ? 1 : 0.5, cursorY: direction === 5 ? 0.5 : direction === 1 ? 1 : 0, cursorZ: 0.5,
         insideBlock: false, worldBorderHit: false, sequence: ++state.action
       })
       use(refusal, 0)
       await fence()
       assert.equal(name(refusal), 'dirt', 'bottom-face refusal changed soil')
       assert.equal(damage(), 0, 'bottom-face refusal wore the shovel')
+      use(covered, 5)
+      await fence()
+      assert.equal(name(covered), 'dirt', 'covered soil changed')
+      assert.equal(name(cap), 'dirt', 'covered-soil click changed its cap')
+      assert.equal(damage(), 0, 'covered-soil refusal wore the shovel')
       use(positive, 1)
       await fence()
       const allowed = server.label === 'path-on'
@@ -766,8 +773,14 @@ async function check (server, state, index, enabled, stems) {
       use(positive, 1)
       await fence()
       assert.equal(damage(), allowed ? 1 : 0, 'repeat on a finished path wore the shovel')
+      server.proc.stdin.write(`setblock ${cap.x} ${cap.y} ${cap.z} minecraft:air\n`)
+      await wait(() => name(cap) === 'air', 'covered-soil fixture cap did not clear')
+      use(covered, 5)
+      await fence()
+      assert.equal(name(covered), allowed ? (state.legacy ? 'grass_path' : 'dirt_path') : 'dirt')
+      assert.equal(damage(), allowed ? 2 : 0, 'same face did not wear exactly once when exposed')
       assertFurnaceGround()
-      console.log(`PASS ${state.version}: numbered Survival shovel recipe, exact path wear and bottom-face/repeat controls (${server.label}).`)
+      console.log(`PASS ${state.version}: numbered Survival shovel recipe, exact path wear and bottom-face/repeat/cover controls (${server.label}).`)
       return
     }
     if (testFurnace) {
