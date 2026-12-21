@@ -3726,6 +3726,18 @@ pub fn find_pregen_spawn_nearby(source: &Path, selected: &str, coords: [i32; 3])
     ))
 }
 
+fn nether_diagnostic_source_seed(level: &LevelData) -> Result<i64, String> {
+    if level.data_version() != Some(DATA_VERSION_1_21_11) || canonical_noise(level).is_none() {
+        return Err("Expected a supported Java 1.21.11 vanilla noise world.".into());
+    }
+    if !only_vanilla_datapacks(level) || !only_vanilla_feature_flags(level) {
+        return Err("Nether comparison requires vanilla datapacks and default feature flags.".into());
+    }
+    level
+        .generation_seed()
+        .ok_or_else(|| "Missing saved generation seed.".into())
+}
+
 /// Inspect one potential selected-stage Nether target in a stopped Java world.
 pub fn inspect_pregen_nether_gap(
     source: &Path,
@@ -3744,10 +3756,7 @@ pub fn inspect_pregen_nether_gap(
     let source = checked_import_source(source)?;
     let level_path = source.join(LEVEL_FILE);
     let (level_snapshot, level) = ImportLevelSnapshot::capture(&level_path)?;
-    if level.data_version() != Some(DATA_VERSION_1_21_11) || canonical_noise(&level).is_none() {
-        return Err("Expected a supported Java 1.21.11 vanilla noise world.".into());
-    }
-    let seed = level.generation_seed().ok_or("Missing saved generation seed.")?;
+    let seed = nether_diagnostic_source_seed(&level)?;
     let dimension = Dimension::Nether;
     let mut disk = WorldDisk::open_existing_root(source, dimension).map_err(|e| e.to_string())?;
     let mut observations = Vec::with_capacity(9);
@@ -3896,13 +3905,7 @@ pub fn compare_pregen_nether_center_with_options(
     let source = checked_import_source(source)?;
     let level_path = source.join(LEVEL_FILE);
     let (snapshot, level) = ImportLevelSnapshot::capture(&level_path)?;
-    if level.data_version() != Some(DATA_VERSION_1_21_11) || canonical_noise(&level).is_none() {
-        return Err("Expected a supported Java 1.21.11 vanilla noise world.".into());
-    }
-    if !only_vanilla_datapacks(&level) || !only_vanilla_feature_flags(&level) {
-        return Err("Nether comparison requires vanilla datapacks and default feature flags.".into());
-    }
-    let seed = level.generation_seed().ok_or("Missing saved generation seed.")?;
+    let seed = nether_diagnostic_source_seed(&level)?;
     let dimension = Dimension::Nether;
     let pos = ChunkPos::new(x, z);
     let disk = WorldDisk::open_existing_root(source, dimension).map_err(|error| error.to_string())?;
@@ -7804,6 +7807,12 @@ mod tests {
                 "Nether comparison requires vanilla datapacks and default feature flags."
             );
         }
+        for compare_scratch in [false, true] {
+            assert_eq!(
+                inspect_pregen_nether_gap(&vanilla.0, 32, 0, compare_scratch).unwrap_err(),
+                "Nether comparison requires vanilla datapacks and default feature flags."
+            );
+        }
         assert_eq!(fs::read(&comparison_level_path).unwrap(), non_vanilla_bytes);
         let non_default_flags = with_data(original.data().clone().with(
             "enabled_features",
@@ -7814,6 +7823,12 @@ mod tests {
             compare_pregen_nether_center(&vanilla.0, 32, 0).unwrap_err(),
             "Nether comparison requires vanilla datapacks and default feature flags."
         );
+        let non_default_bytes = fs::read(&comparison_level_path).unwrap();
+        assert_eq!(
+            inspect_pregen_nether_gap(&vanilla.0, 32, 0, true).unwrap_err(),
+            "Nether comparison requires vanilla datapacks and default feature flags."
+        );
+        assert_eq!(fs::read(&comparison_level_path).unwrap(), non_default_bytes);
         fs::write(&comparison_level_path, &original_bytes).unwrap();
         assert_eq!(fs::read(&invalid_region).unwrap(), b"invalid");
         assert!(
