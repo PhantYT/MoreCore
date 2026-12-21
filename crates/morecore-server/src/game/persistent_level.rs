@@ -3858,6 +3858,16 @@ pub fn inspect_pregen_nether_gap(
 
 /// Compare the generated-height blocks of one saved Nether center to a detached stage preview.
 pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<String, String> {
+    compare_pregen_nether_center_with_section(source, x, z, None)
+}
+
+/// Optionally list up to sixteen differing cells in one logical height section.
+pub fn compare_pregen_nether_center_with_section(
+    source: &Path,
+    x: i32,
+    z: i32,
+    section: Option<u8>,
+) -> Result<String, String> {
     use super::world_disk::WorldDisk;
     use morecore_types::ChunkPos;
     use morecore_world::chunk_nbt::ChunkNbt;
@@ -3867,6 +3877,11 @@ pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<Str
     if !allowed.contains(&x) || !allowed.contains(&z) {
         return Err("Nether center coordinates leave no room for the neighboring window.".into());
     }
+    if section.is_some_and(|n| n >= 8) {
+        return Err("Nether height section must be in 0..=7.".into());
+    }
+    const SAMPLE_LIMIT: usize = 16;
+    let mut samples = Vec::new();
     let source = checked_import_source(source)?;
     let level_path = source.join(LEVEL_FILE);
     let (snapshot, level) = ImportLevelSnapshot::capture(&level_path)?;
@@ -3907,7 +3922,11 @@ pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<Str
                     differences += 1;
                     sections[(y / 16) as usize] += 1;
                     *pairs.entry((left, right)).or_insert(0_u32) += 1;
-                    first.get_or_insert((x * 16 + dx, y, z * 16 + dz, left, right));
+                    let cell = (x * 16 + dx, y, z * 16 + dz, left, right);
+                    first.get_or_insert(cell);
+                    if section == Some((y / 16) as u8) && samples.len() < SAMPLE_LIMIT {
+                        samples.push(cell);
+                    }
                 }
             }
         }
@@ -3937,6 +3956,21 @@ pub fn compare_pregen_nether_center(source: &Path, x: i32, z: i32) -> Result<Str
             write!(report, " Y={from}..{}={count}", from + 15).unwrap();
         }
         report.push('\n');
+    }
+    if let Some(section) = section {
+        use std::fmt::Write;
+        let y = usize::from(section) * 16;
+        writeln!(
+            report,
+            "Differing cells at Y={y}..{}: showing {} of {} (ordered Y, Z, X)",
+            y + 15,
+            samples.len(),
+            sections[usize::from(section)]
+        )
+        .unwrap();
+        for (x, y, z, saved, scratch) in samples {
+            writeln!(report, "  {x} {y} {z}: saved {saved}, scratch {scratch}").unwrap();
+        }
     }
     Ok(report)
 }
@@ -7547,12 +7581,61 @@ mod tests {
         );
         assert!(different.ends_with("Changed cells by height section: Y=48..63=1 Y=112..127=1\n"));
         assert_eq!(equal.lines().count(), 1);
+        assert!(
+            compare_pregen_nether_center_with_section(Path::new(""), 0, 0, Some(8))
+                .unwrap_err()
+                .contains("height section")
+        );
 
         assert!(
             different.contains("First difference at 1026 60 3: saved minecraft:stone"),
             "{different}"
         );
         assert_eq!(fs::read(&comparison_region).unwrap(), changed_bytes);
+        assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
+        let mut capped = nether_disk
+            .load_chunk(comparison_pos, 0, 256, FlatSettings::default().biome)
+            .unwrap()
+            .unwrap();
+        let dirt = BlockState::parse("minecraft:dirt").unwrap();
+        let mut expected =
+            String::from("Differing cells at Y=112..127: showing 16 of 19 (ordered Y, Z, X)\n");
+        let replacements: Vec<_> = (0..18)
+            .map(|index| {
+                let x = index % 16;
+                let z = index / 16;
+                let original = center.block(x, 112, z);
+                let replacement = if original == stone { dirt } else { stone };
+                if index < 16 {
+                    use std::fmt::Write;
+                    writeln!(
+                        expected,
+                        "  {} 112 {z}: saved {replacement}, scratch {original}",
+                        comparison_pos.x * 16 + x
+                    )
+                    .unwrap();
+                }
+                (x, z, replacement)
+            })
+            .collect();
+        for (x, z, replacement) in replacements.into_iter().rev() {
+            capped.chunk_mut().set_block(x, 112, z, replacement);
+        }
+        nether_disk.save_chunk(&mut capped).unwrap();
+        let capped_bytes = fs::read(&comparison_region).unwrap();
+        let summary = compare_pregen_nether_center(&vanilla.0, comparison_pos.x, comparison_pos.z).unwrap();
+        assert!(summary.contains("20/32768 different"));
+        assert!(!summary.contains("Differing cells at"));
+        let section = |n| {
+            compare_pregen_nether_center_with_section(&vanilla.0, comparison_pos.x, comparison_pos.z, Some(n))
+                .unwrap()
+        };
+        assert_eq!(section(7).strip_prefix(&summary).unwrap(), expected);
+        assert_eq!(
+            section(0).strip_prefix(&summary).unwrap(),
+            "Differing cells at Y=0..15: showing 0 of 0 (ordered Y, Z, X)\n"
+        );
+        assert_eq!(fs::read(&comparison_region).unwrap(), capped_bytes);
         assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
         fs::remove_file(comparison_region).unwrap();
         let invalid_region = vanilla.0.join("DIM-1/region/r.1.0.mca");
