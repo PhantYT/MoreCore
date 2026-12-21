@@ -43,7 +43,8 @@ const sparring = staleAttack || fleeing || process.env.MC_PASSIVE_SPAR === '1'
 const glowing = process.env.MC_PASSIVE_GLOW === '1'
 const pecking = process.env.MC_PASSIVE_PECK === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
-const feeding = process.env.MC_PASSIVE_FEED === '1'
+const beetFeeding = process.env.MC_PASSIVE_BEET_FEED === '1'
+const feeding = process.env.MC_PASSIVE_FEED === '1' || beetFeeding
 assert.ok(Number(stepping) + Number(wandering) + Number(following) + Number(navigating) + Number(pecking) + Number(glowing) + Number(sparring) + Number(touching) + Number(feeding) + Number(luring) + Number(tethering) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
@@ -160,7 +161,8 @@ try {
   // The plain-block fixture command may edit dirt but deliberately cannot edit grass
   // blocks with their own state. Keep the same four-layer spawn height.
   const floor = stepping ? 'flat-layers = "minecraft:bedrock,3*minecraft:dirt"\n' : ''
-  const harvest = feeding ? 'experimental-crop-soil = true\nexperimental-ground-items = true\nexperimental-wheat-harvest = true\n' : ''
+  const harvest = feeding ? 'experimental-crop-soil = true\nexperimental-ground-items = true\nexperimental-wheat-harvest = true\n' +
+    (beetFeeding ? 'experimental-beetroot-harvest = true\n' : '') : ''
   await writeFile(join(root, 'morecore.toml'), `[world]\nmultiworld = true\n${floor}${harvest}[threading]\ntick-threads = 2\n`)
   await writeFile(join(root, 'ops.json'), JSON.stringify([operator('PassiveOp')]))
   proc = spawn(binary, [], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' } })
@@ -573,13 +575,15 @@ try {
   }
 
   if (feeding) {
+    const seedName = beetFeeding ? 'beetroot_seeds' : 'wheat_seeds'
+    const crop = beetFeeding ? 'beetroots' : 'wheat'
     const watchers = [admin, ...near]
     const Registry = mcData(admin.version)
     const Item = prismarineItem(admin.version)
     const blockName = ({ x, y, z }) => Registry.blocksByStateId[admin.blocks.get(`${x},${y},${z}`)]?.name
     const seedsIn = slot => {
       const item = admin.slots[slot] && Item.fromNotch(admin.slots[slot])
-      return item?.name === 'wheat_seeds' ? item.count : 0
+      return item?.name === seedName ? item.count : 0
     }
     const select = slotId => admin.client.write('held_item_slot', { slotId })
     const creativeSlot = (name, count = 1) => {
@@ -608,7 +612,7 @@ try {
     // Start with an untrusted, client-authored seed in Creative. Transitioning to
     // Survival does not attest it, and clicking must produce no feedback.
     await mode('creative')
-    creativeSlot('wheat_seeds', 2)
+    creativeSlot(seedName, 2)
     select(8)
     await mode('survival')
     aimAtChicken()
@@ -630,9 +634,9 @@ try {
       creativeSlot('farmland')
       place({ x, y: 2, z })
       await until(() => blockName(soil) === 'farmland', 'Creative fixture failed to place farmland', [admin])
-      creativeSlot('wheat_seeds')
+      creativeSlot(seedName)
       place(soil)
-      await until(() => blockName(plant) === 'wheat', 'Creative fixture failed to sow wheat', [admin])
+      await until(() => blockName(plant) === crop, `Creative fixture failed to sow ${crop}`, [admin])
     }
     creativeSlot(null)
     select(0)
@@ -640,7 +644,7 @@ try {
     for (const { x, z } of plots) {
       const plant = { x, y: 4, z }
       dig(plant)
-      await until(() => blockName(plant) === 'air', 'Survival fixture failed to harvest wheat', [admin])
+      await until(() => blockName(plant) === 'air', `Survival fixture failed to harvest ${crop}`, [admin])
     }
     await until(() => seedsIn(36) === 2, 'The owner did not pick up two trusted seeds', [admin])
     console.log('PASS passive feed setup: two genuine trusted seeds in the selected hotbar slot.')
@@ -888,7 +892,8 @@ try {
   if (descending) console.log('PASS passive descent: all three versions return to the original ground layer.')
   else if (climbing) console.log('PASS passive climb: one-block elevated landing and re-entry pose on three versions.')
   if (wandering && !avoiding && !climbing) console.log('PASS passive wander: starts disabled, skips blocked east, moves south with wire updates across three versions, stops when disabled, persists pose only in the current session.')
-  if (feeding) console.log('PASS passive feed: one server-attested owner wheat seed spent, one gaze and animal feedback for each tracked client, no movement or repeat/offhand/far effects.')
+  if (beetFeeding) console.log('PASS passive beet feed: one naturally harvested beetroot seed spent; all tracked clients saw one feed and no movement.')
+  else if (feeding) console.log('PASS passive feed: one server-attested owner wheat seed spent, one gaze and animal feedback for each tracked client, no movement or repeat/offhand/far effects.')
   if (touching) {
     assert.equal(count(admin, 'look', first.id), 1)
     assert.equal(count(admin, 'head', first.id), 1)
