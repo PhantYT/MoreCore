@@ -929,6 +929,25 @@ pub(in crate::game) fn bucket_waterlog_chain(state: BlockState) -> Option<BlockS
     .flatten()
 }
 
+/// Fill the contained source without changing the registered grate finish.
+pub(in crate::game) fn bucket_waterlog_copper_grate(state: BlockState) -> Option<BlockState> {
+    (state.is_valid()
+        && matches!(
+            state.block().name,
+            "copper_grate"
+                | "exposed_copper_grate"
+                | "weathered_copper_grate"
+                | "oxidized_copper_grate"
+                | "waxed_copper_grate"
+                | "waxed_exposed_copper_grate"
+                | "waxed_weathered_copper_grate"
+                | "waxed_oxidized_copper_grate"
+        )
+        && state.get("waterlogged") == Some("false"))
+    .then(|| state.with("waterlogged", "true"))
+    .flatten()
+}
+
 /// Fill the contained source in an exact ordinary sea-pickle stack.
 pub(in crate::game) fn bucket_waterlog_sea_pickle(state: BlockState) -> Option<BlockState> {
     (state.is_valid() && state.block().name == "sea_pickle" && state.get("waterlogged") == Some("false"))
@@ -985,6 +1004,28 @@ mod tests {
         repeaters: true,
         ..HOPPER_BASIC
     };
+
+    #[test]
+    fn creative_bucket_fills_exact_copper_grates_without_changing_finish() {
+        for name in [
+            "copper_grate",
+            "exposed_copper_grate",
+            "weathered_copper_grate",
+            "oxidized_copper_grate",
+            "waxed_copper_grate",
+            "waxed_exposed_copper_grate",
+            "waxed_weathered_copper_grate",
+            "waxed_oxidized_copper_grate",
+        ] {
+            let dry = BlockState::parse(&format!("{name}[waterlogged=false]")).unwrap();
+            let wet = BlockState::parse(&format!("{name}[waterlogged=true]")).unwrap();
+            assert_eq!(bucket_waterlog_copper_grate(dry), Some(wet));
+            assert_eq!(bucket_waterlog_copper_grate(wet), None);
+        }
+        let other = BlockState::parse("oak_slab[type=bottom,waterlogged=false]").unwrap();
+        assert_eq!(bucket_waterlog_copper_grate(other), None);
+        assert_eq!(bucket_waterlog_copper_grate(BlockState(u16::MAX)), None);
+    }
 
     #[test]
     fn survival_empty_hands_snuff_candles_but_not_the_lower_cake() {

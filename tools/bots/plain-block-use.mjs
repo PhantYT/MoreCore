@@ -37,6 +37,7 @@ const seaPickleBucketFixture = process.env.MC_PLAIN_SEA_PICKLE_BUCKET === '1'
 const seaPickleSandFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SAND_SUPPORT === '1'
 const seaPickleWetFixture = seaPickleSandFixture || process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const bucketLanternFixture = process.env.MC_PLAIN_LANTERN_WATER_BUCKET === '1'
+const bucketGrateFixture = process.env.MC_PLAIN_GRATE_WATER_BUCKET === '1'
 const bucketChainFixture = process.env.MC_PLAIN_CHAIN_WATER_BUCKET === '1'
 const wetCopperLanternFixture = process.env.MC_PLAIN_WET_COPPER_LANTERN_SUPPORT === '1'
 const wetLanternFixture = wetCopperLanternFixture || process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
@@ -4077,6 +4078,34 @@ async function check (server, actor, viewer, enabled) {
       have(wet, 'oak_sign') && prop(wet, 'waterlogged', true) && prop(wet, 'rotation', rotation),
       'waterlogged standing sign did not restore its source after the exact floor broke')
     console.log(`PASS ${actor.version}: ${enabled ? 'wet sign restores its exact source after stone floor loss' : 'wet standing sign support remains disabled'}.`)
+    return
+  }
+  if (bucketGrateFixture) {
+    if (actor.legacy) {
+      assert.ok(!actor.bot.registry.itemsByName.copper_grate)
+      console.log(`PASS ${actor.version}: copper grate bucket fixture unsupported by this protocol.`)
+      return
+    }
+    const cells = [[at(2, 0), 'copper_grate'], [at(0, 2), 'waxed_weathered_copper_grate']]
+    const control = at(-2, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const exact = wet => cells.every(([pos, name]) => have(pos, name) &&
+      both(state => property(state, pos, 'waterlogged') === String(wet)))
+    for (const [pos, name] of cells) await place(name, 0, pos)
+    await place('stone', 0, control)
+    await wait(() => exact(false), 'creative fixture grates were not initially dry')
+    const water = new Item(actor.bot.registry.itemsByName.water_bucket.id, 1)
+    actor.bot.inventory.updateSlot(42, water)
+    actor.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(water) })
+    select(6)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      for (const [pos] of cells) use(pos, 1, [0.5, 1, 0.5])
+      await sendFence()
+      await wait(() => exact(enabled), 'water bucket changed the grate finish or missed the flag')
+      assert.ok(have(control, 'stone') && cells.every(([pos]) => have(pos.offset(0, 1, 0), 'air')) &&
+        actor.bot.inventory.slots[42]?.name === 'water_bucket', 'grate emitted free water or consumed Creative bucket')
+    }
+    console.log(`PASS ${actor.version}: actual bucket contains water in both exact copper grate finishes (flag ${enabled}).`)
     return
   }
   if (bucketChainFixture) {
