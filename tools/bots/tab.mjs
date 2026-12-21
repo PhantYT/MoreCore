@@ -919,6 +919,15 @@ try {
       const gained = xpEvents[i * 2 + 1][0]
       assert.deepEqual([gained.experienceBar, gained.level, gained.totalExperience],
         [0.2222222089767456, 1, 9], version)
+      await complete(admin, dataTarget + 'Xp', dataTarget.length, 2, ['XpLevel', 'XpP', 'XpTotal'])
+      await complete(guest, dataTarget + 'Xp', dataTarget.length, 2, [])
+      await expectCommand(guest, '/data get entity @s XpTotal', /command.unknown.command/)
+      for (const [field, expected] of [['XpLevel', '1'], ['XpP', '0.22222221f'], ['XpTotal', '9']]) {
+        const reply = await expectCommand(admin, dataTarget + field, /commands.data.entity.query/)
+        assert.ok(reply.includes(guest.username) && reply.replaceAll('\\', '').includes(JSON.stringify(expected)), reply)
+      }
+      const xpScaled = await expectCommand(admin, dataTarget + 'XpP 100', /commands.data.entity.get/)
+      assert.ok(xpScaled.replaceAll('\\', '').includes('"22"'), xpScaled)
       const now = await expectCommand(admin, `/experience query ${guest.username} points`, /commands.experience.query.points/)
       assert.ok(now.replaceAll('\\', '').includes('"1"'), now)
       await expectCommand(admin, '/xp add @s 7', /commands.experience.add.points.success.single/)

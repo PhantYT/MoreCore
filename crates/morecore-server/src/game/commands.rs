@@ -42,6 +42,9 @@ const DATA_GET_FIELDS: &[&str] = &[
     "Health",
     "foodLevel",
     "foodSaturationLevel",
+    "XpTotal",
+    "XpP",
+    "XpLevel",
 ];
 const BLOCK_DATA_GET_FIELDS: &[&str] = &["x", "y", "z"];
 const TELEPORT_USAGE: &str = "/tp <x y z> [yaw pitch] | /tp <player> <target|x y z [yaw pitch|facing x y z|facing entity player [feet|eyes]]>";
@@ -3369,6 +3372,9 @@ enum PlayerDataField {
     Health,
     Food,
     Saturation,
+    ExperienceTotal,
+    ExperienceProgress,
+    ExperienceLevel,
 }
 
 impl PlayerDataField {
@@ -3398,6 +3404,9 @@ impl PlayerDataField {
             ("Health", None) => Some(Self::Health),
             ("foodLevel", None) => Some(Self::Food),
             ("foodSaturationLevel", None) => Some(Self::Saturation),
+            ("XpTotal", None) => Some(Self::ExperienceTotal),
+            ("XpP", None) => Some(Self::ExperienceProgress),
+            ("XpLevel", None) => Some(Self::ExperienceLevel),
             _ => None,
         }
     }
@@ -3411,6 +3420,9 @@ impl PlayerDataField {
             Self::Health => f64::from(player.vitals.snapshot().health),
             Self::Food => f64::from(player.vitals.snapshot().food),
             Self::Saturation => f64::from(player.vitals.snapshot().saturation),
+            Self::ExperienceTotal => f64::from(player.experience.packet().total),
+            Self::ExperienceProgress => f64::from(player.experience.packet().progress),
+            Self::ExperienceLevel => f64::from(player.experience.packet().level),
             Self::Position(None) | Self::Rotation(None) => return None,
         })
     }
@@ -3424,6 +3436,9 @@ impl PlayerDataField {
             Self::Health => print_data_decimal(player.vitals.snapshot().health, "f"),
             Self::Food => player.vitals.snapshot().food.to_string(),
             Self::Saturation => print_data_decimal(player.vitals.snapshot().saturation, "f"),
+            Self::ExperienceTotal => player.experience.packet().total.to_string(),
+            Self::ExperienceProgress => print_data_decimal(player.experience.packet().progress, "f"),
+            Self::ExperienceLevel => player.experience.packet().level.to_string(),
         }
     }
 }
@@ -3560,7 +3575,7 @@ fn data_command(g: &mut Game, src: Source, args: &[&str]) {
             g,
             src,
             Text::literal(
-                "Unsupported player data path; choose Pos, Rotation, SelectedItemSlot, playerGameType, Health, foodLevel, or foodSaturationLevel.",
+                "Unsupported player data path; choose Pos, Rotation, SelectedItemSlot, playerGameType, Health, foodLevel, foodSaturationLevel, XpLevel, XpP, or XpTotal.",
             ),
         );
         return;
@@ -8081,6 +8096,9 @@ mod tests {
     fn data_conditions_count_only_bounded_runtime_scalar_or_list_paths() {
         for (path, tags, expected) in [
             ("Health", 0, Some(1)),
+            ("XpTotal", 0, Some(1)),
+            ("XpP", 0, Some(1)),
+            ("XpLevel", 0, Some(1)),
             ("SelectedItemSlot", 0, Some(1)),
             ("playerGameType", 0, Some(1)),
             ("Pos", 0, Some(1)),
@@ -8125,6 +8143,12 @@ mod tests {
         assert_eq!(PlayerDataField::parse("Pos[-1]"), Some(Position(Some(2))));
         assert_eq!(PlayerDataField::parse("Rotation[0]"), Some(Rotation(Some(0))));
         assert_eq!(PlayerDataField::parse("Health"), Some(Health));
+        assert_eq!(PlayerDataField::parse("XpTotal"), Some(ExperienceTotal));
+        assert_eq!(PlayerDataField::parse("XpTotal[0]"), None);
+        assert_eq!(PlayerDataField::parse("XpP"), Some(ExperienceProgress));
+        assert_eq!(PlayerDataField::parse("XpP[0]"), None);
+        assert_eq!(PlayerDataField::parse("XpLevel"), Some(ExperienceLevel));
+        assert_eq!(PlayerDataField::parse("XpLevel[0]"), None);
         assert_eq!(PlayerDataField::parse("SelectedItemSlot"), Some(SelectedSlot));
         assert_eq!(PlayerDataField::parse("playerGameType"), Some(GameType));
         for invalid in [
