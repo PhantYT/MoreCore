@@ -160,7 +160,7 @@ fn fuel_ticks(item: u16) -> Option<i16> {
         "coal" | "charcoal" => Some(COAL_TICKS),
         "coal_block" => Some(COAL_BLOCK_TICKS),
         "dried_kelp_block" => Some(DRIED_KELP_BLOCK_TICKS),
-        "crafting_table" => Some(WOOD_FUEL_TICKS),
+        "crafting_table" | "bamboo_block" | "stripped_bamboo_block" => Some(WOOD_FUEL_TICKS),
         "oak_planks" | "spruce_planks" | "birch_planks" | "jungle_planks" | "acacia_planks"
         | "dark_oak_planks" | "mangrove_planks" | "cherry_planks" | "pale_oak_planks" | "bamboo_planks" => {
             Some(WOOD_FUEL_TICKS)
@@ -2459,7 +2459,7 @@ mod tests {
                 }
             }
         }
-        for name in ["crimson_stem", "stripped_warped_hyphae", "bamboo_block"] {
+        for name in ["crimson_stem", "stripped_warped_hyphae", "bamboo"] {
             assert_eq!(fuel_ticks(item(name, 1).item), None);
         }
     }
@@ -2528,6 +2528,42 @@ mod tests {
         }
         assert_eq!(f.backpack[27], Some(item("beef", 1)));
         assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
+    }
+
+    #[test]
+    fn both_bamboo_blocks_pay_for_exact_heat_but_cannot_be_smelted() {
+        for name in ["bamboo_block", "stripped_bamboo_block"] {
+            let fuel = item(name, 1);
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item("beef", 2));
+            backpack[28] = Some(fuel);
+            backpack[29] = Some(item("bamboo", 4));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert_eq!(fuel_ticks(fuel.item), Some(300));
+            assert_eq!(recipe_output(fuel.item), None);
+            assert!(!f.click(32, 1, 0));
+            assert!(f.click(30, 1, 0));
+            assert!(f.click(31, 1, 0));
+            for tick in 0..200 {
+                assert!(f.tick(tick).is_none());
+            }
+            assert_eq!(f.backpack, backpack);
+            let done = f.tick(200).unwrap();
+            f.adopt(done);
+            assert_eq!(f.properties(200), [100, 300, 0, 200]);
+            assert_eq!(f.backpack[28], None);
+            assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
+            assert!(f.click(2, 1, 0));
+            assert!(f.click(30, 1, 0));
+            for tick in 201..450 {
+                assert!(f.tick(tick).is_none());
+            }
+            assert_eq!(f.properties(449), [0, 300, 0, 200]);
+            assert_eq!(f.backpack[27], Some(item("beef", 1)));
+            assert_eq!(f.backpack[29], Some(item("bamboo", 4)));
+            assert_eq!(f.backpack[35], Some(item("cooked_beef", 1)));
+            assert_eq!(f.contents().0[2], None);
+        }
     }
 
     #[test]
