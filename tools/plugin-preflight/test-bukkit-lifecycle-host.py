@@ -52,11 +52,13 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
             public final class Fixture extends JavaPlugin {
                 private final List<String> events;
                 private final boolean failEnable;
+                private final boolean failDisable;
                 public Fixture(Server server, PluginDescriptionFile metadata, File folder,
-                               List<String> events, boolean failEnable) {
+                               List<String> events, boolean failEnable, boolean failDisable) {
                     super(server, metadata, folder);
                     this.events = events;
                     this.failEnable = failEnable;
+                    this.failDisable = failDisable;
                 }
                 private void check(boolean enabled) {
                     if (isEnabled() != enabled || Thread.currentThread().getContextClassLoader() != getClass().getClassLoader())
@@ -67,7 +69,10 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                     check(true); events.add("enable");
                     if (failEnable) throw new IllegalStateException("fixed enable failure");
                 }
-                public void onDisable() { check(false); events.add("disable"); }
+                public void onDisable() {
+                    check(false); events.add("disable");
+                    if (failDisable) throw new IllegalStateException("fixed disable failure");
+                }
             }
         """,
         "Probe.java": """
@@ -88,7 +93,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                     var host = new BukkitLifecycleHost(Probe.class.getClassLoader());
                     try (var owner = new URLClassLoader(new URL[] {new File(args[0]).toURI().toURL()}, Probe.class.getClassLoader())) {
                         var factory = owner.loadClass("Fixture").getConstructor(Server.class, PluginDescriptionFile.class,
-                            File.class, List.class, boolean.class);
+                            File.class, List.class, boolean.class, boolean.class);
                         var server = new Server() {};
                         var description = new PluginDescriptionFile();
                         var folder = new File(args[0]).getAbsoluteFile();
@@ -98,7 +103,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                             public void publish(Object plugin) { events.add("publish"); }
                             public void revoke(Object plugin) { events.add("revoke"); }
                         };
-                        var first = factory.newInstance(server, description, folder, events, false);
+                        var first = factory.newInstance(server, description, folder, events, false, false);
                         try {
                             host.bind(first, owner, new Server() {}, description, folder, scopes);
                             throw new AssertionError("foreign server");
@@ -115,7 +120,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                         require(events.equals(List.of("stage", "load", "enable", "publish", "revoke", "disable")));
                         require(thread.getContextClassLoader() == original);
                         events.clear();
-                        var failing = factory.newInstance(server, description, folder, events, true);
+                        var failing = factory.newInstance(server, description, folder, events, true, false);
                         try {
                             host.bind(failing, owner, server, description, folder, scopes).start();
                             throw new AssertionError("enable did not fail");
@@ -124,8 +129,42 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                         }
                         require(events.equals(List.of("stage", "load", "enable", "revoke", "disable")));
                         require(thread.getContextClassLoader() == original);
-                        var replacement = factory.newInstance(server, description, folder, events, false);
-                        host.bind(replacement, owner, server, description, folder, scopes).stop();
+                        events.clear();
+                        var brokenPublish = new IllegalStateException("fixed publish failure");
+                        var brokenRevoke = new IllegalStateException("fixed revoke failure");
+                        var brokenScopes = new BukkitLifecycleHost.Scope() {
+                            public void stage(Object plugin) { scopes.stage(plugin); }
+                            public void publish(Object plugin) {
+                                scopes.publish(plugin);
+                                throw brokenPublish;
+                            }
+                            public void revoke(Object plugin) {
+                                scopes.revoke(plugin);
+                                throw brokenRevoke;
+                            }
+                        };
+                        var failingCleanup = factory.newInstance(server, description, folder, events, false, true);
+                        var brokenSession = host.bind(failingCleanup, owner, server, description, folder, brokenScopes);
+                        try {
+                            brokenSession.start();
+                            throw new AssertionError("publish did not fail");
+                        } catch (IllegalStateException expected) {
+                            require(expected == brokenPublish);
+                            require(Arrays.equals(expected.getSuppressed(), new Throwable[] {brokenRevoke}));
+                            var cleanup = brokenRevoke.getSuppressed();
+                            require(cleanup.length == 1 && cleanup[0] instanceof InvocationTargetException);
+                            require(cleanup[0].getCause() instanceof IllegalStateException &&
+                                "fixed disable failure".equals(cleanup[0].getCause().getMessage()));
+                        }
+                        brokenSession.stop(); // Even failed teardown is single-shot.
+                        require(events.equals(List.of("stage", "load", "enable", "publish", "revoke", "disable")));
+                        require(thread.getContextClassLoader() == original);
+                        events.clear();
+                        var replacement = factory.newInstance(server, description, folder, events, false, false);
+                        var next = host.bind(replacement, owner, server, description, folder, scopes);
+                        next.start();
+                        next.stop();
+                        require(events.equals(List.of("stage", "load", "enable", "publish", "revoke", "disable")));
                     }
                 }
             }
