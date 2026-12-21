@@ -26,7 +26,7 @@ public final class BukkitServicesHost {
     private final Method getRegistrations;
     private final Method load;
     private final ArrayList<Entry> entries = new ArrayList<>();
-    private final IdentityHashMap<Object, Boolean> owners = new IdentityHashMap<>();
+    private final IdentityHashMap<Object, Object> owners = new IdentityHashMap<>();
 
     public BukkitServicesHost(ClassLoader trustedApi) throws ReflectiveOperationException {
         Objects.requireNonNull(trustedApi);
@@ -60,7 +60,7 @@ public final class BukkitServicesHost {
         // Scope by object identity, not equals/hashCode supplied by plugin code.
         var view = Proxy.newProxyInstance(manager.getClassLoader(), new Class<?>[] {manager},
             (proxy, method, args) -> invoke(owner, proxy, method, args));
-        owners.put(owner, Boolean.TRUE);
+        owners.put(owner, view);
         return view;
     }
 
@@ -79,7 +79,7 @@ public final class BukkitServicesHost {
                 default -> throw new UnsupportedOperationException("unsupported object operation");
             };
         }
-        if (!owners.containsKey(owner)) throw new IllegalStateException("retired Bukkit service scope");
+        if (owners.get(owner) != proxy) throw new IllegalStateException("retired Bukkit service scope");
         if (method.equals(register)) {
             var service = (Class<?>) Objects.requireNonNull(args[0]);
             var provider = Objects.requireNonNull(args[1]);

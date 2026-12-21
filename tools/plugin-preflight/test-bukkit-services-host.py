@@ -74,6 +74,16 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-services-") as director
                 requires(first.load(String.class).equals("fallback"));
                 try { second.load(String.class); throw new AssertionError(); }
                 catch (IllegalStateException expected) {}
+                var fresh = (ServicesManager) host.admit(b);
+                try { second.load(String.class); throw new AssertionError(); }
+                catch (IllegalStateException expected) {}
+                try { second.register(String.class, "stale", b, ServicePriority.Highest); throw new AssertionError(); }
+                catch (IllegalStateException expected) {}
+                requires(first.load(String.class).equals("fallback"));
+                fresh.register(String.class, "fresh", b, ServicePriority.High);
+                requires(first.load(String.class).equals("fresh"));
+                host.retire(b);
+                requires(first.load(String.class).equals("fallback"));
                 first.unregisterAll(a);
                 requires(first.getRegistration(String.class) == null);
             }
