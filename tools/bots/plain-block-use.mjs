@@ -122,6 +122,7 @@ const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
 const powderSnowyGroundFixture = process.env.MC_PLAIN_POWDER_SNOWY_GROUND === '1'
 const snowyGroundFixture = powderSnowyGroundFixture || process.env.MC_PLAIN_SNOWY_GROUND === '1'
 const terracottaSoilCoverFixture = process.env.MC_PLAIN_SOIL_TERRACOTTA_COVER === '1'
+const quartzSoilCoverFixture = process.env.MC_PLAIN_SOIL_QUARTZ_COVER === '1'
 const cobblestoneSoilCoverFixture = process.env.MC_PLAIN_SOIL_COBBLESTONE_COVER === '1'
 const dirtSoilCoverFixture = process.env.MC_PLAIN_SOIL_DIRT_COVER === '1'
 const allPlankSoilCoverFixture = process.env.MC_PLAIN_SOIL_ALL_PLANK_COVERS === '1'
@@ -2101,8 +2102,8 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(covered, 'stone') && farmland(under(gated)) && farmland(under(beside)) &&
       have(gated, 'oak_fence_gate'),
     'lateral stone or gate incorrectly converted farmland')
-    if (dirtSoilCoverFixture || plankSoilCoverFixture || terracottaSoilCoverFixture || cobblestoneSoilCoverFixture) {
-      const cap = cobblestoneSoilCoverFixture ? 'cobblestone' : terracottaSoilCoverFixture ? 'purple_terracotta' : allPlankSoilCoverFixture
+    if (dirtSoilCoverFixture || plankSoilCoverFixture || terracottaSoilCoverFixture || cobblestoneSoilCoverFixture || quartzSoilCoverFixture) {
+      const cap = quartzSoilCoverFixture ? 'quartz_block' : cobblestoneSoilCoverFixture ? 'cobblestone' : terracottaSoilCoverFixture ? 'purple_terracotta' : allPlankSoilCoverFixture
         ? (actor.legacy ? 'crimson_planks' : 'bamboo_planks') : plankSoilCoverFixture ? 'oak_planks' : 'dirt'
       actor.bot._client.write('block_dig', { status: 0, location: gated, face: 1, sequence: ++actor.sequence })
       await wait(() => have(gated, 'air'), 'farmland gate did not clear')
@@ -2113,6 +2114,7 @@ async function check (server, actor, viewer, enabled) {
         'selected direct cover did not replace the exact farmland')
       assert.ok(have(gated, cap), 'soil conversion incorrectly changed its direct cover')
       if (cobblestoneSoilCoverFixture) console.log(`PASS ${actor.version}: direct cobblestone farmland cover (flag ${enabled}).`)
+      if (quartzSoilCoverFixture) console.log(`PASS ${actor.version}: direct quartz farmland cover (flag ${enabled}).`)
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'stone directly above converts farmland; gate and same-level side control remain' : 'farmland cover remains disabled'}.`)
     return
@@ -2131,7 +2133,7 @@ async function check (server, actor, viewer, enabled) {
       use(pos, 1, [0.5, 1, 0.5])
       await wait(() => have(pos, path), 'could not prepare exact path control')
     }
-    await place('oak_fence_gate', 2, above(gate))
+    await place(quartzSoilCoverFixture ? 'quartz_slab' : 'oak_fence_gate', 2, above(gate))
     await place('stone', 3, above(lateral).offset(0, 0, -1))
     await place('stone', 3, above(target))
     if (enabled) {
@@ -2144,8 +2146,8 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('block_dig', { status: 0, location: above(target), face: 1, sequence: ++actor.sequence })
     await wait(() => have(above(target), 'air'), 'cover removal did not clear exact top stone')
     assert.ok(have(target, enabled ? 'dirt' : path), 'cover removal rewrote a completed or disabled path state')
-    if (dirtSoilCoverFixture || plankSoilCoverFixture || terracottaSoilCoverFixture || cobblestoneSoilCoverFixture) {
-      const cap = cobblestoneSoilCoverFixture ? 'cobblestone' : terracottaSoilCoverFixture ? 'purple_terracotta' : allPlankSoilCoverFixture
+    if (dirtSoilCoverFixture || plankSoilCoverFixture || terracottaSoilCoverFixture || cobblestoneSoilCoverFixture || quartzSoilCoverFixture) {
+      const cap = quartzSoilCoverFixture ? 'quartz_block' : cobblestoneSoilCoverFixture ? 'cobblestone' : terracottaSoilCoverFixture ? 'purple_terracotta' : allPlankSoilCoverFixture
         ? (actor.legacy ? 'crimson_planks' : 'bamboo_planks') : plankSoilCoverFixture ? 'oak_planks' : 'dirt'
       actor.bot._client.write('block_dig', { status: 0, location: above(gate), face: 1, sequence: ++actor.sequence })
       await wait(() => have(above(gate), 'air'), 'path gate did not clear')
@@ -2155,6 +2157,7 @@ async function check (server, actor, viewer, enabled) {
       await wait(() => have(gate, enabled ? 'dirt' : path), 'selected direct cover did not replace the exact path')
       assert.ok(have(above(gate), cap), 'soil conversion incorrectly changed its direct cover')
       if (cobblestoneSoilCoverFixture) console.log(`PASS ${actor.version}: direct cobblestone path cover (flag ${enabled}).`)
+      if (quartzSoilCoverFixture) console.log(`PASS ${actor.version}: direct quartz path cover (flag ${enabled}).`)
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'top stone one-tick path conversion, with fence gate and lateral controls' : 'path cover timer disabled independently of block-use'}.`)
     return

@@ -36,6 +36,11 @@ fn solid_cover(cover: BlockState) -> bool {
             | "chiseled_red_sandstone"
             | "cut_red_sandstone"
             | "smooth_red_sandstone"
+            | "quartz_block"
+            | "chiseled_quartz_block"
+            | "quartz_pillar"
+            | "quartz_bricks"
+            | "smooth_quartz"
             | "white_concrete"
             | "orange_concrete"
             | "magenta_concrete"
@@ -61,6 +66,35 @@ mod tests {
     use super::*;
     use crate::game::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
     use morecore_types::BlockPos;
+
+    #[test]
+    fn exact_quartz_cubes_cover_soil_but_quartz_partial_shapes_do_not() {
+        let path = BlockState::default_of("dirt_path");
+        let dirt = BlockState::default_of("dirt");
+        assert!(path.is_some() && dirt.is_some());
+        for (name, expected) in [
+            ("quartz_block", dirt),
+            ("chiseled_quartz_block", dirt),
+            ("quartz_pillar[axis=x]", dirt),
+            ("quartz_pillar[axis=y]", dirt),
+            ("quartz_pillar[axis=z]", dirt),
+            ("quartz_bricks", dirt),
+            ("smooth_quartz", dirt),
+            ("quartz_slab[type=top]", None),
+            ("quartz_slab[type=bottom]", None),
+            ("smooth_quartz_slab[type=top]", None),
+            ("quartz_stairs", None),
+            ("smooth_quartz_stairs", None),
+        ] {
+            let cover = Some(BlockState::parse(name).unwrap());
+            assert_eq!(replacement(path, cover), expected, "{name}");
+            for moisture in [0, 7] {
+                let farm = BlockState::parse(&format!("farmland[moisture={moisture}]")).unwrap();
+                assert_eq!(farmland_replacement(farm, cover), expected, "{name}");
+            }
+        }
+        assert_eq!(replacement(path, None), None);
+    }
 
     #[test]
     fn exact_sandstone_cubes_cover_path_and_farmland_but_partial_shapes_do_not() {
