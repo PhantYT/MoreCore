@@ -908,10 +908,14 @@ impl Inventory {
         }
     }
 
-    /// This fixture accepts only a server-attested, selected wheat seed.
+    /// Consume one server-attested classic crop seed from the selected main hand.
     pub(super) fn plan_chicken_feed(&self) -> Option<PlainDropPlan> {
         let plan = self.plan_plain_drop(false)?;
-        (ITEMS[usize::from(plan.stack.item)].name == "wheat_seeds").then_some(plan)
+        matches!(
+            ITEMS[usize::from(plan.stack.item)].name,
+            "wheat_seeds" | "beetroot_seeds" | "melon_seeds" | "pumpkin_seeds"
+        )
+        .then_some(plan)
     }
 
     pub(super) fn commit_chicken_feed(&mut self, plan: PlainDropPlan) -> bool {
@@ -3285,6 +3289,28 @@ mod tests {
         assert!(!inv.commit_chicken_feed(current));
         inv.set_plain(HOTBAR_START, named("carrot", 1));
         assert!(inv.plan_chicken_feed().is_none());
+    }
+
+    #[test]
+    fn chicken_feed_accepts_classic_crop_seeds_without_retargeting_debit() {
+        for seed in ["beetroot_seeds", "melon_seeds", "pumpkin_seeds"] {
+            let mut inv = Inventory::default();
+            inv.set_plain(OFFHAND, named(seed, 2));
+            assert!(inv.plan_chicken_feed().is_none());
+            inv.set_known(HOTBAR_START, Some(named(seed, 2)));
+            assert!(inv.plan_chicken_feed().is_none());
+            inv.set_plain(HOTBAR_START, named(seed, 2));
+            let stale = inv.plan_chicken_feed().unwrap();
+            inv.set_plain(HOTBAR_START, named("wheat_seeds", 2));
+            assert!(!inv.commit_chicken_feed(stale));
+            assert_eq!(inv.main_hand(), Some(named("wheat_seeds", 2)));
+            inv.set_plain(HOTBAR_START, named(seed, 2));
+            let fresh = inv.plan_chicken_feed().unwrap();
+            assert!(inv.commit_chicken_feed(fresh));
+            assert!(!inv.commit_chicken_feed(fresh));
+            assert_eq!(inv.main_hand(), Some(named(seed, 1)));
+            assert_eq!(inv.get(OFFHAND), Some(named(seed, 2)));
+        }
     }
 
     #[test]
