@@ -468,6 +468,8 @@ enum Ingredient {
     StainedGlass,
     Sandstone,
     RedSandstone,
+    SmoothSandstone,
+    SmoothRedSandstone,
     SugarCane,
     Sugar,
     SpiderEye,
@@ -602,6 +604,8 @@ impl Ingredient {
             }
             "sandstone" => Some(Self::Sandstone),
             "red_sandstone" => Some(Self::RedSandstone),
+            "smooth_sandstone" => Some(Self::SmoothSandstone),
+            "smooth_red_sandstone" => Some(Self::SmoothRedSandstone),
             "sugar_cane" => Some(Self::SugarCane),
             "sugar" => Some(Self::Sugar),
             "spider_eye" => Some(Self::SpiderEye),
@@ -1529,6 +1533,12 @@ impl Workbench {
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Sandstone) => ("sandstone_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::RedSandstone) => {
                 ("red_sandstone_slab", 6)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SmoothSandstone) => {
+                ("smooth_sandstone_slab", 6)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SmoothRedSandstone) => {
+                ("smooth_red_sandstone_slab", 6)
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SugarCane) => ("paper", 3),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Wheat) => ("bread", 1),
@@ -3821,6 +3831,53 @@ mod tests {
             assert_eq!(plan.backpack[27], Some(item("red_sandstone", 1)));
             assert_eq!(plan.backpack[28], Some(item("sandstone", 1)));
             assert_eq!(plan.backpack[35], Some(item("red_sandstone_slab", 6)));
+        }
+    }
+
+    #[test]
+    fn exact_smooth_sandstone_slabs_require_a_single_color_and_finish() {
+        for (stone, opposite, rough, slab) in [
+            (
+                "smooth_sandstone",
+                "smooth_red_sandstone",
+                "sandstone",
+                "smooth_sandstone_slab",
+            ),
+            (
+                "smooth_red_sandstone",
+                "smooth_sandstone",
+                "red_sandstone",
+                "smooth_red_sandstone_slab",
+            ),
+        ] {
+            for offset in [0_i16, 3, 6] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(stone, 4));
+                backpack[28] = Some(item(opposite, 1));
+                backpack[29] = Some(item(rough, 1));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for cell in [1, 2] {
+                    assert!(bench.pickup(cell + offset, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                assert!(bench.result().is_none());
+                for slot in [38, 39] {
+                    assert!(bench.pickup(slot, 0));
+                    assert!(bench.pickup(3 + offset, 0));
+                    assert!(bench.result().is_none());
+                    assert!(bench.shift_return_grid(3 + offset));
+                }
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(3 + offset, 1));
+                assert!(bench.pickup(37, 0));
+                assert_eq!(bench.result(), Some(item(slab, 6)));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item(stone, 1)));
+                assert_eq!(plan.backpack[28], Some(item(opposite, 1)));
+                assert_eq!(plan.backpack[29], Some(item(rough, 1)));
+                assert_eq!(plan.backpack[35], Some(item(slab, 6)));
+            }
         }
     }
 
