@@ -52,6 +52,24 @@ pub(super) fn clear_chicken_contact(
     )
 }
 
+/// Strict forward ray to the adult cow's 0.9 × 1.4 body.
+pub(super) fn clear_cow_contact(
+    eyes: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    [x, y, z]: [f64; 3],
+    air: impl FnMut(BlockPos) -> bool,
+) -> bool {
+    clear_hit_box(
+        eyes,
+        yaw,
+        pitch,
+        [x - 0.45, y, z - 0.45],
+        [x + 0.45, y + 1.4, z + 0.45],
+        air,
+    )
+}
+
 fn clear_hit_box(
     eyes: [f64; 3],
     yaw: f32,
@@ -178,6 +196,16 @@ fn check_incident(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cow_contact_requires_forward_reach_and_known_air() {
+        let eyes = [0.5, 65.2, 0.5];
+        let cow = [0.5, 64.0, 3.0];
+        assert!(clear_cow_contact(eyes, 0.0, 0.0, cow, |_| true));
+        assert!(!clear_cow_contact(eyes, 180.0, 0.0, cow, |_| true));
+        assert!(!clear_cow_contact(eyes, 0.0, 0.0, [0.5, 64.0, 4.0], |_| true));
+        assert!(!clear_cow_contact(eyes, 0.0, 0.0, cow, |cell| cell.z != 1));
+    }
 
     #[test]
     fn chicken_contact_uses_its_small_hitbox_and_complete_air_ray() {

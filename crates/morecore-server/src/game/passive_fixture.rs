@@ -782,6 +782,10 @@ impl PassiveMob {
         true
     }
 
+    pub(super) fn mark_milked(&mut self, now: u64) {
+        self.next_contact = now.saturating_add(10);
+    }
+
     /// Only the creating connection may feed this fixture, once during its lifetime.
     /// The caller still checks current OP level, inventory provenance and eye ray.
     pub fn may_feed(&self, actor: PlayerId) -> bool {

@@ -998,6 +998,24 @@ impl Inventory {
         true
     }
 
+    pub(super) fn plan_cow_milking(&self) -> Option<PlainDropPlan> {
+        let plan = self.plan_plain_hand(Hand::Main, false)?;
+        let bucket = morecore_data::item_by_name("bucket")?;
+        morecore_data::item_by_name("milk_bucket")?;
+        (plan.held == ItemStack::new(bucket, 1)).then_some(plan)
+    }
+
+    pub(super) fn commit_cow_milking(&mut self, plan: PlainDropPlan) -> bool {
+        if self.plan_cow_milking() != Some(plan) {
+            return false;
+        }
+        let Some(milk) = morecore_data::item_by_name("milk_bucket") else {
+            return false;
+        };
+        self.set_plain(plan.slot, ItemStack::new(milk, 1));
+        true
+    }
+
     /// Compute an outside click's drop from the authoritative ordinary cursor.
     pub(super) fn plain_cursor_drop(&self, all: bool) -> Option<ItemStack> {
         let cursor = self.plain_cursor?;
@@ -2202,6 +2220,27 @@ mod tests {
         assert!(inventory.commit_plain_consumption(last, Some(glass)));
         assert_eq!(inventory.main_hand(), Some(glass));
         assert_eq!(inventory.get(9), Some(glass));
+    }
+
+    #[test]
+    fn exact_cow_milking_requires_singleton_and_refuses_stale_or_replayed_receipt() {
+        let mut inventory = Inventory::default();
+        let bucket = ItemStack::new(morecore_data::item_by_name("bucket").unwrap(), 1);
+        let milk = ItemStack::new(morecore_data::item_by_name("milk_bucket").unwrap(), 1);
+        inventory.set(HOTBAR_START, Some(bucket));
+        assert!(inventory.plan_cow_milking().is_none());
+        inventory.set_plain(HOTBAR_START, ItemStack { count: 2, ..bucket });
+        assert!(inventory.plan_cow_milking().is_none());
+        inventory.set_plain(HOTBAR_START, bucket);
+        let stale = inventory.plan_cow_milking().unwrap();
+        inventory.select(1);
+        inventory.select(0);
+        assert!(!inventory.commit_cow_milking(stale));
+        assert_eq!(inventory.main_hand(), Some(bucket));
+        let current = inventory.plan_cow_milking().unwrap();
+        assert!(inventory.commit_cow_milking(current));
+        assert_eq!(inventory.main_hand(), Some(milk));
+        assert!(!inventory.commit_cow_milking(current));
     }
 
     #[test]

@@ -2045,6 +2045,76 @@ impl Game {
         Ok(())
     }
 
+    fn milk_test_cow(&mut self, actor: PlayerId, target: i32) {
+        if !self.config.cow_milking_enabled() {
+            return;
+        }
+        let Some(&(Dimension::Overworld, owner)) = self.index.get(&actor) else {
+            return;
+        };
+        let Some(cow) = self
+            .passive_chicken
+            .get_mut(target)
+            .filter(|entity| entity.species == passive_fixture::Species::Cow && entity.creator() == actor)
+        else {
+            return;
+        };
+        let Some(world) = &self.worlds[Dimension::Overworld as usize] else {
+            return;
+        };
+        let chunk = cow.feet().chunk();
+        let Some(region) = world.regions.get(owner) else {
+            return;
+        };
+        let Some(index) = region.player_index(actor) else {
+            return;
+        };
+        let player = &region.players[index];
+        if world.regions.owner_of(SectionPos::of(chunk)) != Some(owner)
+            || player.removed
+            || player.conn.is_closed()
+            || !player.vitals.is_alive()
+            || player.game_mode != morecore_types::GameMode::Survival
+            || player.op_level < 3
+            || self.net.access.operator_level(player.profile.uuid) < 3
+            || !player.address.to_canonical().is_loopback()
+            || player.awaiting_teleport.is_some()
+            || player.dimension_switch_pending
+            || player.inventory.cursor().is_some()
+            || player.open_chest.is_some()
+            || player.open_workbench.is_some()
+            || !player.view.sent.contains(&chunk)
+        {
+            return;
+        }
+        let Some(plan) = player.inventory.plan_cow_milking() else {
+            return;
+        };
+        let [x, y, z] = player.pos;
+        let eyes = [x, y + interact::eye_height(player), z];
+        let now = self.tick;
+        if !cow.begin_contact(actor, eyes, now)
+            || !melee::clear_cow_contact(eyes, player.yaw, player.pitch, cow.position(), |pos| {
+                player.view.sent.contains(&pos.chunk())
+                    && region.may_use(pos.chunk())
+                    && region
+                        .chunks
+                        .loaded_terrain_block(pos)
+                        .is_some_and(morecore_data::BlockState::is_air)
+            })
+        {
+            return;
+        }
+        let player = self.player_mut(actor);
+        if player.inventory.commit_cow_milking(plan) {
+            player.last_activity = Instant::now();
+            self.passive_chicken
+                .get_mut(target)
+                .expect("validated cow")
+                .mark_milked(now);
+        }
+    }
+
     fn touch_test_chicken(&mut self, actor: PlayerId, target: i32, attack: bool) {
         let Some(&(Dimension::Overworld, owner)) = self.index.get(&actor) else {
             return;
@@ -3654,7 +3724,15 @@ impl Game {
                 };
                 let (packet, stamp) = packet.unpack();
                 match packet {
-                    PlayPacket::InteractEntity { target } => self.touch_test_chicken(id, target, false),
+                    PlayPacket::InteractEntity { target } => {
+                        if self.passive_chicken.first().is_some_and(|entity| {
+                            entity.id == target && entity.species == passive_fixture::Species::Cow
+                        }) {
+                            self.milk_test_cow(id, target);
+                        } else {
+                            self.touch_test_chicken(id, target, false);
+                        }
+                    }
                     PlayPacket::AttackEntity { target }
                         if self
                             .passive_chicken
@@ -5399,6 +5477,7 @@ mod tests {
         PaperReplies,
         RegionalChickenDenied,
         RegionalChickenStep,
+        CowMilk,
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5409,6 +5488,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_chicken_command_schedules_exact_local_canary_step() {
         capture_owned_command_loopback(OwnedFixtureMode::RegionalChickenStep).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cow_milking_loopback_requires_opt_in_and_exact_creating_operator() {
+        capture_owned_command_loopback(OwnedFixtureMode::CowMilk).await;
     }
 
     async fn capture_owned_command_loopback(mode: OwnedFixtureMode) -> Vec<(&'static str, bool)> {
@@ -5431,6 +5515,13 @@ mod tests {
             "fixtureop",
             Some(4),
         );
+        if mode == OwnedFixtureMode::CowMilk {
+            ops.set(
+                crate::profile::GameProfile::offline("fixtureguest").uuid,
+                "fixtureguest",
+                Some(3),
+            );
+        }
         std::fs::write(dir.join("ops.json"), ops.encode().unwrap()).unwrap();
         let mut props = Properties::default();
         props.fill_defaults();
@@ -5889,6 +5980,133 @@ mod tests {
                 game.tick_once(None);
                 assert_eq!(feet(&game, wire), Some(to), "must not walk twice");
             }
+        }
+        if mode == OwnedFixtureMode::CowMilk {
+            let ids = [observed[0].id, observed[1].id];
+            assert!(game.net.access.operator_level(game.player(ids[0]).profile.uuid) >= 3);
+            assert!(game.net.access.operator_level(game.player(ids[1]).profile.uuid) >= 3);
+            let owner = ids[1];
+            let version = ProtocolVersion::V1_21_11;
+            let encoder = FrameEncoder::new(None, 4);
+            let mut bytes = [0; 8192];
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while ids.iter().any(|&id| {
+                let p = game.player(id);
+                let [x, _, z] = p.pos;
+                let chunk = BlockPos::new(x.floor() as i32 + 2, 0, z.floor() as i32).chunk();
+                p.awaiting_teleport.is_some() || !p.view.sent.contains(&chunk)
+            }) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "cow fixture view is not ready"
+                );
+                game.tick_once(None);
+                for (socket, decoder) in &mut clients {
+                    if let Ok(result) = timeout(Duration::from_millis(10), socket.read(&mut bytes)).await {
+                        let n = result.unwrap();
+                        assert_ne!(n, 0);
+                        decoder.feed(&bytes[..n]);
+                    }
+                    while let Some(packet) = decoder.next_packet().unwrap() {
+                        let mut r = Reader::new(&packet);
+                        let kind = Some(r.varint().unwrap());
+                        let mut ack = Vec::new();
+                        if kind == PlayS2C::Position.id(version) {
+                            ack.write_varint(PlayC2S::TeleportConfirm.id(version).unwrap());
+                            ack.write_varint(r.varint().unwrap());
+                        } else if kind == PlayS2C::ChunkBatchFinished.id(version) {
+                            ack.write_varint(PlayC2S::ChunkBatchReceived.id(version).unwrap());
+                            Write::write_f32(&mut ack, 8.0);
+                        }
+                        if !ack.is_empty() {
+                            socket.write_all(&encoder.frame_to_vec(&ack)).await.unwrap();
+                        }
+                    }
+                }
+            }
+
+            let wire = game
+                .spawn_test_passive(owner, passive_fixture::Species::Cow)
+                .unwrap();
+            let position = game.passive_chicken.first().unwrap().position();
+            let bucket = morecore_protocol::packets::play::ItemStack::new(
+                morecore_data::item_by_name("bucket").unwrap(),
+                1,
+            );
+            let milk = morecore_protocol::packets::play::ItemStack::new(
+                morecore_data::item_by_name("milk_bucket").unwrap(),
+                1,
+            );
+            for &id in &ids {
+                let p = game.player_mut(id);
+                p.game_mode = morecore_types::GameMode::Survival;
+                // Seed through the server-authoritative ordinary inventory insertion path.
+                // This fixture does not claim that the socket crafted the bucket.
+                assert!(p.inventory.insert_plain_exact(bucket));
+                let slot = (9..45)
+                    .find(|&slot| p.inventory.get(slot) == Some(bucket))
+                    .unwrap();
+                // Inventory issues into the main band first. Swap the attested stack
+                // through the existing hotbar operation rather than forging provenance.
+                if slot < 36 {
+                    assert!(p.inventory.click_plain_hotbar_swap(slot as i16, 0));
+                }
+                p.inventory.select(if slot < 36 { 0 } else { (slot - 36) as u8 });
+                assert_eq!(p.inventory.main_hand(), Some(bucket));
+                let eyes = p.pos[1] + interact::eye_height(p);
+                let dx = position[0] - p.pos[0];
+                let dz = position[2] - p.pos[2];
+                p.yaw = (-dx).atan2(dz).to_degrees() as f32;
+                p.pitch = (eyes - position[1] - 0.8).atan2(dx.hypot(dz)).to_degrees() as f32;
+            }
+            game.tick_once(None);
+            assert!(!game.config.cow_milking_enabled());
+            game.milk_test_cow(owner, wire);
+            assert_eq!(game.player(owner).inventory.main_hand(), Some(bucket));
+
+            let mut local = Properties::parse("server-ip=127.0.0.1\nonline-mode=false\n");
+            local.fill_defaults();
+            let mut core = CoreFile::default();
+            core.world.experimental_cow_milking = true;
+            game.config = Arc::new(ServerConfig::from_parts(&dir, &local, &core).unwrap());
+            assert!(!game.config.cow_milking_enabled());
+            game.milk_test_cow(owner, wire);
+            assert_eq!(game.player(owner).inventory.main_hand(), Some(bucket));
+
+            // Exercise the authenticated-only Game profile without using an external auth service.
+            let mut auth = Properties::parse("server-ip=127.0.0.1\nonline-mode=true\n");
+            auth.fill_defaults();
+            game.config = Arc::new(ServerConfig::from_parts(&dir, &auth, &core).unwrap());
+            assert!(game.config.cow_milking_enabled());
+            game.milk_test_cow(ids[0], wire);
+            assert_eq!(game.player(ids[0]).inventory.main_hand(), Some(bucket));
+            assert_eq!(game.player(owner).inventory.main_hand(), Some(bucket));
+
+            let mut frame = Vec::new();
+            frame.write_varint(PlayC2S::UseEntity.id(version).unwrap());
+            frame.write_varint(wire);
+            frame.write_varint(0); // interact, not an attack
+            frame.write_varint(0); // main hand
+            frame.push(0); // sneaking
+            let frame = encoder.frame_to_vec(&frame);
+            clients[1].0.write_all(&frame).await.unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while game.player(owner).inventory.main_hand() != Some(milk) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "real interaction did not exchange bucket"
+                );
+                game.tick_once(None);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            clients[1].0.write_all(&frame).await.unwrap();
+            for _ in 0..15 {
+                game.tick_once(None);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(game.player(owner).inventory.main_hand(), Some(milk));
+            assert_eq!(game.player(ids[0]).inventory.main_hand(), Some(bucket));
+            assert_eq!(game.passive_chicken.first().unwrap().id, wire);
         }
         drop(clients);
         let _ = shutdown.send(true);
