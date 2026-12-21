@@ -450,10 +450,31 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
         "hay_block" => Some("banjo"),
         "glowstone" => Some("pling"),
         "bookshelf" | "chiseled_bookshelf" | "jukebox" => Some("bass"),
+        name if exact_overworld_log_note_base(name) => Some("bass"),
         _ if morecore_data::block_has_tag(base.block_id(), "planks") => Some("bass"),
         _ if morecore_data::block_has_tag(base.block_id(), "wool") => Some("guitar"),
         _ => None,
     }
+}
+
+// Keep bark/stripped pillars separate from partial wood shapes and unrelated tags.
+fn exact_overworld_log_note_base(name: &str) -> bool {
+    let name = name.strip_prefix("stripped_").unwrap_or(name);
+    let wood = name.strip_suffix("_log").or_else(|| name.strip_suffix("_wood"));
+    matches!(
+        wood,
+        Some(
+            "oak"
+                | "spruce"
+                | "birch"
+                | "jungle"
+                | "acacia"
+                | "dark_oak"
+                | "mangrove"
+                | "cherry"
+                | "pale_oak"
+        )
+    )
 }
 
 fn plain_note_sound(instrument: &str) -> Option<&'static str> {
@@ -3080,6 +3101,30 @@ mod tests {
             direct_note_power(BlockState::AIR, neighbors, NotePowerSources::default()),
             None
         );
+    }
+
+    #[test]
+    fn exact_overworld_logs_and_wood_bind_bass_without_changing_note_or_power() {
+        let note = BlockState::parse("note_block[instrument=harp,note=17,powered=true]").unwrap();
+        for wood in [
+            "oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak",
+        ] {
+            for prefix in ["", "stripped_"] {
+                for suffix in ["log", "wood"] {
+                    for axis in ["x", "y", "z"] {
+                        let base =
+                            BlockState::parse(&format!("{prefix}{wood}_{suffix}[axis={axis}]")).unwrap();
+                        let updated = learn_plain_note_base(note, base).unwrap();
+                        assert_eq!(updated.get("instrument"), Some("bass"));
+                        assert_eq!(updated.get("note"), Some("17"));
+                        assert_eq!(updated.get("powered"), Some("true"));
+                    }
+                }
+            }
+        }
+        for name in ["oak_slab", "oak_stairs", "oak_fence", "bamboo_block"] {
+            assert_eq!(plain_note_instrument(BlockState::default_of(name).unwrap()), None);
+        }
     }
 
     #[test]

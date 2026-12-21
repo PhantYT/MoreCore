@@ -223,10 +223,11 @@ const noteSwitchFixture = process.env.MC_PLAIN_NOTE_SWITCH_POWER === '1'
 const notePowerFixture = noteSwitchFixture || process.env.MC_PLAIN_NOTE_POWER === '1'
 const furnitureNoteFixture = process.env.MC_PLAIN_NOTE_WOODEN_FURNITURE === '1'
 const familyNoteFixture = process.env.MC_PLAIN_NOTE_BASE_FAMILIES === '1'
+const logNoteFixture = process.env.MC_PLAIN_NOTE_LOG_BASES === '1'
 const stoneNoteFixture = process.env.MC_PLAIN_NOTE_STONE_BASES === '1'
 const glassNoteFixture = process.env.MC_PLAIN_NOTE_GLASS_BASES === '1'
 const sedimentNoteFixture = process.env.MC_PLAIN_NOTE_SEDIMENT_BASES === '1'
-const extendedNoteFixture = process.env.MC_PLAIN_NOTE_EXTENDED_BASES === '1' || familyNoteFixture || furnitureNoteFixture || sedimentNoteFixture || glassNoteFixture || stoneNoteFixture
+const extendedNoteFixture = process.env.MC_PLAIN_NOTE_EXTENDED_BASES === '1' || familyNoteFixture || furnitureNoteFixture || sedimentNoteFixture || glassNoteFixture || stoneNoteFixture || logNoteFixture
 const campfireBucketFixture = process.env.MC_PLAIN_CAMPFIRE_WATER_BUCKET === '1'
 const campfireFixture = campfireBucketFixture || process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
 const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
@@ -2414,7 +2415,10 @@ async function check (server, actor, viewer, enabled) {
       ['bookshelf', 'bass'], ['blue_wool', 'guitar'], ['jukebox', 'bass']
     ]
     if (actor.bot.registry.itemsByName.chiseled_bookshelf) furniture.push(['chiseled_bookshelf', 'bass'])
-    const pairs = stoneNoteFixture ? [
+    const pairs = logNoteFixture ? [
+      ['oak_log', 'bass'], ['stripped_spruce_log', 'bass'],
+      ['birch_wood', 'bass'], ['stripped_jungle_wood', 'bass'], ['gravel', 'snare']
+    ] : stoneNoteFixture ? [
       ['cobblestone', 'basedrum'], ['granite', 'basedrum'], ['diorite', 'basedrum'],
       ['andesite', 'basedrum'], ['netherrack', 'basedrum'], ['gravel', 'snare']
     ] : glassNoteFixture ? [
@@ -2475,6 +2479,9 @@ async function check (server, actor, viewer, enabled) {
         prop(note, 'note', enabled ? pairs.length : 0) &&
         events.every(heard => heard.length === (enabled ? pairs.length : 0)),
       'red concrete acted as wool, or caused unexpected sound or pitch reset')
+    }
+    if (logNoteFixture) {
+      console.log(`PASS ${actor.version}: note-log mode=${enabled ? 'enabled' : 'default-off'}; exact dry log and wood bass packets.`)
     }
     if (stoneNoteFixture) {
       console.log(`PASS ${actor.version}: note-stone mode=${enabled ? 'enabled' : 'default-off'}; real blocks and exact basedrum packets.`)
