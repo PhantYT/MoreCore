@@ -165,6 +165,9 @@ async function check (server, actor, viewer, enabled) {
   const last = corner.offset(1, 0, 1)
   const cap = covered.offset(0, 1, 0)
   const wheat = cropped.offset(0, 1, 0)
+  const hidden = corner.offset(0, 0, -4)
+  const wallBase = hidden.offset(0, 0, 1)
+  const wall = wallBase.offset(0, 1, 0)
   const Item = prismarineItem(actor.bot.registry)
   const participants = [actor, viewer]
   const has = (pos, name) => participants.every(state => state.bot.blockAt(pos)?.name === name)
@@ -196,11 +199,12 @@ async function check (server, actor, viewer, enabled) {
   const use = (support, direction = 1, hand = 0) => actor.bot._client.write('block_place', {
     hand, location: support, direction, cursorX: 0.5,
     cursorY: direction === 1 ? 1 : direction === 0 ? 0 : 0.5,
-    cursorZ: direction === 2 ? 0 : 0.5,
+    cursorZ: direction === 2 ? 0 : direction === 3 ? 1 : 0.5,
     insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
   })
   for (const [pos, name] of [[dirt, 'dirt'], [coarse, 'coarse_dirt'], [covered, 'dirt'], [stone, 'stone'],
-    [cropped, 'farmland'], [last, 'dirt'], [cap, 'stone']]) {
+    [cropped, 'farmland'], [last, 'dirt'], [cap, 'stone'], [hidden, 'dirt'],
+    [wallBase, 'stone'], [wall, 'stone']]) {
     provision(name, 0)
     use(pos.offset(0, -1, 0))
     await wait(() => has(pos, name), `did not place ${name} at ${pos}`)
@@ -233,6 +237,11 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   await wait(() => heldAt(trusted, 0), 'trusted Survival hoe did not arrive in the selected empty slot')
+  use(hidden)
+  use(dirt, 3) // The south face points away from the player at z = 5.5.
+  await sendFence()
+  assert.ok(has(hidden, 'dirt') && has(dirt, 'dirt') && heldAt(trusted, 0),
+    'an occluded target or opposite face changed soil or spent the hoe')
   const accepted = events.length
   use(dirt)
   await wait(() => farmland(dirt) && heldAt(trusted, 1), 'valid Survival action did not produce both farmland and damage1')

@@ -8007,6 +8007,17 @@ impl Region {
             GameMode::Survival
                 if ctx.config.experimental_survival_farmland_tilling && p.vitals.is_alive() =>
             {
+                let [x, y, z] = p.pos;
+                if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+                    self.may_use(sample.chunk())
+                        && p.view.sent.contains(&sample.chunk())
+                        && self
+                            .chunks
+                            .loaded_terrain_block(sample)
+                            .is_some_and(BlockState::is_air)
+                }) {
+                    return false;
+                }
                 let Some(plan) = p.inventory.plan_hoe_wear(hand) else {
                     return false;
                 };
