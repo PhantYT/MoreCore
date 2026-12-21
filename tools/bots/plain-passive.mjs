@@ -22,8 +22,11 @@ const stepping = process.env.MC_PASSIVE_STEP === '1'
 const avoiding = process.env.MC_PASSIVE_AVOID === '1'
 const descending = process.env.MC_PASSIVE_DESCEND === '1'
 const lureOwnership = process.env.MC_PASSIVE_COW_LURE_OWNER === '1'
-const luring = lureOwnership || process.env.MC_PASSIVE_COW_LURE === '1'
-const cow = luring || process.env.MC_PASSIVE_COW === '1'
+const cowLure = lureOwnership || process.env.MC_PASSIVE_COW_LURE === '1'
+const chickenCropLure = process.env.MC_PASSIVE_CHICKEN_CROP_LURE === '1'
+assert.ok(!chickenCropLure || (!cowLure && process.env.MC_PASSIVE_COW !== '1'), 'Run the chicken crop lure separately')
+const luring = cowLure || chickenCropLure
+const cow = cowLure || process.env.MC_PASSIVE_COW === '1'
 const passiveSpecies = cow ? 'cow' : 'chicken'
 const spawnCommand = '/morecore test-chicken spawn' + (cow ? ' cow' : '')
 const climbing = descending || process.env.MC_PASSIVE_CLIMB === '1'
@@ -235,10 +238,12 @@ try {
       await until(() => admin.responses.slice(cut).some(p => p.includes('commands.list.players')),
         'Owner packets were not processed in order', [admin])
     }
+    const rejectedItem = chickenCropLure ? 'pumpkin' : 'wheat_seeds'
+    const lureItem = chickenCropLure ? 'pumpkin_seeds' : 'wheat'
     consoleCommand('gamemode creative PassiveOp\ntp PassiveOp 6.5 4 0.5\nmorecore test-chicken wander lure')
     await until(() => admin.x === 6.5 && lines.some(line => line.includes('Passive chicken wandering: lure.')),
-      'Could not start cow luring goal', watchers)
-    held('wheat_seeds')
+      `Could not start ${passiveSpecies} luring goal`, watchers)
+    held(rejectedItem)
     await fence()
     if (lureOwnership) {
       // A real, distinct player on the opposite side holds wheat. Observe
@@ -258,19 +263,19 @@ try {
     }
 
     await waitGameTicks(25)
-    assert.ok(watchers.every(c => count(c, 'move', first.id) === 0), 'Cow followed the chicken-only lure')
-    held('wheat')
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 0), `${passiveSpecies} followed the rejected ${rejectedItem}`)
+    held(lureItem)
     await fence()
     await until(() => watchers.every(c => count(c, 'move', first.id) === 1),
-      'Cow did not follow wheat', watchers)
+      `${passiveSpecies} did not follow ${lureItem}`, watchers)
     held(null)
     await fence()
     await waitGameTicks(25)
-    assert.ok(watchers.every(c => count(c, 'move', first.id) === 1), 'Cow followed after wheat was removed')
-    held('wheat')
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 1), `${passiveSpecies} followed after ${lureItem} was removed`)
+    held(lureItem)
     await fence()
     await until(() => watchers.every(c => count(c, 'move', first.id) === 2),
-      'Cow did not resume toward the restored lure', watchers)
+      `${passiveSpecies} did not resume toward the restored lure`, watchers)
     for (const watcher of watchers) {
       const moves = watcher.events.filter(e => e.id === first.id && e.event === 'move')
       assert.deepEqual(moves.map(e => e.pos), [[3.5, 4, 0.5], [4.5, 4, 0.5]])
@@ -278,7 +283,9 @@ try {
     }
     consoleCommand('morecore test-chicken wander off')
     expectedPose = { ...first, pos: [4.5, 4, 0.5], yaw: -64, head: -64 }
-    console.log('PASS passive cow lure: wheat seeds and empty hand fail; wheat attracts without chicken interactions.')
+    console.log(chickenCropLure
+      ? 'PASS passive chicken crop lure: pumpkin and empty hand fail; pumpkin seeds attract across all three observers without feeding.'
+      : 'PASS passive cow lure: wheat seeds and empty hand fail; wheat attracts without chicken interactions.')
     if (lureOwnership) console.log('PASS passive cow lure ownership: held wheat was confirmed for a nearer guest but only the owner attracted the cow.')
   }
   if (tethering) {

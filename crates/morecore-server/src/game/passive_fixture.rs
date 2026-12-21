@@ -200,7 +200,10 @@ impl Species {
     pub fn accepts_lure(self, item: Option<&str>) -> bool {
         matches!(
             (self, item),
-            (Self::Chicken, Some("wheat_seeds")) | (Self::Cow, Some("wheat"))
+            (
+                Self::Chicken,
+                Some("wheat_seeds" | "beetroot_seeds" | "melon_seeds" | "pumpkin_seeds")
+            ) | (Self::Cow, Some("wheat"))
         )
     }
 
@@ -879,6 +882,27 @@ mod tests {
             mob.set_wander_lure(false);
             assert!(mob.permits_follow_item(|| Some(wrong)));
         }
+    }
+
+    #[test]
+    fn classic_crop_seeds_lure_chickens_but_not_cows() {
+        let feet = BlockPos::new(0, 4, 0);
+        let mut chicken = PassiveMob::new(1, 21, feet, 0, Species::Chicken, 1);
+        let mut cow = PassiveMob::new(2, 21, feet, 0, Species::Cow, 2);
+        for mob in [&mut chicken, &mut cow] {
+            mob.set_wandering(true, 0);
+            mob.set_wander_lure(true);
+        }
+        // These four items are available on every supported protocol. This
+        // changes held-item attraction, not the separate feeding transaction.
+        for seed in ["wheat_seeds", "beetroot_seeds", "melon_seeds", "pumpkin_seeds"] {
+            assert!(chicken.permits_follow_item(|| Some(seed)));
+            assert!(!cow.permits_follow_item(|| Some(seed)));
+        }
+        for item in ["wheat", "beetroot", "melon_slice", "pumpkin"] {
+            assert!(!chicken.permits_follow_item(|| Some(item)));
+        }
+        assert!(cow.permits_follow_item(|| Some("wheat")));
     }
 
     #[test]
