@@ -160,6 +160,7 @@ fn fuel_ticks(item: u16) -> Option<i16> {
         "coal" | "charcoal" => Some(COAL_TICKS),
         "coal_block" => Some(COAL_BLOCK_TICKS),
         "dried_kelp_block" => Some(DRIED_KELP_BLOCK_TICKS),
+        "crafting_table" => Some(WOOD_FUEL_TICKS),
         "oak_planks" | "spruce_planks" | "birch_planks" | "jungle_planks" | "acacia_planks"
         | "dark_oak_planks" | "mangrove_planks" | "cherry_planks" | "pale_oak_planks" | "bamboo_planks" => {
             Some(WOOD_FUEL_TICKS)
@@ -2503,6 +2504,30 @@ mod tests {
             assert!(!f.click(31, 1, 0));
             assert_eq!(f.backpack[28], Some(fuel));
         }
+    }
+
+    #[test]
+    fn crafting_table_fuel_pays_once_and_does_not_finish_a_second_cook() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("crafting_table", 1));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(30, 1, 0));
+        assert!(f.click(31, 1, 0));
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert_eq!(f.backpack, backpack);
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert_eq!(f.properties(200), [100, 300, 0, 200]);
+        assert_eq!(f.backpack[28], None);
+        assert_eq!(f.backpack[27], Some(item("beef", 1)));
+        for tick in 201..450 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert_eq!(f.backpack[27], Some(item("beef", 1)));
+        assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
     }
 
     #[test]
