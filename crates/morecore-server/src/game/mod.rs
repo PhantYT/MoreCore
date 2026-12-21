@@ -2166,6 +2166,10 @@ impl Game {
         {
             return;
         }
+        let heal = self.config.spar_chicken_heal_enabled()
+            && p.address.to_canonical().is_loopback()
+            && self.net.access.operator_level(p.profile.uuid) >= 3
+            && entity.is_sparring();
         let seeds = if p.inventory.main_hand().is_none() {
             None
         } else {
@@ -2173,7 +2177,11 @@ impl Game {
                 || p.game_mode != morecore_types::GameMode::Survival
                 || p.open_chest.is_some()
                 || p.open_workbench.is_some()
-                || !entity.may_feed(actor)
+                || if heal {
+                    !entity.may_heal_spar_chicken(actor, self.tick)
+                } else {
+                    !entity.may_feed(actor)
+                }
             {
                 return;
             }
@@ -2229,11 +2237,15 @@ impl Game {
                 .passive_chicken
                 .first_mut()
                 .expect("validated passive target");
-            let update = chicken.mark_fed(eyes, self.tick);
-            if egg {
-                chicken.schedule_feed_egg(self.tick);
+            if heal {
+                chicken.heal_spar_chicken(eyes, self.tick)
+            } else {
+                let update = chicken.mark_fed(eyes, self.tick);
+                if egg {
+                    chicken.schedule_feed_egg(self.tick);
+                }
+                update
             }
-            update
         } else {
             if !entity.face_actor(eyes, self.tick) {
                 return;
@@ -5547,6 +5559,7 @@ mod tests {
         SnowballObserverViewLoss,
         CowMilk,
         ChickenEgg,
+        SparChickenHeal,
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5582,6 +5595,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn diagnostic_chicken_egg_follows_one_owned_tcp_seed_feed() {
         capture_owned_command_loopback(OwnedFixtureMode::ChickenEgg).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn diagnostic_spar_chicken_owned_tcp_seed_heals_only_while_wounded() {
+        capture_owned_command_loopback(OwnedFixtureMode::SparChickenHeal).await;
     }
 
     async fn capture_owned_command_loopback(mode: OwnedFixtureMode) -> Vec<(&'static str, bool)> {
@@ -6229,12 +6247,17 @@ mod tests {
                 }
             }
         }
-        if matches!(mode, OwnedFixtureMode::CowMilk | OwnedFixtureMode::ChickenEgg) {
+        if matches!(
+            mode,
+            OwnedFixtureMode::CowMilk | OwnedFixtureMode::ChickenEgg | OwnedFixtureMode::SparChickenHeal
+        ) {
             let eggs = mode == OwnedFixtureMode::ChickenEgg;
+            let healing = mode == OwnedFixtureMode::SparChickenHeal;
+            let chicken = eggs || healing;
             let ids = [observed[0].id, observed[1].id];
             assert_eq!(
                 game.net.access.operator_level(game.player(ids[0]).profile.uuid) >= 3,
-                !eggs
+                !chicken
             );
             assert!(game.net.access.operator_level(game.player(ids[1]).profile.uuid) >= 3);
             let owner = ids[1];
@@ -6280,7 +6303,7 @@ mod tests {
             let wire = game
                 .spawn_test_passive(
                     owner,
-                    if eggs {
+                    if chicken {
                         passive_fixture::Species::Chicken
                     } else {
                         passive_fixture::Species::Cow
@@ -6289,7 +6312,7 @@ mod tests {
                 .unwrap();
             let position = game.passive_chicken.first().unwrap().position();
             let bucket = morecore_protocol::packets::play::ItemStack::new(
-                morecore_data::item_by_name(if eggs { "wheat_seeds" } else { "bucket" }).unwrap(),
+                morecore_data::item_by_name(if chicken { "wheat_seeds" } else { "bucket" }).unwrap(),
                 1,
             );
             let milk = morecore_protocol::packets::play::ItemStack::new(
@@ -6316,24 +6339,28 @@ mod tests {
                 let dx = position[0] - p.pos[0];
                 let dz = position[2] - p.pos[2];
                 p.yaw = (-dx).atan2(dz).to_degrees() as f32;
-                p.pitch = (eyes - position[1] - if eggs { 0.35 } else { 0.8 })
+                p.pitch = (eyes - position[1] - if chicken { 0.35 } else { 0.8 })
                     .atan2(dx.hypot(dz))
                     .to_degrees() as f32;
             }
             game.tick_once(None);
-            if eggs {
+            if chicken {
                 assert!(!game.config.chicken_egg_enabled());
+                assert!(!game.config.spar_chicken_heal_enabled());
                 let mut core = CoreFile::default();
-                core.world.experimental_chicken_egg = true;
+                core.world.experimental_chicken_egg = eggs;
+                core.world.experimental_spar_chicken_heal = healing;
                 let mut local = Properties::parse("server-ip=127.0.0.1\nonline-mode=false\n");
                 local.fill_defaults();
                 game.config = Arc::new(ServerConfig::from_parts(&dir, &local, &core).unwrap());
                 assert!(!game.config.chicken_egg_enabled());
+                assert!(!game.config.spar_chicken_heal_enabled());
                 let mut auth = Properties::parse("server-ip=127.0.0.1\nonline-mode=true\n");
                 auth.fill_defaults();
                 // Only swap Game's profile; the owned fixture transport stays offline.
                 game.config = Arc::new(ServerConfig::from_parts(&dir, &auth, &core).unwrap());
-                assert!(game.config.chicken_egg_enabled());
+                assert_eq!(game.config.chicken_egg_enabled(), eggs);
+                assert_eq!(game.config.spar_chicken_heal_enabled(), healing);
             } else {
                 assert!(!game.config.cow_milking_enabled());
                 game.milk_test_cow(owner, wire);
@@ -6365,8 +6392,47 @@ mod tests {
             frame.write_varint(0); // main hand
             frame.push(0); // sneaking
             let frame = encoder.frame_to_vec(&frame);
+            if healing {
+                game.passive_chicken.first_mut().unwrap().set_sparring(true);
+            }
             clients[1].0.write_all(&frame).await.unwrap();
-            if eggs {
+            if healing {
+                // The socket's initial full-health interaction may not take the seed.
+                for _ in 0..15 {
+                    game.tick_once(None);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(game.player(owner).inventory.main_hand(), Some(bucket));
+                let now = game.tick;
+                let fixture = game.passive_chicken.first_mut().unwrap();
+                // Inject one accepted health debit, without claiming an attack was sent.
+                assert_eq!(fixture.commit_spar_hit(owner, now), Some(false));
+                for _ in 0..10 {
+                    game.tick_once(None);
+                }
+                clients[1].0.write_all(&frame).await.unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while game.player(owner).inventory.main_hand().is_some() {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "wounded fixture did not heal"
+                    );
+                    game.tick_once(None);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let now = game.tick;
+                for _ in 0..10 {
+                    game.tick_once(None);
+                }
+                let fixture = game.passive_chicken.first_mut().unwrap();
+                assert!(!fixture.may_heal_spar_chicken(owner, now + 10));
+                assert!(fixture.may_feed(owner));
+                for tick in [now + 10, now + 20, now + 30] {
+                    assert_eq!(fixture.commit_spar_hit(owner, tick), Some(false));
+                }
+                assert_eq!(fixture.commit_spar_hit(owner, now + 40), Some(true));
+                assert_eq!(game.player(ids[0]).inventory.main_hand(), Some(bucket));
+            } else if eggs {
                 let egg = morecore_data::item_by_name("egg").unwrap();
                 let count = |game: &Game, id| -> i32 {
                     (9..45)

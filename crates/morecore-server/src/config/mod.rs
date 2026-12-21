@@ -81,6 +81,7 @@ pub struct ServerConfig {
     pub persistent_world: bool,
     experimental_cow_milking: bool,
     experimental_chicken_egg: bool,
+    experimental_spar_chicken_heal: bool,
     /// Opt-in falling blocks, ignored in persistent worlds.
     experimental_regional_chicken: bool,
     experimental_regional_chicken_step: bool,
@@ -301,6 +302,16 @@ impl ServerConfig {
 
     pub(crate) fn chicken_egg_enabled(&self) -> bool {
         self.experimental_chicken_egg
+            && self.online_mode
+            && self.bind.ip().is_loopback()
+            && matches!(self.proxy, ProxyMode::None)
+            && self.proxy_protocol.is_none()
+            && !self.persistent_world
+            && !self.pregen_only
+    }
+
+    pub(crate) fn spar_chicken_heal_enabled(&self) -> bool {
+        self.experimental_spar_chicken_heal
             && self.online_mode
             && self.bind.ip().is_loopback()
             && matches!(self.proxy, ProxyMode::None)
@@ -535,6 +546,7 @@ impl ServerConfig {
             experimental_snowball_flight: core.world.experimental_snowball_flight,
             experimental_cow_milking: core.world.experimental_cow_milking,
             experimental_chicken_egg: core.world.experimental_chicken_egg,
+            experimental_spar_chicken_heal: core.world.experimental_spar_chicken_heal,
             experimental_regional_chicken_step: core.world.experimental_regional_chicken_step,
             gravity_integration: core.world.experimental_falling_blocks && !core.world.persistent,
             falling_concrete_powder: core.world.experimental_falling_blocks

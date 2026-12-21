@@ -408,6 +408,29 @@ impl PassiveMob {
         Some(self.spar_health == 0)
     }
 
+    pub(super) fn is_sparring(&self) -> bool {
+        self.sparring
+    }
+
+    pub(super) fn may_heal_spar_chicken(&self, actor: PlayerId, now: u64) -> bool {
+        self.species == Species::Chicken
+            && self.sparring
+            && self.creator == actor
+            && (1..4).contains(&self.spar_health)
+            && !self.expired(now)
+            && now >= self.next_contact
+    }
+
+    /// The caller has synchronously committed the attested seed. Healing is
+    /// separate from ordinary feeding, and cannot arm another egg.
+    pub(super) fn heal_spar_chicken(&mut self, eyes: [f64; 3], now: u64) -> ViewUpdate {
+        debug_assert!(self.may_heal_spar_chicken(self.creator, now));
+        self.spar_health += 1;
+        ViewUpdate::Fed {
+            turned: self.face_actor(eyes, now),
+        }
+    }
+
     pub fn set_glowing(&mut self, glowing: bool) -> bool {
         std::mem::replace(&mut self.glowing, glowing) != glowing
     }
@@ -1001,6 +1024,27 @@ mod tests {
         late.schedule_feed_egg(30);
         assert!(!late.take_due_egg(51));
         assert!(!late.take_due_egg(50));
+    }
+
+    #[test]
+    fn spar_chicken_heal_restores_one_missing_hit_without_consuming_feed_lifecycle() {
+        let feet = BlockPos::new(0, 4, 0);
+        let mut chicken = chicken_fixture(10, 7, feet, 0, 1);
+        chicken.set_sparring(true);
+        assert!(!chicken.may_heal_spar_chicken(7, 10));
+        assert_eq!(chicken.commit_spar_hit(7, 10), Some(false));
+        assert!(!chicken.may_heal_spar_chicken(8, 20));
+        assert!(!chicken.may_heal_spar_chicken(7, 19));
+        assert!(chicken.may_heal_spar_chicken(7, 20));
+        chicken.heal_spar_chicken([1.5, 5.62, 0.5], 20);
+        assert!(!chicken.may_heal_spar_chicken(7, 30));
+        assert!(chicken.may_feed(7));
+        assert!(!chicken.take_due_egg(40));
+        for tick in [30, 40, 50] {
+            assert_eq!(chicken.commit_spar_hit(7, tick), Some(false));
+        }
+        assert_eq!(chicken.commit_spar_hit(7, 60), Some(true));
+        assert!(!chicken.may_heal_spar_chicken(7, 70));
     }
 
     fn chicken_fixture(id: i32, creator: PlayerId, feet: BlockPos, start: u64, canonical: u16) -> PassiveMob {
