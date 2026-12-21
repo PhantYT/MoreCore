@@ -261,16 +261,18 @@ assert.ok(furnacePlankWood === null || modernFurnacePlank ||
 'Choose a supported Overworld plank species')
 const testFurnaceWoodenPlanks = furnacePlankWood !== null
 const testFurnaceLogFuel = process.env.MC_PLAIN_FURNACE_OAK_LOG_FUEL === '1'
-assert.ok(!testFurnaceLogFuel || !testFurnaceWoodenPlanks, 'choose one 300-tick fuel')
+const testFurnaceTableFuel = process.env.MC_PLAIN_FURNACE_CRAFTING_TABLE_FUEL === '1'
+assert.ok(Number(testFurnaceLogFuel) + Number(testFurnaceWoodenPlanks) + Number(testFurnaceTableFuel) <= 1,
+  'choose one 300-tick fuel')
 const fixtureLog = `${furnacePlankWood}_log`
 const fixturePlanks = `${furnacePlankWood}_planks`
-const fixtureWoodFuel = testFurnaceLogFuel ? 'oak_log' : fixturePlanks
+const fixtureWoodFuel = testFurnaceTableFuel ? 'crafting_table' : testFurnaceLogFuel ? 'oak_log' : fixturePlanks
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
 const testFurnace = masonryFinish !== null || mineralSmelting !== null || plantSmelting !== null || charcoalLogVariant !== null || crackedMasonry !== null || smoothMasonry !== null || testFurnaceStaleTerrain || testFurnaceRetainNeighbors || testFurnaceGold || testFurnaceGlazed || testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
-  testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceLogFuel || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
+  testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceLogFuel || testFurnaceTableFuel || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchIronConversion = process.env.MC_PLAIN_WORKBENCH_IRON_CONVERSION === '1'
 const testWorkbenchMetalConversion = testWorkbenchIronConversion ||
   process.env.MC_PLAIN_WORKBENCH_GOLD_CONVERSION === '1'
@@ -769,7 +771,22 @@ async function check (server, state, index, enabled, stems) {
         console.log(`PASS ${state.version}: ${fuel} crafted in game buys ${fuelDuration} heat ticks once; two real furnace portions conserve the spare ingredient.`)
         return
       }
-      if (testFurnaceLogFuel || modernFurnacePlank) {
+      if (testFurnaceTableFuel) {
+        await receiveFurnaceMaterial('oak_planks', 4, 37, true)
+        const inventory = { 36: 'beef:2' }
+        await perform(37, {}, true, { ...inventory, cursor: 'oak_planks:4' }, 'lift backed fuel ingredients')
+        for (let slot = 1; slot <= 4; slot++) {
+          const expected = Object.fromEntries(Array.from({ length: slot }, (_, i) => [i + 1, 'oak_planks:1']))
+          expected[36] = 'beef:2'
+          if (slot < 4) expected.cursor = `oak_planks:${4 - slot}`
+          else expected[0] = 'crafting_table:1'
+          if (slot === 1) expected[0] = 'oak_button:1'
+          if (slot === 2) expected[0] = 'oak_pressure_plate:1'
+          await perform(slot, { mouseButton: 1 }, true, expected, 'stage fuel ingredient')
+        }
+        await perform(0, {}, true, { ...inventory, cursor: 'crafting_table:1' }, 'craft exactly one backed table')
+        await perform(37, {}, true, { ...inventory, 37: 'crafting_table:1' }, 'store the fuel')
+      } else if (testFurnaceLogFuel || modernFurnacePlank) {
         await receiveFurnaceMaterial(fixtureWoodFuel, 4, 37, true)
       } else if (testFurnaceWoodenPlanks) {
         await receiveFurnaceMaterial(fixtureLog, 1, 37, true)
@@ -1371,9 +1388,10 @@ async function check (server, state, index, enabled, stems) {
         console.log(`PASS ${state.version}: backed stacked ${input} cooks twice from one coal without restaging, unspent input and reserved result reconcile exactly on close; right split=${testFurnaceRightSplit}.`)
         return
       }
-      if (testFurnaceWoodenPlanks || testFurnaceLogFuel) {
+      if (testFurnaceWoodenPlanks || testFurnaceLogFuel || testFurnaceTableFuel) {
         await receiveFurnaceMaterial('granite', 1, 38, true)
         let live = await open()
+        if (testFurnaceTableFuel) assert.equal(itemName(live.items[31]), 'crafting_table:1')
         live = await action(live, 32, 1, 0, false)
         assert.equal(itemName(live.items[1]), null, 'granite became fuel')
         live = await action(live, 30, 1, 0)
@@ -1406,7 +1424,7 @@ async function check (server, state, index, enabled, stems) {
           p.windowId === id && itemName(p.items[2]) !== null), 'insufficient heat cooked a second portion')
         await close(live)
         assert.equal(itemName(state.slots[36]), 'beef:1')
-        assert.equal(itemName(state.slots[37]), `${fixtureWoodFuel}:3`)
+        assert.equal(itemName(state.slots[37]), testFurnaceTableFuel ? null : `${fixtureWoodFuel}:3`)
         assert.equal(itemName(state.slots[38]), 'granite:1')
         assert.equal(itemName(state.slots[44]), 'cooked_beef:1')
         assertFurnaceGround()
