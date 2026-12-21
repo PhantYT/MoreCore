@@ -634,6 +634,12 @@ try {
     await expectCommand(admin, '/execute unless score Probe missing matches 0', /No such scoreboard objective/)
     await expectCommand(admin, '/execute unless score @a condition matches 0', /not a selector/)
     await expectCommand(admin, '/execute unless score Probe condition matches 2..1', /Expected an ordered signed/)
+    await expectCommand(admin, `/scoreboard players set ${admin.username} condition -7`, /Scoreboard updated/)
+    await expectCommand(admin, '/execute if score @s condition matches -7..0', /commands.execute.conditional.pass/)
+    await expectCommand(admin, '/execute if score @s condition = Probe condition', /commands.execute.conditional.pass/)
+    await expectCommand(admin, '/execute if score Probe condition = @s condition', /commands.execute.conditional.pass/)
+    await expectCommand(admin, '/execute unless score @s condition matches -7', /commands.execute.conditional.fail/)
+    await expectCommand(guest, '/execute if score @s condition matches -7', /command.unknown.command/)
     const cmpPrefix = '/execute if score Probe condition '
     await complete(admin, cmpPrefix, cmpPrefix.length, 0, ['<', '<=', '=', '>', '>=', 'matches'])
     await expectCommand(admin, '/scoreboard objectives add comparison dummy', /not displayed/)

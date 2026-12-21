@@ -487,14 +487,20 @@ pub fn tree_for(level: u8) -> CommandTree {
                             t.argument(slot, "id", Parser::ResourceLocation, true);
                         }
                         let score = t.literal(branch, "score", false);
-                        let holder = t.argument(score, "holder", word, false);
-                        let objective = t.argument(holder, "objective", word, false);
-                        let matches = t.literal(objective, "matches", false);
-                        t.argument(matches, "range", word, true);
-                        for op in SCORE_COMPARISONS {
-                            let op = t.literal(objective, op, false);
-                            let compare_holder = t.argument(op, "compareHolder", word, false);
-                            t.argument(compare_holder, "compareObjective", word, true);
+                        let named_holder = t.argument(score, "holder", word, false);
+                        let self_holder = t.literal(score, "@s", false);
+                        for holder in [named_holder, self_holder] {
+                            let objective = t.argument(holder, "objective", word, false);
+                            let matches = t.literal(objective, "matches", false);
+                            t.argument(matches, "range", word, true);
+                            for op in SCORE_COMPARISONS {
+                                let op = t.literal(objective, op, false);
+                                let named = t.argument(op, "compareHolder", word, false);
+                                let own = t.literal(op, "@s", false);
+                                for compare_holder in [named, own] {
+                                    t.argument(compare_holder, "compareObjective", word, true);
+                                }
+                            }
                         }
                     }
                 }
@@ -4085,11 +4091,21 @@ fn score_comparison(op: &str, lhs: i32, rhs: i32) -> Option<bool> {
 
 fn execute_score(g: &mut Game, src: Source, args: &[&str]) {
     use super::scoreboard::Error;
-    let read = |holder: &str, objective: &str| match g.scoreboard.get_score(objective, holder) {
-        Ok(value) => Ok(Some(value)),
-        Err(Error::MissingScore) => Ok(None),
-        Err(Error::NotFound) => Err("No such scoreboard objective."),
-        Err(_) => Err("Expected one literal scoreboard holder, not a selector."),
+    let read = |holder: &str, objective: &str| {
+        let holder = if holder == "@s" {
+            let id = exact_player_target(g, src, holder)
+                .filter(|&id| !g.player(id).removed)
+                .ok_or("Expected a live player for @s.")?;
+            g.player(id).name()
+        } else {
+            holder
+        };
+        match g.scoreboard.get_score(objective, holder) {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::MissingScore) => Ok(None),
+            Err(Error::NotFound) => Err("No such scoreboard objective."),
+            Err(_) => Err("Expected one literal scoreboard holder, not a selector."),
+        }
     };
     let run = || -> Result<(bool, bool), &'static str> {
         let [
