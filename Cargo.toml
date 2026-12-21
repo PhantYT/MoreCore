@@ -10,7 +10,6 @@ publish = false
 repository = "https://github.com/PhantYT/MoreCore"
 
 [workspace.dependencies]
-morecore-api = { path = "crates/morecore-api" }
 morecore-types = { path = "crates/morecore-types" }
 morecore-nbt = { path = "crates/morecore-nbt" }
 morecore-text = { path = "crates/morecore-text" }
