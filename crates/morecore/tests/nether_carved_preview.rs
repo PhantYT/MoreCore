@@ -340,6 +340,114 @@ fn cli_selected_nether_diagnostic_reads_into_bounded_owned_scratch() {
 }
 
 #[test]
+fn cli_diagnostic_relight_recomputes_ordered_files_without_writing() {
+    use morecore_nbt::{ReadLimits, Tag, read_named, write_named};
+    use morecore_server::offline_nether_batch::relight_selected_nether_diagnostics;
+    use morecore_types::ChunkPos;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = Scratch(std::env::temp_dir().join(format!(
+        "morecore-nether-relight-files-{}-{nonce}",
+        std::process::id()
+    )));
+    fs::create_dir(&dir.0).unwrap();
+    let world_free_cwd = dir.0.join("cwd");
+    fs::create_dir(&world_free_cwd).unwrap();
+    let binary = env!("CARGO_BIN_EXE_morecore");
+    let paths: [_; 9] = std::array::from_fn(|i| dir.0.join(format!("{i}.nbt")));
+    let center = ChunkPos::new(-4, -18);
+
+    // Reuse the repository's synthetic exporter, not a native Minecraft world.
+    let mut fixtures: [_; 9] = std::array::from_fn(|i| {
+        let x = center.x + i as i32 % 3 - 1;
+        let z = center.z + i as i32 / 3 - 1;
+        let out = Command::new(binary)
+            .current_dir(&world_free_cwd)
+            .args(["nether-preview-nbt", "--selected-stages-lit", "0"])
+            .args([x.to_string(), z.to_string()])
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty());
+        out.stdout
+    });
+    let outcome =
+        relight_selected_nether_diagnostics(0, center, std::array::from_fn(|i| fixtures[i].as_slice()))
+            .unwrap();
+    let mut calculated = Vec::new();
+    for layer in outcome.center.block_light() {
+        layer.write_bytes(&mut calculated);
+    }
+    assert!(calculated.iter().any(|&byte| byte != 0));
+
+    let replace_light = |bytes: &mut Vec<u8>, values: Vec<i8>| {
+        let (name, mut root) = read_named(&mut bytes.as_slice(), ReadLimits::default()).unwrap();
+        root.insert("BlockLightBytes", Tag::ByteArray(values));
+        bytes.clear();
+        write_named(bytes, &name, &root).unwrap();
+    };
+    let launch = |order: [usize; 9]| {
+        Command::new(binary)
+            .current_dir(&world_free_cwd)
+            .args(["nether-diagnostic-relight", "0", "-4", "-18"])
+            .args(order.iter().map(|&i| &paths[i]))
+            .output()
+            .unwrap()
+    };
+    let row_order = std::array::from_fn(|i| i);
+
+    replace_light(&mut fixtures[4], vec![0; calculated.len()]);
+    for (path, bytes) in paths.iter().zip(&fixtures) {
+        fs::write(path, bytes).unwrap();
+    }
+    let substituted = launch(row_order);
+    assert!(substituted.status.success() && substituted.stderr.is_empty());
+    assert_eq!(
+        substituted.stdout,
+        b"center -4 -18\nlight layers 18\nrecorded center differs\n"
+    );
+
+    replace_light(
+        &mut fixtures[4],
+        calculated.iter().map(|&byte| byte as i8).collect(),
+    );
+    replace_light(&mut fixtures[0], vec![-1; calculated.len()]);
+    for i in [0, 4] {
+        fs::write(&paths[i], &fixtures[i]).unwrap();
+    }
+    let matched = launch(row_order);
+    assert!(matched.status.success() && matched.stderr.is_empty());
+    assert_eq!(
+        matched.stdout,
+        b"center -4 -18\nlight layers 18\nrecorded center matches\n"
+    );
+
+    let mut swapped = row_order;
+    swapped.swap(0, 1);
+    let rejected = launch(swapped);
+    assert!(!rejected.status.success() && rejected.stdout.is_empty());
+    assert_eq!(
+        rejected.stderr,
+        b"World operation failed: Diagnostic relight refused: Artifact(ChunkPos { x: -5, z: -19 }, Envelope)\n"
+    );
+
+    for (path, bytes) in paths.iter().zip(fixtures) {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    assert!(fs::read_dir(&world_free_cwd).unwrap().next().is_none());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 10);
+}
+
+#[test]
 fn cli_diagnostic_relight_refuses_invalid_or_oversized_slot_without_output() {
     let dir = EmptyWorkdir(std::env::temp_dir().join(format!(
         "morecore-diagnostic-refusal-{}-{}",
