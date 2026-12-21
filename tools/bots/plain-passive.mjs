@@ -33,8 +33,9 @@ const climbing = descending || process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
 const navigateExit = process.env.MC_PASSIVE_NAVIGATE_EXIT === '1'
 const navigateRepair = process.env.MC_PASSIVE_NAVIGATE_REPAIR === '1'
-assert.ok(!navigateExit || !navigateRepair, 'Run navigation departure and repair separately')
-const navigating = navigateExit || navigateRepair || process.env.MC_PASSIVE_NAVIGATE === '1'
+const navigateCorner = process.env.MC_PASSIVE_NAVIGATE_CORNER === '1'
+assert.ok(Number(navigateExit) + Number(navigateRepair) + Number(navigateCorner) <= 1, 'Run navigation scenarios separately')
+const navigating = navigateExit || navigateRepair || navigateCorner || process.env.MC_PASSIVE_NAVIGATE === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
 const fleeing = process.env.MC_PASSIVE_FLEE === '1'
 const staleAttack = process.env.MC_PASSIVE_STALE_ATTACK === '1'
@@ -414,7 +415,36 @@ try {
       : { ...first, pos: next, yaw, head: yaw }
   }
 
-  if (navigating) {
+  if (navigateCorner) {
+    const watchers = [admin, ...near]
+    // East and north are initially blocked. The south sidestep opens
+    // reverse north toward the closer owner, but the selected detour must
+    // continue east twice rather than return to its starting cell.
+    consoleCommand('setblock 3 4 0 stone\nsetblock 2 4 -1 stone\ntp PassiveOp 5.1 4 -2')
+    await until(() => admin.x === 5.1 && ready(admin)
+      && lines.some(line => line.includes('commands.setblock.success 3 4 0'))
+      && lines.some(line => line.includes('commands.setblock.success 2 4 -1')),
+    'Could not prepare the exact corner layout', watchers)
+    consoleCommand('morecore test-chicken wander navigate')
+    await until(() => watchers.every(c => count(c, 'move', first.id) >= 3),
+      'Not all versions observed all three scheduled detour moves', watchers)
+    consoleCommand('morecore test-chicken wander off')
+    await until(() => lines.some(line => line.includes('Passive chicken wandering: off.')),
+      'Could not stop the corner scenario', watchers)
+    for (const watcher of watchers) {
+      const moves = watcher.events.filter(e => e.id === first.id && e.event === 'move')
+      assert.deepEqual(moves.map(move => move.pos), [[2.5, 4, 1.5], [3.5, 4, 1.5], [4.5, 4, 1.5]], watcher.version)
+      const duringRoute = watcher.events.slice(watcher.events.indexOf(moves[0]))
+      assert.ok(duringRoute.every(e => e.id !== first.id || !['chicken', 'remove'].includes(e.event)), watcher.version)
+    }
+    await waitGameTicks(25)
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 3), 'Unexpected movement after stopping')
+    assert.equal(count(far, 'move', first.id), 0)
+    expectedPose = { ...first, pos: [4.5, 4, 1.5], yaw: -64, head: -64 }
+    console.log('PASS passive navigation corner: the same chicken moved south, east, east without reversal on all three versions.')
+  }
+
+  if (navigating && !navigateCorner) {
     const watchers = [admin, ...near]
     consoleCommand('setblock 3 4 0 stone\ntp PassiveOp 6.5 4 0.5\nmorecore test-chicken wander follow')
     await until(() => admin.x === 6.5
