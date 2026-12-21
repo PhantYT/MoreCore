@@ -33,7 +33,8 @@ const climbing = descending || process.env.MC_PASSIVE_CLIMB === '1'
 const wandering = avoiding || climbing || process.env.MC_PASSIVE_WANDER === '1'
 const navigateExit = process.env.MC_PASSIVE_NAVIGATE_EXIT === '1'
 const navigateRepair = process.env.MC_PASSIVE_NAVIGATE_REPAIR === '1'
-const navigateCorner = process.env.MC_PASSIVE_NAVIGATE_CORNER === '1'
+const invalidateCorner = process.env.MC_PASSIVE_INVALIDATE_CORNER === '1'
+const navigateCorner = invalidateCorner || process.env.MC_PASSIVE_NAVIGATE_CORNER === '1'
 assert.ok(Number(navigateExit) + Number(navigateRepair) + Number(navigateCorner) <= 1, 'Run navigation scenarios separately')
 const navigating = navigateExit || navigateRepair || navigateCorner || process.env.MC_PASSIVE_NAVIGATE === '1'
 const following = process.env.MC_PASSIVE_FOLLOW === '1'
@@ -426,22 +427,33 @@ try {
       && lines.some(line => line.includes('commands.setblock.success 2 4 -1')),
     'Could not prepare the exact corner layout', watchers)
     consoleCommand('morecore test-chicken wander navigate')
-    await until(() => watchers.every(c => count(c, 'move', first.id) >= 3),
-      'Not all versions observed all three scheduled detour moves', watchers)
+    const route = [[2.5, 4, 1.5], [3.5, 4, 1.5], [4.5, 4, 1.5]]
+    if (invalidateCorner) {
+      // Trigger from the owner's actual lateral movement packet, not a sleep.
+      await until(() => count(admin, 'move', first.id) >= 1, 'No lateral step to invalidate', watchers)
+      consoleCommand('setblock 3 4 1 stone')
+      await until(() => lines.some(line => line.includes('commands.setblock.success 3 4 1')),
+        'Could not block the promised continuation', watchers)
+      route.splice(1, 2, first.pos)
+    }
+    await until(() => watchers.every(c => count(c, 'move', first.id) >= route.length),
+      'Not all versions observed the expected detour steps', watchers)
     consoleCommand('morecore test-chicken wander off')
     await until(() => lines.some(line => line.includes('Passive chicken wandering: off.')),
       'Could not stop the corner scenario', watchers)
     for (const watcher of watchers) {
       const moves = watcher.events.filter(e => e.id === first.id && e.event === 'move')
-      assert.deepEqual(moves.map(move => move.pos), [[2.5, 4, 1.5], [3.5, 4, 1.5], [4.5, 4, 1.5]], watcher.version)
+      assert.deepEqual(moves.map(move => move.pos), route, watcher.version)
       const duringRoute = watcher.events.slice(watcher.events.indexOf(moves[0]))
       assert.ok(duringRoute.every(e => e.id !== first.id || !['chicken', 'remove'].includes(e.event)), watcher.version)
     }
     await waitGameTicks(25)
-    assert.ok(watchers.every(c => count(c, 'move', first.id) === 3), 'Unexpected movement after stopping')
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === route.length), 'Unexpected movement after stopping')
     assert.equal(count(far, 'move', first.id), 0)
-    expectedPose = { ...first, pos: [4.5, 4, 1.5], yaw: -64, head: -64 }
-    console.log('PASS passive navigation corner: the same chicken moved south, east, east without reversal on all three versions.')
+    expectedPose = { ...first, pos: route.at(-1), yaw: invalidateCorner ? -128 : -64, head: invalidateCorner ? -128 : -64 }
+    console.log(invalidateCorner
+      ? 'PASS passive navigation blocked corner: the same chicken returned north instead of using stale continuation on all three versions.'
+      : 'PASS passive navigation corner: the same chicken moved south, east, east without reversal on all three versions.')
   }
 
   if (navigating && !navigateCorner) {
