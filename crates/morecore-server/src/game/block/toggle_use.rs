@@ -942,6 +942,15 @@ pub(in crate::game) fn bucket_waterlog_chain(state: BlockState) -> Option<BlockS
 
 /// Fill the contained source without changing the registered grate finish.
 pub(in crate::game) fn bucket_waterlog_copper_grate(state: BlockState) -> Option<BlockState> {
+    copper_grate_waterlog_transition(state, "false", "true")
+}
+
+/// Drain only the contained source, preserving the exact grate finish.
+pub(in crate::game) fn bucket_drain_copper_grate(state: BlockState) -> Option<BlockState> {
+    copper_grate_waterlog_transition(state, "true", "false")
+}
+
+fn copper_grate_waterlog_transition(state: BlockState, from: &str, to: &str) -> Option<BlockState> {
     (state.is_valid()
         && matches!(
             state.block().name,
@@ -954,8 +963,8 @@ pub(in crate::game) fn bucket_waterlog_copper_grate(state: BlockState) -> Option
                 | "waxed_weathered_copper_grate"
                 | "waxed_oxidized_copper_grate"
         )
-        && state.get("waterlogged") == Some("false"))
-    .then(|| state.with("waterlogged", "true"))
+        && state.get("waterlogged") == Some(from))
+    .then(|| state.with("waterlogged", to))
     .flatten()
 }
 
@@ -1017,7 +1026,7 @@ mod tests {
     };
 
     #[test]
-    fn creative_bucket_fills_exact_copper_grates_without_changing_finish() {
+    fn creative_bucket_round_trips_exact_copper_grates_without_changing_finish() {
         for name in [
             "copper_grate",
             "exposed_copper_grate",
@@ -1032,10 +1041,14 @@ mod tests {
             let wet = BlockState::parse(&format!("{name}[waterlogged=true]")).unwrap();
             assert_eq!(bucket_waterlog_copper_grate(dry), Some(wet));
             assert_eq!(bucket_waterlog_copper_grate(wet), None);
+            assert_eq!(bucket_drain_copper_grate(wet), Some(dry));
+            assert_eq!(bucket_drain_copper_grate(dry), None);
         }
         let other = BlockState::parse("oak_slab[type=bottom,waterlogged=false]").unwrap();
         assert_eq!(bucket_waterlog_copper_grate(other), None);
         assert_eq!(bucket_waterlog_copper_grate(BlockState(u16::MAX)), None);
+        assert_eq!(bucket_drain_copper_grate(other), None);
+        assert_eq!(bucket_drain_copper_grate(BlockState(u16::MAX)), None);
     }
 
     #[test]

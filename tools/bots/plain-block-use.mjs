@@ -4105,7 +4105,18 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(have(control, 'stone') && cells.every(([pos]) => have(pos.offset(0, 1, 0), 'air')) &&
         actor.bot.inventory.slots[42]?.name === 'water_bucket', 'grate emitted free water or consumed Creative bucket')
     }
-    console.log(`PASS ${actor.version}: actual bucket contains water in both exact copper grate finishes (flag ${enabled}).`)
+    const empty = new Item(actor.bot.registry.itemsByName.bucket.id, 1)
+    actor.bot.inventory.updateSlot(42, empty)
+    actor.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(empty) })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      for (const [pos] of cells) use(pos, 1, [0.5, 1, 0.5])
+      use(control, 1, [0.5, 1, 0.5])
+      await sendFence()
+      await wait(() => exact(false), 'empty bucket changed the grate finish or did not drain it')
+      assert.ok(have(control, 'stone') && cells.every(([pos]) => have(pos.offset(0, 1, 0), 'air')) &&
+        actor.bot.inventory.slots[42]?.name === 'bucket', 'grate drain changed the control or retained Creative bucket')
+    }
+    console.log(`PASS ${actor.version}: grate bucket round-trip preserves both finishes and held buckets (flag ${enabled}).`)
     return
   }
   if (bucketChainFixture) {
