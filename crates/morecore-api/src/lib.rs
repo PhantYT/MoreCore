@@ -44,7 +44,43 @@ pub enum AbiHeaderError {
     RequiredPrefixUnavailable,
 }
 
+/// Host-owned requirements for one draft operation, not a plugin declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AbiOperationRequirements {
+    pub minimum_minor: u32,
+    pub required_prefix_bytes: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AbiOperationError {
+    Header(AbiHeaderError),
+    RequiredMinorUnavailable,
+}
+
 impl AbiHeader {
+    /// Check support for an operation using copied values only. A sufficiently
+    /// large record cannot substitute for a mutually supported minor revision.
+    pub fn check_operation(
+        self,
+        available_bytes: u64,
+        host_major: u32,
+        host_minor: u32,
+        operation: AbiOperationRequirements,
+    ) -> Result<u32, AbiOperationError> {
+        let common_minor = self
+            .check_values(
+                available_bytes,
+                host_major,
+                host_minor,
+                operation.required_prefix_bytes,
+            )
+            .map_err(AbiOperationError::Header)?;
+        if common_minor < operation.minimum_minor {
+            return Err(AbiOperationError::RequiredMinorUnavailable);
+        }
+        Ok(common_minor)
+    }
+
     /// Check copied values against an independently known byte count and return the common minor.
     ///
     /// The caller supplies the minimum prefix required for its operation, including the header.
@@ -79,6 +115,47 @@ impl AbiHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_operation_requires_both_the_common_minor_and_prefix() {
+        let header = AbiHeader {
+            abi_major: 1,
+            abi_minor: 3,
+            struct_size: 24,
+            reserved: 0,
+        };
+        let op = AbiOperationRequirements {
+            minimum_minor: 2,
+            required_prefix_bytes: 20,
+        };
+        assert_eq!(header.check_operation(24, 1, 2, op), Ok(2));
+        assert_eq!(
+            header.check_operation(24, 1, 1, op),
+            Err(AbiOperationError::RequiredMinorUnavailable)
+        );
+        assert_eq!(
+            AbiHeader {
+                abi_minor: 1,
+                ..header
+            }
+            .check_operation(24, 1, 3, op),
+            Err(AbiOperationError::RequiredMinorUnavailable)
+        );
+        assert_eq!(
+            AbiHeader {
+                struct_size: 19,
+                ..header
+            }
+            .check_operation(24, 1, 3, op),
+            Err(AbiOperationError::Header(
+                AbiHeaderError::RequiredPrefixUnavailable
+            ))
+        );
+        assert_eq!(
+            header.check_operation(23, 1, 3, op),
+            Err(AbiOperationError::Header(AbiHeaderError::DeclaredSizeOutOfBounds))
+        );
+    }
 
     #[test]
     fn copied_header_checks_bounds_and_negotiates_common_minor() {
