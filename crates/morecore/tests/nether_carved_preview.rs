@@ -405,7 +405,12 @@ fn cli_diagnostic_relight_recomputes_ordered_files_without_writing() {
     };
     let row_order = std::array::from_fn(|i| i);
 
-    replace_light(&mut fixtures[4], vec![0; calculated.len()]);
+    // Flip one value in the bottom padding layer and two values in one
+    // packed byte of the first terrain section.
+    let mut altered = calculated.clone();
+    altered[0] ^= 0x01;
+    altered[morecore_world::light::LAYER_BYTES] ^= 0x11;
+    replace_light(&mut fixtures[4], altered.into_iter().map(|b| b as i8).collect());
     for (path, bytes) in paths.iter().zip(&fixtures) {
         fs::write(path, bytes).unwrap();
     }
@@ -413,7 +418,7 @@ fn cli_diagnostic_relight_recomputes_ordered_files_without_writing() {
     assert!(substituted.status.success() && substituted.stderr.is_empty());
     assert_eq!(
         substituted.stdout,
-        b"center -4 -18\nlight layers 18\nrecorded center differs\n"
+        b"center -4 -18\nlight layers 18\nrecorded center differs\nsection -1 differing light values 1\nsection 0 differing light values 2\n"
     );
 
     replace_light(

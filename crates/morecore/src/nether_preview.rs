@@ -635,7 +635,7 @@ pub(crate) fn run_diagnostic_relight(args: impl Iterator<Item = OsString>) -> Re
         std::array::from_fn(|i| inputs[i].as_slice()),
     )
     .map_err(|error| format!("Diagnostic relight refused: {error:?}"))?;
-    Ok(format!(
+    let mut report = format!(
         "center {} {}\nlight layers {}\nrecorded center {}\n",
         center.x,
         center.z,
@@ -645,7 +645,20 @@ pub(crate) fn run_diagnostic_relight(args: impl Iterator<Item = OsString>) -> Re
         } else {
             "differs"
         },
-    ))
+    );
+    use std::fmt::Write as _;
+    let first_section = morecore_types::Dimension::Nether.min_y().div_euclid(16) - 1;
+    for (index, count) in outcome.differing_center_light.into_iter().enumerate() {
+        if count != 0 {
+            writeln!(
+                report,
+                "section {} differing light values {count}",
+                first_section + index as i32
+            )
+            .expect("writing to a String cannot fail");
+        }
+    }
+    Ok(report)
 }
 
 /// Only a freshly created directory can receive the artifact. The explicit

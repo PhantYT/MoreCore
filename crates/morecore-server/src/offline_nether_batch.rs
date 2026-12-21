@@ -2001,6 +2001,8 @@ pub fn read_selected_nether_diagnostic(
 pub struct RelitNetherDiagnostic {
     pub center: Chunk,
     pub recorded_center_matches: bool,
+    /// Number of differing light values in each section, including padding.
+    pub differing_center_light: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2039,9 +2041,28 @@ pub fn relight_selected_nether_diagnostics(
     for layer in center.block_light() {
         layer.write_bytes(&mut calculated);
     }
+    let layer_bytes = morecore_world::light::LAYER_BYTES;
+    if calculated.len() != recorded_center.len() {
+        return Err(invalid);
+    }
+    let differing_center_light: Vec<usize> = recorded_center
+        .chunks_exact(layer_bytes)
+        .zip(calculated.chunks_exact(layer_bytes))
+        .map(|(recorded, computed)| {
+            recorded
+                .iter()
+                .zip(computed)
+                .map(|(&a, &b)| {
+                    let changed = a ^ b;
+                    usize::from(changed & 0x0f != 0) + usize::from(changed & 0xf0 != 0)
+                })
+                .sum()
+        })
+        .collect();
     Ok(RelitNetherDiagnostic {
         center,
-        recorded_center_matches: recorded_center == calculated,
+        recorded_center_matches: differing_center_light.iter().all(|&count| count == 0),
+        differing_center_light,
     })
 }
 
