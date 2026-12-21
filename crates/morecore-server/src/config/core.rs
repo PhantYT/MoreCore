@@ -206,6 +206,7 @@ impl Default for ChunksSection {
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
     pub experimental_regional_chicken: bool,
+    pub experimental_regional_chicken_step: bool,
     pub experimental_falling_blocks: bool,
     pub experimental_falling_concrete_powder: bool,
     pub experimental_falling_water_sources: bool,
@@ -390,6 +391,7 @@ impl Default for WorldSection {
     fn default() -> Self {
         Self {
             experimental_regional_chicken: false,
+            experimental_regional_chicken_step: false,
             experimental_falling_blocks: false,
             experimental_falling_concrete_powder: false,
             experimental_falling_water_sources: false,

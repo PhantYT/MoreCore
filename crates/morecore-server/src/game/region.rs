@@ -625,7 +625,12 @@ impl Region {
         !self.passive_actors.is_empty()
     }
 
-    #[cfg(test)]
+    pub(super) fn regional_actor_at(&self, wire: i32, creator: PlayerId, feet: BlockPos) -> bool {
+        self.passive_actors
+            .iter()
+            .any(|actor| actor.id == wire && actor.creator() == creator && actor.feet() == feet)
+    }
+
     pub(super) fn try_arm_regional_step(
         &mut self,
         wire: i32,
@@ -640,7 +645,6 @@ impl Region {
             .is_some_and(|actor| actor.try_arm_cardinal_step(expected_feet, step, due))
     }
 
-    #[cfg(test)]
     pub(super) fn take_regional_cardinal_step(
         &mut self,
         tick: u64,

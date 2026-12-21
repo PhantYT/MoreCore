@@ -81,6 +81,7 @@ pub struct ServerConfig {
     pub persistent_world: bool,
     /// Opt-in falling blocks, ignored in persistent worlds.
     experimental_regional_chicken: bool,
+    experimental_regional_chicken_step: bool,
     pub(crate) gravity_integration: bool,
     pub(crate) falling_concrete_powder: bool,
     pub(crate) falling_water_sources: bool,
@@ -283,6 +284,10 @@ impl ServerConfig {
             && self.proxy_protocol.is_none()
             && !self.persistent_world
             && !self.pregen_only
+    }
+
+    pub(crate) fn regional_chicken_step_enabled(&self) -> bool {
+        self.experimental_regional_chicken_step && self.regional_chicken_enabled()
     }
 
     /// Loads (and creates missing) configuration files in `dir`. Like vanilla, the files are written
@@ -494,6 +499,7 @@ impl ServerConfig {
                 && core.world.experimental_falling_powder_water_contact
                 && !core.world.persistent,
             experimental_regional_chicken: core.world.experimental_regional_chicken,
+            experimental_regional_chicken_step: core.world.experimental_regional_chicken_step,
             gravity_integration: core.world.experimental_falling_blocks && !core.world.persistent,
             falling_concrete_powder: core.world.experimental_falling_blocks
                 && core.world.experimental_falling_concrete_powder
@@ -1113,6 +1119,16 @@ mod tests {
         let enabled: CoreFile = toml::from_str("[world]\nexperimental-regional-chicken = true").unwrap();
         let config = ServerConfig::from_parts(Path::new("."), &props, &enabled).unwrap();
         assert!(config.regional_chicken_enabled());
+        assert!(!config.regional_chicken_step_enabled());
+
+        let step_only: CoreFile =
+            toml::from_str("[world]\nexperimental-regional-chicken-step = true").unwrap();
+        let alone = ServerConfig::from_parts(Path::new("."), &props, &step_only).unwrap();
+        assert!(!alone.regional_chicken_step_enabled());
+        let mut both = enabled.clone();
+        both.world.experimental_regional_chicken_step = true;
+        let config = ServerConfig::from_parts(Path::new("."), &props, &both).unwrap();
+        assert!(config.regional_chicken_step_enabled());
 
         let persistent: CoreFile =
             toml::from_str("[world]\nexperimental-regional-chicken = true\npersistent = true").unwrap();
@@ -1146,6 +1162,7 @@ mod tests {
             },
         ] {
             assert!(!refused.regional_chicken_enabled());
+            assert!(!refused.regional_chicken_step_enabled());
         }
     }
 

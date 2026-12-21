@@ -230,7 +230,6 @@ impl Species {
     }
 }
 
-#[cfg(test)]
 struct CardinalIntent {
     from: BlockPos,
     step: Step,
@@ -240,7 +239,6 @@ struct CardinalIntent {
 pub(super) struct PassiveMob {
     pub id: i32,
     creator: PlayerId,
-    #[cfg(test)]
     cardinal_intent: Option<CardinalIntent>,
     fed: bool,
     glowing: bool,
@@ -305,7 +303,6 @@ impl PassiveMob {
         Self {
             id,
             creator,
-            #[cfg(test)]
             cardinal_intent: None,
             fed: false,
             glowing: false,
@@ -333,7 +330,6 @@ impl PassiveMob {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn try_arm_cardinal_step(&mut self, from: BlockPos, step: Step, due: u64) -> bool {
         if self.cardinal_intent.is_some() || self.feet != from {
             return false;
@@ -342,7 +338,6 @@ impl PassiveMob {
         true
     }
 
-    #[cfg(test)]
     pub(super) fn take_cardinal_step(&mut self, tick: u64) -> Option<(Step, BlockPos, BlockPos)> {
         if tick < self.cardinal_intent.as_ref()?.due {
             return None;

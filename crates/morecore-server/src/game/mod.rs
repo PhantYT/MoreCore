@@ -1659,6 +1659,18 @@ impl Game {
         if self.config.persistent_world || self.config.pregen_only {
             return Err("The passive fixture requires a volatile Overworld.");
         }
+        if self.config.regional_chicken_step_enabled()
+            && self.worlds[Dimension::Overworld as usize]
+                .as_ref()
+                .is_some_and(|world| {
+                    world
+                        .regions
+                        .iter()
+                        .any(|(_, region)| region.has_regional_fixture())
+                })
+        {
+            return Err("A regional chicken canary already exists.");
+        }
         if let Some(current) = self.passive_chicken.first() {
             return Err(match current.species {
                 passive_fixture::Species::Chicken => "One passive chicken already exists.",
@@ -1765,7 +1777,15 @@ impl Game {
             return Err("The regional chicken location is outside the supported Overworld bounds.");
         }
         let feet = BlockPos::new(x.floor() as i32 + 2, y.round() as i32, z.floor() as i32);
-        self.admit_live_stationary_regional_fixture(creator, feet)
+        let canary = self.config.regional_chicken_step_enabled();
+        if canary && self.passive_chicken.first().is_some() {
+            return Err("Remove the global passive fixture before starting the regional canary.");
+        }
+        let wire = self.admit_live_stationary_regional_fixture(creator, feet)?;
+        if canary {
+            self.arm_regional_fixture_step(creator, wire, feet, passive_fixture::Step::East);
+        }
+        Ok(wire)
     }
 
     fn admit_stationary_regional_fixture(
@@ -1850,17 +1870,26 @@ impl Game {
         if !self.tick_regional_passive_fixtures || self.config.persistent_world || self.config.pregen_only {
             return false;
         }
+        self.arm_regional_fixture_step(creator, wire, from, step)
+    }
+
+    fn arm_regional_fixture_step(
+        &mut self,
+        creator: PlayerId,
+        wire: i32,
+        from: BlockPos,
+        step: passive_fixture::Step,
+    ) -> bool {
         let Some(&(Dimension::Overworld, owner)) = self.index.get(&creator) else {
             return false;
         };
         let Some(world) = &mut self.worlds[Dimension::Overworld as usize] else {
             return false;
         };
-        // Prove the exact bounded source before deriving neighboring coordinates.
         let Some(region) = world.regions.get_mut(owner) else {
             return false;
         };
-        if region.test_regional_actor_feet(wire) != Some(from) {
+        if !region.regional_actor_at(wire, creator, from) {
             return false;
         }
         let to = step.destination(from);
@@ -1873,7 +1902,6 @@ impl Game {
         region.try_arm_regional_step(wire, creator, from, step, due)
     }
 
-    #[cfg(test)]
     fn regional_fixture_step_scope(region: &Region, creator: PlayerId, from: BlockPos, to: BlockPos) -> bool {
         region.sections.owns(SectionPos::of(from.chunk()))
             && region.sections.owns(SectionPos::of(to.chunk()))
@@ -2929,6 +2957,11 @@ impl Game {
 
     fn advance_regional_passive_fixtures(&mut self) {
         let live = &self.index;
+        let canary = self.config.regional_chicken_step_enabled();
+        #[cfg(test)]
+        let fixture_step = self.tick_regional_passive_fixtures;
+        #[cfg(not(test))]
+        let fixture_step = false;
         let mut revocations = Vec::new();
         for world in self.worlds.iter_mut().flatten() {
             let dimension = world.info.dimension;
@@ -2944,15 +2977,20 @@ impl Game {
                     &mut retired,
                 );
 
-                #[cfg(not(test))]
-                let stepped = None;
-                #[cfg(test)]
                 let stepped = region
                     .take_regional_cardinal_step(self.tick)
                     .filter(|&(_, creator, _, from, to)| {
                         dimension == Dimension::Overworld
                             && live.get(&creator) == Some(&(dimension, region_id))
                             && Self::regional_fixture_step_scope(region, creator, from, to)
+                            && (fixture_step
+                                || (canary
+                                    && region.player_index(creator).is_some_and(|index| {
+                                        let player = &region.players[index];
+                                        player.op_level >= 4
+                                            && self.net.access.operator_level(player.profile.uuid) >= 4
+                                            && player.address.to_canonical().is_loopback()
+                                    })))
                     })
                     .and_then(|(wire, creator, step, from, to)| {
                         region
@@ -5360,11 +5398,17 @@ mod tests {
         SyntheticReplies,
         PaperReplies,
         RegionalChickenDenied,
+        RegionalChickenStep,
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn regional_chicken_command_refuses_default_offline_operator_without_mutation() {
         capture_owned_command_loopback(OwnedFixtureMode::RegionalChickenDenied).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_chicken_command_schedules_exact_local_canary_step() {
+        capture_owned_command_loopback(OwnedFixtureMode::RegionalChickenStep).await;
     }
 
     async fn capture_owned_command_loopback(mode: OwnedFixtureMode) -> Vec<(&'static str, bool)> {
@@ -5715,6 +5759,91 @@ mod tests {
                     .iter()
                     .any(|(_, region)| region.has_regional_fixture())
             );
+        }
+        if mode == OwnedFixtureMode::RegionalChickenStep {
+            // The transport remains offline; swap only Game's config after login to
+            // exercise the real command's profile predicate without Mojang traffic.
+            assert!(observed[1].operator);
+            let owner = observed[1].id;
+            let mut canary_props = Properties::parse("server-ip=127.0.0.1\nonline-mode=true\n");
+            canary_props.fill_defaults();
+            let mut core = CoreFile::default();
+            core.world.experimental_regional_chicken = true;
+            core.world.experimental_regional_chicken_step = true;
+            let cfg = ServerConfig::from_parts(&dir, &canary_props, &core).unwrap();
+            assert!(cfg.regional_chicken_step_enabled());
+            let (socket, decoder) = &mut clients[1];
+            let version = ProtocolVersion::V1_21_11;
+            let encoder = FrameEncoder::new(None, 4);
+            let mut bytes = [0; 8192];
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let from = loop {
+                let p = game.player(owner);
+                let [x, y, z] = p.pos;
+                let from = BlockPos::new(x.floor() as i32 + 2, y.round() as i32, z.floor() as i32);
+                if p.awaiting_teleport.is_none() && p.view.sent.contains(&from.chunk()) {
+                    break from;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "creator view is not ready"
+                );
+                game.tick_once(None);
+                if let Ok(result) = timeout(Duration::from_millis(10), socket.read(&mut bytes)).await {
+                    let n = result.unwrap();
+                    assert_ne!(n, 0);
+                    decoder.feed(&bytes[..n]);
+                }
+                while let Some(packet) = decoder.next_packet().unwrap() {
+                    let mut r = Reader::new(&packet);
+                    let kind = Some(r.varint().unwrap());
+                    let mut ack = Vec::new();
+                    if kind == PlayS2C::Position.id(version) {
+                        ack.write_varint(PlayC2S::TeleportConfirm.id(version).unwrap());
+                        ack.write_varint(r.varint().unwrap());
+                    } else if kind == PlayS2C::ChunkBatchFinished.id(version) {
+                        ack.write_varint(PlayC2S::ChunkBatchReceived.id(version).unwrap());
+                        Write::write_f32(&mut ack, 8.0);
+                    }
+                    if !ack.is_empty() {
+                        socket.write_all(&encoder.frame_to_vec(&ack)).await.unwrap();
+                    }
+                }
+            };
+            game.config = Arc::new(cfg);
+            assert!(!game.tick_regional_passive_fixtures);
+            let to = passive_fixture::Step::East.destination(from);
+            let feet = |game: &Game, wire| {
+                game.worlds[Dimension::Overworld as usize]
+                    .as_ref()
+                    .unwrap()
+                    .regions
+                    .iter()
+                    .find_map(|(_, region)| region.test_regional_actor_feet(wire))
+            };
+            let wire = game.next_entity_id;
+            let mut frame = Vec::new();
+            frame.write_varint(PlayC2S::ChatCommand.id(version).unwrap());
+            frame.write_string("morecore test-regional-chicken spawn");
+            socket.write_all(&encoder.frame_to_vec(&frame)).await.unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while feet(&game, wire).is_none() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "operator command did not admit actor"
+                );
+                game.tick_once(None);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(feet(&game, wire), Some(from), "stationary on the admission tick");
+            let start = game.tick;
+            game.tick_once(None);
+            assert_eq!(game.tick, start + 1);
+            assert_eq!(feet(&game, wire), Some(to), "exact next tick");
+            for _ in 0..20 {
+                game.tick_once(None);
+                assert_eq!(feet(&game, wire), Some(to), "must not walk twice");
+            }
         }
         drop(clients);
         let _ = shutdown.send(true);
