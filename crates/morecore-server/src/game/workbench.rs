@@ -372,6 +372,43 @@ fn cut_copper_shapes(name: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// Stone tool heads accept mixed cobblestone, blackstone and cobbled deepslate.
+fn stone_tool_recipe(mask: u16, materials: &[Option<Ingredient>; GRID]) -> Option<&'static str> {
+    use Ingredient::{BrewingStone, Cobble, Stick};
+    let exact = |head: u16, handle: u16| {
+        mask == (head | handle)
+            && materials.iter().enumerate().all(|(i, part)| {
+                let cell = 1 << i;
+                if head & cell != 0 {
+                    matches!(*part, Some(Cobble | BrewingStone))
+                } else if handle & cell != 0 {
+                    *part == Some(Stick)
+                } else {
+                    true
+                }
+            })
+    };
+    for column in 0..3 {
+        if exact(0b000_000_001 << column, 0b001_001_000 << column) {
+            return Some("stone_shovel");
+        }
+        if exact(0b000_001_001 << column, 0b001_000_000 << column) {
+            return Some("stone_sword");
+        }
+    }
+    for column in 0..2 {
+        for (middle, handle) in [(0b001_000, 0b010_010_000), (0b010_000, 0b001_001_000)] {
+            if exact(0b011 << column, handle << column) {
+                return Some("stone_hoe");
+            }
+            if exact((0b011 | middle) << column, handle << column) {
+                return Some("stone_axe");
+            }
+        }
+    }
+    None
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ingredient {
     Cobble,
@@ -2007,7 +2044,7 @@ impl Workbench {
             m if m.count_ones() == 1 && uniform(Ingredient::RawCopperBlock) => ("raw_copper", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::HayBale) => ("wheat", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::CoalBlock) => ("coal", 9),
-            _ => return None,
+            _ => (stone_tool_recipe(mask, &materials)?, 1),
         };
         Some(ItemStack::new(item_by_name(output)?, count))
     }
@@ -3941,6 +3978,54 @@ mod tests {
                 .flatten()
                 .all(|stack| stack.item == item("gold_nugget", 1).item)
         );
+    }
+
+    #[test]
+    fn stone_tool_family_accepts_mixed_heads_and_keeps_inputs_when_output_is_full() {
+        for (output, head, handle) in [
+            ("stone_shovel", &[3][..], &[6, 9][..]),
+            ("stone_sword", &[2, 5][..], &[8][..]),
+            ("stone_hoe", &[2, 3][..], &[5, 8][..]),
+            ("stone_hoe", &[1, 2][..], &[5, 8][..]),
+            ("stone_axe", &[1, 2, 5][..], &[4, 7][..]),
+            ("stone_axe", &[2, 3, 5][..], &[6, 9][..]),
+        ] {
+            for (valid, full) in [(true, false), (true, true), (false, false)] {
+                let stone = if valid { "cobblestone" } else { "stone" };
+                let names = [stone, "blackstone", "cobbled_deepslate", "stick", "stick"];
+                let mut backpack = [full.then(|| item("dirt", 64)); BACKPACK];
+                let cells: Vec<_> = head
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .chain(handle.iter().copied().enumerate().map(|(i, cell)| (i + 3, cell)))
+                    .collect();
+                for &(i, _) in &cells {
+                    backpack[27 + i] = Some(item(names[i], 2));
+                }
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                for &(i, cell) in &cells {
+                    let source = 37 + i as i16;
+                    assert!(bench.pickup(source, 0));
+                    assert!(bench.pickup(cell, 1));
+                    assert!(bench.pickup(source, 0));
+                }
+                assert_eq!(bench.result(), valid.then(|| item(output, 1)));
+                let plan = bench.craft_plan(false);
+                assert_eq!(bench.backpack, backpack);
+                if valid && !full {
+                    let plan = plan.unwrap();
+                    assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                    for &(i, _) in &cells {
+                        assert_eq!(plan.backpack[27 + i], Some(item(names[i], 1)));
+                    }
+                    bench.adopt(plan);
+                    assert!(bench.craft_plan(false).is_none());
+                } else {
+                    assert!(plan.is_none());
+                }
+            }
+        }
     }
 
     #[test]
