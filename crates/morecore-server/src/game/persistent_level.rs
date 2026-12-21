@@ -3899,6 +3899,9 @@ pub fn compare_pregen_nether_center_with_options(
     if level.data_version() != Some(DATA_VERSION_1_21_11) || canonical_noise(&level).is_none() {
         return Err("Expected a supported Java 1.21.11 vanilla noise world.".into());
     }
+    if !only_vanilla_datapacks(&level) || !only_vanilla_feature_flags(&level) {
+        return Err("Nether comparison requires vanilla datapacks and default feature flags.".into());
+    }
     let seed = level.generation_seed().ok_or("Missing saved generation seed.")?;
     let dimension = Dimension::Nether;
     let pos = ChunkPos::new(x, z);
@@ -7480,7 +7483,7 @@ mod tests {
                 List::String(vec!["vanilla".into(), "file/custom".into()]),
             ),
         );
-        assert!(!only_vanilla_datapacks(&with_data(pack_override)));
+        assert!(!only_vanilla_datapacks(&with_data(pack_override.clone())));
         let extra = stems.clone().with("custom:world", Compound::new());
         let mutated = source_gen.clone().with("dimensions", extra);
         assert!(
@@ -7791,6 +7794,27 @@ mod tests {
                 .unwrap_err()
                 .contains("Cannot read Nether center 32 0")
         );
+        let comparison_level_path = vanilla.0.join(LEVEL_FILE);
+        let non_vanilla = with_data(pack_override);
+        non_vanilla.write_atomic(&comparison_level_path).unwrap();
+        let non_vanilla_bytes = fs::read(&comparison_level_path).unwrap();
+        for biomes in [false, true] {
+            assert_eq!(
+                compare_pregen_nether_center_with_options(&vanilla.0, 32, 0, None, biomes).unwrap_err(),
+                "Nether comparison requires vanilla datapacks and default feature flags."
+            );
+        }
+        assert_eq!(fs::read(&comparison_level_path).unwrap(), non_vanilla_bytes);
+        let non_default_flags = with_data(original.data().clone().with(
+            "enabled_features",
+            List::String(vec!["minecraft:vanilla".into(), "minecraft:experimental".into()]),
+        ));
+        non_default_flags.write_atomic(&comparison_level_path).unwrap();
+        assert_eq!(
+            compare_pregen_nether_center(&vanilla.0, 32, 0).unwrap_err(),
+            "Nether comparison requires vanilla datapacks and default feature flags."
+        );
+        fs::write(&comparison_level_path, &original_bytes).unwrap();
         assert_eq!(fs::read(&invalid_region).unwrap(), b"invalid");
         assert!(
             inspect_pregen_nether_gap(&vanilla.0, 31, 0, true)
