@@ -1838,6 +1838,53 @@ impl Game {
         self.admit_stationary_regional_fixture(creator, dimension, feet)
     }
 
+    // Internal request boundary for the owned socket canary, not a game command.
+    #[cfg(test)]
+    fn request_regional_fixture_step(
+        &mut self,
+        creator: PlayerId,
+        wire: i32,
+        from: BlockPos,
+        step: passive_fixture::Step,
+    ) -> bool {
+        if !self.tick_regional_passive_fixtures || self.config.persistent_world || self.config.pregen_only {
+            return false;
+        }
+        let Some(&(Dimension::Overworld, owner)) = self.index.get(&creator) else {
+            return false;
+        };
+        let Some(world) = &mut self.worlds[Dimension::Overworld as usize] else {
+            return false;
+        };
+        // Prove the exact bounded source before deriving neighboring coordinates.
+        let Some(region) = world.regions.get_mut(owner) else {
+            return false;
+        };
+        if region.test_regional_actor_feet(wire) != Some(from) {
+            return false;
+        }
+        let to = step.destination(from);
+        if !Self::regional_fixture_step_scope(region, creator, from, to) {
+            return false;
+        }
+        region.try_arm_regional_anchor(wire, creator, from, step.destination(to))
+    }
+
+    #[cfg(test)]
+    fn regional_fixture_step_scope(region: &Region, creator: PlayerId, from: BlockPos, to: BlockPos) -> bool {
+        region.sections.owns(SectionPos::of(from.chunk()))
+            && region.sections.owns(SectionPos::of(to.chunk()))
+            && region.player_index(creator).is_some_and(|index| {
+                let player = &region.players[index];
+                !player.removed
+                    && !player.conn.is_closed()
+                    && player.awaiting_teleport.is_none()
+                    && !player.dimension_switch_pending
+                    && player.view.sent.contains(&from.chunk())
+                    && player.view.sent.contains(&to.chunk())
+            })
+    }
+
     fn step_test_chicken(&mut self, step: passive_fixture::Step) -> Result<BlockPos, &'static str> {
         let entity = self.passive_chicken.first().ok_or("No passive chicken exists.")?;
         let to = self.check_chicken_step(entity, step, false)?;
@@ -2902,15 +2949,7 @@ impl Game {
                     .filter(|&(_, creator, _, from, to)| {
                         dimension == Dimension::Overworld
                             && live.get(&creator) == Some(&(dimension, region_id))
-                            && region.sections.owns(SectionPos::of(from.chunk()))
-                            && region.sections.owns(SectionPos::of(to.chunk()))
-                            && region.player_index(creator).is_some_and(|index| {
-                                let player = &region.players[index];
-                                !player.removed
-                                    && !player.conn.is_closed()
-                                    && player.awaiting_teleport.is_none()
-                                    && !player.dimension_switch_pending
-                            })
+                            && Self::regional_fixture_step_scope(region, creator, from, to)
                     })
                     .and_then(|(wire, creator, step, from, to)| {
                         region
@@ -6083,12 +6122,10 @@ mod tests {
                                 let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
                                 assert_eq!(world.regions.owner_of(SectionPos::of(at.chunk())), Some(region));
                                 assert_eq!(world.regions.owner_of(SectionPos::of(to.chunk())), Some(region));
-                                let anchor = BlockPos::new(to.x + 1, to.y, to.z);
-                                world.regions.get_mut(region).unwrap().arm_regional_anchor(
-                                    actor.load(Ordering::Acquire),
-                                    id,
-                                    anchor,
-                                );
+                                let wire = actor.load(Ordering::Acquire);
+                                let east = passive_fixture::Step::East;
+                                assert!(!game.request_regional_fixture_step(id, wire, to, east));
+                                assert!(game.request_regional_fixture_step(id, wire, at, east));
                                 step_requested = true;
                             }
                             if moved == 0 {

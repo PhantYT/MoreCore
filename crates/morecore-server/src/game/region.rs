@@ -635,6 +635,20 @@ impl Region {
     }
 
     #[cfg(test)]
+    pub(super) fn try_arm_regional_anchor(
+        &mut self,
+        wire: i32,
+        creator: PlayerId,
+        expected_feet: BlockPos,
+        anchor: BlockPos,
+    ) -> bool {
+        self.passive_actors
+            .iter_mut()
+            .find(|actor| actor.id == wire && actor.creator() == creator && actor.feet() == expected_feet)
+            .is_some_and(|actor| actor.try_arm_cardinal_anchor(anchor))
+    }
+
+    #[cfg(test)]
     pub(super) fn take_regional_anchor_step(
         &mut self,
         tick: u64,

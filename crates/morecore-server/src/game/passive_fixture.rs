@@ -328,7 +328,16 @@ impl PassiveMob {
 
     #[cfg(test)]
     pub(super) fn arm_cardinal_anchor(&mut self, anchor: BlockPos) {
-        assert!(self.cardinal_anchor.replace(anchor).is_none());
+        assert!(self.try_arm_cardinal_anchor(anchor));
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_arm_cardinal_anchor(&mut self, anchor: BlockPos) -> bool {
+        if self.cardinal_anchor.is_some() {
+            return false;
+        }
+        self.cardinal_anchor = Some(anchor);
+        true
     }
 
     #[cfg(test)]
