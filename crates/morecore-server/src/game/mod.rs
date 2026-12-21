@@ -6126,6 +6126,29 @@ mod tests {
                                 let east = passive_fixture::Step::East;
                                 assert!(!game.request_regional_fixture_step(id, wire, to, east));
                                 assert!(game.request_regional_fixture_step(id, wire, at, east));
+                                // Fault-inject the creator's lost destination view between
+                                // admission and the real tick barrier. The independent
+                                // watcher and ownership of both sections remain intact.
+                                let destination_chunk = to.chunk();
+                                assert!(game.player_mut(id).view.sent.remove(&destination_chunk));
+                                let feet = |game: &Game| {
+                                    let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                                    let owner = world.regions.owner_of(SectionPos::of(at.chunk())).unwrap();
+                                    assert_eq!(
+                                        world.regions.owner_of(SectionPos::of(destination_chunk)),
+                                        Some(owner)
+                                    );
+                                    assert_eq!(game.index[&id], (Dimension::Overworld, owner));
+                                    world.regions.get(owner).unwrap().test_regional_actor_feet(wire)
+                                };
+                                game.tick_once(None);
+                                assert!(!game.player(id).view.sent.contains(&destination_chunk));
+                                assert!(game.player(id).view.sent.contains(&at.chunk()));
+                                assert_eq!(feet(&game), Some(at), "lost target view must stop the step");
+                                assert!(game.player_mut(id).view.sent.insert(destination_chunk));
+                                game.tick_once(None);
+                                assert_eq!(feet(&game), Some(at), "restoring view must not replay");
+                                assert!(game.request_regional_fixture_step(id, wire, at, east));
                                 step_requested = true;
                             }
                             if moved == 0 {
