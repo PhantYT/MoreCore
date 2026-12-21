@@ -12,6 +12,30 @@ env = {key: os.environ[key] for key in ("SystemRoot",) if key in os.environ}
 with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directory:
     root = Path(directory)
     source = {
+        "org/bukkit/plugin/Plugin.java": "package org.bukkit.plugin; public interface Plugin {}",
+        "org/bukkit/command/CommandSender.java": """
+            package org.bukkit.command;
+            public interface CommandSender {
+                boolean hasPermission(String permission);
+                void sendMessage(String message);
+            }
+        """,
+        "org/bukkit/command/PluginCommand.java": """
+            package org.bukkit.command;
+            import org.bukkit.plugin.Plugin;
+            public final class PluginCommand {
+                public interface Executor { boolean run(CommandSender sender, String label, String[] args); }
+                private final Plugin owner;
+                private Executor executor;
+                protected PluginCommand(String label, Plugin owner) { this.owner = owner; }
+                public Plugin getPlugin() { return owner; }
+                public void setPermission(String permission) {}
+                public void setExecutor(Executor executor) { this.executor = executor; }
+                public boolean execute(CommandSender sender, String label, String[] args) {
+                    return executor.run(sender, label, args);
+                }
+            }
+        """,
         "org/bukkit/Server.java": "package org.bukkit; public interface Server {}",
         "org/bukkit/plugin/PluginDescriptionFile.java": """
             package org.bukkit.plugin; public final class PluginDescriptionFile {}
@@ -21,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
             import java.io.File;
             import org.bukkit.Server;
             import org.bukkit.plugin.PluginDescriptionFile;
-            public abstract class JavaPlugin {
+            public abstract class JavaPlugin implements org.bukkit.plugin.Plugin {
                 private final Server server;
                 private final PluginDescriptionFile metadata;
                 private final File folder;
@@ -83,9 +107,68 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
             import java.io.File;
             import java.lang.reflect.InvocationTargetException;
             import java.util.*;
+            import org.bukkit.command.*;
             public final class Probe {
                 static void require(boolean value) {
                     if (!value) throw new AssertionError();
+                }
+                static void commandRollback(BukkitLifecycleHost host, Object failed, Object replacement,
+                                            ClassLoader owner, Server server, PluginDescriptionFile description,
+                                            File folder, List<String> events) throws ReflectiveOperationException {
+                    var commands = new BukkitCommandsHost(Probe.class.getClassLoader());
+                    String label = "fixture-info";
+                    String[] input = {"exact"};
+                    CommandSender op = new CommandSender() {
+                        public boolean hasPermission(String permission) { return permission.equals("fixture.info"); }
+                        public void sendMessage(String message) { throw new AssertionError(message); }
+                    };
+                    var unknown = BukkitCommandsHost.Result.UNKNOWN;
+                    var handled = BukkitCommandsHost.Result.HANDLED;
+                    var calls = new ArrayList<Object>();
+                    var publicationFailure = new IllegalStateException("fixed downstream publish failure");
+                    var routes = new BukkitLifecycleHost.Scope() {
+                        public void stage(Object plugin) {
+                            try {
+                                commands.stage(plugin, List.of(new BukkitCommandsHost.Declaration(label, "fixture.info", true)));
+                                require(commands.dispatch(op, label, input) == unknown);
+                                var thread = Thread.currentThread();
+                                var before = thread.getContextClassLoader();
+                                thread.setContextClassLoader(owner);
+                                try {
+                                    var route = (PluginCommand) commands.forOwner(plugin, label);
+                                    require(route.getPlugin() == plugin);
+                                    route.setExecutor((source, invoked, argv) -> {
+                                        require(source == op && invoked.equals(label) &&
+                                            Arrays.equals(argv, input) && argv != input);
+                                        require(Thread.currentThread().getContextClassLoader() == owner);
+                                        calls.add(plugin);
+                                        return true;
+                                    });
+                                } finally { thread.setContextClassLoader(before); }
+                            } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+                        }
+                        public void publish(Object plugin) {
+                            commands.publish(plugin);
+                            if (plugin == failed) throw publicationFailure;
+                        }
+                        public void revoke(Object plugin) { commands.retire(plugin); }
+                    };
+                    events.clear();
+                    var failedSession = host.bind(failed, owner, server, description, folder, routes);
+                    try {
+                        failedSession.start();
+                        throw new AssertionError("downstream failure lost");
+                    } catch (IllegalStateException expected) { require(expected == publicationFailure); }
+                    require(commands.dispatch(op, label, input) == unknown && calls.isEmpty());
+                    require(events.equals(List.of("load", "enable", "disable")));
+                    events.clear();
+                    var next = host.bind(replacement, owner, server, description, folder, routes);
+                    next.start();
+                    failedSession.stop(); // Must not retire the replacement's exact same label.
+                    require(commands.dispatch(op, label, input) == handled && calls.equals(List.of(replacement)));
+                    next.stop();
+                    require(commands.dispatch(op, label, input) == unknown && calls.equals(List.of(replacement)));
+                    require(events.equals(List.of("load", "enable", "disable")));
                 }
                 public static void main(String[] args) throws Exception {
                     var thread = Thread.currentThread();
@@ -165,6 +248,11 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                         next.start();
                         next.stop();
                         require(events.equals(List.of("stage", "load", "enable", "publish", "revoke", "disable")));
+                        commandRollback(host,
+                            factory.newInstance(server, description, folder, events, false, false),
+                            factory.newInstance(server, description, folder, events, false, false),
+                            owner, server, description, folder, events);
+                        require(thread.getContextClassLoader() == original);
                     }
                 }
             }
@@ -177,10 +265,11 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
     main = root / "host"
     plugin = root / "plugin"
     subprocess.run([jdk / "bin" / ("javac" + suffix), "-proc:none", "-d", main,
-                    here / "BukkitLifecycleHost.java", *[root / s for s in source if s != "Fixture.java"]],
+                    here / "BukkitLifecycleHost.java", here / "BukkitCommandsHost.java", *[root / s for s in source if s != "Fixture.java"]],
                    check=True, env=env, timeout=30)
     subprocess.run([jdk / "bin" / ("javac" + suffix), "-proc:none", "-cp", main,
                     "-d", plugin, root / "Fixture.java"], check=True, env=env, timeout=30)
     subprocess.run([jdk / "bin" / ("java" + suffix), "-cp", main, "Probe", plugin],
                    check=True, env=env, timeout=15)
 print("PASS initialized JavaPlugin ABI subset: exact server binding, enabled flags, rollback and loader restoration.")
+print("PASS owned command publication compensated after downstream failure; exact label reused and retired.")
