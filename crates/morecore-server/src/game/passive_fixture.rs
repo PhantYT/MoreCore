@@ -91,14 +91,23 @@ fn select_shallow_detour(
         let [x, _, z] = center(pos);
         (owner[0] - x).powi(2) + (owner[2] - z).powi(2)
     };
-    sides.into_iter().find(|&side| {
-        let left = side.destination(from);
-        let corner = forward.destination(left);
+    let mut paths = sides.map(|side| {
+        let lateral = side.destination(from);
+        let corner = forward.destination(lateral);
         let end = forward.destination(corner);
-        distance(end) < distance(from)
-            && [left, corner, end]
+        (side, [lateral, corner, end], distance(end))
+    });
+    // Prefer the endpoint closer to the live owner; keep the existing
+    // direction order for ties. Only probe the other path if needed.
+    if paths[1].2 < paths[0].2 {
+        paths.swap(0, 1);
+    }
+    paths.into_iter().find_map(|(side, cells, distance_after)| {
+        (distance_after < distance(from)
+            && cells
                 .into_iter()
-                .all(|cell| bounded(cell).is_some_and(&mut permitted))
+                .all(|cell| bounded(cell).is_some_and(&mut permitted)))
+        .then_some(side)
     })
 }
 
@@ -1139,6 +1148,24 @@ mod tests {
                 "no progress"
             )),
             None
+        );
+    }
+
+    #[test]
+    fn bounded_goal_detour_prefers_nearer_endpoint_and_falls_back() {
+        let from = BlockPos::new(0, 4, 0);
+        let owner = [4.5, 4.0, -0.5];
+        let north = BlockPos::new(0, 4, -1);
+        let mut probes = Vec::new();
+        let best = select_shallow_detour(from, Step::East, owner, Some, |cell| {
+            probes.push(cell);
+            true
+        });
+        assert_eq!(best, Some(Step::North));
+        assert_eq!(probes, [north, BlockPos::new(1, 4, -1), BlockPos::new(2, 4, -1)]);
+        assert_eq!(
+            select_shallow_detour(from, Step::East, owner, Some, |cell| cell != north),
+            Some(Step::South)
         );
     }
 
