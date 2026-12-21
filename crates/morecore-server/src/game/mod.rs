@@ -5202,6 +5202,7 @@ mod tests {
         BridgeSplit,
         EndPortal,
         WatcherRoundTrip,
+        WatcherLosesStepDestination,
         Expire,
         ExpireArmed,
     }
@@ -5972,7 +5973,9 @@ mod tests {
             // The flat spawn is at x=0: exercise a real section boundary for the step.
             let (at, step_destination) = if matches!(
                 departure,
-                RegionalActorDeparture::Expire | RegionalActorDeparture::ExpireArmed
+                RegionalActorDeparture::Expire
+                    | RegionalActorDeparture::ExpireArmed
+                    | RegionalActorDeparture::WatcherLosesStepDestination
             ) {
                 let east = world.info.spawn;
                 let west = BlockPos::new(east.x - 1, east.y, east.z);
@@ -6069,6 +6072,53 @@ mod tests {
                             2 if spawn == 2 => {
                                 assert_eq!((removal, region), (1, origin));
                                 assert!(game.player(watcher).awaiting_teleport.is_none());
+                                watcher_phase = 3;
+                                departed = true;
+                            }
+                            _ => assert!(spawn <= 2 && removal <= 1),
+                        }
+                    }
+                    RegionalActorDeparture::WatcherLosesStepDestination => {
+                        let watcher = watcher.unwrap();
+                        let to = step_destination.unwrap();
+                        let wire = actor.load(Ordering::Acquire);
+                        let owner_region = game.index[&id];
+                        assert_eq!(owner_region, game.index[&watcher]);
+                        assert!(!owner.is_finished() && !viewer.is_finished());
+                        let feet = |game: &Game| {
+                            let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                            world
+                                .regions
+                                .get(owner_region.1)
+                                .unwrap()
+                                .test_regional_actor_feet(wire)
+                        };
+                        match watcher_phase {
+                            0 => {
+                                assert_eq!((spawn, removal, feet(&game)), (1, 0, Some(at)));
+                                // Model a watcher missing the destination chunk at the
+                                // movement barrier while its source view stays live.
+                                assert!(game.player_mut(watcher).view.sent.remove(&to.chunk()));
+                                assert!(game.request_regional_fixture_step(
+                                    id,
+                                    wire,
+                                    at,
+                                    passive_fixture::Step::East
+                                ));
+                                watcher_phase = 1;
+                            }
+                            1 => {
+                                assert_eq!(feet(&game), Some(to));
+                                assert!(game.player(watcher).view.sent.contains(&at.chunk()));
+                                assert!(!game.player(watcher).view.sent.contains(&to.chunk()));
+                                assert_eq!(spawn, 1, "destination spawn without view");
+                                if removal == 1 {
+                                    assert!(game.player_mut(watcher).view.sent.insert(to.chunk()));
+                                    watcher_phase = 2;
+                                }
+                            }
+                            2 if spawn == 2 => {
+                                assert_eq!((removal, moved, feet(&game)), (1, 0, Some(to)));
                                 watcher_phase = 3;
                                 departed = true;
                             }
@@ -6316,7 +6366,13 @@ mod tests {
                     }
                 }
             }
-            if removal > 0 && (departure != RegionalActorDeparture::WatcherRoundTrip || watcher_phase == 3) {
+            if removal > 0
+                && (!matches!(
+                    departure,
+                    RegionalActorDeparture::WatcherRoundTrip
+                        | RegionalActorDeparture::WatcherLosesStepDestination
+                ) || watcher_phase == 3)
+            {
                 settle += 1;
                 if settle == 20 {
                     break;
@@ -6346,7 +6402,10 @@ mod tests {
             assert_eq!(moved, usize::from(departure == RegionalActorDeparture::Expire));
             assert_eq!(game.index[&creator], game.index[&watcher.unwrap()]);
             assert!(!owner.is_finished() && !viewer.is_finished());
-        } else if departure == RegionalActorDeparture::WatcherRoundTrip {
+        } else if matches!(
+            departure,
+            RegionalActorDeparture::WatcherRoundTrip | RegionalActorDeparture::WatcherLosesStepDestination
+        ) {
             assert_eq!(watcher_phase, 3);
             assert_eq!(game.index[&creator], game.index[&watcher.unwrap()]);
             assert!(!owner.is_finished() && !viewer.is_finished());
@@ -6357,7 +6416,10 @@ mod tests {
         timeout(Duration::from_secs(5), network).await.unwrap().unwrap();
         viewer.abort();
         owner.abort();
-        let expected_spawns = if departure == RegionalActorDeparture::WatcherRoundTrip {
+        let expected_spawns = if matches!(
+            departure,
+            RegionalActorDeparture::WatcherRoundTrip | RegionalActorDeparture::WatcherLosesStepDestination
+        ) {
             2
         } else {
             1
@@ -6421,6 +6483,15 @@ mod tests {
         regional_stationary_actor_socket(
             ProtocolVersion::V1_21_11,
             RegionalActorDeparture::WatcherRoundTrip,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_actor_step_removes_watcher_without_destination_view() {
+        regional_stationary_actor_socket(
+            ProtocolVersion::V1_21_11,
+            RegionalActorDeparture::WatcherLosesStepDestination,
         )
         .await;
     }
