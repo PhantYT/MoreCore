@@ -7687,6 +7687,40 @@ mod tests {
             "Nether biomes: 0/512 differing quart cells. Selected stages only; no vanilla parity claim.\n"
         );
         assert_eq!(fs::read(&comparison_region).unwrap(), same_bytes);
+        {
+            // External Anvil record at local slot zero, sampled across the
+            // negative offset into the adjacent region by the gap diagnostic.
+            let region_dir = comparison_region.parent().unwrap();
+            let sidecar = region_dir.join("c.64.0.mcc");
+            let mut external_region = same_bytes.clone();
+            let loc = u32::from_be_bytes(external_region[..4].try_into().unwrap());
+            let offset = ((loc >> 8) * 4096) as usize;
+            let size = u32::from_be_bytes(external_region[offset..offset + 4].try_into().unwrap()) as usize;
+            assert_eq!(external_region[offset + 4], 2);
+            let encoded = external_region[offset + 5..offset + 4 + size].to_vec();
+            external_region[offset..offset + 4].copy_from_slice(&1u32.to_be_bytes());
+            external_region[offset + 4] |= 0x80;
+            external_region[offset + 5..offset + 4 + size].fill(0);
+            fs::write(&comparison_region, &external_region).unwrap();
+
+            let compare = || compare_pregen_nether_center_with_options(&vanilla.0, 64, 0, None, true);
+            let gap = || inspect_pregen_nether_gap(&vanilla.0, 63, 0, true);
+            assert!(compare().unwrap_err().contains("Cannot read Nether center 64 0"));
+            assert!(gap().unwrap_err().contains("Cannot verify Nether chunk 64 0"));
+            assert!(!sidecar.exists());
+
+            fs::write(&sidecar, &encoded).unwrap();
+            assert_eq!(compare().unwrap(), equal_biomes);
+            let report = gap().unwrap();
+            assert!(report.contains("verified saved neighbors 1/8"));
+            assert!(report.contains("Scratch-to-saved adjacent air/non-air differences: east="));
+            assert_eq!(fs::read(&comparison_region).unwrap(), external_region);
+            assert_eq!(fs::read(&sidecar).unwrap(), encoded);
+            assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
+            assert!(!region_dir.join("r.1.0.mca").exists());
+            fs::remove_file(sidecar).unwrap();
+            fs::write(&comparison_region, &same_bytes).unwrap();
+        }
         let stone = BlockState::parse("minecraft:stone").unwrap();
         // Vanilla's Nether chunk envelope is taller than its generated block
         // range. Persist edits on either side of the diagnostic's upper boundary.
