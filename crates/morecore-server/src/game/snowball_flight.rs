@@ -133,6 +133,7 @@ use super::{Game, PlayerId, RegionId, SectionPos};
 
 pub(super) struct LocalSnowball {
     owner: PlayerId,
+    observer: Option<PlayerId>,
     region: RegionId,
     section: SectionPos,
     id: i32,
@@ -179,6 +180,34 @@ impl Game {
             && p.game_mode == GameMode::Survival
             && p.vitals.is_alive()
             && p.open_chest.is_none()
+    }
+
+    fn local_snowball_observer(&self, id: PlayerId, b: &LocalSnowball, flight: SnowballFlight) -> bool {
+        if id == b.owner || !self.local_snowball_actor(id, b.region) {
+            return false;
+        }
+        let p = self.player(id);
+        let Some([x, y, z]) = cell(p.pos) else {
+            return false;
+        };
+        if SectionPos::of(BlockPos::new(x, y, z).chunk()) != b.section {
+            return false;
+        }
+        [b.flight.position(), flight.position()].into_iter().all(|pos| {
+            cell(pos).is_some_and(|[x, y, z]| p.view.sent.contains(&BlockPos::new(x, y, z).chunk()))
+        })
+    }
+
+    fn remove_local_snowball_from(&mut self, player: PlayerId, id: i32) {
+        if self
+            .index
+            .get(&player)
+            .is_some_and(|(dimension, _)| *dimension == Dimension::Overworld)
+        {
+            self.player_mut(player)
+                .conn
+                .send(&RemoveEntities { ids: vec![id] });
+        }
     }
 
     fn local_snowball_air(&self, b: &LocalSnowball, pos: BlockPos) -> Option<bool> {
@@ -228,8 +257,9 @@ impl Game {
         let Some([x, y, z]) = cell(origin) else {
             return false;
         };
-        let entity = LocalSnowball {
+        let mut entity = LocalSnowball {
             owner,
+            observer: None,
             region,
             section: SectionPos::of(BlockPos::new(x, y, z).chunk()),
             id: self.next_entity_id,
@@ -242,9 +272,22 @@ impl Game {
         ) {
             return false;
         }
-        let Some(packet) = spawn_packet(entity.id, rand::random::<u128>().max(1), flight, p.version) else {
+        let uuid = rand::random::<u128>().max(1);
+        let Some(packet) = spawn_packet(entity.id, uuid, flight, p.version) else {
             return false;
         };
+        let observer = self.worlds[Dimension::Overworld as usize]
+            .as_ref()
+            .and_then(|world| world.regions.get(region))
+            .and_then(|region| {
+                region.players.iter().find_map(|p| {
+                    self.local_snowball_observer(p.id, &entity, flight)
+                        .then(|| {
+                            spawn_packet(entity.id, uuid, flight, p.version).map(|packet| (p.id, packet))
+                        })
+                        .flatten()
+                })
+            });
         let p = self.player_mut(owner);
         if !p.inventory.commit_plain_hand_unit(plan) {
             return false;
@@ -255,6 +298,10 @@ impl Game {
         }
         p.last_activity = std::time::Instant::now();
         p.conn.send(&packet);
+        if let Some((id, packet)) = observer {
+            self.player_mut(id).conn.send(&packet);
+            entity.observer = Some(id);
+        }
         self.next_entity_id = entity.id.checked_add(1).unwrap_or(0);
         self.snowball_ready_tick = self.tick.saturating_add(u64::from(LIFETIME));
         self.snowball = Some(entity);
@@ -273,27 +320,32 @@ impl Game {
             if let FlightStep::Advance(flight) =
                 entity.flight.step(|pos| self.local_snowball_air(&entity, pos))
             {
+                if let Some(id) = entity.observer {
+                    if !self.local_snowball_observer(id, &entity, flight) {
+                        self.remove_local_snowball_from(id, entity.id);
+                        entity.observer = None;
+                    }
+                }
                 entity.flight = flight;
-                self.player_mut(entity.owner).conn.send(&TeleportEntity {
+                let update = TeleportEntity {
                     entity_id: entity.id,
                     pos: flight.position(),
                     velocity: flight.velocity,
                     yaw: 0.0,
                     pitch: 0.0,
                     on_ground: false,
-                });
+                };
+                self.player_mut(entity.owner).conn.send(&update);
+                if let Some(id) = entity.observer {
+                    self.player_mut(id).conn.send(&update);
+                }
                 self.snowball = Some(entity);
                 return;
             }
         }
-        if self
-            .index
-            .get(&entity.owner)
-            .is_some_and(|(dimension, _)| *dimension == Dimension::Overworld)
-        {
-            self.player_mut(entity.owner)
-                .conn
-                .send(&RemoveEntities { ids: vec![entity.id] });
+        self.remove_local_snowball_from(entity.owner, entity.id);
+        if let Some(id) = entity.observer {
+            self.remove_local_snowball_from(id, entity.id);
         }
     }
 }

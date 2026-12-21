@@ -5487,6 +5487,8 @@ mod tests {
         RegionalChickenDenied,
         RegionalChickenStep,
         Snowball,
+        SnowballObserver,
+        SnowballObserverViewLoss,
         CowMilk,
     }
 
@@ -5510,6 +5512,16 @@ mod tests {
         capture_owned_command_loopback(OwnedFixtureMode::Snowball).await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owned_local_snowball_reaches_one_eligible_observer() {
+        capture_owned_command_loopback(OwnedFixtureMode::SnowballObserver).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owned_local_snowball_observer_view_loss_removes_without_replay() {
+        capture_owned_command_loopback(OwnedFixtureMode::SnowballObserverViewLoss).await;
+    }
+
     async fn capture_owned_command_loopback(mode: OwnedFixtureMode) -> Vec<(&'static str, bool)> {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
@@ -5530,11 +5542,16 @@ mod tests {
             "fixtureop",
             Some(4),
         );
-        if mode == OwnedFixtureMode::CowMilk {
+        if matches!(
+            mode,
+            OwnedFixtureMode::CowMilk
+                | OwnedFixtureMode::SnowballObserver
+                | OwnedFixtureMode::SnowballObserverViewLoss
+        ) {
             ops.set(
                 crate::profile::GameProfile::offline("fixtureguest").uuid,
                 "fixtureguest",
-                Some(3),
+                Some(if mode == OwnedFixtureMode::CowMilk { 3 } else { 4 }),
             );
         }
         std::fs::write(dir.join("ops.json"), ops.encode().unwrap()).unwrap();
@@ -5925,7 +5942,10 @@ mod tests {
         }
         if matches!(
             mode,
-            OwnedFixtureMode::RegionalChickenStep | OwnedFixtureMode::Snowball
+            OwnedFixtureMode::RegionalChickenStep
+                | OwnedFixtureMode::Snowball
+                | OwnedFixtureMode::SnowballObserver
+                | OwnedFixtureMode::SnowballObserverViewLoss
         ) {
             // The transport remains offline; swap only Game's config after login to
             // exercise the real command's profile predicate without Mojang traffic.
@@ -5936,10 +5956,12 @@ mod tests {
             let mut core = CoreFile::default();
             core.world.experimental_regional_chicken = true;
             core.world.experimental_regional_chicken_step = true;
-            core.world.experimental_snowball_flight = mode == OwnedFixtureMode::Snowball;
+            let lose_view = mode == OwnedFixtureMode::SnowballObserverViewLoss;
+            let watching = lose_view || mode == OwnedFixtureMode::SnowballObserver;
+            let watcher = observed[0].id;
+            core.world.experimental_snowball_flight = watching || mode == OwnedFixtureMode::Snowball;
             let cfg = ServerConfig::from_parts(&dir, &canary_props, &core).unwrap();
             assert!(cfg.regional_chicken_step_enabled());
-            let (socket, decoder) = &mut clients[1];
             let version = ProtocolVersion::V1_21_11;
             let encoder = FrameEncoder::new(None, 4);
             let mut bytes = [0; 8192];
@@ -5948,7 +5970,13 @@ mod tests {
                 let p = game.player(owner);
                 let [x, y, z] = p.pos;
                 let from = BlockPos::new(x.floor() as i32 + 2, y.round() as i32, z.floor() as i32);
-                if p.awaiting_teleport.is_none() && p.view.sent.contains(&from.chunk()) {
+                if p.awaiting_teleport.is_none()
+                    && p.view.sent.contains(&from.chunk())
+                    && (!watching || {
+                        let p = game.player(watcher);
+                        p.awaiting_teleport.is_none() && p.view.sent.contains(&from.chunk())
+                    })
+                {
                     break from;
                 }
                 assert!(
@@ -5956,28 +5984,34 @@ mod tests {
                     "creator view is not ready"
                 );
                 game.tick_once(None);
-                if let Ok(result) = timeout(Duration::from_millis(10), socket.read(&mut bytes)).await {
-                    let n = result.unwrap();
-                    assert_ne!(n, 0);
-                    decoder.feed(&bytes[..n]);
-                }
-                while let Some(packet) = decoder.next_packet().unwrap() {
-                    let mut r = Reader::new(&packet);
-                    let kind = Some(r.varint().unwrap());
-                    let mut ack = Vec::new();
-                    if kind == PlayS2C::Position.id(version) {
-                        ack.write_varint(PlayC2S::TeleportConfirm.id(version).unwrap());
-                        ack.write_varint(r.varint().unwrap());
-                    } else if kind == PlayS2C::ChunkBatchFinished.id(version) {
-                        ack.write_varint(PlayC2S::ChunkBatchReceived.id(version).unwrap());
-                        Write::write_f32(&mut ack, 8.0);
+                for (socket, decoder) in clients.iter_mut().skip(usize::from(!watching)) {
+                    if let Ok(result) = timeout(Duration::from_millis(10), socket.read(&mut bytes)).await {
+                        let n = result.unwrap();
+                        assert_ne!(n, 0);
+                        decoder.feed(&bytes[..n]);
                     }
-                    if !ack.is_empty() {
-                        socket.write_all(&encoder.frame_to_vec(&ack)).await.unwrap();
+                    while let Some(packet) = decoder.next_packet().unwrap() {
+                        let mut r = Reader::new(&packet);
+                        let kind = Some(r.varint().unwrap());
+                        let mut ack = Vec::new();
+                        if kind == PlayS2C::Position.id(version) {
+                            ack.write_varint(PlayC2S::TeleportConfirm.id(version).unwrap());
+                            ack.write_varint(r.varint().unwrap());
+                        } else if kind == PlayS2C::ChunkBatchFinished.id(version) {
+                            ack.write_varint(PlayC2S::ChunkBatchReceived.id(version).unwrap());
+                            Write::write_f32(&mut ack, 8.0);
+                        }
+                        if !ack.is_empty() {
+                            socket.write_all(&encoder.frame_to_vec(&ack)).await.unwrap();
+                        }
                     }
                 }
             };
-            if mode == OwnedFixtureMode::Snowball {
+            let (socket, _) = &mut clients[1];
+            if core.world.experimental_snowball_flight {
+                if watching {
+                    game.player_mut(watcher).game_mode = morecore_types::GameMode::Survival;
+                }
                 use morecore_protocol::packets::play::{Hand, ItemStack};
                 let item = morecore_data::item_by_name("snowball").unwrap();
                 let p = game.player_mut(owner);
@@ -6027,6 +6061,15 @@ mod tests {
                 }
                 assert_eq!(game.next_entity_id, next_id + 1);
                 assert_eq!(held(&game), Some(ItemStack::new(item, 1)));
+                if lose_view {
+                    game.tick_once(None); // A first real flight step while the observer still has its chunk.
+                    assert!(game.snowball.is_some());
+                    // Inject sent-view loss at the flight boundary, not a client movement claim.
+                    assert!(game.player_mut(watcher).view.sent.remove(&origin_chunk));
+                    game.advance_local_snowball();
+                    assert!(game.snowball.is_some());
+                    assert!(game.player_mut(watcher).view.sent.insert(origin_chunk));
+                }
                 for _ in 0..24 {
                     game.tick_once(None);
                 }
@@ -6034,46 +6077,59 @@ mod tests {
                 assert!(!game.try_launch_local_snowball(owner, Hand::Main, 72));
                 assert_eq!(held(&game), Some(ItemStack::new(item, 1)));
                 assert_eq!(game.next_entity_id, next_id + 1);
-                let mut entity_events = Vec::new();
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-                while !entity_events.contains(&"remove") && tokio::time::Instant::now() < deadline {
-                    if let Ok(result) = timeout(Duration::from_millis(10), socket.read(&mut bytes)).await {
-                        let n = result.unwrap();
-                        assert_ne!(n, 0);
-                        decoder.feed(&bytes[..n]);
-                    }
-                    while let Some(packet) = decoder.next_packet().unwrap() {
-                        let mut r = Reader::new(&packet);
-                        let kind = Some(r.varint().unwrap());
-                        if kind == PlayS2C::SpawnEntity.id(version) && r.varint().unwrap() == next_id {
-                            entity_events.push("spawn");
-                        } else if kind
-                            == (morecore_protocol::packets::play::TeleportEntity {
-                                entity_id: 0,
-                                pos: [0.0; 3],
-                                velocity: [0.0; 3],
-                                yaw: 0.0,
-                                pitch: 0.0,
-                                on_ground: false,
-                            })
-                            .id(version)
-                            && r.varint().unwrap() == next_id
+                for (index, (socket, decoder)) in clients.iter_mut().enumerate().skip(usize::from(!watching))
+                {
+                    let mut entity_events = Vec::new();
+                    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                    let mut removed = false;
+                    while tokio::time::Instant::now() < deadline {
+                        if let Ok(result) = timeout(Duration::from_millis(10), socket.read(&mut bytes)).await
                         {
-                            entity_events.push("move");
-                        } else if kind == PlayS2C::EntityDestroy.id(version) {
-                            let count = r.varint().unwrap();
-                            if (0..count).any(|_| r.varint().unwrap() == next_id) {
-                                entity_events.push("remove");
+                            let n = result.unwrap();
+                            assert_ne!(n, 0);
+                            decoder.feed(&bytes[..n]);
+                        }
+                        while let Some(packet) = decoder.next_packet().unwrap() {
+                            let mut r = Reader::new(&packet);
+                            let kind = Some(r.varint().unwrap());
+                            if kind == PlayS2C::SpawnEntity.id(version) && r.varint().unwrap() == next_id {
+                                entity_events.push("spawn");
+                            } else if kind
+                                == (morecore_protocol::packets::play::TeleportEntity {
+                                    entity_id: 0,
+                                    pos: [0.0; 3],
+                                    velocity: [0.0; 3],
+                                    yaw: 0.0,
+                                    pitch: 0.0,
+                                    on_ground: false,
+                                })
+                                .id(version)
+                                && r.varint().unwrap() == next_id
+                            {
+                                entity_events.push("move");
+                            } else if kind == PlayS2C::EntityDestroy.id(version) {
+                                let count = r.varint().unwrap();
+                                if (0..count).any(|_| r.varint().unwrap() == next_id) {
+                                    entity_events.push("remove");
+                                    if !removed {
+                                        removed = true;
+                                        deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+                                    }
+                                }
                             }
                         }
                     }
+                    assert_eq!(entity_events.first(), Some(&"spawn"));
+                    assert_eq!(entity_events.last(), Some(&"remove"));
+                    assert_eq!(entity_events.iter().filter(|&&e| e == "spawn").count(), 1);
+                    assert_eq!(entity_events.iter().filter(|&&e| e == "remove").count(), 1);
+                    let moves = entity_events.iter().filter(|&&e| e == "move").count();
+                    if lose_view && index == 0 {
+                        assert_eq!(entity_events, ["spawn", "move", "remove"]);
+                    } else {
+                        assert!((1..=20).contains(&moves));
+                    }
                 }
-                assert_eq!(entity_events.first(), Some(&"spawn"));
-                assert_eq!(entity_events.last(), Some(&"remove"));
-                assert_eq!(entity_events.iter().filter(|&&e| e == "spawn").count(), 1);
-                assert_eq!(entity_events.iter().filter(|&&e| e == "remove").count(), 1);
-                let moves = entity_events.iter().filter(|&&e| e == "move").count();
-                assert!((1..=20).contains(&moves));
             } else {
                 game.config = Arc::new(cfg);
                 assert!(!game.tick_regional_passive_fixtures);
