@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-drop-'))
 const binary = process.env.MC_PLAIN_DROP_BINARY
   ? resolve(process.env.MC_PLAIN_DROP_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testViewReentry = process.env.MC_PLAIN_DROP_VIEW_REENTRY === '1'
 const testPartialPickup = process.env.MC_PLAIN_DROP_PARTIAL_PICKUP === '1'
 const dropPlate = process.env.MC_PLAIN_DROP_PRESSURE_PLATE
 if (dropPlate && !['oak', 'stone'].includes(dropPlate)) throw new Error('MC_PLAIN_DROP_PRESSURE_PLATE must be oak or stone')
@@ -188,6 +189,35 @@ async function check (server, state, index, enabled) {
   const fail = () => problem(server, state)
   const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
   await teleport(server, state, anchor)
+
+  if (testViewReentry) {
+    const stone = state.bot.registry.itemsByName.stone.id
+    state.bot.chat('/morecore test-item stone 5')
+    await wait(() => state.drops.length === 1, 'source did not produce one visible item')
+    const { entityId: id } = state.drops[0]
+    const counts = () => state.metadata.filter(p => p.entityId === id)
+      .flatMap(p => p.metadata.filter(e => e.key === (state.legacy ? 7 : 8) &&
+        e.value?.itemId === stone).map(e => e.value.itemCount))
+    await wait(() => counts().length === 1, 'initial item metadata missing')
+    await teleport(server, state, [x + 80, 4, 5.5])
+    await wait(() => state.removals.includes(id), 'leaving view did not retire the item')
+    assert.deepEqual(state.removals.filter(item => item === id), [id])
+    await sleep(350)
+    assert.equal(state.drops.length, 1)
+    await teleport(server, state, anchor)
+    await wait(() => state.drops.length === 2 && counts().length === 2, 'return did not restore the visible item')
+    assert.equal(state.drops[1].entityId, id, 'item identity changed after re-entering view')
+    assert.deepEqual(counts(), [5, 5])
+    positionPacket(state, [x + 2, 4, 5.5])
+    await wait(() => inventoryCount(state) === 5 && state.removals.filter(item => item === id).length === 2,
+      'restored item could not be collected exactly once')
+    await sleep(250)
+    assert.deepEqual(state.removals.filter(item => item === id), [id, id])
+    assert.equal(state.drops.length, 2)
+    assert.deepEqual(state.collections.filter(p => p.collectedEntityId === id).map(p => p.pickupItemCount), [5])
+    console.log(`PASS ${state.version}: returning to view restores the same ground item and permits one exact pickup.`)
+    return
+  }
 
   if (testPartialPickup) {
     const bot = state.bot
@@ -510,10 +540,18 @@ async function check (server, state, index, enabled) {
 }
 
 try {
-  for (const enabled of testPartialPickup ? [false] : dropPlate || (testSlabFall && slabFallMode !== '1') ? [true] : [false, true]) {
-    const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
-    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
-    await stop(server, true)
+  if (testViewReentry) {
+    for (const profile of profiles) {
+      const server = await launch('view-reentry-' + profile.index, false)
+      await check(server, enter(server, profile), profile.index, false)
+      await stop(server, true)
+    }
+  } else {
+    for (const enabled of testPartialPickup ? [false] : dropPlate || (testSlabFall && slabFallMode !== '1') ? [true] : [false, true]) {
+      const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
+      await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
+      await stop(server, true)
+    }
   }
 } catch (error) {
   for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
