@@ -2135,9 +2135,6 @@ fn diagnostic_neighborhood_relights_without_using_recorded_donor_light() {
 #[test]
 #[ignore = "exports a detached oracle input to an explicitly selected new scratch file"]
 fn export_selected_nether_debris_prefix_raster() {
-    use std::fmt::Write as _;
-    use std::io::Write as _;
-
     let output = std::path::PathBuf::from(
         std::env::var_os("MORECORE_TEST_NETHER_PREFIX_RASTER").expect("absolute new scratch file"),
     );
@@ -2153,6 +2150,17 @@ fn export_selected_nether_debris_prefix_raster() {
         .unwrap()
         .chunks;
 
+    write_new_nether_raster(output, &selected_prefix_raster(seed, center, &positions, &prefix));
+}
+
+#[cfg(test)]
+fn selected_prefix_raster(
+    seed: i64,
+    center: ChunkPos,
+    positions: &[ChunkPos],
+    chunks: &[Chunk; 9],
+) -> String {
+    use std::fmt::Write as _;
     // UTF-8 TSV with LF. Chunk order is z then x; within each chunk each
     // raster is y, z, x. Biomes are at absolute quart coordinates, not blocks.
     let mut raster = String::new();
@@ -2162,7 +2170,7 @@ fn export_selected_nether_debris_prefix_raster() {
         center.x, center.z
     )
     .unwrap();
-    for (chunk, pos) in prefix.iter().zip(positions) {
+    for (chunk, &pos) in chunks.iter().zip(positions) {
         assert_eq!(chunk.pos(), pos);
         assert_eq!((chunk.min_y(), chunk.height()), (0, 128));
         writeln!(raster, "chunk\t{}\t{}", pos.x, pos.z).unwrap();
@@ -2197,6 +2205,12 @@ fn export_selected_nether_debris_prefix_raster() {
         }
     }
     writeln!(raster, "end\t294912\t4608").unwrap();
+    raster
+}
+
+#[cfg(test)]
+fn write_new_nether_raster(output: std::path::PathBuf, raster: &str) {
+    use std::io::Write as _;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -2204,4 +2218,50 @@ fn export_selected_nether_debris_prefix_raster() {
         .unwrap();
     file.write_all(raster.as_bytes()).unwrap();
     file.sync_all().unwrap();
+}
+
+#[test]
+#[ignore = "exports detached before/after raster and ordered writes to an explicitly selected new scratch file"]
+fn export_selected_nether_debris_comparison() {
+    use morecore_world::worldgen_ancient_debris::{
+        NetherAncientDebris, place_seeded_offline_nether_debris_pair,
+    };
+    use std::fmt::Write as _;
+    let output = std::path::PathBuf::from(
+        std::env::var_os("MORECORE_TEST_NETHER_DEBRIS_COMPARISON").expect("absolute new scratch file"),
+    );
+    assert!(output.is_absolute());
+    let seed = 0;
+    let center = ChunkPos::new(0, -16);
+    let positions = neighborhood(center).unwrap();
+    let carved: [Chunk; 9] = stage_nether_batch(seed, &positions, 1, true)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let prefix = decorate_nether_selected_from_carved(seed, center, carved)
+        .unwrap()
+        .chunks;
+    let mut composed = prefix.clone();
+    let runs = place_seeded_offline_nether_debris_pair(&mut composed, seed).unwrap();
+    let mut bundle = String::from("morecore-nether-debris-comparison-v1\nbefore\n");
+    bundle.push_str(&selected_prefix_raster(seed, center, &positions, &prefix));
+    bundle.push_str("after\n");
+    bundle.push_str(&selected_prefix_raster(seed, center, &positions, &composed));
+    for (run, expected) in runs
+        .iter()
+        .zip([NetherAncientDebris::Large, NetherAncientDebris::Small])
+    {
+        assert_eq!(run.variant, expected);
+        let variant = match expected {
+            NetherAncientDebris::Large => "large",
+            NetherAncientDebris::Small => "small",
+        };
+        let [x, y, z] = run.origin;
+        writeln!(bundle, "run\t{variant}\t{x}\t{y}\t{z}\t{}", run.plan.writes.len()).unwrap();
+        for (index, [x, y, z]) in run.plan.writes.iter().enumerate() {
+            writeln!(bundle, "write\t{index}\t{x}\t{y}\t{z}").unwrap();
+        }
+    }
+    bundle.push_str("end-comparison\n");
+    write_new_nether_raster(output, &bundle);
 }
