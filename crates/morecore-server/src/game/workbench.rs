@@ -1980,6 +1980,8 @@ impl Workbench {
             {
                 ("mushroom_stew", 1)
             }
+            m if m.count_ones() == 1 && uniform(Ingredient::Pumpkin) => ("pumpkin_seeds", 4),
+            m if m.count_ones() == 1 && uniform(Ingredient::MelonSlice) => ("melon_seeds", 1),
             m if m.count_ones() == 3
                 && [Ingredient::Pumpkin, Ingredient::Egg, Ingredient::Sugar]
                     .into_iter()
@@ -7561,6 +7563,42 @@ mod tests {
             [None, None, Some(item("mushroom_stew", 1))]
         );
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_crop_seed_recipes_are_single_cell_and_conserve_input() {
+        for (input, output, count) in [("pumpkin", "pumpkin_seeds", 4), ("melon_slice", "melon_seeds", 1)] {
+            for cell in 1..=9 {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(input, 3));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(37, 0));
+                assert_eq!(bench.result(), Some(item(output, count)));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item(input, 2)));
+                assert_eq!(plan.backpack[35], Some(item(output, count)));
+                assert_eq!(bench.backpack, backpack);
+
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(cell % 9 + 1, 1));
+                assert!(bench.pickup(37, 0));
+                assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+
+        for wrong in ["carved_pumpkin", "melon"] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(wrong, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            let admitted = wrong == "carved_pumpkin";
+            assert_eq!(bench.pickup(37, 0), admitted);
+            assert_eq!(bench.pickup(5, 1), admitted);
+            assert!(bench.craft_plan(false).is_none());
+            assert_eq!(bench.backpack, backpack);
+        }
     }
 
     #[test]
