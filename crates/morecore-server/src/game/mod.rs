@@ -6475,6 +6475,30 @@ mod tests {
                     game.tick_once(None);
                     assert_eq!(feet(&game, wire), Some(south), "fallback must not repeat");
                 }
+
+                // A request accepted against clear terrain must not move if the
+                // exact destination changes before the application tick.
+                let next = passive_fixture::Step::West.destination(south);
+                game.player_mut(owner).pos = [
+                    f64::from(south.x) - 2.5,
+                    f64::from(south.y),
+                    f64::from(south.z) + 0.5,
+                ];
+                set_cell(&mut game, next, morecore_data::BlockState::AIR);
+                game.approach_regional_chicken(owner, wire).unwrap();
+                set_cell(&mut game, next, stone);
+                game.tick_once(None);
+                assert_eq!(feet(&game, wire), Some(south), "blocked on the due tick");
+
+                set_cell(&mut game, next, morecore_data::BlockState::AIR);
+                for _ in 0..20 {
+                    game.tick_once(None);
+                    assert_eq!(feet(&game, wire), Some(south), "a rejected step cannot replay");
+                }
+                game.approach_regional_chicken(owner, wire).unwrap();
+                game.tick_once(None);
+                assert_eq!(feet(&game, wire), Some(next), "a fresh request can move");
+                game.player_mut(owner).pos = original;
             }
         }
         if matches!(
