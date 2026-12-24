@@ -115,8 +115,12 @@ public final class BukkitCommandsHost {
         var entry = commands.get(label);
         if (entry == null || !entry.declaration.exposed || owners.get(entry.owner) != Boolean.TRUE)
             return Result.UNKNOWN;
-        if (!Boolean.TRUE.equals(hasPermission.invoke(source, entry.declaration.permission)))
-            return Result.DENIED;
+        boolean permitted = Boolean.TRUE.equals(hasPermission.invoke(source, entry.declaration.permission));
+        // Permission resolution is a Java callback and may synchronously retire this
+        // route. Never execute a retired command or substitute a new registration.
+        if (commands.get(label) != entry || owners.get(entry.owner) != Boolean.TRUE)
+            return Result.UNKNOWN;
+        if (!permitted) return Result.DENIED;
         var thread = Thread.currentThread();
         var host = thread.getContextClassLoader();
         thread.setContextClassLoader(entry.owner.getClass().getClassLoader());

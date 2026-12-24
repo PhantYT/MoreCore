@@ -111,6 +111,47 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-commands-") as director
                     host.retire(a);
                     require(host.dispatch(op, "vault-info", new String[0]) == none);
                     require(host.forOwner(a, "vault-info") == null);
+
+                    // A host-owned permission provider may trigger a synchronous
+                    // lifecycle transition. A request captured before that
+                    // transition cannot be retargeted to a fresh registration.
+                    final var declared = List.of(new BukkitCommandsHost.Declaration(
+                        "lifecycle-info", "vault.admin", true));
+                    host.stage(a, declared);
+                    var oldCommand = (PluginCommand) host.forOwner(a, "lifecycle-info");
+                    var callbacks = new ArrayList<String>();
+                    oldCommand.setExecutor((source, label, tail) -> {
+                        callbacks.add("old");
+                        return true;
+                    });
+                    host.publish(a);
+                    CommandSender retiring = new CommandSender() {
+                        public boolean hasPermission(String permission) {
+                            require(permission.equals("vault.admin"));
+                            host.retire(a);
+                            try {
+                                host.stage(a, declared); // Same owner object and label; new registration.
+                                var replacement = (PluginCommand) host.forOwner(a, "lifecycle-info");
+                                require(replacement != oldCommand);
+                                replacement.setExecutor((source, label, tail) -> {
+                                    callbacks.add("replacement");
+                                    return true;
+                                });
+                                host.publish(a);
+                            } catch (ReflectiveOperationException error) {
+                                throw new AssertionError(error);
+                            }
+                            return true;
+                        }
+                        public void sendMessage(String message) { throw new AssertionError(message); }
+                    };
+                    require(host.dispatch(retiring, "lifecycle-info", new String[0]) == none);
+                    require(callbacks.isEmpty());
+                    require(thread.getContextClassLoader() == actual);
+                    require(host.dispatch(op, "lifecycle-info", new String[0]) == BukkitCommandsHost.Result.HANDLED);
+                    require(callbacks.equals(List.of("replacement")));
+                    host.retire(a);
+                    require(host.dispatch(op, "lifecycle-info", new String[0]) == none);
                 }
             }
         """,
@@ -125,3 +166,4 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-commands-") as director
     subprocess.run([jdk / "bin" / ("java" + suffix), "-cp", root, "Probe"],
                    check=True, env=env, timeout=15)
 print("PASS Bukkit command ABI subset: staged owner, explicit exposure, permission, scoped callback and revocation.")
+print("PASS Bukkit command scope rechecked after synchronous permission-lifecycle transition; fresh request only.")
