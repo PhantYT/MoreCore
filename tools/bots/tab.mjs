@@ -465,6 +465,18 @@ try {
     await expectCommand(guest, dimensionPrefix + 'overworld', /command.unknown.command/)
     await expectCommand(admin, dimensionPrefix + 'foreign:overworld', /Expected if\/unless dimension/)
     await expectCommand(admin, dimensionPrefix + 'overworld run list', /Expected if\/unless dimension/)
+    await expectCommand(admin, '/team add OwnTeam', /Team updated/)
+    await expectCommand(guest, '/team join OwnTeam', /command.unknown.command/)
+    await expectCommand(admin, '/team join OwnTeam @a', /not a selector/)
+    await expectCommand(admin, '/team list OwnTeam', /has no members/)
+    await expectCommand(admin, '/team join OwnTeam', /Team updated/)
+    const ownTeam = await expectCommand(admin, '/team list OwnTeam', /members/)
+    assert(ownTeam.includes(admin.username) && !ownTeam.includes(guest.username), ownTeam)
+    await expectCommand(admin, '/team leave @s', /Team updated/)
+    await expectCommand(admin, '/team join OwnTeam @s', /Team updated/)
+    await expectCommand(admin, '/team leave', /Team updated/)
+    await expectCommand(admin, '/team list OwnTeam', /has no members/)
+    await expectCommand(admin, '/team remove OwnTeam', /Team updated/)
     const nametagPrefix = '/team modify Fixture nametagVisibility '
     await complete(admin, nametagPrefix + 'hide', nametagPrefix.length, 4,
       ['hideForOtherTeams', 'hideForOwnTeam'])

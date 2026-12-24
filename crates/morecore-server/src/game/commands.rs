@@ -161,7 +161,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["team"],
         level: 2,
-        usage: "/team <add id [JSON] | remove id | list | join id holder | leave holder | modify id field value>",
+        usage: "/team <add id [JSON] | remove id | list | join id [holder|@s] | leave [holder|@s] | modify id field value>",
     },
     Command {
         names: &["scoreboard"],
@@ -647,10 +647,12 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let remove = t.literal(root, "remove", false);
                     t.argument(remove, "team", word, true);
                     let join = t.literal(root, "join", false);
-                    let id = t.argument(join, "team", word, false);
+                    let id = t.argument(join, "team", word, true);
                     t.argument(id, "holder", word, true);
-                    let leave = t.literal(root, "leave", false);
+                    t.literal(id, "@s", true);
+                    let leave = t.literal(root, "leave", true);
                     t.argument(leave, "holder", word, true);
+                    t.literal(leave, "@s", true);
                     let modify = t.literal(root, "modify", false);
                     let id = t.argument(modify, "team", word, false);
                     for field in ["displayName", "prefix", "suffix"] {
@@ -2117,12 +2119,28 @@ fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
                 .map(|event| event.into_iter().collect())
         }
         ["remove", id] => g.teams.remove(id).map(|event| vec![event]),
+        ["join", id] | ["join", id, "@s"] => {
+            let Some(player) = exact_player_target(g, src, "@s").filter(|&id| !g.player(id).removed) else {
+                fail(g, "Expected a live player for @s.");
+                return;
+            };
+            let name = g.player(player).name().to_owned();
+            g.teams.join(id, &name)
+        }
+        ["leave"] | ["leave", "@s"] => {
+            let Some(player) = exact_player_target(g, src, "@s").filter(|&id| !g.player(id).removed) else {
+                fail(g, "Expected a live player for @s.");
+                return;
+            };
+            let name = g.player(player).name().to_owned();
+            g.teams.leave(&name).map(|event| vec![event])
+        }
         ["join", id, holder] => g.teams.join(id, holder),
         ["leave", holder] => g.teams.leave(holder).map(|event| vec![event]),
         _ => {
             fail(
                 g,
-                "Usage: /team <add id [JSON] | remove id | list [id] | empty id | join id holder | leave holder | modify id field value>.",
+                "Usage: /team <add id [JSON] | remove id | list [id] | empty id | join id [holder|@s] | leave [holder|@s] | modify id field value>.",
             );
             return;
         }
