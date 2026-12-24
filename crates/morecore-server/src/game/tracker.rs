@@ -208,7 +208,9 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
         }
         let previous_fall = item.fall_snapshot();
         let fall = item.step_fall(|pos| {
-            let Some(state) = region.chunks.block(pos) else {
+            // A void placeholder may be sent to a client, but its air is not
+            // confirmed terrain and must not advance or retire a falling drop.
+            let Some(state) = region.chunks.loaded_terrain_block(pos) else {
                 return FallCell::Unknown;
             };
             // The opt-in ordinary plate is collision-empty. The item must
@@ -1112,6 +1114,87 @@ pub(super) mod tests {
             claim: claim_of(center, radius),
             inbox: VecDeque::new(),
             removed: false,
+        }
+    }
+
+    #[test]
+    fn falling_drop_freezes_in_placeholder_instead_of_falling_into_void() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{
+            Shared,
+            region::Region,
+            regions::{Regionizer, SectionPos},
+            world::WorldInfo,
+        };
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_types::BlockPos;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &CoreFile::default()).unwrap();
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let ctx = Shared {
+            config: &config,
+            world: &world,
+            tick: 2,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let cell = BlockPos::new(-1, 200, -1);
+        let chunk = cell.chunk();
+        let start = [-0.5, 200.5, -0.5];
+        let stack = ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 3);
+        for terrain in ["missing", "placeholder", "real"] {
+            let mut regions = Regionizer::<Region>::new(false);
+            let id = regions.create();
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(chunk));
+            regions.resolve(0);
+            let region = regions.get_mut(id).unwrap();
+            assert!(region.may_use(chunk));
+            match terrain {
+                "placeholder" => {
+                    assert!(region.chunks.insert_placeholder(chunk, 0, &world));
+                    assert!(region.chunks.block(cell).unwrap().is_air());
+                }
+                "real" => {
+                    assert!(region.chunks.load(chunk, 0, &world));
+                    assert!(region.chunks.loaded_terrain_block(cell).unwrap().is_air());
+                }
+                _ => {}
+            }
+            let mut item = GroundItem::new(1, 1, start, stack, 0, world.min_y(), world.max_y()).unwrap();
+            item.enable_fall();
+            region.ground_items.push(item);
+
+            super::tick_ground_items(region, &ctx);
+
+            assert_eq!(region.chunks.is_loaded(chunk), terrain != "missing");
+            assert_eq!(region.ground_items.len(), 1);
+            let item = &region.ground_items[0];
+            assert_eq!(item.stack(), Some(stack));
+            assert_eq!(
+                item.fall_snapshot(),
+                (
+                    [
+                        start[0],
+                        if terrain == "real" {
+                            start[1] - 0.04
+                        } else {
+                            start[1]
+                        },
+                        start[2]
+                    ],
+                    false
+                ),
+                "{terrain}",
+            );
         }
     }
 
