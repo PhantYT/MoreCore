@@ -4694,37 +4694,105 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_16_5, false, false, false, false).await;
+        native_fixture_loopback(
+            ProtocolVersion::V1_16_5,
+            false,
+            false,
+            false,
+            NativeLoopbackFault::None,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_modern_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, false, false, false, false).await;
+        native_fixture_loopback(
+            ProtocolVersion::V1_21_11,
+            false,
+            false,
+            false,
+            NativeLoopbackFault::None,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_1_21_4_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_4, false, false, false, false).await;
+        native_fixture_loopback(
+            ProtocolVersion::V1_21_4,
+            false,
+            false,
+            false,
+            NativeLoopbackFault::None,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_recalculates_java_light_before_and_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, true, false, false, false).await;
+        native_fixture_loopback(
+            ProtocolVersion::V1_21_11,
+            true,
+            false,
+            false,
+            NativeLoopbackFault::None,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_preserves_enrolled_existing_terrain() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, false, true, false, false).await;
+        native_fixture_loopback(
+            ProtocolVersion::V1_21_11,
+            false,
+            true,
+            false,
+            NativeLoopbackFault::None,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_modern_loopback_reenrolls_durable_target_after_restart() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, false, false, true, false).await;
+        native_fixture_loopback(
+            ProtocolVersion::V1_21_11,
+            false,
+            false,
+            true,
+            NativeLoopbackFault::None,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_modern_loopback_recovers_after_offline_region_restore() {
-        native_fixture_loopback(ProtocolVersion::V1_21_11, false, false, true, true).await;
+        native_fixture_loopback(
+            ProtocolVersion::V1_21_11,
+            false,
+            false,
+            true,
+            NativeLoopbackFault::EmptyPayload,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_fixture_modern_loopback_refuses_partial_then_recovers_after_offline_restore() {
+        native_fixture_loopback(
+            ProtocolVersion::V1_21_11,
+            false,
+            false,
+            true,
+            NativeLoopbackFault::PartialStatus,
+        )
+        .await;
+    }
+
+    #[derive(Clone, Copy)]
+    enum NativeLoopbackFault {
+        None,
+        EmptyPayload,
+        PartialStatus,
     }
 
     async fn native_fixture_loopback(
@@ -4732,7 +4800,7 @@ mod tests {
         check_light: bool,
         mixed: bool,
         reenroll: bool,
-        unreadable: bool,
+        fault: NativeLoopbackFault,
     ) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
@@ -5240,15 +5308,44 @@ mod tests {
         drop(disk);
 
         let persisted = std::fs::read(&path).unwrap();
-        if unreadable {
+        if !matches!(fault, NativeLoopbackFault::None) {
             let failed_trace = Arc::new(std::sync::atomic::AtomicU8::new(0));
-            // Damage only the target payload. The surrounding Anvil table and
+            // Change only the target payload. The surrounding Anvil table and
             // the spawn donor remain valid, so login reaches normal view demand.
             let mut file = RegionFile::open_for_update(&path, region).unwrap();
-            file.write_chunk(TARGET, morecore_world::anvil::Compression::Uncompressed, 1, b"")
-                .unwrap();
+            let refused = match fault {
+                NativeLoopbackFault::None => unreachable!(),
+                NativeLoopbackFault::EmptyPayload => Vec::new(),
+                NativeLoopbackFault::PartialStatus => {
+                    use morecore_nbt::{ReadLimits, read_named, write_named};
+                    use morecore_world::anvil::ChunkPayload;
+
+                    // Decode the exact durable target, not a second generated
+                    // approximation. Only its generation status changes.
+                    let record = file.read_chunk(TARGET).unwrap().unwrap();
+                    let ChunkPayload::Inline(encoded) = record.payload else {
+                        panic!("local target must have inline NBT");
+                    };
+                    let full = world_disk::inflate(record.compression, encoded).unwrap();
+                    let (name, mut document) =
+                        read_named(&mut full.as_slice(), ReadLimits::default()).unwrap();
+                    assert_eq!(document.get_str("Status"), Some("minecraft:full"));
+                    document.insert("Status", "minecraft:noise");
+                    let mut partial = Vec::new();
+                    write_named(&mut partial, &name, &document).unwrap();
+                    assert_ne!(partial, full);
+                    partial
+                }
+            };
+            file.write_chunk(
+                TARGET,
+                morecore_world::anvil::Compression::Uncompressed,
+                1,
+                &refused,
+            )
+            .unwrap();
             drop(file);
-            let before = std::fs::read(&path).unwrap();
+            let refused_region = std::fs::read(&path).unwrap();
             let error = play_fixture(
                 &dir.0,
                 [Some((TARGET, Arc::clone(&failed_trace))), None],
@@ -5262,7 +5359,32 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.to_string(), "loopback generation was not admitted");
             assert_eq!(failed_trace.load(std::sync::atomic::Ordering::Acquire), 1);
-            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(std::fs::read(&path).unwrap(), refused_region);
+            if matches!(fault, NativeLoopbackFault::PartialStatus) {
+                assert!(
+                    positions
+                        .iter()
+                        .zip(&before)
+                        .all(|(&pos, prior)| read_slot(pos).as_ref() == Some(prior))
+                );
+                // Both tasks have stopped. The unchanged donor remains a
+                // decodable full chunk while the target remains partial.
+                let mut disk = world_disk::WorldDisk::open_in_dimension(root.as_path(), DIM).unwrap();
+                let healthy = disk
+                    .load_chunk(neighbor, DIM.min_y(), DIM.height(), biome)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(healthy.chunk().block(-17, 40, -245).block().name, "blackstone");
+                assert!(matches!(
+                    disk.load_chunk(TARGET, DIM.min_y(), DIM.height(), biome),
+                    Err(world_disk::WorldDiskError::Chunk(
+                        morecore_world::chunk_nbt::ChunkNbtError::Invalid(
+                            "Status (only full chunks are supported)"
+                        )
+                    ))
+                ));
+                drop(disk);
+            }
             // The test operator restores the known healthy region offline,
             // after both Game and its network task have fully stopped.
             std::fs::write(&path, &persisted).unwrap();
