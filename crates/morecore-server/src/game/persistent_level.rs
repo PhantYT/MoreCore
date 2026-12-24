@@ -3847,13 +3847,17 @@ pub fn inspect_pregen_nether_gap(
             crate::offline_nether_batch::stage_selected_nether_stages_preview(seed, ChunkPos::new(x, z), 1)
                 .map_err(|error| format!("Scratch preview unavailable: {error:?}"))?;
         let mut results = Vec::with_capacity(inward.len());
+        let mut sections = Vec::with_capacity(inward.len());
         for (side, fixed_x, fixed_z, neighbor) in inward {
-            let mismatch = nether_gap_face_mismatches(&scratch.center, neighbor.chunk(), fixed_x, fixed_z);
+            let mismatches = nether_gap_face_mismatches(&scratch.center, neighbor.chunk(), fixed_x, fixed_z);
+            let mismatch: usize = mismatches.iter().sum();
             results.push(format!("{side}={mismatch}/{}", 16 * dimension.height()));
+            sections.push(format!("{side}={mismatches:?}"));
         }
         format!(
-            " Scratch-to-saved adjacent air/non-air differences: {}. Selected stages only; adjacent cells need not match and these counts do not validate a seam.",
-            results.join(", ")
+            " Scratch-to-saved adjacent air/non-air differences: {}. Selected stages only; adjacent cells need not match and these counts do not validate a seam. Differences by 16-block height section (lowest first, 256 cells each): {}.",
+            results.join(", "),
+            sections.join("; "),
         )
     } else if compare_scratch {
         " Scratch comparison skipped: no saved cardinal faces.".into()
@@ -4088,14 +4092,16 @@ fn append_nether_difference_pairs(
     }
 }
 
+const NETHER_GAP_SECTIONS: usize = morecore_types::Dimension::Nether.height() as usize / 16;
+
 fn nether_gap_face_mismatches(
     scratch: &morecore_world::chunk::Chunk,
     neighbor: &morecore_world::chunk::Chunk,
     fixed_x: Option<i32>,
     fixed_z: Option<i32>,
-) -> usize {
+) -> [usize; NETHER_GAP_SECTIONS] {
     let dimension = morecore_types::Dimension::Nether;
-    let mut mismatch = 0;
+    let mut mismatches = [0; NETHER_GAP_SECTIONS];
     for y in dimension.min_y()..dimension.min_y() + dimension.height() as i32 {
         for h in 0..16 {
             let neighbor_air = neighbor
@@ -4104,10 +4110,10 @@ fn nether_gap_face_mismatches(
             let scratch_air = scratch
                 .block(fixed_x.map_or(h, |x| 15 - x), y, fixed_z.map_or(h, |z| 15 - z))
                 .is_air();
-            mismatch += usize::from(neighbor_air != scratch_air);
+            mismatches[(y - dimension.min_y()) as usize / 16] += usize::from(neighbor_air != scratch_air);
         }
     }
-    mismatch
+    mismatches
 }
 
 #[cfg(test)]
@@ -4115,15 +4121,38 @@ fn nether_gap_face_mismatches(
 fn nether_gap_comparison_uses_opposite_inward_faces() {
     use morecore_types::ChunkPos;
     use morecore_world::chunk::Chunk;
-    let mut scratch = Chunk::new(ChunkPos::new(1, 0), 0, 128, FlatSettings::default().biome);
-    let mut neighbor = Chunk::new(ChunkPos::new(0, 0), 0, 128, FlatSettings::default().biome);
+    let dimension = morecore_types::Dimension::Nether;
+    let mut scratch = Chunk::new(
+        ChunkPos::new(1, 0),
+        dimension.min_y(),
+        dimension.height(),
+        FlatSettings::default().biome,
+    );
+    let mut neighbor = Chunk::new(
+        ChunkPos::new(0, 0),
+        dimension.min_y(),
+        dimension.height(),
+        FlatSettings::default().biome,
+    );
     let solid = BlockState::parse("minecraft:netherrack").unwrap();
     scratch.set_block(0, 60, 2, solid);
     scratch.set_block(15, 60, 4, solid);
     neighbor.set_block(15, 60, 2, solid);
-    assert_eq!(nether_gap_face_mismatches(&scratch, &neighbor, Some(15), None), 0);
+    assert_eq!(
+        nether_gap_face_mismatches(&scratch, &neighbor, Some(15), None),
+        [0; NETHER_GAP_SECTIONS]
+    );
     neighbor.set_block(15, 61, 2, solid);
-    assert_eq!(nether_gap_face_mismatches(&scratch, &neighbor, Some(15), None), 1);
+    scratch.set_block(0, 64, 2, solid);
+    assert!(neighbor.set_block(15, 255, 2, solid).is_some());
+    let mut expected = [0; NETHER_GAP_SECTIONS];
+    expected[3] = 1;
+    expected[4] = 1;
+    expected[15] = 1;
+    assert_eq!(
+        nether_gap_face_mismatches(&scratch, &neighbor, Some(15), None),
+        expected
+    );
 }
 
 /// Report the native terrain guard for one coordinate without importing a world.
@@ -7645,6 +7674,19 @@ mod tests {
         assert!((1..=cells).contains(&mismatch.parse::<u32>().unwrap()));
         assert!(suffix.starts_with(&format!("{cells}. Selected stages only;")));
         assert!(compared.contains("these counts do not validate a seam"));
+        let sections = compared
+            .split_once("Differences by 16-block height section (lowest first, 256 cells each): west=[")
+            .unwrap_or_else(|| panic!("{compared}"))
+            .1
+            .split_once(']')
+            .unwrap()
+            .0
+            .split(", ")
+            .map(|value| value.parse::<u32>().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(sections.len(), NETHER_GAP_SECTIONS);
+        assert!(sections.iter().all(|&count| count <= 256));
+        assert_eq!(sections.iter().sum::<u32>(), mismatch.parse::<u32>().unwrap());
         let present = inspect_pregen_nether_gap(&vanilla.0, 0, 0, true).unwrap();
         assert!(present.contains(": present") && !present.contains("Scratch"));
         let empty = inspect_pregen_nether_gap(&vanilla.0, 2, 0, true).unwrap();
