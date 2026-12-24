@@ -227,7 +227,8 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                             }
                         };
                         var failingCleanup = factory.newInstance(server, description, folder, events, false, true);
-                        var brokenSession = host.bind(failingCleanup, owner, server, description, folder, brokenScopes);
+                        var brokenHost = new BukkitLifecycleHost(Probe.class.getClassLoader());
+                        var brokenSession = brokenHost.bind(failingCleanup, owner, server, description, folder, brokenScopes);
                         try {
                             brokenSession.start();
                             throw new AssertionError("publish did not fail");
@@ -244,6 +245,14 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                         require(thread.getContextClassLoader() == original);
                         events.clear();
                         var replacement = factory.newInstance(server, description, folder, events, false, false);
+                        try {
+                            brokenHost.bind(replacement, owner, server, description, folder, scopes);
+                            throw new AssertionError("admitted replacement after unresolved revocation");
+                        } catch (IllegalStateException expected) {
+                            require(expected.getMessage().contains("quarantined"));
+                        }
+                        require(events.isEmpty());
+                        // A separate host with clean scopes still operates normally.
                         var next = host.bind(replacement, owner, server, description, folder, scopes);
                         next.start();
                         next.stop();
@@ -273,3 +282,5 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                    check=True, env=env, timeout=15)
 print("PASS initialized JavaPlugin ABI subset: exact server binding, enabled flags, rollback and loader restoration.")
 print("PASS owned command publication compensated after downstream failure; exact label reused and retired.")
+
+print("PASS failed host-scope revocation quarantines lifecycle admission; separate clean host remains usable.")

@@ -17,6 +17,8 @@ public final class BukkitLifecycleHost {
     private final Method onLoad;
     private final Method setEnabled;
     private Session active;
+    // A failed host-scope revocation cannot establish that the previous routes are gone.
+    private boolean quarantined;
 
     public interface Scope {
         void stage(Object plugin);
@@ -64,6 +66,7 @@ public final class BukkitLifecycleHost {
                         Object expectedDescription, File expectedFolder, Scope scope)
             throws ReflectiveOperationException {
         requireHostThread();
+        if (quarantined) throw new IllegalStateException("Bukkit lifecycle host quarantined after failed revocation");
         if (active != null || !plugin.isInstance(instance) || owner == null ||
             owner == plugin.getClassLoader() || instance.getClass().getClassLoader() != owner ||
             !server.isInstance(expectedServer) || !description.isInstance(expectedDescription) ||
@@ -141,6 +144,10 @@ public final class BukkitLifecycleHost {
                 // Hide routes and revoke providers before the plugin's disable callback.
                 if (staged) scope.revoke(instance);
             } catch (RuntimeException | Error revoke) {
+                // Do not admit another session over a host with unresolved registrations.
+                // Quarantine is terminal for this adapter; the owning host must dismantle
+                // or replace the failed scope before accepting further plugins.
+                quarantined = true;
                 failure = revoke;
             }
             try {
