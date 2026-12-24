@@ -77,30 +77,42 @@ pub fn short_chain_falls(
     })
 }
 
-/// A short chain comprises one or two consecutive bodies, the tip, and
-/// a proven air cell beyond it. Return only the number of cells to detach.
+/// Discover a complete bounded column before authorizing any writes.
 pub fn short_chain_len(
     root: BlockState,
     out: Direction,
     mut read: impl FnMut(i32) -> Option<BlockState>,
 ) -> Option<i32> {
-    let first = read(1);
-    let second = read(2);
-    let third = read(3);
-    if short_chain_falls(root, first, second, third, out) {
-        return Some(2);
+    const MAX_CELLS: i32 = 8;
+    if !known_substrate(root) {
+        return None;
     }
     let body = match out {
         Direction::Down => "weeping_vines_plant",
         Direction::Up => "twisting_vines_plant",
         _ => return None,
     };
-    if !first.is_some_and(|s| s.is_valid() && s.block().name == body)
-        || !second.is_some_and(|s| s.is_valid() && s.block().name == body)
-    {
+    let is_body = |s: Option<BlockState>| s.is_some_and(|s| s.is_valid() && s.block().name == body);
+    let mut previous = read(1);
+    if !is_body(previous) {
         return None;
     }
-    short_chain_falls(root, second, third, read(4), out).then_some(3)
+    for offset in 2..=MAX_CELLS {
+        let current = read(offset);
+        if is_body(current) {
+            previous = current;
+            continue;
+        }
+        let current = current.filter(|s| s.is_valid())?;
+        if !matches!(
+            (current.block().name, out),
+            ("weeping_vines", Direction::Down) | ("twisting_vines", Direction::Up)
+        ) {
+            return None;
+        }
+        return short_chain_falls(root, previous, Some(current), read(offset + 1), out).then_some(offset);
+    }
+    None
 }
 
 pub fn falls(
@@ -145,8 +157,9 @@ mod tests {
             let body = BlockState::parse(body);
             let tip = BlockState::parse(tip);
             let wrong = BlockState::parse(wrong);
-            let check =
-                |cells: [Option<BlockState>; 4]| short_chain_len(root, dir, |i| cells[(i - 1) as usize]);
+            let check = |cells: [Option<BlockState>; 4]| {
+                short_chain_len(root, dir, |i| cells.get((i - 1) as usize).copied().flatten())
+            };
             assert_eq!(check([body, tip, air, None]), Some(2));
             assert_eq!(check([body, body, tip, air]), Some(3));
             assert_eq!(check([body, body, tip, None]), None);
@@ -154,6 +167,38 @@ mod tests {
             assert_eq!(check([body, body, body, tip]), None);
             assert_eq!(check([wrong, body, tip, air]), None);
             assert_eq!(check([body, None, tip, air]), None);
+        }
+    }
+
+    #[test]
+    fn bounded_eight_cell_vine_chain_refuses_unknown_end_and_never_reads_past_cap() {
+        let root = BlockState::parse("netherrack").unwrap();
+        for (dir, stem, head) in [
+            (Direction::Up, "twisting_vines_plant", "twisting_vines"),
+            (Direction::Down, "weeping_vines_plant", "weeping_vines"),
+        ] {
+            let body = BlockState::parse(stem);
+            let tip = BlockState::parse(head);
+            for len in 4..=8 {
+                let check = |end| {
+                    short_chain_len(root, dir, |i| match i {
+                        i if i < len => body,
+                        i if i == len => tip,
+                        i if i == len + 1 => end,
+                        _ => panic!("read past known end"),
+                    })
+                };
+                assert_eq!(check(Some(BlockState::AIR)), Some(len));
+                assert_eq!(check(None), None);
+                assert_eq!(check(body), None);
+            }
+            assert_eq!(
+                short_chain_len(root, dir, |i| {
+                    assert!(i <= 8);
+                    body
+                }),
+                None
+            );
         }
     }
 
