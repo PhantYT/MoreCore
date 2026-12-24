@@ -413,6 +413,9 @@ fn stone_tool_recipe(mask: u16, materials: &[Option<Ingredient>; GRID]) -> Optio
 enum Ingredient {
     Cobble,
     MossyCobble,
+    Granite,
+    Diorite,
+    Andesite,
     MossSource,
     Stick,
     Plank,
@@ -655,6 +658,9 @@ impl Ingredient {
             "mossy_stone_bricks" => Some(Self::MossyStoneBricks),
             "smooth_stone" => Some(Self::SmoothStone),
             "stone" => Some(Self::Stone),
+            "granite" => Some(Self::Granite),
+            "diorite" => Some(Self::Diorite),
+            "andesite" => Some(Self::Andesite),
             "sand" => Some(Self::Sand),
             "gravel" => Some(Self::Gravel),
             "glass" => Some(Self::Glass),
@@ -1662,6 +1668,21 @@ impl Workbench {
             }
             BOAT_TOP | BOAT_BOTTOM if uniform(Plank) => {
                 (self.wooden_output(&materials, WoodenRecipe::Boat)?, 1)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::Granite) =>
+            {
+                ("polished_granite", 4)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::Diorite) =>
+            {
+                ("polished_diorite", 4)
+            }
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::Andesite) =>
+            {
+                ("polished_andesite", 4)
             }
             DOOR_LEFT | DOOR_RIGHT if uniform(Iron) => ("iron_door", 3),
             DOOR_LEFT | DOOR_RIGHT if uniform(Ingredient::Copper) => ("copper_door", 3),
@@ -6866,6 +6887,62 @@ mod tests {
     }
 
     #[test]
+    fn exact_polished_stone_squares_keep_palettes_and_debit_four() {
+        for version in ProtocolVersion::ALL {
+            for (rough, polished, other) in [
+                ("granite", "polished_granite", "diorite"),
+                ("diorite", "polished_diorite", "andesite"),
+                ("andesite", "polished_andesite", "granite"),
+            ] {
+                for name in [rough, polished, other] {
+                    let canonical = item(name, 1).item;
+                    assert!(!morecore_data::remap::item_substituted(version, canonical));
+                    let wire = morecore_data::remap::item(version, canonical);
+                    assert_eq!(
+                        morecore_data::remap::item_from(version, i32::from(wire)),
+                        Some(canonical)
+                    );
+                }
+                for cells in [
+                    [1, 2, 4, 5],
+                    [2, 3, 5, 6],
+                    [4, 5, 7, 8],
+                    [5, 6, 8, 9],
+                    [1, 2, 3, 4],
+                ] {
+                    for mixed in [false, true] {
+                        let mut backpack = [None; BACKPACK];
+                        backpack[27] = Some(item(rough, 5));
+                        backpack[28] = Some(item(other, 2));
+                        let mut bench = Workbench::for_version(1, BlockPos::new(0, 0, 0), backpack, version);
+                        assert!(bench.pickup(37, 0));
+                        for cell in &cells[..if mixed { 3 } else { 4 }] {
+                            assert!(bench.pickup(*cell, 1));
+                        }
+                        assert!(bench.pickup(37, 0));
+                        if mixed {
+                            assert!(bench.pickup(38, 0));
+                            assert!(bench.pickup(cells[3], 1));
+                            assert!(bench.pickup(38, 0));
+                        }
+                        if mixed || cells == [1, 2, 3, 4] {
+                            assert!(bench.result().is_none());
+                            assert!(bench.craft_plan(false).is_none());
+                        } else {
+                            assert_eq!(bench.result(), Some(item(polished, 4)));
+                            let mut expected = backpack;
+                            expected[27] = Some(item(rough, 1));
+                            expected[35] = Some(item(polished, 4));
+                            assert_eq!(bench.craft_plan(false).unwrap().backpack, expected);
+                        }
+                        assert_eq!(bench.backpack, backpack);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn bread_requires_one_complete_horizontal_row_of_exact_wheat() {
         for offset in [0_i16, 3, 6] {
             let mut backpack = [None; BACKPACK];
@@ -7118,7 +7195,7 @@ mod tests {
         let mut backpack = [None; BACKPACK];
         backpack[27] = Some(item("cobblestone", 9));
         backpack[28] = Some(item("redstone", 2));
-        backpack[29] = Some(item("granite", 1));
+        backpack[29] = Some(item("clock", 1));
         let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
         assert!(bench.hotbar_grid(1, 0));
         assert_eq!(bench.contents().0[1], Some(item("cobblestone", 9)));
