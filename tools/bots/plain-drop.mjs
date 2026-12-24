@@ -119,7 +119,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, drops: [], metadata: [], removals: [], moves: [], slots: [], collections: [], sequence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, drops: [], metadata: [], removals: [], moves: [], slots: [], collections: [], pickupEvents: [], sequence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false
@@ -140,8 +140,15 @@ function enter (server, profile) {
   })
   bot._client.on(state.legacy ? 'entity_teleport' : 'sync_entity_position', p => state.moves.push(p))
   bot._client.on('entity_metadata', p => state.metadata.push(p))
-  bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  bot._client.on('collect', p => state.collections.push(p))
+  bot._client.on('entity_destroy', p => {
+    state.removals.push(...p.entityIds)
+    for (const id of p.entityIds) state.pickupEvents.push({ kind: 'remove', id })
+  })
+  bot._client.on('collect', p => {
+    state.collections.push(p)
+    state.pickupEvents.push({ kind: 'collect', id: p.collectedEntityId,
+      collector: p.collectorEntityId, count: p.pickupItemCount })
+  })
   bot._client.on('set_slot', p => state.slots.push(p))
   return state
 }
@@ -524,6 +531,14 @@ async function check (server, state, index, enabled) {
   for (const { entityId } of state.drops) {
     assert.equal(state.removals.filter(id => id === entityId).length, 1)
   }
+  for (const [i, count] of [1, 4].entries()) {
+    const id = state.drops[i + 1].entityId
+    assert.deepEqual(state.pickupEvents.filter(p => p.id === id), [
+      { kind: 'collect', id, collector: state.bot.entity.id, count },
+      { kind: 'remove', id }
+    ], 'pickup animation must carry the exact collector and count before entity removal')
+  }
+  console.log(`PASS ${state.version}: exact collect packets precede removal for both thrown stacks.`)
   // Creative slot ingress does not prove a stack plain even when it has the same material.
   state.bot.chat('/gamemode creative')
   await wait(() => state.bot.game.gameMode === 'creative', 'cannot enter creative fixture')
@@ -548,9 +563,15 @@ try {
     }
   } else {
     for (const enabled of testPartialPickup ? [false] : dropPlate || (testSlabFall && slabFallMode !== '1') ? [true] : [false, true]) {
-      const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
-      await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
-      await stop(server, true)
+      // All clients first join the default spawn before teleporting. An
+      // earlier profile can throw there while another is still loading it,
+      // which contaminates the latter's exact entity counts.
+      for (const profile of profiles) {
+        const mode = enabled ? 'opt-in' : 'default-off'
+        const server = await launch(mode + '-' + profile.index, enabled)
+        await check(server, enter(server, profile), profile.index, enabled)
+        await stop(server, true)
+      }
     }
   }
 } catch (error) {
