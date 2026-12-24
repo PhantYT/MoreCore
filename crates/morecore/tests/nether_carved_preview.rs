@@ -395,10 +395,16 @@ fn cli_diagnostic_relight_recomputes_ordered_files_without_writing() {
         bytes.clear();
         write_named(bytes, &name, &root).unwrap();
     };
-    let launch = |order: [usize; 9]| {
-        Command::new(binary)
+    let launch = |order: [usize; 9], require_match| {
+        let mut command = Command::new(binary);
+        command
             .current_dir(&world_free_cwd)
-            .args(["nether-diagnostic-relight", "0", "-4", "-18"])
+            .arg("nether-diagnostic-relight");
+        if require_match {
+            command.arg("--require-match");
+        }
+        command
+            .args(["0", "-4", "-18"])
             .args(order.iter().map(|&i| &paths[i]))
             .output()
             .unwrap()
@@ -414,11 +420,18 @@ fn cli_diagnostic_relight_recomputes_ordered_files_without_writing() {
     for (path, bytes) in paths.iter().zip(&fixtures) {
         fs::write(path, bytes).unwrap();
     }
-    let substituted = launch(row_order);
+    let substituted = launch(row_order, false);
     assert!(substituted.status.success() && substituted.stderr.is_empty());
     assert_eq!(
         substituted.stdout,
         b"center -4 -18\nlight layers 18\nrecorded center differs\nsection -1 differing light values 1\nsection 0 differing light values 2\n"
+    );
+
+    let required = launch(row_order, true);
+    assert!(!required.status.success() && required.stdout.is_empty());
+    assert_eq!(
+        required.stderr,
+        b"World operation failed: Recorded center light mismatch:\ncenter -4 -18\nlight layers 18\nrecorded center differs\nsection -1 differing light values 1\nsection 0 differing light values 2\n"
     );
 
     replace_light(
@@ -429,16 +442,20 @@ fn cli_diagnostic_relight_recomputes_ordered_files_without_writing() {
     for i in [0, 4] {
         fs::write(&paths[i], &fixtures[i]).unwrap();
     }
-    let matched = launch(row_order);
+    let matched = launch(row_order, false);
     assert!(matched.status.success() && matched.stderr.is_empty());
     assert_eq!(
         matched.stdout,
         b"center -4 -18\nlight layers 18\nrecorded center matches\n"
     );
 
+    let required_match = launch(row_order, true);
+    assert!(required_match.status.success() && required_match.stderr.is_empty());
+    assert_eq!(required_match.stdout, matched.stdout);
+
     let mut swapped = row_order;
     swapped.swap(0, 1);
-    let rejected = launch(swapped);
+    let rejected = launch(swapped, true);
     assert!(!rejected.status.success() && rejected.stdout.is_empty());
     assert_eq!(
         rejected.stderr,

@@ -597,10 +597,12 @@ pub(crate) fn run_nbt(args: impl Iterator<Item = OsString>) -> Result<Vec<u8>, S
 pub(crate) fn run_diagnostic_relight(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     use std::io::Read;
 
-    const USAGE: &str = "Usage: morecore nether-diagnostic-relight <seed> <center-x> <center-z> <nw> <n> <ne> <w> <center> <e> <sw> <s> <se>";
+    const USAGE: &str = "Usage: morecore nether-diagnostic-relight [--require-match] <seed> <center-x> <center-z> <nw> <n> <ne> <w> <center> <e> <sw> <s> <se>";
     const MAX_BYTES: usize = 1024 * 1024;
-    let args: Vec<_> = args.take(13).collect();
-    let [seed, x, z, paths @ ..] = args.as_slice() else {
+    let args: Vec<_> = args.take(14).collect();
+    let require_match = args.first().is_some_and(|flag| flag == "--require-match");
+    let args = &args[usize::from(require_match)..];
+    let [seed, x, z, paths @ ..] = args else {
         return Err(USAGE.into());
     };
     if paths.len() != 9 {
@@ -657,6 +659,9 @@ pub(crate) fn run_diagnostic_relight(args: impl Iterator<Item = OsString>) -> Re
             )
             .expect("writing to a String cannot fail");
         }
+    }
+    if require_match && !outcome.recorded_center_matches {
+        return Err(format!("Recorded center light mismatch:\n{}", report.trim_end()));
     }
     Ok(report)
 }
