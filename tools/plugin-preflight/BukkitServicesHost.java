@@ -15,6 +15,7 @@ public final class BukkitServicesHost {
     private static final List<String> PRIORITIES = List.of("Lowest", "Low", "Normal", "High", "Highest");
     private record Entry(Class<?> type, Object provider, Object owner, int priority, Object witness) {}
 
+    private final Thread hostThread = Thread.currentThread();
     private final Class<?> manager;
     private final Class<?> plugin;
     private final Class<?> priority;
@@ -53,8 +54,13 @@ public final class BukkitServicesHost {
         return method;
     }
 
+    private void requireHostThread() {
+        if (Thread.currentThread() != hostThread) throw new IllegalStateException("foreign Bukkit service thread");
+    }
+
     /** Called only by the host after admitting a fresh plugin instance. */
     public synchronized Object admit(Object owner) {
+        requireHostThread();
         if (!plugin.isInstance(owner) || owners.containsKey(owner) || owners.size() >= CAP)
             throw new IllegalArgumentException("invalid or duplicate Bukkit service owner");
         // Scope by object identity, not equals/hashCode supplied by plugin code.
@@ -66,6 +72,7 @@ public final class BukkitServicesHost {
 
     /** Called by the host even when plugin disable throws. */
     public synchronized void retire(Object owner) {
+        requireHostThread();
         if (owners.remove(owner) != null) entries.removeIf(entry -> entry.owner == owner);
     }
 
@@ -79,7 +86,9 @@ public final class BukkitServicesHost {
                 default -> throw new UnsupportedOperationException("unsupported object operation");
             };
         }
-        if (owners.get(owner) != proxy) throw new IllegalStateException("retired Bukkit service scope");
+        requireHostThread();
+        if (owners.get(owner) != proxy || Thread.currentThread().getContextClassLoader() != owner.getClass().getClassLoader())
+            throw new IllegalStateException("foreign or retired Bukkit service scope");
         if (method.equals(register)) {
             var service = (Class<?>) Objects.requireNonNull(args[0]);
             var provider = Objects.requireNonNull(args[1]);

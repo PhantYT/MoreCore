@@ -51,6 +51,35 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-services-") as director
                 first.register(String.class, "fallback", a, ServicePriority.Low);
                 second.register(String.class, "winner", b, ServicePriority.Highest);
                 requires(first.load(String.class).equals("winner"));
+                // Retaining the proxy alone is not permission to call it.
+                var thread = Thread.currentThread();
+                var previous = thread.getContextClassLoader();
+                thread.setContextClassLoader(new ClassLoader(previous) {});
+                try {
+                    try { first.load(String.class); throw new AssertionError(); }
+                    catch (IllegalStateException expected) {}
+                    try { second.unregisterAll(b); throw new AssertionError(); }
+                    catch (IllegalStateException expected) {}
+                } finally { thread.setContextClassLoader(previous); }
+                var failures = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+                var foreign = new Thread(() -> {
+                    try {
+                        try { first.getRegistration(String.class); throw new AssertionError(); }
+                        catch (IllegalStateException expected) {}
+                        try { second.register(String.class, "foreign-thread", b, ServicePriority.Highest); throw new AssertionError(); }
+                        catch (IllegalStateException expected) {}
+                        try { host.retire(b); throw new AssertionError(); }
+                        catch (IllegalStateException expected) {}
+                        try { host.admit(new Plugin() {}); throw new AssertionError(); }
+                        catch (IllegalStateException expected) {}
+                    } catch (Throwable failure) { failures.set(failure); }
+                });
+                foreign.setContextClassLoader(previous);
+                foreign.start();
+                foreign.join();
+                requires(failures.get() == null);
+                requires(first.load(String.class).equals("winner"));
+                requires(first.getRegistrations(String.class).size() == 2);
                 requires(first.getRegistration(String.class).getProvider().equals("winner"));
                 requires(first.getRegistrations(String.class).stream().map(r -> r.getProvider()).toList()
                     .equals(java.util.List.of("winner", "fallback")));
@@ -95,3 +124,4 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-services-") as director
     subprocess.run([jdk / "bin" / ("java" + suffix), "-cp", root, "Probe"],
                    check=True, env=env, timeout=15)
 print("PASS Bukkit service ABI subset on owned API-shaped types: register, query, priority and owner revocation.")
+print("PASS retained Bukkit service views refuse ambient loader and foreign thread; host owner remains usable.")
