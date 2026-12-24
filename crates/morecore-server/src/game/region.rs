@@ -631,6 +631,22 @@ impl Region {
             .any(|actor| actor.id == wire && actor.creator() == creator && actor.feet() == feet)
     }
 
+    /// One request-time direction towards the creator, not an autonomous goal.
+    pub(super) fn regional_follow_plan(
+        &self,
+        wire: i32,
+        creator: PlayerId,
+        now: u64,
+    ) -> Option<(BlockPos, super::passive_fixture::Step)> {
+        let actor = self
+            .passive_actors
+            .iter()
+            .find(|actor| actor.id == wire && actor.creator() == creator && !actor.expired(now))?;
+        let player = &self.players[self.player_index(creator)?];
+        let step = actor.follow_candidates(player.pos).into_iter().flatten().next()?;
+        Some((actor.feet(), step))
+    }
+
     pub(super) fn try_arm_regional_step(
         &mut self,
         wire: i32,

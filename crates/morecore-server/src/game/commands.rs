@@ -6655,15 +6655,30 @@ pub(super) fn run_measured(
                     None => error(g, src, Text::literal("Expected a positive regional chicken ID.")),
                 }
             }
-            (_, ["test-regional-chicken", "spawn"] | ["test-regional-chicken", "remove", _]) => error(
-                g,
-                src,
-                Text::literal("This command requires an in-game operator."),
-            ),
+            (Source::Player(player), ["test-regional-chicken", "approach", wire]) => {
+                match wire.parse::<i32>().ok().filter(|id| *id > 0) {
+                    Some(id) => match g.approach_regional_chicken(player, id) {
+                        Ok(()) => reply(
+                            g,
+                            src,
+                            Text::literal("Queued one regional chicken approach step."),
+                        ),
+                        Err(message) => error(g, src, Text::literal(message)),
+                    },
+                    None => error(g, src, Text::literal("Expected a positive regional chicken ID.")),
+                }
+            }
+            (_, ["test-regional-chicken", "spawn"] | ["test-regional-chicken", "remove" | "approach", _]) => {
+                error(
+                    g,
+                    src,
+                    Text::literal("This command requires an in-game operator."),
+                )
+            }
             _ => error(
                 g,
                 src,
-                Text::literal("Usage: /morecore test-regional-chicken <spawn|remove ID>"),
+                Text::literal("Usage: /morecore test-regional-chicken <spawn|remove ID|approach ID>"),
             ),
         },
         "morecore" if args.first() == Some(&"test-chicken") => match args.as_slice() {

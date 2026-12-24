@@ -1793,6 +1793,26 @@ impl Game {
         Ok(wire)
     }
 
+    /// An opt-in local diagnostic, resolving one cardinal direction from the
+    /// creator position at request time. The existing due-tick gate still
+    /// verifies the session, privilege, ownership, view and landing.
+    fn approach_regional_chicken(&mut self, creator: PlayerId, wire: i32) -> Result<(), &'static str> {
+        self.check_regional_chicken_operator(creator)?;
+        if !self.config.regional_chicken_step_enabled() {
+            return Err("The regional chicken step requires separate explicit opt-in.");
+        }
+        let &(dimension, owner) = self.index.get(&creator).ok_or("Missing creator session.")?;
+        let (from, step) = self.worlds[dimension as usize]
+            .as_ref()
+            .and_then(|world| world.regions.get(owner))
+            .and_then(|region| region.regional_follow_plan(wire, creator, self.tick))
+            .ok_or("No matching regional chicken with a local approach direction.")?;
+        if !self.arm_regional_fixture_step(creator, wire, from, step) {
+            return Err("Unable to queue exactly one regional chicken step.");
+        }
+        Ok(())
+    }
+
     fn admit_stationary_regional_fixture(
         &mut self,
         creator: PlayerId,
@@ -6256,6 +6276,25 @@ mod tests {
                 for _ in 0..20 {
                     game.tick_once(None);
                     assert_eq!(feet(&game, wire), Some(to), "must not walk twice");
+                }
+                assert!(game.approach_regional_chicken(owner, wire + 1).is_err());
+                assert!(game.approach_regional_chicken(observed[0].id, wire).is_err());
+
+                // Actual Play command, one direction computed from the owner.
+                let mut frame = Vec::new();
+                frame.write_varint(PlayC2S::ChatCommand.id(version).unwrap());
+                frame.write_string(&format!("morecore test-regional-chicken approach {wire}"));
+                socket.write_all(&encoder.frame_to_vec(&frame)).await.unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while feet(&game, wire) == Some(to) {
+                    assert!(tokio::time::Instant::now() < deadline, "approach did not move");
+                    game.tick_once(None);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(feet(&game, wire), Some(from), "step towards request-time owner");
+                for _ in 0..20 {
+                    game.tick_once(None);
+                    assert_eq!(feet(&game, wire), Some(from), "no autonomous repeat");
                 }
             }
         }
