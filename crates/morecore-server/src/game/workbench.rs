@@ -1471,6 +1471,9 @@ impl Workbench {
             }
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::MossyCobble) => ("mossy_cobblestone_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Cobble) => ("cobblestone_stairs", 4),
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Granite) => ("granite_stairs", 4),
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Diorite) => ("diorite_stairs", 4),
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Andesite) => ("andesite_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::MossyStoneBricks) => {
                 ("mossy_stone_brick_stairs", 4)
             }
@@ -6934,6 +6937,58 @@ mod tests {
                             expected[27] = Some(item(rough, 1));
                             expected[35] = Some(item(polished, 4));
                             assert_eq!(bench.craft_plan(false).unwrap().backpack, expected);
+                        }
+                        assert_eq!(bench.backpack, backpack);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_rough_stone_stairs_keep_palette_and_debit_six() {
+        for version in ProtocolVersion::ALL {
+            for (rough, stairs, other) in [
+                ("granite", "granite_stairs", "diorite"),
+                ("diorite", "diorite_stairs", "andesite"),
+                ("andesite", "andesite_stairs", "granite"),
+            ] {
+                let canonical = item(stairs, 1).item;
+                assert!(!morecore_data::remap::item_substituted(version, canonical));
+                let wire = morecore_data::remap::item(version, canonical);
+                assert_eq!(
+                    morecore_data::remap::item_from(version, i32::from(wire)),
+                    Some(canonical)
+                );
+                for (cells, valid) in [
+                    ([1, 4, 5, 7, 8, 9], true),
+                    ([3, 5, 6, 7, 8, 9], true),
+                    ([1, 2, 3, 4, 5, 7], false),
+                ] {
+                    for mixed in [false, true] {
+                        let mut backpack = [None; BACKPACK];
+                        backpack[27] = Some(item(rough, 7));
+                        backpack[28] = Some(item(other, 2));
+                        let mut bench = Workbench::for_version(1, BlockPos::new(0, 0, 0), backpack, version);
+                        assert!(bench.pickup(37, 0));
+                        for &cell in &cells[..if mixed { 5 } else { 6 }] {
+                            assert!(bench.pickup(cell, 1));
+                        }
+                        assert!(bench.pickup(37, 0));
+                        if mixed {
+                            assert!(bench.pickup(38, 0));
+                            assert!(bench.pickup(cells[5], 1));
+                            assert!(bench.pickup(38, 0));
+                        }
+                        if valid && !mixed {
+                            assert_eq!(bench.result(), Some(item(stairs, 4)));
+                            let mut expected = backpack;
+                            expected[27] = Some(item(rough, 1));
+                            expected[35] = Some(item(stairs, 4));
+                            assert_eq!(bench.craft_plan(false).unwrap().backpack, expected);
+                        } else {
+                            assert!(bench.result().is_none());
+                            assert!(bench.craft_plan(false).is_none());
                         }
                         assert_eq!(bench.backpack, backpack);
                     }
