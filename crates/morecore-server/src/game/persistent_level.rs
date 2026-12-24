@@ -3772,7 +3772,7 @@ pub fn inspect_pregen_nether_gap(
             return Ok::<_, String>(None);
         };
         let terrain = canonical_import_record_in_dimension(&raw, pos, false, dimension)
-            .map_err(&fail)?
+            .map_err(fail)?
             .ok_or_else(|| fail("terrain is not fully generated".into()))?;
         let document = ChunkNbt::decode_in_dimension(
             &terrain,

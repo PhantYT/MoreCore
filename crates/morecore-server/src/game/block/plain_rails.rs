@@ -197,10 +197,14 @@ mod tests {
                 if Some(p) == unknown {
                     return None;
                 }
-                Some(rails.iter().find(|&&(at, _)| at == p).map_or_else(
-                    || if p.y == 4 { stone } else { BlockState::AIR },
-                    |&(_, state)| state,
-                ))
+                Some(
+                    rails
+                        .iter()
+                        .find(|&&(at, _)| at == p)
+                        .map_or(if p.y == 4 { stone } else { BlockState::AIR }, |&(_, state)| {
+                            state
+                        }),
+                )
             })
         };
         for name in ["powered_rail", "activator_rail"] {
@@ -314,10 +318,14 @@ mod tests {
                 if Some(pos) == missing {
                     return None;
                 }
-                Some(rails.iter().find(|&&(at, _)| at == pos).map_or_else(
-                    || if pos.y == 4 { stone } else { BlockState::AIR },
-                    |&(_, state)| state,
-                ))
+                Some(
+                    rails
+                        .iter()
+                        .find(|&&(at, _)| at == pos)
+                        .map_or(if pos.y == 4 { stone } else { BlockState::AIR }, |&(_, state)| {
+                            state
+                        }),
+                )
             })
         };
         assert_eq!(

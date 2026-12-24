@@ -207,6 +207,72 @@ impl LegacyPositional {
     }
 }
 
+/// Java decoration's WorldgenRandom wrapper around Xoroshiro. The wrapper uses
+/// Java legacy-width draws from the high bits, not XoroshiroRandom::next_bounded.
+#[derive(Clone, Debug)]
+pub struct DecorationRandom(XoroshiroRandom);
+
+impl DecorationRandom {
+    pub fn feature(world_seed: i64, x: i32, z: i32, index: i32, step: i32) -> (i64, Self) {
+        let decoration = Self::decoration_seed(world_seed, x, z);
+        (decoration, Self::from_decoration_seed(decoration, index, step))
+    }
+
+    pub(crate) fn decoration_seed(world_seed: i64, x: i32, z: i32) -> i64 {
+        let mut root = Self(XoroshiroRandom::from_seed(world_seed));
+        let x_factor = root.next_u64() as i64 | 1;
+        let z_factor = root.next_u64() as i64 | 1;
+        i64::from(x)
+            .wrapping_mul(x_factor)
+            .wrapping_add(i64::from(z).wrapping_mul(z_factor))
+            ^ world_seed
+    }
+
+    pub(crate) fn from_decoration_seed(decoration: i64, index: i32, step: i32) -> Self {
+        let feature = decoration
+            .wrapping_add(i64::from(index))
+            .wrapping_add(i64::from(step.wrapping_mul(10_000)));
+        Self(XoroshiroRandom::from_seed(feature))
+    }
+
+    fn next_bits(&mut self, width: u32) -> u32 {
+        (self.0.next_u64() >> (64 - width)) as u32
+    }
+
+    pub(crate) fn next_f32(&mut self) -> f32 {
+        self.next_bits(24) as f32 * (1.0 / (1_u32 << 24) as f32)
+    }
+
+    pub(crate) fn next_f64(&mut self) -> f64 {
+        let high = u64::from(self.next_bits(26)) << 27;
+        let low = u64::from(self.next_bits(27));
+        (high | low) as f64 * (1.0 / (1_u64 << 53) as f64)
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        let hi = i64::from(self.next_bits(32) as i32) << 32;
+        let lo = i64::from(self.next_bits(32) as i32);
+        hi.wrapping_add(lo) as u64
+    }
+
+    pub fn next_bounded(&mut self, bound: i32) -> Option<i32> {
+        if bound <= 0 {
+            return None;
+        }
+        let limit = bound - 1;
+        if bound & limit == 0 {
+            return Some(((i64::from(bound) * i64::from(self.next_bits(31))) >> 31) as i32);
+        }
+        loop {
+            let bits = self.next_bits(31) as i32;
+            let value = bits % bound;
+            if (bits - value).wrapping_add(limit) >= 0 {
+                return Some(value);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,71 +427,5 @@ mod tests {
         assert_eq!(random.next_bounded(0), None);
         assert_eq!(random.next_bounded(i32::MIN), None);
         assert_eq!(random.next_u64(), same.next_u64());
-    }
-}
-
-/// Java decoration's WorldgenRandom wrapper around Xoroshiro. The wrapper uses
-/// Java legacy-width draws from the high bits, not XoroshiroRandom::next_bounded.
-#[derive(Clone, Debug)]
-pub struct DecorationRandom(XoroshiroRandom);
-
-impl DecorationRandom {
-    pub fn feature(world_seed: i64, x: i32, z: i32, index: i32, step: i32) -> (i64, Self) {
-        let decoration = Self::decoration_seed(world_seed, x, z);
-        (decoration, Self::from_decoration_seed(decoration, index, step))
-    }
-
-    pub(crate) fn decoration_seed(world_seed: i64, x: i32, z: i32) -> i64 {
-        let mut root = Self(XoroshiroRandom::from_seed(world_seed));
-        let x_factor = root.next_u64() as i64 | 1;
-        let z_factor = root.next_u64() as i64 | 1;
-        i64::from(x)
-            .wrapping_mul(x_factor)
-            .wrapping_add(i64::from(z).wrapping_mul(z_factor))
-            ^ world_seed
-    }
-
-    pub(crate) fn from_decoration_seed(decoration: i64, index: i32, step: i32) -> Self {
-        let feature = decoration
-            .wrapping_add(i64::from(index))
-            .wrapping_add(i64::from(step.wrapping_mul(10_000)));
-        Self(XoroshiroRandom::from_seed(feature))
-    }
-
-    fn next_bits(&mut self, width: u32) -> u32 {
-        (self.0.next_u64() >> (64 - width)) as u32
-    }
-
-    pub(crate) fn next_f32(&mut self) -> f32 {
-        self.next_bits(24) as f32 * (1.0 / (1_u32 << 24) as f32)
-    }
-
-    pub(crate) fn next_f64(&mut self) -> f64 {
-        let high = u64::from(self.next_bits(26)) << 27;
-        let low = u64::from(self.next_bits(27));
-        (high | low) as f64 * (1.0 / (1_u64 << 53) as f64)
-    }
-
-    pub fn next_u64(&mut self) -> u64 {
-        let hi = i64::from(self.next_bits(32) as i32) << 32;
-        let lo = i64::from(self.next_bits(32) as i32);
-        hi.wrapping_add(lo) as u64
-    }
-
-    pub fn next_bounded(&mut self, bound: i32) -> Option<i32> {
-        if bound <= 0 {
-            return None;
-        }
-        let limit = bound - 1;
-        if bound & limit == 0 {
-            return Some(((i64::from(bound) * i64::from(self.next_bits(31))) >> 31) as i32);
-        }
-        loop {
-            let bits = self.next_bits(31) as i32;
-            let value = bits % bound;
-            if (bits - value).wrapping_add(limit) >= 0 {
-                return Some(value);
-            }
-        }
     }
 }
