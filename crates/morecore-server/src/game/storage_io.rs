@@ -727,6 +727,102 @@ mod tests {
     }
 
     #[test]
+    fn worker_refuses_incomplete_generation_status_until_exact_full_record_exists() {
+        use morecore_nbt::{ReadLimits, read_named, write_named};
+        use morecore_world::{
+            anvil::{Compression, RegionFile, RegionPos},
+            chunk_nbt::{ChunkNbt, ChunkNbtError},
+        };
+
+        // Valid NBT, right location and version; the only admission blocker is
+        // the incomplete status. Do not treat it as either missing or playable.
+        let f = Fixture::new();
+        let dim = Dimension::Overworld;
+        let pos = ChunkPos::new(-1, -1);
+        let generator = generator();
+        let world = WorldDisk::open(&f.0).unwrap();
+        drop(world);
+        fs::create_dir_all(f.0.join("region")).unwrap();
+        let region = RegionPos::from_chunk(pos);
+        let path = f.0.join("region").join(region.file_name());
+        let full = ChunkNbt::from_chunk(generator.generate(pos)).encode().unwrap();
+        let (name, mut document) = read_named(&mut full.as_slice(), ReadLimits::default()).unwrap();
+        document.insert("Status", "minecraft:noise");
+        let mut partial = Vec::new();
+        write_named(&mut partial, &name, &document).unwrap();
+        let mut file = RegionFile::open_or_create(&path, region).unwrap();
+        file.write_chunk(pos, Compression::Uncompressed, 123, &partial)
+            .unwrap();
+        drop(file);
+        let before = fs::read(&path).unwrap();
+
+        let probe = || DiskWork::ProbeSavedTerrain {
+            pos,
+            dimension: dim,
+            default_biome: generator.settings().biome,
+        };
+        let pregen = || DiskWork::PregenChunk {
+            pos,
+            generator: Arc::clone(&generator),
+        };
+        let load = || DiskWork::LoadChunk {
+            pos,
+            dimension: dim,
+            default_biome: generator.settings().biome,
+        };
+        let call = |io: &mut StorageIo, work| {
+            let ticket = io.submit(work).map_err(|e| e.why).unwrap();
+            let done = io.wait().unwrap();
+            assert_eq!(done.ticket, ticket);
+            done.result
+        };
+        let mut io = StorageIo::start(f.0.clone(), 1).unwrap();
+        for work in [probe(), load(), pregen()] {
+            let Err(DiskFailure {
+                error:
+                    WorldDiskError::Chunk(ChunkNbtError::Invalid("Status (only full chunks are supported)")),
+                work: returned,
+            }) = call(&mut io, work)
+            else {
+                panic!("partial generation must not pass the disk worker admission");
+            };
+            assert!(matches!(
+                returned,
+                DiskWork::ProbeSavedTerrain { pos: got, .. }
+                    | DiskWork::LoadChunk { pos: got, .. }
+                    | DiskWork::PregenChunk { pos: got, .. } if got == pos
+            ));
+        }
+        assert!(io.finish().unwrap().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        // Only this test fixture supplies a complete replacement offline.
+        // The worker never promotes or overwrites the incomplete record.
+        let mut file = RegionFile::open_for_update(&path, region).unwrap();
+        file.write_chunk(pos, Compression::Uncompressed, 124, &full)
+            .unwrap();
+        drop(file);
+        let complete = fs::read(&path).unwrap();
+        let mut io = StorageIo::start(f.0.clone(), 1).unwrap();
+        assert!(matches!(
+            call(&mut io, probe()),
+            Ok(DiskReply::SavedTerrain { pos: got, dimension, present: true })
+                if got == pos && dimension == dim
+        ));
+        assert!(matches!(
+            call(&mut io, load()),
+            Ok(DiskReply::Chunk { pos: got, chunk: Some(saved) })
+                if got == pos && saved.has_disk_revision()
+        ));
+        assert!(matches!(
+            call(&mut io, pregen()),
+            Ok(DiskReply::Pregen { created: false })
+        ));
+        assert!(io.finish().unwrap().is_empty());
+        assert_eq!(fs::read(path).unwrap(), complete);
+    }
+
+    #[test]
     fn typed_saved_terrain_probe_returns_missing_present_wrong_dimension_and_corruption() {
         let f = Fixture::new();
         let dim = Dimension::Overworld;
