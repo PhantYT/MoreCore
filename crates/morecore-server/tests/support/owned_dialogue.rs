@@ -34,9 +34,27 @@ pub(crate) fn run_owned_dialogue(requests: [&str; 4]) -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let pins = ["MC_PAPER_JDK21", "MC_PAPER_API", "MC_PAPER_LIBS"]
         .map(|name| std::env::var_os(name).unwrap_or_else(|| panic!("missing {name}")));
-    let mut child = Command::new("python3")
+    let mut command = Command::new("python3");
+    command
         .arg(root.join("tools/plugin-preflight/test-paper-owned-bootstrap.py"))
-        .args(pins)
+        .args(pins);
+    run_fixed_dialogue(command, requests)
+}
+
+/// Test-only API-shaped owned Java fixture, not the pinned genuine Paper test.
+pub(crate) fn run_fixture_dialogue(requests: [&str; 4]) -> Vec<String> {
+    assert_eq!(requests, REQUESTS, "unexpected owned request transcript");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let jdk = std::env::var_os("MC_OWNED_JDK21").expect("missing MC_OWNED_JDK21");
+    let mut command = Command::new("python3");
+    command
+        .arg(root.join("tools/plugin-preflight/test-bukkit-commands-host.py"))
+        .arg(jdk);
+    run_fixed_dialogue(command, requests)
+}
+
+fn run_fixed_dialogue(mut command: Command, requests: [&str; 4]) -> Vec<String> {
+    let mut child = command
         .arg("--command-dialogue")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -85,6 +103,12 @@ mod tests {
         ] {
             assert!(owned_transcript(&bad).is_none());
         }
+    }
+
+    #[test]
+    #[ignore = "requires JDK 21 and uses owned API-shaped fixture classes"]
+    fn owned_fixture_dialogue_matches_exact_outcomes() {
+        assert_eq!(run_fixture_dialogue(REQUESTS), REPLIES);
     }
 
     #[test]

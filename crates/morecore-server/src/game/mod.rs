@@ -5706,6 +5706,7 @@ mod tests {
         Capture,
         SyntheticReplies,
         PaperReplies,
+        OwnedJavaReplies,
         RegionalChickenDenied,
         RegionalChickenStep,
         Snowball,
@@ -5817,7 +5818,9 @@ mod tests {
         let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), &dir).unwrap();
         let deliver = matches!(
             mode,
-            OwnedFixtureMode::SyntheticReplies | OwnedFixtureMode::PaperReplies
+            OwnedFixtureMode::SyntheticReplies
+                | OwnedFixtureMode::PaperReplies
+                | OwnedFixtureMode::OwnedJavaReplies
         );
         let (sent, captured) = crossbeam_channel::bounded(if deliver { 5 } else { 3 });
         game.owned_command_ingress = Some(sent);
@@ -5895,7 +5898,10 @@ mod tests {
                 Handled
             ));
             let mut replies = [(1, Report, Denied), (2, Info, Handled), (3, Report, Handled)];
-            if mode == OwnedFixtureMode::PaperReplies {
+            if matches!(
+                mode,
+                OwnedFixtureMode::PaperReplies | OwnedFixtureMode::OwnedJavaReplies
+            ) {
                 let requests = std::array::from_fn::<_, 4, _>(|index| {
                     if index == 3 {
                         // Retirement is a harness control, never a reply to the fourth Play command.
@@ -5906,7 +5912,12 @@ mod tests {
                     format!("{} {} {role}", index + 1, ingress.label.as_str())
                 });
                 let mut worker = tokio::task::spawn_blocking(move || {
-                    owned_dialogue::run_owned_dialogue(requests.each_ref().map(String::as_str))
+                    let frames = requests.each_ref().map(String::as_str);
+                    if mode == OwnedFixtureMode::OwnedJavaReplies {
+                        owned_dialogue::run_fixture_dialogue(frames)
+                    } else {
+                        owned_dialogue::run_owned_dialogue(frames)
+                    }
                 });
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
                 let actual = loop {
@@ -6764,6 +6775,12 @@ mod tests {
     #[ignore = "requires pinned Paper API, dependency libraries, and JDK 21"]
     async fn owned_command_loopback_delivers_pinned_java_replies() {
         capture_owned_command_loopback(OwnedFixtureMode::PaperReplies).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires JDK 21 and uses owned API-shaped fixture classes, not Paper"]
+    async fn owned_command_loopback_delivers_owned_java_replies() {
+        capture_owned_command_loopback(OwnedFixtureMode::OwnedJavaReplies).await;
     }
 
     async fn regional_stationary_actor_socket(version: ProtocolVersion, departure: RegionalActorDeparture) {

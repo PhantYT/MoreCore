@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 
+if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--command-dialogue"]):
+    raise SystemExit("usage: test-bukkit-commands-host.py JDK [--command-dialogue]")
+dialogue = sys.argv[2:] == ["--command-dialogue"]
 jdk = Path(sys.argv[1]).resolve(strict=True)
 suffix = ".exe" if os.name == "nt" else ""
 here = Path(__file__).resolve().parent
@@ -33,6 +36,70 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-commands-") as director
                 public void setExecutor(Executor executor) { this.executor = executor; }
                 public boolean execute(CommandSender sender, String label, String[] args) {
                     return executor.run(sender, label, args);
+                }
+            }
+        """,
+        "Dialogue.java": r"""
+            import org.bukkit.command.*;
+            import org.bukkit.plugin.*;
+            import java.nio.charset.StandardCharsets;
+            import java.util.*;
+            public final class Dialogue {
+                static void require(boolean value) {
+                    if (!value) throw new AssertionError();
+                }
+                static final class Sender implements CommandSender {
+                    final boolean operator;
+                    int permissionChecks;
+                    String line;
+                    Sender(boolean operator) { this.operator = operator; }
+                    public boolean hasPermission(String perm) {
+                        permissionChecks++;
+                        return operator && perm.equals("vault.admin");
+                    }
+                    public void sendMessage(String text) { line = text; }
+                }
+                public static void main(String[] args) throws Exception {
+                    // Fixed local-only harness, not a general command stream. Reject
+                    // malformed, reordered, extra and overlong requests before dispatch.
+                    String[] requests = {
+                        "1 vault-report guest", "2 vault-info owner",
+                        "3 vault-report owner", "4 vault-report retired"
+                    };
+                    byte[] expected = (String.join("\n", requests) + "\n").getBytes(StandardCharsets.US_ASCII);
+                    byte[] actual = System.in.readNBytes(expected.length + 1);
+                    require(Arrays.equals(expected, actual));
+                    var host = new BukkitCommandsHost(Dialogue.class.getClassLoader());
+                    Plugin plugin = new Plugin() {};
+                    host.stage(plugin, List.of(
+                        new BukkitCommandsHost.Declaration("vault-info", "vault.admin", true),
+                        new BukkitCommandsHost.Declaration("vault-report", "vault.admin", true)));
+                    var invocations = new ArrayList<String>();
+                    for (String label : List.of("vault-info", "vault-report")) {
+                        var command = (PluginCommand) host.forOwner(plugin, label);
+                        require(command.getPlugin() == plugin);
+                        command.setExecutor((source, invoked, tail) -> {
+                            require(Thread.currentThread().getContextClassLoader() == plugin.getClass().getClassLoader());
+                            require(invoked.equals(label) && tail.length == 0);
+                            invocations.add(invoked);
+                            source.sendMessage(invoked + ": owned report");
+                            return true;
+                        });
+                    }
+                    host.publish(plugin);
+                    var outcomes = new ArrayList<String>();
+                    for (int i = 0; i < requests.length; i++) {
+                        String[] fields = requests[i].split(" ");
+                        var sender = new Sender(!fields[2].equals("guest"));
+                        if (fields[2].equals("retired")) host.retire(plugin);
+                        var result = host.dispatch(sender, fields[1], new String[0]);
+                        require(sender.permissionChecks == (i == 3 ? 0 : 1));
+                        require(Objects.equals(sender.line, i == 1 || i == 2 ? fields[1] + ": owned report" : null));
+                        outcomes.add("OWNED " + fields[0] + " " + result.name() + " " + fields[1]);
+                    }
+                    require(invocations.equals(List.of("vault-info", "vault-report")));
+                    require(host.forOwner(plugin, "vault-info") == null);
+                    outcomes.forEach(System.out::println);
                 }
             }
         """,
@@ -162,8 +229,9 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-commands-") as director
         dest.write_text(body, encoding="utf-8")
     subprocess.run([jdk / "bin" / ("javac" + suffix), "-proc:none", "-d", root,
                     here / "BukkitCommandsHost.java", *[root / s for s in source]],
-                   check=True, env=env, timeout=30)
-    subprocess.run([jdk / "bin" / ("java" + suffix), "-cp", root, "Probe"],
+                   check=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
+    subprocess.run([jdk / "bin" / ("java" + suffix), "-cp", root, "Dialogue" if dialogue else "Probe"],
                    check=True, env=env, timeout=15)
-print("PASS Bukkit command ABI subset: staged owner, explicit exposure, permission, scoped callback and revocation.")
-print("PASS Bukkit command scope rechecked after synchronous permission-lifecycle transition; fresh request only.")
+if not dialogue:
+    print("PASS Bukkit command ABI subset: staged owner, explicit exposure, permission, scoped callback and revocation.")
+    print("PASS Bukkit command scope rechecked after synchronous permission-lifecycle transition; fresh request only.")
