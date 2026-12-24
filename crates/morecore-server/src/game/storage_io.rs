@@ -1227,6 +1227,77 @@ mod tests {
     }
 
     #[test]
+    fn pregen_does_not_replace_malformed_chunk_payload_in_a_healthy_region() {
+        use morecore_world::anvil::{Compression, RegionFile, RegionPos};
+
+        let f = Fixture::new();
+        let broken = ChunkPos::new(-1, -1);
+        let missing = ChunkPos::new(-2, -1);
+        let region = RegionPos::from_chunk(broken);
+        assert_eq!(region, RegionPos::from_chunk(missing));
+        let path = f.0.join("region").join(region.file_name());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Anvil framing and the sector map are valid; only the target's
+        // uncompressed NBT is malformed, not the neighboring empty slot.
+        let mut file = RegionFile::open_or_create(&path, region).unwrap();
+        file.write_chunk(broken, Compression::Uncompressed, 123, &[0, 1, 2])
+            .unwrap();
+        let broken_record = file.read_chunk(broken).unwrap().unwrap();
+        assert!(file.read_chunk(missing).unwrap().is_none());
+        drop(file);
+        let original = fs::read(&path).unwrap();
+
+        let generator = generator();
+        let submit = |io: &mut StorageIo, pos| {
+            let ticket = io
+                .submit(DiskWork::PregenChunk {
+                    pos,
+                    generator: Arc::clone(&generator),
+                })
+                .map_err(|error| error.why)
+                .unwrap();
+            let reply = io.wait().unwrap();
+            assert_eq!(reply.ticket, ticket);
+            reply.result
+        };
+        let mut io = StorageIo::start(f.0.clone(), 1).unwrap();
+        assert!(matches!(
+            submit(&mut io, broken),
+            Err(DiskFailure {
+                error: WorldDiskError::Chunk(_),
+                work: DiskWork::PregenChunk { pos, generator: returned },
+            }) if pos == broken && Arc::ptr_eq(&returned, &generator)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(matches!(
+            submit(&mut io, missing),
+            Ok(DiskReply::Pregen { created: true })
+        ));
+        assert!(io.finish().unwrap().is_empty());
+
+        let mut file = RegionFile::open(&path, region).unwrap();
+        assert_eq!(file.read_chunk(broken).unwrap().unwrap(), broken_record);
+        assert!(file.read_chunk(missing).unwrap().is_some());
+        drop(file);
+        let durable = fs::read(&path).unwrap();
+
+        let mut restarted = StorageIo::start(f.0.clone(), 1).unwrap();
+        assert!(matches!(
+            submit(&mut restarted, missing),
+            Ok(DiskReply::Pregen { created: false })
+        ));
+        assert!(matches!(
+            submit(&mut restarted, broken),
+            Err(DiskFailure {
+                error: WorldDiskError::Chunk(_),
+                work: DiskWork::PregenChunk { pos, .. },
+            }) if pos == broken
+        ));
+        assert!(restarted.finish().unwrap().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), durable);
+    }
+
+    #[test]
     fn write_failure_returns_the_original_save_request() {
         let f = Fixture::new();
         let mut io = StorageIo::start(f.0.clone(), 2).unwrap();
