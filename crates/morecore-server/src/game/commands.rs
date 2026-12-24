@@ -483,8 +483,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                         t.argument(slot, "id", Parser::ResourceLocation, true);
                         let entity = t.literal(items, "entity", false);
                         let target = t.server_argument(entity, "target", word, false);
-                        for (slot, _) in ITEM_CONDITION_SLOTS {
-                            let slot = t.literal(target, slot, false);
+                        for slot in item_condition_slot_names() {
+                            let slot = t.literal(target, &slot, false);
                             t.argument(slot, "id", Parser::ResourceLocation, true);
                         }
                         let score = t.literal(branch, "score", false);
@@ -1463,10 +1463,7 @@ fn options<'a>(
                 .collect();
         }
         ("execute", ["if" | "unless", "items", "entity", _]) => {
-            return ITEM_CONDITION_SLOTS
-                .iter()
-                .map(|(name, _)| (*name).to_owned())
-                .collect();
+            return item_condition_slot_names().collect();
         }
         ("execute", ["if" | "unless", "entity"]) => {
             return player_names()
@@ -4311,6 +4308,31 @@ fn item_condition_slot(name: &str) -> Option<EquipmentSlot> {
         .map(|&(_, slot)| slot)
 }
 
+fn item_condition_slot_names() -> impl Iterator<Item = String> {
+    ITEM_CONDITION_SLOTS
+        .into_iter()
+        .map(|(name, _)| name.to_owned())
+        .chain((0..9).map(|slot| format!("hotbar.{slot}")))
+        .chain((0..27).map(|slot| format!("inventory.{slot}")))
+}
+
+fn item_condition_indexed_slot(name: &str) -> Option<usize> {
+    let (band, digits) = name.split_once('.')?;
+    let (offset, limit) = match band {
+        "hotbar" => (0, 9),
+        "inventory" => (9, 27),
+        _ => return None,
+    };
+    if digits.is_empty()
+        || (digits.len() > 1 && digits.starts_with('0'))
+        || !digits.bytes().all(|v| v.is_ascii_digit())
+    {
+        return None;
+    }
+    let index = digits.parse::<usize>().ok().filter(|&v| v < limit)?;
+    super::inventory::window_slot(index + offset)
+}
+
 fn item_condition_count(stack: Option<morecore_protocol::packets::play::ItemStack>, id: u16) -> i32 {
     stack
         .filter(|s| s.item == id && s.count > 0)
@@ -4483,7 +4505,7 @@ fn execute_items(g: &mut Game, src: Source, args: &[&str]) {
             g,
             src,
             Text::literal(
-                "Expected if/unless items entity <player> <equipment slot> <item id>, or items block <x y z> <container slot> <item id>.",
+                "Expected if/unless items entity <player> <equipment|hotbar.N|inventory.N slot> <item id>, or items block <x y z> <container slot> <item id>.",
             ),
         );
         return;
@@ -4492,10 +4514,16 @@ fn execute_items(g: &mut Game, src: Source, args: &[&str]) {
         error(g, src, Text::literal("Expected an exact player name or @s."));
         return;
     }
-    let Some(slot) = item_condition_slot(slot) else {
-        error(g, src, Text::literal("Expected one exact equipment slot."));
+    let equipment = item_condition_slot(slot);
+    let indexed = item_condition_indexed_slot(slot);
+    if equipment.is_none() && indexed.is_none() {
+        error(
+            g,
+            src,
+            Text::literal("Expected one exact equipment, hotbar, or main inventory slot."),
+        );
         return;
-    };
+    }
     let Some(item) = morecore_data::item_by_name(item).filter(|&id| id != morecore_data::AIR_ITEM) else {
         error(
             g,
@@ -4508,7 +4536,13 @@ fn execute_items(g: &mut Game, src: Source, args: &[&str]) {
         error(g, src, tr("argument.entity.notfound.player", Vec::new()));
         return;
     };
-    let count = item_condition_count(g.player(target).inventory.equipment(slot), item);
+    let inventory = &g.player(target).inventory;
+    let stack = if let Some(slot) = equipment {
+        inventory.equipment(slot)
+    } else {
+        indexed.and_then(|slot| inventory.get(slot))
+    };
+    let count = item_condition_count(stack, item);
     reply_counted_condition(g, src, condition, count);
 }
 
@@ -7819,6 +7853,35 @@ mod tests {
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 7)), stone), 7);
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 7)), stick), 0);
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 0)), stone), 0);
+    }
+
+    #[test]
+    fn exact_player_inventory_conditions_map_slots_without_aliasing_other_bands() {
+        let slots: Vec<_> = item_condition_slot_names().collect();
+        assert_eq!(slots.len(), 42);
+        assert_eq!(slots[6], "hotbar.0");
+        assert_eq!(slots[41], "inventory.26");
+        for (prefix, range) in [("hotbar", 36..45), ("inventory", 9..36)] {
+            for (index, window_slot) in range.enumerate() {
+                assert_eq!(
+                    item_condition_indexed_slot(&format!("{prefix}.{index}")),
+                    Some(window_slot)
+                );
+            }
+        }
+        for invalid in [
+            "hotbar.9",
+            "inventory.27",
+            "inventory.*",
+            "hotbar.+1",
+            "hotbar.-1",
+            "hotbar.01",
+            "inventory.",
+            "container.0",
+            "armor.0",
+        ] {
+            assert_eq!(item_condition_indexed_slot(invalid), None);
+        }
     }
 
     #[test]
