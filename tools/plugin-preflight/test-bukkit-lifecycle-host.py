@@ -252,6 +252,28 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                             require(expected.getMessage().contains("quarantined"));
                         }
                         require(events.isEmpty());
+                        // Successful host revocation does not imply completed plugin teardown.
+                        var disableHost = new BukkitLifecycleHost(Probe.class.getClassLoader());
+                        var disableFailure = factory.newInstance(server, description, folder, events, false, true);
+                        var disableSession = disableHost.bind(disableFailure, owner, server, description, folder, scopes);
+                        disableSession.start();
+                        try {
+                            disableSession.stop();
+                            throw new AssertionError("disable did not fail");
+                        } catch (InvocationTargetException expected) {
+                            require("fixed disable failure".equals(expected.getCause().getMessage()));
+                        }
+                        disableSession.stop();
+                        require(events.equals(List.of("stage", "load", "enable", "publish", "revoke", "disable")));
+                        require(thread.getContextClassLoader() == original);
+                        events.clear();
+                        try {
+                            disableHost.bind(replacement, owner, server, description, folder, scopes);
+                            throw new AssertionError("admitted replacement after incomplete disable");
+                        } catch (IllegalStateException expected) {
+                            require(expected.getMessage().contains("quarantined"));
+                        }
+                        require(events.isEmpty());
                         // A separate host with clean scopes still operates normally.
                         var next = host.bind(replacement, owner, server, description, folder, scopes);
                         next.start();

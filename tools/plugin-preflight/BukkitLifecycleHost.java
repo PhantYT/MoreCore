@@ -17,7 +17,7 @@ public final class BukkitLifecycleHost {
     private final Method onLoad;
     private final Method setEnabled;
     private Session active;
-    // A failed host-scope revocation cannot establish that the previous routes are gone.
+    // Failed teardown cannot establish that the previous session is fully retired.
     private boolean quarantined;
 
     public interface Scope {
@@ -66,7 +66,7 @@ public final class BukkitLifecycleHost {
                         Object expectedDescription, File expectedFolder, Scope scope)
             throws ReflectiveOperationException {
         requireHostThread();
-        if (quarantined) throw new IllegalStateException("Bukkit lifecycle host quarantined after failed revocation");
+        if (quarantined) throw new IllegalStateException("Bukkit lifecycle host quarantined after failed teardown");
         if (active != null || !plugin.isInstance(instance) || owner == null ||
             owner == plugin.getClassLoader() || instance.getClass().getClassLoader() != owner ||
             !server.isInstance(expectedServer) || !description.isInstance(expectedDescription) ||
@@ -153,6 +153,8 @@ public final class BukkitLifecycleHost {
             try {
                 if (Boolean.TRUE.equals(isEnabled.invoke(instance))) scoped(setEnabled, false);
             } catch (ReflectiveOperationException | RuntimeException | Error disable) {
+                // The enabled bit does not prove that the disable callback finished.
+                quarantined = true;
                 if (failure == null) throw disable;
                 if (failure != disable) failure.addSuppressed(disable);
             } finally {
