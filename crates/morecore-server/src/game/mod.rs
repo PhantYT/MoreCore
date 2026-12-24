@@ -336,6 +336,7 @@ pub struct TickStats {
     next: usize,
     started: Instant,
     ticks: u64,
+    budget_ticks: u64,
 }
 
 impl TickStats {
@@ -345,6 +346,7 @@ impl TickStats {
             next: 0,
             started: Instant::now(),
             ticks: 0,
+            budget_ticks: 0,
         }
     }
 
@@ -357,6 +359,12 @@ impl TickStats {
         }
         self.next = (self.next + 1) % TICK_STATS_CAPACITY;
         self.ticks += 1;
+        self.budget_ticks += u64::from(d >= TICK);
+    }
+
+    /// Completed ticks at or above the tick budget, and total completed ticks since start.
+    fn lifetime_budget(&self) -> (u64, u64) {
+        (self.budget_ticks, self.ticks)
     }
 
     /// (average, maximum) milliseconds per tick in the current rolling window.
@@ -8268,6 +8276,24 @@ mod tests {
             stats.record(Duration::ZERO);
             assert_eq!(stats.window_budget(), (TICK_STATS_CAPACITY, over));
         }
+    }
+
+    #[test]
+    fn lifetime_tick_budget_keeps_evicted_slow_ticks() {
+        let mut stats = TickStats::new();
+        assert_eq!(stats.lifetime_budget(), (0, 0));
+        stats.record(TICK - Duration::from_nanos(1));
+        assert_eq!(stats.lifetime_budget(), (0, 1));
+        stats.record(TICK);
+        assert_eq!(stats.lifetime_budget(), (1, 2));
+        stats.record(Duration::MAX);
+        assert_eq!(stats.lifetime_budget(), (2, 3));
+        assert_eq!(stats.window_budget(), (3, 2));
+        for _ in 0..TICK_STATS_CAPACITY {
+            stats.record(Duration::ZERO);
+        }
+        assert_eq!(stats.window_budget(), (TICK_STATS_CAPACITY, 0));
+        assert_eq!(stats.lifetime_budget(), (2, TICK_STATS_CAPACITY as u64 + 3));
     }
 
     #[test]

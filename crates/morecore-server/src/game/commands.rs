@@ -6889,6 +6889,7 @@ pub(super) fn run_measured(
         "morecore" if args == ["stats"] => {
             use morecore_types::ProtocolVersion;
             let (samples, over) = g.stats.window_budget();
+            let (lifetime_over, completed) = g.stats.lifetime_budget();
             let (avg, max) = g.stats.mspt();
             let [p50, p95, p99] = g.stats.mspt_percentiles();
             let (chunks, bytes) = g.chunk_stats();
@@ -6905,7 +6906,7 @@ pub(super) fn run_measured(
                 g,
                 src,
                 Text::literal(format!(
-                    "MoreCore stats: {samples} sampled ticks, {over} at or above 50 ms; MSPT avg {avg:.2}, max {max:.2}, p50 {p50:.2}, p95 {p95:.2}, p99 {p99:.2}; {chunks} loaded chunks (~{} KiB terrain); online by protocol: {users}",
+                    "MoreCore stats: {samples} sampled ticks, {over} at or above 50 ms; MSPT avg {avg:.2}, max {max:.2}, p50 {p50:.2}, p95 {p95:.2}, p99 {p99:.2}; {chunks} loaded chunks (~{} KiB terrain); online by protocol: {users}; lifetime tick budget: {lifetime_over}/{completed} at or above 50 ms",
                     bytes / 1024
                 )),
             );
