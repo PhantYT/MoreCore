@@ -531,7 +531,19 @@ mod tests {
                     .unwrap();
                 (record.chunk_after, record.player_before)
             }
-            "player" => {
+            "player" | "both" => {
+                if role == "both" {
+                    world
+                        .replace_retained_chest_image(
+                            POS,
+                            -64,
+                            384,
+                            biome,
+                            record.chunk_before,
+                            record.chunk_nbt(),
+                        )
+                        .unwrap();
+                }
                 replace_persisted_inventory_image(
                     &playerdata,
                     UUID,
@@ -539,7 +551,14 @@ mod tests {
                     record.player_nbt(),
                 )
                 .unwrap();
-                (record.chunk_before, record.player_after)
+                (
+                    if role == "both" {
+                        record.chunk_after
+                    } else {
+                        record.chunk_before
+                    },
+                    record.player_after,
+                )
             }
             _ => panic!("invalid crash fixture participant"),
         };
@@ -592,7 +611,7 @@ mod tests {
             return;
         }
 
-        for role in ["chest", "player"] {
+        for role in ["chest", "player", "both"] {
             let f = Fixture::new();
             let marker = f.record.encode().unwrap();
             let expected = f.publish(&marker);
@@ -633,17 +652,35 @@ mod tests {
                 read_pending(f.root()).unwrap().as_deref(),
                 Some(marker.as_slice())
             );
-            let (expected_chest, expected_player) = if role == "chest" {
-                (f.record.chunk_nbt(), f.before_player.as_slice())
-            } else {
-                (f.before_chest.as_slice(), f.record.player_nbt())
+            let (expected_chest, expected_player, synced_writes) = match role {
+                "chest" => (f.record.chunk_nbt(), f.before_player.as_slice(), 1),
+                "player" => (f.before_chest.as_slice(), f.record.player_nbt(), 1),
+                "both" => (f.record.chunk_nbt(), f.record.player_nbt(), 0),
+                _ => unreachable!(),
             };
             assert_eq!(f.raw_chest(&mut world), expected_chest);
             assert_eq!(f.raw_player(), expected_player);
+
+            // With both writes already durable, recovery should only remove the
+            // marker. Compare whole persisted files, not just decoded NBT.
+            let participant_files = || {
+                let playerpath = f
+                    .root()
+                    .join("playerdata")
+                    .join(format!("{}.dat", crate::profile::uuid_string(UUID)));
+                (
+                    fs::read(f.root().join("region/r.0.0.mca")).unwrap(),
+                    fs::read(playerpath).unwrap(),
+                )
+            };
+            let complete_before_replay = (role == "both").then(participant_files);
             assert_eq!(
                 replay_pending_chest_transfer(&mut world, expected, f.biome).unwrap(),
-                ReplayOutcome { synced_writes: 1 }
+                ReplayOutcome { synced_writes }
             );
+            if let Some(before) = complete_before_replay {
+                assert_eq!(participant_files(), before);
+            }
 
             let final_chest = f.raw_chest(&mut world);
             let final_player = f.raw_player();
