@@ -4788,6 +4788,33 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchCampfire) {
+      if (process.env.MC_PLAIN_CAMPFIRE_MIXED_SOUL === '1') {
+        await receiveFurnaceMaterial('stick', 3, 37, true)
+        await receiveFurnaceMaterial('soul_soil', 1, 38, true)
+        await receiveFurnaceMaterial('stripped_spruce_wood', 1, 39, true)
+        await receiveFurnaceMaterial('birch_log', 1, 40, true)
+        const stageMixed = async (window, correct) => {
+          let live = window
+          for (const [slot, cells] of [[37, [7]], [38, [2, correct ? 4 : 5, 6]], [39, [correct ? 5 : 4]], [40, [8]], [41, [9]]]) {
+            live = await action(live, slot, 0, 0)
+            for (const cell of cells) live = await action(live, cell, 0, 1)
+            if (slot === 37) live = await action(live, slot, 0, 0)
+          }
+          return live
+        }
+        let live = await stageMixed(await open(), false)
+        assert.equal(itemName(live.items[0]), null)
+        await close(await action(live, 0, 1, 0, false))
+        assert.deepEqual(liveState(), { 36: 'oak_log:4', 37: 'stick:3', 38: 'soul_soil:1', 39: 'stripped_spruce_wood:1', 40: 'birch_log:1' })
+        live = await stageMixed(await open(), true)
+        assert.equal(itemName(live.items[0]), 'soul_campfire:1')
+        live = await action(live, 0, 1, 0)
+        await close(await action(live, 0, 1, 0, false))
+        assert.deepEqual(liveState(), { 36: 'oak_log:3', 44: 'soul_campfire:1' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: soul campfire consumes mixed exact logs and soul soil without surplus loss.`)
+        return
+      }
       await receiveFurnaceMaterial('stick', 3, 37, true)
       await receiveFurnaceMaterial('charcoal', 1, 38, true)
       const stage = async (window, correct) => {

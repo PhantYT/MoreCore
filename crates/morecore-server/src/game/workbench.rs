@@ -529,7 +529,7 @@ enum Ingredient {
     CarvedPumpkin,
     Coal,
     Charcoal,
-    OakLog,
+    CampfireLog,
     CoalBlock,
     DriedKelp,
     DriedKelpBlock,
@@ -564,6 +564,30 @@ enum WoodenRecipe {
     Boat,
     Slab,
     Stairs,
+}
+
+// Exact log/wood/stem families admitted by the supported recipes.
+fn campfire_log(name: &str) -> bool {
+    let name = name.strip_prefix("stripped_").unwrap_or(name);
+    let Some((species, form)) = name.rsplit_once('_') else {
+        return false;
+    };
+    match form {
+        "log" | "wood" => matches!(
+            species,
+            "oak"
+                | "spruce"
+                | "birch"
+                | "jungle"
+                | "acacia"
+                | "dark_oak"
+                | "mangrove"
+                | "cherry"
+                | "pale_oak"
+        ),
+        "stem" | "hyphae" => matches!(species, "crimson" | "warped"),
+        _ => false,
+    }
 }
 
 impl Ingredient {
@@ -670,7 +694,7 @@ impl Ingredient {
             "carved_pumpkin" => Some(Self::CarvedPumpkin),
             "coal" => Some(Self::Coal),
             "charcoal" => Some(Self::Charcoal),
-            "oak_log" => Some(Self::OakLog),
+            name if campfire_log(name) => Some(Self::CampfireLog),
             "coal_block" => Some(Self::CoalBlock),
             "dried_kelp" => Some(Self::DriedKelp),
             "dried_kelp_block" => Some(Self::DriedKelpBlock),
@@ -1889,10 +1913,20 @@ impl Workbench {
             }
             CAMPFIRE_MASK
                 if [1, 3, 5].into_iter().all(|index| materials[index] == Some(Stick))
-                    && matches!(materials[4], Some(Ingredient::Coal | Ingredient::Charcoal))
-                    && (6..9).all(|index| materials[index] == Some(Ingredient::OakLog)) =>
+                    && matches!(
+                        materials[4],
+                        Some(Ingredient::Coal | Ingredient::Charcoal | Ingredient::SoulFireBase)
+                    )
+                    && (6..9).all(|index| materials[index] == Some(Ingredient::CampfireLog)) =>
             {
-                ("campfire", 1)
+                (
+                    if materials[4] == Some(Ingredient::SoulFireBase) {
+                        "soul_campfire"
+                    } else {
+                        "campfire"
+                    },
+                    1,
+                )
             }
             m if m.count_ones() == 5
                 && [
@@ -3866,6 +3900,68 @@ mod tests {
             assert_eq!(bench.backpack[29], None);
             assert_eq!(bench.backpack[35], Some(item("campfire", 1)));
             assert!(bench.craft_plan(false).is_none());
+        }
+    }
+
+    #[test]
+    fn mixed_campfire_logs_and_soul_fuels_are_exact_and_conserved() {
+        for (logs, fuel, result) in [
+            (
+                ["oak_log", "stripped_spruce_wood", "warped_stem"],
+                "soul_sand",
+                Some("soul_campfire"),
+            ),
+            (
+                ["dark_oak_wood", "stripped_crimson_hyphae", "birch_log"],
+                "soul_soil",
+                Some("soul_campfire"),
+            ),
+            (
+                ["pale_oak_log", "cherry_wood", "mangrove_log"],
+                "coal",
+                Some("campfire"),
+            ),
+            (["oak_log", "oak_planks", "warped_stem"], "soul_sand", None),
+            (["oak_log", "stripped_spruce_wood", "warped_stem"], "sand", None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            for (slot, name) in (27..30).zip(logs) {
+                backpack[slot] = Some(item(name, 2));
+            }
+            backpack[30] = Some(item("stick", 4));
+            backpack[31] = Some(item(fuel, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (slot, cell) in [(37, 7), (38, 8), (39, 9), (41, 5)] {
+                assert!(bench.pickup(slot, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(slot, 0));
+            }
+            assert!(bench.pickup(40, 0));
+            for cell in [2, 4, 6] {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(40, 0));
+            assert_eq!(bench.result(), result.map(|name| item(name, 1)));
+            if let Some(result) = result {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27..30], logs.map(|name| Some(item(name, 1))));
+                assert_eq!(plan.backpack[30], Some(item("stick", 1)));
+                assert_eq!(plan.backpack[31], Some(item(fuel, 1)));
+                assert_eq!(plan.backpack[35], Some(item(result, 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
+        }
+        for wrong in [
+            "stripped_stripped_oak_log",
+            "bamboo_block",
+            "oak_slab",
+            "oak_planks",
+            "mangrove_roots",
+            "crimson_log",
+        ] {
+            assert!(!campfire_log(wrong), "{wrong}");
         }
     }
 
