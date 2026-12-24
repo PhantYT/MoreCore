@@ -673,6 +673,15 @@ impl WorldDisk {
         // Also fence an exact image: an earlier sync failure may have left
         // the intended replacement visible. Confirm it without rewriting it.
         fence(&self.root)?;
+        let visible = self
+            .load_level()
+            .map_err(|error| LevelDataError::VisibleUnconfirmed(io::Error::other(error)))?;
+        if !visible.is_some_and(|current| current.same_nbt(level)) {
+            return Err(LevelDataError::VisibleUnconfirmed(io::Error::other(
+                "level.dat changed before worker checkpoint confirmation",
+            ))
+            .into());
+        }
         Ok(())
     }
 
@@ -4096,6 +4105,42 @@ mod tests {
             use std::os::unix::fs::MetadataExt;
             let file = path.metadata().unwrap();
             assert_eq!((file.ino(), file.mtime(), file.mtime_nsec()), before);
+        }
+    }
+
+    #[test]
+    fn level_worker_refuses_different_snapshot_at_final_fence() {
+        let level = |time| {
+            LevelData::from_root(
+                String::new(),
+                Compound::new().with("Data", Compound::new().with("Time", time)),
+            )
+            .unwrap()
+        };
+        let requested = level(123i64);
+        let other = level(456i64);
+        for reuse in [false, true] {
+            let f = Fixture::new();
+            let disk = f.open();
+            let path = disk.root().join("level.dat");
+            if reuse {
+                disk.save_level(&requested).unwrap();
+            }
+            let mut observed = None;
+            let result = disk.save_level_with_directory_fence(&requested, |dir| {
+                assert_eq!(dir, disk.root());
+                assert!(LevelData::read(&path).unwrap().same_nbt(&requested));
+                other.write_atomic(&path).unwrap();
+                observed = Some(fs::read(&path).unwrap());
+                Ok(())
+            });
+            assert!(matches!(
+                result,
+                Err(WorldDiskError::Level(LevelDataError::VisibleUnconfirmed(error)))
+                    if error.to_string() == "level.dat changed before worker checkpoint confirmation"
+            ));
+            assert_eq!(fs::read(&path).unwrap(), observed.unwrap());
+            assert!(disk.load_level().unwrap().unwrap().same_nbt(&other));
         }
     }
 
