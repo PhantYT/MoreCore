@@ -637,14 +637,26 @@ impl Region {
         wire: i32,
         creator: PlayerId,
         now: u64,
+        mut in_scope: impl FnMut(BlockPos, BlockPos) -> bool,
     ) -> Option<(BlockPos, super::passive_fixture::Step)> {
         let actor = self
             .passive_actors
             .iter()
             .find(|actor| actor.id == wire && actor.creator() == creator && !actor.expired(now))?;
         let player = &self.players[self.player_index(creator)?];
-        let step = actor.follow_candidates(player.pos).into_iter().flatten().next()?;
-        Some((actor.feet(), step))
+        let from = actor.feet();
+        if !self.regional_step_cell_clear(from) {
+            return None;
+        }
+        actor
+            .follow_candidates(player.pos)
+            .into_iter()
+            .flatten()
+            .find(|&step| {
+                let to = step.destination(from);
+                in_scope(from, to) && self.regional_step_cell_clear(to)
+            })
+            .map(|step| (from, step))
     }
 
     pub(super) fn try_arm_regional_step(
@@ -722,17 +734,20 @@ impl Region {
         {
             return false;
         }
-        let clear = |pos: BlockPos| {
-            let (Some(below), Some(above)) = (pos.y.checked_sub(1), pos.y.checked_add(1)) else {
-                return false;
-            };
-            let block = |y| self.chunks.loaded_terrain_block(BlockPos::new(pos.x, y, pos.z));
-            block(below).is_some_and(|floor| {
-                matches!(floor.block().name, "stone" | "dirt" | "grass_block" | "bedrock")
-            }) && block(pos.y) == Some(BlockState::AIR)
-                && block(above) == Some(BlockState::AIR)
+        self.regional_step_cell_clear(expected.0)
+            && self.regional_step_cell_clear(expected.1)
+            && self.apply_regional_passive_step(id, expected, step, tick)
+    }
+
+    fn regional_step_cell_clear(&self, pos: BlockPos) -> bool {
+        let (Some(below), Some(above)) = (pos.y.checked_sub(1), pos.y.checked_add(1)) else {
+            return false;
         };
-        clear(expected.0) && clear(expected.1) && self.apply_regional_passive_step(id, expected, step, tick)
+        let block = |y| self.chunks.loaded_terrain_block(BlockPos::new(pos.x, y, pos.z));
+        block(below)
+            .is_some_and(|floor| matches!(floor.block().name, "stone" | "dirt" | "grass_block" | "bedrock"))
+            && block(pos.y) == Some(BlockState::AIR)
+            && block(above) == Some(BlockState::AIR)
     }
 
     /// Withdraw this exact actor and return it for visibility revocation by the caller.

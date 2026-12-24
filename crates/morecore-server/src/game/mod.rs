@@ -1805,7 +1805,11 @@ impl Game {
         let (from, step) = self.worlds[dimension as usize]
             .as_ref()
             .and_then(|world| world.regions.get(owner))
-            .and_then(|region| region.regional_follow_plan(wire, creator, self.tick))
+            .and_then(|region| {
+                region.regional_follow_plan(wire, creator, self.tick, |from, to| {
+                    Self::regional_fixture_step_scope(region, creator, from, to)
+                })
+            })
             .ok_or("No matching regional chicken with a local approach direction.")?;
         if !self.arm_regional_fixture_step(creator, wire, from, step) {
             return Err("Unable to queue exactly one regional chicken step.");
@@ -6429,6 +6433,35 @@ mod tests {
                     game.tick_once(None);
                     assert_eq!(feet(&game, wire), Some(from), "no autonomous repeat");
                 }
+
+                // Two local cardinal choices: West is preferred but obstructed.
+                // With both blocked the request must refuse, then select South
+                // after that cell is cleared in this owned fixture.
+                let west = passive_fixture::Step::West.destination(from);
+                let south = passive_fixture::Step::South.destination(from);
+                let set_cell = |game: &mut Game, at, state| {
+                    let (dimension, region) = game.index[&owner];
+                    let world = game.worlds[dimension as usize].as_mut().unwrap();
+                    let region = world.regions.get_mut(region).unwrap();
+                    assert!(region.chunks.set_block(at, state).is_some());
+                };
+                let original = game.player(owner).pos;
+                game.player_mut(owner).pos = [
+                    f64::from(from.x) - 2.5,
+                    f64::from(from.y),
+                    f64::from(from.z) + 1.5,
+                ];
+                let stone = morecore_data::BlockState::parse("stone").unwrap();
+                set_cell(&mut game, west, stone);
+                set_cell(&mut game, south, stone);
+                assert!(game.approach_regional_chicken(owner, wire).is_err());
+                set_cell(&mut game, south, morecore_data::BlockState::AIR);
+                game.approach_regional_chicken(owner, wire).unwrap();
+                game.player_mut(owner).pos = original;
+                game.tick_once(None);
+                assert_eq!(feet(&game, wire), Some(south));
+                game.tick_once(None);
+                assert_eq!(feet(&game, wire), Some(south));
             }
         }
         if matches!(
