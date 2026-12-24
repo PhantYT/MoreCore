@@ -40,6 +40,7 @@ const DATA_GET_FIELDS: &[&str] = &[
     "SelectedItemSlot",
     "playerGameType",
     "Health",
+    "Air",
     "foodLevel",
     "foodSaturationLevel",
     "foodExhaustionLevel",
@@ -3421,6 +3422,7 @@ enum PlayerDataField {
     SelectedSlot,
     GameType,
     Health,
+    Air,
     Food,
     Saturation,
     Exhaustion,
@@ -3454,6 +3456,7 @@ impl PlayerDataField {
             ("SelectedItemSlot", None) => Some(Self::SelectedSlot),
             ("playerGameType", None) => Some(Self::GameType),
             ("Health", None) => Some(Self::Health),
+            ("Air", None) => Some(Self::Air),
             ("foodLevel", None) => Some(Self::Food),
             ("foodSaturationLevel", None) => Some(Self::Saturation),
             ("foodExhaustionLevel", None) => Some(Self::Exhaustion),
@@ -3471,6 +3474,7 @@ impl PlayerDataField {
             Self::SelectedSlot => f64::from(player.inventory.selected()),
             Self::GameType => f64::from(player.game_mode.id()),
             Self::Health => f64::from(player.vitals.snapshot().health),
+            Self::Air => f64::from(player.vitals.air_supply()),
             Self::Food => f64::from(player.vitals.snapshot().food),
             Self::Saturation => f64::from(player.vitals.snapshot().saturation),
             Self::Exhaustion => f64::from(player.vitals.saved_exhaustion()),
@@ -3488,6 +3492,7 @@ impl PlayerDataField {
             Self::SelectedSlot => player.inventory.selected().to_string(),
             Self::GameType => player.game_mode.id().to_string(),
             Self::Health => print_data_decimal(player.vitals.snapshot().health, "f"),
+            Self::Air => format!("{}s", player.vitals.air_supply()),
             Self::Food => player.vitals.snapshot().food.to_string(),
             Self::Saturation => print_data_decimal(player.vitals.snapshot().saturation, "f"),
             Self::Exhaustion => print_data_decimal(player.vitals.saved_exhaustion(), "f"),
@@ -3630,7 +3635,7 @@ fn data_command(g: &mut Game, src: Source, args: &[&str]) {
             g,
             src,
             Text::literal(
-                "Unsupported player data path; choose Pos, Rotation, SelectedItemSlot, playerGameType, Health, foodLevel, foodSaturationLevel, foodExhaustionLevel, XpLevel, XpP, or XpTotal.",
+                "Unsupported player data path; choose Pos, Rotation, SelectedItemSlot, playerGameType, Health, Air, foodLevel, foodSaturationLevel, foodExhaustionLevel, XpLevel, XpP, or XpTotal.",
             ),
         );
         return;
@@ -8176,6 +8181,8 @@ mod tests {
     fn data_conditions_count_only_bounded_runtime_scalar_or_list_paths() {
         for (path, tags, expected) in [
             ("Health", 0, Some(1)),
+            ("Air", 0, Some(1)),
+            ("Air[0]", 0, None),
             ("foodExhaustionLevel", 0, Some(1)),
             ("foodExhaustionLevel[0]", 0, None),
             ("XpTotal", 0, Some(1)),
@@ -8225,6 +8232,9 @@ mod tests {
         assert_eq!(PlayerDataField::parse("Pos[-1]"), Some(Position(Some(2))));
         assert_eq!(PlayerDataField::parse("Rotation[0]"), Some(Rotation(Some(0))));
         assert_eq!(PlayerDataField::parse("Health"), Some(Health));
+        assert_eq!(PlayerDataField::parse("Air"), Some(Air));
+        assert_eq!(PlayerDataField::parse("Air[0]"), None);
+        assert_eq!(PlayerDataField::parse("air"), None);
         assert_eq!(PlayerDataField::parse("foodExhaustionLevel"), Some(Exhaustion));
         assert_eq!(PlayerDataField::parse("foodExhaustionLevel[0]"), None);
         assert_eq!(PlayerDataField::parse("XpTotal"), Some(ExperienceTotal));
