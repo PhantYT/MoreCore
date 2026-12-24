@@ -646,6 +646,13 @@ fn write_edit_estimate(report: &mut String, name: &str, region: &RegionStats, de
         unsampled,
         if region.scan_limit.is_some() { " (scan truncated)" } else { "" },
     ).unwrap();
+    for (reason, (x, z)) in &deep.read_only_full_examples {
+        writeln!(
+            report,
+            "  Sampled inline FULL edit blocker ({reason}): chunk ({x}, {z})."
+        )
+        .unwrap();
+    }
     writeln!(
         report,
         "  Estimate checks restrictions on whole-chunk editing only, not complete terrain decoding, individual block positions or import eligibility."
@@ -766,6 +773,7 @@ struct DeepStats {
     invalid_block_sections: usize,
     matching_geometry: usize,
     read_only: BTreeMap<&'static str, usize>,
+    read_only_full_examples: BTreeMap<&'static str, (i64, i64)>,
     without_edit_blocker: usize,
     edit_unknown: usize,
     external: usize,
@@ -1276,7 +1284,16 @@ fn count_records_with_placeholders(
                     } else {
                         match edit {
                             EditEstimate::AllowedByMetadata => deep.without_edit_blocker += 1,
-                            EditEstimate::ReadOnly(reason) => *deep.read_only.entry(reason).or_insert(0) += 1,
+                            EditEstimate::ReadOnly(reason) => {
+                                *deep.read_only.entry(reason).or_insert(0) += 1;
+                                if matches!(status, ChunkStatus::Full) {
+                                    let position = slot_chunk_coords(coords, slot);
+                                    deep.read_only_full_examples
+                                        .entry(reason)
+                                        .and_modify(|previous| *previous = (*previous).min(position))
+                                        .or_insert(position);
+                                }
+                            }
                             EditEstimate::Unknown => deep.edit_unknown += 1,
                             EditEstimate::NotApplicable => {}
                         }
@@ -3071,12 +3088,12 @@ mod tests {
         let root = Temp::new();
         let original_level = level(&root.0, DATA_VERSION_1_21_11);
         fs::create_dir(root.0.join("region")).unwrap();
-        let path = root.0.join("region/r.0.0.mca");
-        let mut region = vec![0; 11 * SECTOR as usize];
+        let path = root.0.join("region/r.-1.0.mca");
+        let mut region = vec![0; 12 * SECTOR as usize];
         let payload = |x: i32, status: &str| {
             Compound::new()
                 .with("DataVersion", DATA_VERSION_1_21_11)
-                .with("xPos", x)
+                .with("xPos", x - 32)
                 .with("zPos", 0i32)
                 .with("yPos", -4i32)
                 .with("Status", status)
@@ -3084,7 +3101,12 @@ mod tests {
         let mut add = |slot: usize, nbt: Compound| {
             let mut raw = Vec::new();
             morecore_nbt::write_named(&mut raw, "", &nbt).unwrap();
-            set_record(&mut region, slot, slot + 2, 3, &raw)
+            let sector = match slot {
+                1 => 11,
+                9 => 3,
+                _ => slot + 2,
+            };
+            set_record(&mut region, slot, sector, 3, &raw)
         };
         add(0, payload(0, "minecraft:full").with("sections", List::End));
         add(
@@ -3109,6 +3131,13 @@ mod tests {
                 )]),
             ),
         );
+        add(
+            9,
+            payload(9, "minecraft:full").with("sections", List::End).with(
+                "block_entities",
+                List::Compound(vec![Compound::new().with("id", "minecraft:chest")]),
+            ),
+        );
         add(3, payload(3, "minecraft:full")); // Unknown sections shape.
         add(4, payload(4, "minecraft:features"));
         add(5, payload(5, "custom:unrecognized"));
@@ -3123,7 +3152,12 @@ mod tests {
         fs::write(&path, &region).unwrap();
         let report = inspect_deep(&root.0).unwrap();
         assert!(
-            report.contains(r#"2 restricted inline FULL {"block palette metadata": 1, "block_entities": 1}"#)
+            report.contains(r#"3 restricted inline FULL {"block palette metadata": 1, "block_entities": 2}"#)
+        );
+        assert!(report.contains("Sampled inline FULL edit blocker (block_entities): chunk (-31, 0)."));
+        assert!(!report.contains("Sampled inline FULL edit blocker (block_entities): chunk (-23, 0)."));
+        assert!(
+            report.contains("Sampled inline FULL edit blocker (block palette metadata): chunk (-30, 0).")
         );
         assert!(report.contains("1 inline FULL without detected blocker"));
         assert!(report.contains("4 unknown (3 unassessed payloads, 1 unsupported codecs)"));
