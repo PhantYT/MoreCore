@@ -1216,6 +1216,12 @@ impl Workbench {
             {
                 ("ender_eye", 1)
             }
+            m if m.count_ones() == 2
+                && materials.contains(&Some(Ingredient::BlazePowder))
+                && materials.contains(&Some(Ingredient::SlimeBall)) =>
+            {
+                ("magma_cream", 1)
+            }
             CELLS
                 if materials[4] == Some(Ingredient::NetherStar)
                     && [0, 1, 2, 3, 5]
@@ -5578,6 +5584,43 @@ mod tests {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
             }
+        }
+    }
+
+    #[test]
+    fn exact_magma_cream_workbench_matches_personal_recipe_and_debit() {
+        for (second, cells, extra, valid) in [
+            ("slime_ball", [1, 9], false, true),
+            ("slime_ball", [8, 2], false, true),
+            ("slime_ball", [5, 6], true, false),
+            ("blaze_powder", [1, 9], false, false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("blaze_powder", 3));
+            backpack[28] = Some(item(second, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (slot, cell) in [37, 38].into_iter().zip(cells) {
+                assert!(bench.pickup(slot, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(slot, 0));
+            }
+            if extra {
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(3, 1));
+                assert!(bench.pickup(37, 0));
+            }
+            assert_eq!(bench.result(), valid.then(|| item("magma_cream", 1)));
+            if valid {
+                let plan = bench.craft_plan(false).unwrap();
+                let mut expected = backpack;
+                expected[27] = Some(item("blaze_powder", 2));
+                expected[28] = Some(item("slime_ball", 1));
+                expected[35] = Some(item("magma_cream", 1));
+                assert_eq!(plan.backpack, expected);
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+            }
+            assert_eq!(bench.backpack, backpack);
         }
     }
 
