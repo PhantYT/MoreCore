@@ -1907,6 +1907,21 @@ impl Workbench {
             {
                 ("rabbit_stew", 1)
             }
+            // The OrdinaryMushroom class contains only the two literal
+            // mushrooms. Require both distinct IDs, not two of one color.
+            m if m.count_ones() == 3
+                && materials.contains(&Some(Ingredient::Bowl))
+                && materials
+                    .iter()
+                    .filter(|&&material| material == Some(Ingredient::OrdinaryMushroom))
+                    .count()
+                    == 2
+                && self
+                    .exact_material(&materials, |item| item == Ingredient::OrdinaryMushroom)
+                    .is_none() =>
+            {
+                ("mushroom_stew", 1)
+            }
             m if m.count_ones() == 3
                 && [Ingredient::Pumpkin, Ingredient::Egg, Ingredient::Sugar]
                     .into_iter()
@@ -7250,6 +7265,74 @@ mod tests {
             }
             assert_eq!(bench.backpack, backpack);
         }
+    }
+
+    #[test]
+    fn mushroom_stew_workbench_requires_distinct_colors_and_stops_when_output_cannot_fit() {
+        for (mushrooms, cells, extra, room, valid) in [
+            (["brown_mushroom", "red_mushroom"], [1, 5, 9], false, true, true),
+            (["red_mushroom", "brown_mushroom"], [6, 2, 8], false, false, true),
+            (
+                ["brown_mushroom", "brown_mushroom"],
+                [1, 5, 9],
+                false,
+                true,
+                false,
+            ),
+            (["red_mushroom", "red_mushroom"], [1, 5, 9], false, true, false),
+            (["brown_mushroom", "red_mushroom"], [1, 5, 9], true, true, false),
+        ] {
+            let names = [mushrooms[0], mushrooms[1], "bowl"];
+            let mut backpack = [Some(item("stone", 64)); BACKPACK];
+            for (slot, name) in (27..30).zip(names) {
+                backpack[slot] = Some(item(name, 3));
+            }
+            if room {
+                backpack[35] = None;
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (source, cell) in [37, 38, 39].into_iter().zip(cells) {
+                assert!(bench.pickup(source, 0));
+                assert!(bench.pickup(cell, 0));
+            }
+            if extra {
+                assert!(bench.pickup(40, 0));
+                assert!(bench.pickup(3, 1));
+                assert!(bench.pickup(40, 0));
+            }
+            assert_eq!(bench.result(), valid.then(|| item("mushroom_stew", 1)));
+            if valid && room {
+                let plan = bench.craft_plan(false).unwrap();
+                // Three of each means a second craft cannot free an ingredient slot.
+                // The one empty slot can hold just one nonstackable stew.
+                assert_eq!(plan.backpack[27..30], names.map(|name| Some(item(name, 2))));
+                assert_eq!(plan.backpack[35], Some(item("mushroom_stew", 1)));
+                assert_eq!(bench.backpack, backpack);
+                bench.adopt(plan);
+                assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack[27..30], names.map(|name| Some(item(name, 2))));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+                assert!(bench.craft_plan(true).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+        let mut backpack = [Some(item("stone", 64)); BACKPACK];
+        for (slot, name) in (27..30).zip(["brown_mushroom", "red_mushroom", "bowl"]) {
+            backpack[slot] = Some(item(name, 1));
+        }
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        for (source, cell) in [37, 38, 39].into_iter().zip([1, 5, 9]) {
+            assert!(bench.pickup(source, 0));
+            assert!(bench.pickup(cell, 0));
+        }
+        let plan = bench.craft_plan(false).unwrap();
+        assert_eq!(plan.crafts_paid, 1);
+        assert_eq!(
+            plan.backpack[27..30],
+            [None, None, Some(item("mushroom_stew", 1))]
+        );
+        assert_eq!(bench.backpack, backpack);
     }
 
     #[test]
