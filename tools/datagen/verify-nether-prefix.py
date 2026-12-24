@@ -159,6 +159,29 @@ def verify_comparison(stream, validate):
     verify_writes(stream, changes)
 
 
+def match_comparisons(candidate, reference, validate):
+    """Match two exports record for record while validating their shared contract."""
+    class ExactPair:
+        line = 0
+
+        def match(self, actual, expected):
+            self.line += 1
+            if actual != expected:
+                raise ValueError(
+                    f"comparison match: record {self.line} differs: "
+                    f"candidate {actual[:120]!r}, reference {expected[:120]!r}"
+                )
+            return actual
+
+        def readline(self, size):
+            return self.match(candidate.readline(size), reference.readline(size))
+
+        def read(self, size):
+            return self.match(candidate.read(size), reference.read(size))
+
+    verify_comparison(ExactPair(), validate)
+
+
 def comparison_self_test(validate):
     from io import BytesIO
 
@@ -179,13 +202,28 @@ def comparison_self_test(validate):
         rows.append(FOOTER)
         return b"".join(rows)
 
-    changed = {(-1, 8, -256), (0, 9, -256)}
-    writes = (b"run\tlarge\t0\t8\t-256\t1\nwrite\t0\t-1\t8\t-256\n"
+    changed = {(-1, 8, -256), (0, 8, -256), (0, 9, -256)}
+    writes = (b"run\tlarge\t0\t8\t-256\t2\nwrite\t0\t-1\t8\t-256\nwrite\t1\t0\t8\t-256\n"
               b"run\tsmall\t0\t9\t-256\t1\nwrite\t0\t0\t9\t-256\n"
               b"end-comparison\n")
     before, after = raster(set()), raster(changed)
     bundle = COMPARISON + b"before\n" + before + b"after\n" + after + writes
     verify_comparison(BytesIO(bundle), validate)
+    match_comparisons(BytesIO(bundle), BytesIO(bundle), validate)
+    # Both replays are independently valid, but order is part of the match.
+    reordered = bundle.replace(
+        b"write\t0\t-1\t8\t-256\nwrite\t1\t0\t8\t-256\n",
+        b"write\t0\t0\t8\t-256\nwrite\t1\t-1\t8\t-256\n",
+        1,
+    )
+    verify_comparison(BytesIO(reordered), validate)
+    try:
+        match_comparisons(BytesIO(bundle), BytesIO(reordered), validate)
+    except ValueError as exc:
+        if "comparison match: record" not in str(exc):
+            raise
+    else:
+        raise RuntimeError("comparison match accepted different write order")
 
     def rejected(check, data):
         try:
@@ -194,12 +232,15 @@ def comparison_self_test(validate):
             return
         raise RuntimeError("comparison accepted malformed fixture")
 
+    rejected(lambda stream: match_comparisons(stream, BytesIO(COMPARISON), validate), COMPARISON)
+
     for bad in (
         writes.replace(b"run\tlarge", b"run\tsmall", 1),
         writes.replace(b"write\t0", b"write\t1", 1),
         writes.replace(b"0\t9\t-256\nend", b"-1\t8\t-256\nend"),
         writes.replace(b"-1\t8\t-256", b"-17\t8\t-256", 1),
-        writes.replace(b"1\nwrite\t0\t-1\t8\t-256\n", b"0\n", 1),
+        writes.replace(b"2\nwrite\t0\t-1\t8\t-256\nwrite\t1\t0\t8\t-256\n",
+                       b"1\nwrite\t0\t-1\t8\t-256\n", 1),
         writes + b"extra\n",
     ):
         rejected(lambda stream: verify_writes(stream, changed), bad)
@@ -248,6 +289,7 @@ def main():
     source.add_argument("raster", nargs="?", type=Path)
     source.add_argument("--self-test", action="store_true")
     source.add_argument("--comparison", type=Path)
+    source.add_argument("--match-comparison", nargs=2, type=Path, metavar=("CANDIDATE", "REFERENCE"))
     source.add_argument("--comparison-self-test", action="store_true")
     args = parser.parse_args()
     if not __debug__:
@@ -260,6 +302,11 @@ def main():
         elif args.comparison_self_test:
             comparison_self_test(validate)
             print("PASS: Nether debris comparison contract self-test")
+        elif args.match_comparison:
+            candidate, reference = args.match_comparison
+            with candidate.open("rb") as left, reference.open("rb") as right:
+                match_comparisons(left, right, validate)
+            print("PASS: exact Nether debris comparison match (input provenance not verified)")
         elif args.comparison:
             with args.comparison.open("rb") as stream:
                 verify_comparison(stream, validate)
