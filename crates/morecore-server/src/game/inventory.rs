@@ -1050,7 +1050,8 @@ impl Inventory {
         let plan = self.plan_plain_hand(Hand::Main, false)?;
         let bucket = morecore_data::item_by_name("bucket")?;
         morecore_data::item_by_name("milk_bucket")?;
-        (plan.held == ItemStack::new(bucket, 1)).then_some(plan)
+        // plan_plain_hand already bounds the attested held count and damage.
+        (plan.held.item == bucket).then_some(plan)
     }
 
     pub(super) fn commit_cow_milking(&mut self, plan: PlainDropPlan) -> bool {
@@ -1060,7 +1061,17 @@ impl Inventory {
         let Some(milk) = morecore_data::item_by_name("milk_bucket") else {
             return false;
         };
-        self.set_plain(plan.slot, ItemStack::new(milk, 1));
+        let milk = ItemStack::new(milk, 1);
+        if plan.held.count == 1 {
+            self.set_plain(plan.slot, milk);
+        } else {
+            // Reserve room for the exact nonstackable output before debiting one
+            // empty bucket. Refuse rather than spawning a remainder on the ground.
+            if !self.insert_plain_exact(milk) {
+                return false;
+            }
+            self.consume_planned_stack(plan);
+        }
         true
     }
 
@@ -2297,15 +2308,32 @@ mod tests {
     }
 
     #[test]
-    fn exact_cow_milking_requires_singleton_and_refuses_stale_or_replayed_receipt() {
+    fn exact_cow_milking_conserves_stacked_buckets_and_refuses_stale_or_replayed_receipt() {
         let mut inventory = Inventory::default();
         let bucket = ItemStack::new(morecore_data::item_by_name("bucket").unwrap(), 1);
         let milk = ItemStack::new(morecore_data::item_by_name("milk_bucket").unwrap(), 1);
         inventory.set(HOTBAR_START, Some(bucket));
         assert!(inventory.plan_cow_milking().is_none());
-        inventory.set_plain(HOTBAR_START, ItemStack { count: 2, ..bucket });
-        assert!(inventory.plan_cow_milking().is_none());
-        inventory.set_plain(HOTBAR_START, bucket);
+        let two = ItemStack { count: 2, ..bucket };
+        inventory.set_plain(HOTBAR_START, two);
+        let dirt = ItemStack::new(morecore_data::item_by_name("dirt").unwrap(), 64);
+        for slot in search_order().filter(|&slot| slot != HOTBAR_START) {
+            inventory.set_plain(slot, dirt);
+        }
+        let refused = inventory.plan_cow_milking().unwrap();
+        assert!(!inventory.commit_cow_milking(refused));
+        assert_eq!(inventory.main_hand(), Some(two));
+        assert!(
+            search_order()
+                .filter(|&slot| slot != HOTBAR_START)
+                .all(|slot| inventory.get(slot) == Some(dirt))
+        );
+        inventory.set(9, None);
+        let stacked = inventory.plan_cow_milking().unwrap();
+        assert!(inventory.commit_cow_milking(stacked));
+        assert_eq!(inventory.main_hand(), Some(bucket));
+        assert_eq!(inventory.get(9), Some(milk));
+        assert!(!inventory.commit_cow_milking(stacked));
         let stale = inventory.plan_cow_milking().unwrap();
         inventory.select(1);
         inventory.select(0);

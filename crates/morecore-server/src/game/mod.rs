@@ -6364,7 +6364,7 @@ mod tests {
             let position = game.passive_chicken.first().unwrap().position();
             let bucket = morecore_protocol::packets::play::ItemStack::new(
                 morecore_data::item_by_name(if chicken { "wheat_seeds" } else { "bucket" }).unwrap(),
-                1,
+                if chicken { 1 } else { 2 },
             );
             let milk = morecore_protocol::packets::play::ItemStack::new(
                 morecore_data::item_by_name("milk_bucket").unwrap(),
@@ -6528,11 +6528,38 @@ mod tests {
                 assert_eq!(count(&game, ids[0]), 0);
                 assert_eq!(game.passive_chicken.first().unwrap().id, wire);
             } else {
+                let single = morecore_protocol::packets::play::ItemStack { count: 1, ..bucket };
+                let milk_count = |game: &Game, actor| -> i32 {
+                    (9..45)
+                        .filter_map(|slot| game.player(actor).inventory.get(slot))
+                        .filter(|stack| stack.item == milk.item)
+                        .map(|stack| stack.count)
+                        .sum()
+                };
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while game.player(owner).inventory.main_hand() != Some(single) {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "real interaction did not debit one bucket"
+                    );
+                    game.tick_once(None);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(milk_count(&game, owner), 1);
+                assert_eq!(milk_count(&game, ids[0]), 0);
+                assert_eq!(game.player(ids[0]).inventory.main_hand(), Some(bucket));
+                assert_eq!(game.passive_chicken.first().unwrap().id, wire);
+                // After the owner-facing cooldown, the remaining singleton
+                // transforms in place instead of adding a third container.
+                for _ in 0..10 {
+                    game.tick_once(None);
+                }
+                clients[1].0.write_all(&frame).await.unwrap();
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
                 while game.player(owner).inventory.main_hand() != Some(milk) {
                     assert!(
                         tokio::time::Instant::now() < deadline,
-                        "real interaction did not exchange bucket"
+                        "remaining bucket did not exchange"
                     );
                     game.tick_once(None);
                     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -6542,6 +6569,8 @@ mod tests {
                     game.tick_once(None);
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
+                assert_eq!(milk_count(&game, owner), 2);
+                assert_eq!(milk_count(&game, ids[0]), 0);
                 assert_eq!(game.player(owner).inventory.main_hand(), Some(milk));
                 assert_eq!(game.player(ids[0]).inventory.main_hand(), Some(bucket));
                 assert_eq!(game.passive_chicken.first().unwrap().id, wire);
