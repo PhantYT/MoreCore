@@ -709,8 +709,20 @@ async function checkCrossDimensionDeath (server, state, index, enabled) {
     state.bot.chat('/me ' + marker)
     await wait(() => state.messages.some(message => message.includes(marker)),
       'respawn teleport acknowledgement fence not observed')
+    // A second client request after cross-world revival must not replay the
+    // dimension transition, resubmit a teleport, or send a reset of vitals.
+    const restored = [state.respawns.length, state.positions, state.health.length, state.deaths.length]
+    respawn()
+    const replayFence = `cross_respawn_replay_${state.name}_${++state.fence}`
+    state.bot.chat('/me ' + replayFence)
+    await wait(() => state.messages.some(message => message.includes(replayFence)),
+      'living duplicate respawn request fence not observed')
+    assert.deepEqual([state.respawns.length, state.positions, state.health.length, state.deaths.length],
+      restored, 'living duplicate cross-world respawn request produced new packets')
+    assert.equal(state.bot.game.dimension, 'overworld')
+    assert.deepEqual(state.position, expected)
   }
-  console.log(`PASS ${state.version}: cross-dimension death profile=${enabled ? 'opt-in' : 'default-off'}.`)
+  console.log(`PASS ${state.version}: cross-dimension death and living replay guard profile=${enabled ? 'opt-in' : 'default-off'}.`)
 }
 
 try {
