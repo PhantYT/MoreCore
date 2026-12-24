@@ -2722,6 +2722,51 @@ mod tests {
     }
 
     #[test]
+    fn pregen_audit_ignores_resident_terrain_without_a_disk_revision() {
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let target = ChunkPos::new(-1, -1);
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let section = SectionPos::of(target);
+        let region = regions.create();
+        regions.get_mut(region).unwrap().sections.add_ref(section);
+        regions.resolve(1);
+        assert!(io.preload_portal(target, &world).unwrap());
+        let completed = io.io.wait().unwrap();
+        io.apply_result(&mut regions, &world, 1, completed, false)
+            .unwrap();
+        let region = regions.owner_of(section).unwrap();
+        let chunks = &regions.get(region).unwrap().chunks;
+        assert!(chunks.is_loaded(target));
+        assert!(
+            chunks
+                .block(BlockPos::new(-16, 3, -16))
+                .is_some_and(|s| !s.is_air())
+        );
+
+        let path = f.0.join("region/r.-1.-1.mca");
+        assert!(!path.exists());
+        io.pregen.start_audit(target, 1).unwrap();
+        for tick in 2..=10 {
+            io.queue_pregen(&mut regions, &world).unwrap();
+            while io.pregen.pending() > 0 {
+                let completed = io.io.wait().unwrap();
+                io.apply_result(&mut regions, &world, tick, completed, false)
+                    .unwrap();
+            }
+        }
+        let status = io.pregen.status();
+        assert!(
+            status.contains("Pregen audit complete: missing 9, existing 0, pending 0, selected 9/9"),
+            "{status}"
+        );
+        assert!(!path.exists());
+        assert!(regions.get(region).unwrap().chunks.is_loaded(target));
+        io.finish(&mut regions, &world, 11).unwrap();
+    }
+
+    #[test]
     fn pregen_revisits_in_flight_player_read_after_its_section_loses_all_owners() {
         use super::super::world_disk::WorldDisk;
         let f = Fixture::new();
