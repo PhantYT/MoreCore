@@ -6456,12 +6456,25 @@ mod tests {
                 set_cell(&mut game, south, stone);
                 assert!(game.approach_regional_chicken(owner, wire).is_err());
                 set_cell(&mut game, south, morecore_data::BlockState::AIR);
-                game.approach_regional_chicken(owner, wire).unwrap();
+                // Send the fallback request through the same actual Play connection.
+                // Keep the owner offset until the server has consumed the request.
+                socket.write_all(&encoder.frame_to_vec(&frame)).await.unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while feet(&game, wire) == Some(from) {
+                    assert!(tokio::time::Instant::now() < deadline, "fallback did not move");
+                    game.tick_once(None);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(
+                    feet(&game, wire),
+                    Some(south),
+                    "fallback used the unobstructed axis"
+                );
                 game.player_mut(owner).pos = original;
-                game.tick_once(None);
-                assert_eq!(feet(&game, wire), Some(south));
-                game.tick_once(None);
-                assert_eq!(feet(&game, wire), Some(south));
+                for _ in 0..20 {
+                    game.tick_once(None);
+                    assert_eq!(feet(&game, wire), Some(south), "fallback must not repeat");
+                }
             }
         }
         if matches!(
