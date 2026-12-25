@@ -2986,6 +2986,90 @@ mod tests {
     }
 
     #[test]
+    fn pregen_write_precedes_ordinary_view_read_delivered_after_region_merge() {
+        use crate::game::tracker;
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let target = ChunkPos::new(-1, -1);
+        let section = SectionPos::of(target);
+        let mut io = PersistentChunks::start(&f.0, world.dimension, true).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        io.pregen.start(ChunkPos::new(0, 0), 1).unwrap();
+        io.queue_pregen(&mut regions, &world).unwrap();
+        let pregen_ticket = io
+            .pending
+            .iter()
+            .find_map(|(&ticket, pending)| {
+                matches!(pending, Pending::Pregen(pos) if *pos == target).then_some(ticket)
+            })
+            .expect("first pregen coordinate is admitted");
+
+        let original = regions.create();
+        let viewer = tracker::tests::player(1, [-15.5, 4.0, -15.5], 2);
+        regions.get_mut(original).unwrap().add_player(viewer);
+        regions.resolve(1);
+        assert_eq!(regions.owner_of(section), Some(original));
+        io.queue_player_reads(&regions, &world, world.default_biome(), 1)
+            .unwrap();
+        let read_ticket = io
+            .pending
+            .iter()
+            .find_map(|(&ticket, pending)| {
+                matches!(pending, Pending::Load(pos) if *pos == target).then_some(ticket)
+            })
+            .expect("normal viewer queues its own center first");
+
+        // A larger neighboring region absorbs the viewer's claims while both
+        // callbacks are still pending in the coordinator.
+        let adjacent = regions.create();
+        for x in -6..=-2 {
+            regions
+                .get_mut(adjacent)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::new(x, -1));
+        }
+        regions.resolve(2);
+        regions.check();
+        assert_eq!(regions.owner_of(section), Some(adjacent));
+        assert!(regions.get(original).is_none());
+        assert_eq!(regions.get(adjacent).unwrap().player_index(1), Some(0));
+
+        let mut saw_pregen = false;
+        while !io.pending.is_empty() {
+            let done = io.io.wait().unwrap();
+            if done.ticket == pregen_ticket {
+                assert!(matches!(&done.result, Ok(DiskReply::Pregen { created: true })));
+                saw_pregen = true;
+            }
+            if done.ticket == read_ticket {
+                assert!(saw_pregen, "worker publishes the pregen record before reading it");
+                assert!(matches!(
+                    &done.result,
+                    Ok(DiskReply::Chunk { pos, chunk: Some(stored) }) if *pos == target && stored.chunk().pos() == target
+                ));
+            }
+            assert!(!regions.get(adjacent).unwrap().chunks.is_loaded(target));
+            let finished_read = done.ticket == read_ticket;
+            io.apply_result(&mut regions, &world, 3, done, false).unwrap();
+            if finished_read {
+                break;
+            }
+        }
+        assert!(saw_pregen && !io.pending.contains_key(&read_ticket));
+        let region = regions.get_mut(adjacent).unwrap();
+        assert!(region.chunks.is_loaded(target));
+        // A pregen-only fallback would be a read-only air placeholder.
+        assert!(region.chunks.can_edit_block(BlockPos::new(-16, 8, -16), false));
+        assert!(
+            region.chunks.prepare_pregen_save(target).is_none(),
+            "read retained the disk revision"
+        );
+        io.finish(&mut regions, &world, 4).unwrap();
+    }
+
+    #[test]
     fn pregen_checkpoints_a_clean_holder_and_later_edits_follow_its_disk_revision() {
         use super::super::world_disk::WorldDisk;
         use morecore_data::BlockState;
