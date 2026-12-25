@@ -16,7 +16,7 @@ pub fn contact_water(state: BlockState, side: Direction) -> bool {
 }
 
 pub fn product(lava: BlockState, allow_flowing: bool) -> Option<&'static str> {
-    if lava.block().name != "lava" {
+    if !lava.is_valid() || lava.block().name != "lava" {
         return None;
     }
     match lava.get("level")? {
@@ -57,7 +57,11 @@ pub fn basalt_contact(
     lava: BlockState,
     loaded: impl Fn(BlockPos) -> Option<BlockState>,
 ) -> Option<BlockState> {
-    if !horizontal_lava(lava) || loaded(pos.relative(Direction::Down))?.block().name != "soul_soil" {
+    if !horizontal_lava(lava) {
+        return None;
+    }
+    let soil = loaded(pos.relative(Direction::Down)).filter(|state| state.is_valid())?;
+    if soil.block().name != "soul_soil" {
         return None;
     }
     let mut blue_ice = false;
@@ -66,7 +70,7 @@ pub fn basalt_contact(
         if q.chunk() != pos.chunk() {
             return None;
         }
-        let neighbor = loaded(q)?;
+        let neighbor = loaded(q).filter(|state| state.is_valid())?;
         if neighbor.block().name == "water" || super::holds_water(neighbor) {
             return None;
         }
@@ -197,6 +201,46 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn cooling_and_basalt_ignore_invalid_states_without_guessing_terrain() {
+        let p = BlockPos::new(4, 4, 5);
+        let invalid = BlockState(u16::MAX);
+        let lava = BlockState::parse("lava[level=3]").unwrap();
+        let soil = BlockState::default_of("soul_soil").unwrap();
+        let ice = BlockState::default_of("blue_ice").unwrap();
+        let water = BlockState::default_of("water").unwrap();
+        assert_eq!(contact(p, invalid, |_| Some(water), true), None);
+        assert_eq!(contact(p, lava, |_| Some(invalid), true), None);
+        let terrain = |q| {
+            if q == p.relative(Down) {
+                soil
+            } else if q == p.relative(North) {
+                ice
+            } else {
+                BlockState::AIR
+            }
+        };
+        assert_eq!(
+            basalt_contact(p, lava, |q| Some(terrain(q))),
+            BlockState::parse("basalt[axis=y]")
+        );
+        for direction in Direction::ALL {
+            if direction == Direction::Down || CONTACT_FACES.contains(&direction) {
+                assert_eq!(
+                    basalt_contact(p, lava, |q| {
+                        Some(if q == p.relative(direction) {
+                            invalid
+                        } else {
+                            terrain(q)
+                        })
+                    }),
+                    None,
+                    "{direction:?} must not be interpreted as known terrain"
+                );
+            }
+        }
     }
 
     #[test]
