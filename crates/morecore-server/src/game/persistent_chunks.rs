@@ -30,6 +30,8 @@ use super::native_chunk_admission::{
     NativeSaveFence,
 };
 #[cfg(test)]
+use super::world::SimulationPin;
+#[cfg(test)]
 use std::num::NonZeroU64;
 
 #[cfg(test)]
@@ -81,6 +83,11 @@ enum ChestKind {
 enum Pending {
     Load(ChunkPos),
     PortalLoad(ChunkPos),
+    #[cfg(test)]
+    OwnedSavedLoad {
+        pos: ChunkPos,
+        claimed: bool,
+    },
     RestoreProbe {
         player: Option<PlayerId>,
         pos: ChunkPos,
@@ -162,6 +169,8 @@ pub(super) struct PersistentChunks {
     restore_done: FxHashMap<PlayerId, RestoreResult>,
     #[cfg(test)]
     fixture_probe_ack: Option<(Ticket, Option<PlayerId>, ChunkPos, Dimension, bool)>,
+    #[cfg(test)]
+    owned_saved_pin: Option<(Ticket, ChunkPos, SimulationPin)>,
     #[cfg(test)]
     native_fixture_slot: Option<(Ticket, ChunkPos, Option<Completion>)>,
     #[cfg(test)]
@@ -319,6 +328,8 @@ impl PersistentChunks {
             #[cfg(test)]
             fixture_probe_ack: None,
             #[cfg(test)]
+            owned_saved_pin: None,
+            #[cfg(test)]
             native_fixture_slot: None,
             #[cfg(test)]
             native_compute: None,
@@ -441,6 +452,8 @@ impl PersistentChunks {
             match pending {
                 Pending::Load(_) => load += 1,
                 Pending::PortalLoad(_) => portal += 1,
+                #[cfg(test)]
+                Pending::OwnedSavedLoad { .. } => load += 1,
                 Pending::RestoreProbe { .. } => {}
                 #[cfg(test)]
                 Pending::NativeFixtureProbe(_) | Pending::NativeFixtureSave(_) => {}
@@ -836,6 +849,127 @@ impl PersistentChunks {
         Ok(true)
     }
 
+    /// One owned lane, fed only by a consumed durable registry reply.
+    /// No normal view/portal request can install a substitute for this read.
+    #[cfg(test)]
+    fn queue_owned_saved_read(
+        &mut self,
+        regions: &mut Regionizer<Region>,
+        world: &WorldInfo,
+        pos: ChunkPos,
+        tick: u64,
+    ) -> io::Result<Option<Ticket>> {
+        let section = SectionPos::of(pos);
+        if self.chest_fenced()
+            || self.pending.len() >= CAPACITY - READ_BUDGET - WRITE_BUDGET
+            || self.loading.contains(&pos)
+            || self.owned_saved_pin.is_some()
+            || self
+                .pending
+                .values()
+                .any(|p| matches!(p, Pending::OwnedSavedLoad { .. }))
+            || regions
+                .owner_of(section)
+                .and_then(|id| regions.get(id))
+                .is_some_and(|region| region.chunks.is_loaded(pos))
+        {
+            return Ok(None);
+        }
+        let ticket = match self.io.submit(DiskWork::LoadChunk {
+            pos,
+            dimension: world.dimension,
+            default_biome: world.default_biome(),
+        }) {
+            Ok(ticket) => ticket,
+            Err(error) if error.why == SubmitFailure::Busy => return Ok(None),
+            Err(error) => {
+                return Err(io::Error::other(format!(
+                    "saved-only terrain submission: {:?}",
+                    error.why
+                )));
+            }
+        };
+        let owner = regions.owner_of(section).unwrap_or_else(|| regions.create());
+        regions
+            .get_mut(owner)
+            .expect("live region")
+            .sections
+            .add_ref(section);
+        regions.resolve(tick);
+        self.loading.insert(pos);
+        self.pending
+            .insert(ticket, Pending::OwnedSavedLoad { pos, claimed: true });
+        Ok(Some(ticket))
+    }
+
+    #[cfg(test)]
+    fn release_owned_saved_section(regions: &mut Regionizer<Region>, section: SectionPos) -> io::Result<()> {
+        let region = regions
+            .owner_of(section)
+            .and_then(|owner| regions.get_mut(owner))
+            .ok_or_else(|| io::Error::other("saved-only section claim lost its owner"))?;
+        region.sections.remove_ref(section);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn release_ready_owned_saved_pin(&mut self, regions: &mut Regionizer<Region>) -> io::Result<()> {
+        let Some((ticket, pos, pin)) = self.owned_saved_pin.take() else {
+            return Ok(());
+        };
+        let Some(region) = regions
+            .owner_of(SectionPos::of(pos))
+            .and_then(|owner| regions.get_mut(owner))
+        else {
+            self.owned_saved_pin = Some((ticket, pos, pin));
+            return Err(io::Error::other("ready saved-only pin lost its owner"));
+        };
+        if let Err(pin) = region.chunks.release_simulation(pin) {
+            self.owned_saved_pin = Some((ticket, pos, pin));
+            return Err(io::Error::other("ready saved-only pin changed holder"));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn retire_owned_saved_read(
+        &mut self,
+        regions: &mut Regionizer<Region>,
+        ticket: Ticket,
+    ) -> io::Result<bool> {
+        if self
+            .owned_saved_pin
+            .as_ref()
+            .is_some_and(|(ready, _, _)| *ready == ticket)
+        {
+            self.release_ready_owned_saved_pin(regions)?;
+            return Ok(true);
+        }
+        let Some(Pending::OwnedSavedLoad { pos, claimed }) = self.pending.get_mut(&ticket) else {
+            return Ok(false);
+        };
+        if !*claimed {
+            return Ok(false);
+        }
+        Self::release_owned_saved_section(regions, SectionPos::of(*pos))?;
+        *claimed = false;
+        // Keep the worker slot reserved until its actual completion is drained.
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    fn take_owned_saved_pin(&mut self, ticket: Ticket) -> Option<SimulationPin> {
+        if self
+            .owned_saved_pin
+            .as_ref()
+            .is_some_and(|(ready, _, _)| *ready == ticket)
+        {
+            self.owned_saved_pin.take().map(|(_, _, pin)| pin)
+        } else {
+            None
+        }
+    }
+
     pub fn portal_load_failed(&self, pos: ChunkPos) -> bool {
         let now = Instant::now();
         self.failed_portal_loads
@@ -1212,6 +1346,46 @@ impl PersistentChunks {
                 }
                 *reply = Some(work);
             }
+            #[cfg(test)]
+            Pending::OwnedSavedLoad { pos, claimed } => {
+                self.loading.remove(&pos);
+                let section = SectionPos::of(pos);
+                if claimed {
+                    Self::release_owned_saved_section(regions, section)?;
+                }
+                let loaded = match work.result {
+                    Ok(DiskReply::Chunk { pos: returned, chunk })
+                        if returned == pos
+                            && chunk.as_ref().is_none_or(|stored| stored.chunk().pos() == pos) =>
+                    {
+                        chunk
+                    }
+                    Err(fail)
+                        if matches!(fail.work, DiskWork::LoadChunk { pos: requested, dimension, .. }
+                        if requested == pos && dimension == world.dimension) =>
+                    {
+                        return Ok(());
+                    }
+                    _ => return Err(io::Error::other("mismatched saved-only load completion")),
+                };
+                if !claimed || closing {
+                    return Ok(());
+                }
+                if let Some(stored) = loaded {
+                    let region = regions
+                        .owner_of(section)
+                        .and_then(|owner| regions.get_mut(owner))
+                        .ok_or_else(|| io::Error::other("saved-only load lost its current region"))?;
+                    if region.chunks.insert_stored(*stored, tick) {
+                        region.sections.add_ref(section);
+                        let pin = region
+                            .chunks
+                            .pin_simulation(pos)
+                            .ok_or_else(|| io::Error::other("verified stored holder could not be pinned"))?;
+                        self.owned_saved_pin = Some((work.ticket, pos, pin));
+                    }
+                }
+            }
             Pending::Load(pos) | Pending::PortalLoad(pos) => {
                 let portal = matches!(pending, Pending::PortalLoad(_));
                 if portal {
@@ -1429,6 +1603,16 @@ impl PersistentChunks {
                     continue;
                 }
             }
+            #[cfg(test)]
+            if matches!(
+                pending.get(&completion.ticket),
+                Some(Pending::OwnedSavedLoad { .. })
+            ) {
+                // This read-only lane can confirm nothing during emergency
+                // shutdown; ownership is already unavailable.
+                pending.remove(&completion.ticket);
+                continue;
+            }
             let error = match (pending.remove(&completion.ticket), completion.result) {
                 (
                     Some(Pending::Load(pos) | Pending::PortalLoad(pos)),
@@ -1503,6 +1687,8 @@ impl PersistentChunks {
         world: &WorldInfo,
         tick: u64,
     ) -> io::Result<()> {
+        #[cfg(test)]
+        self.release_ready_owned_saved_pin(regions)?;
         // Drain results first, then submit remaining edits (including edits newer than an in-flight
         // snapshot). A failed chunk remains dirty, but must not prevent unrelated chunks from
         // reaching disk or enter a retry loop. A chest fence or unexpected completion still stops us.
@@ -3368,9 +3554,7 @@ mod tests {
         disk.save_chunk(&mut chunk).unwrap();
         let before = fs::read(&path).unwrap();
 
-        // One admitted read. The worker only decodes stored terrain: unlike
-        // portal admission its Missing result is never substituted on receipt.
-        let mut terrain = StorageIo::start_disk(disk, 1).unwrap();
+        let mut terrain = PersistentChunks::start_disk(disk, false).unwrap();
         let mut writer = LevelIo::start(level).unwrap();
         let replace = |writer: &mut LevelIo, positions: Vec<_>| {
             let ticket = writer
@@ -3387,16 +3571,6 @@ mod tests {
                 std::thread::yield_now();
             }
         };
-        let queue_read = |terrain: &mut StorageIo, pos| {
-            terrain
-                .submit(DiskWork::LoadChunk {
-                    pos,
-                    dimension: world.dimension,
-                    default_biome: world.default_biome(),
-                })
-                .map_err(|rejected| rejected.why)
-                .unwrap()
-        };
         let mut regions = Regionizer::<Region>::new(false);
         let owner = regions.create();
         // An unrelated section user remains after this particular claim is
@@ -3405,68 +3579,79 @@ mod tests {
         regions.resolve(1);
         assert!(regions.get(owner).unwrap().chunks.is_empty());
 
-        for retired in [true, false] {
-            let confirmed = replace(&mut writer, vec![target]);
-            let pos = confirmed[0];
-            let claim = SectionPos::of(pos);
-            regions.get_mut(owner).unwrap().sections.add_ref(claim);
-            let ticket = queue_read(&mut terrain, pos);
-            let mut active = Some(claim);
-            let release = |regions: &mut Regionizer<Region>, active: &mut Option<SectionPos>| {
-                let Some(claim) = active.take() else {
-                    return false;
-                };
-                let current = regions.owner_of(claim).expect("live section claim has an owner");
-                regions.get_mut(current).unwrap().sections.remove_ref(claim);
-                true
-            };
+        let confirmed = replace(&mut writer, vec![target]);
+        let retired = terrain
+            .queue_owned_saved_read(&mut regions, &world, confirmed[0], 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(terrain.admitted_depth().0, 1);
+        assert!(replace(&mut writer, vec![]).is_empty());
+        assert!(terrain.retire_owned_saved_read(&mut regions, retired).unwrap());
+        assert!(!terrain.retire_owned_saved_read(&mut regions, retired).unwrap());
 
-            if retired {
-                assert!(replace(&mut writer, vec![]).is_empty());
-                assert!(release(&mut regions, &mut active));
-                assert!(!release(&mut regions, &mut active));
-                regions.resolve(2);
-                assert_eq!(regions.owner_of(section), Some(owner));
+        let poll = |terrain: &mut PersistentChunks, regions: &mut Regionizer<Region>, tick| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while terrain.admitted_depth().0 != 0 {
+                terrain.poll_completions(regions, &world, tick).unwrap();
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
             }
-
-            let completed = terrain.wait().unwrap();
-            assert_eq!(completed.ticket, ticket);
-            let Ok(DiskReply::Chunk {
-                pos: returned,
-                chunk: Some(stored),
-            }) = completed.result
-            else {
-                panic!("exact saved chunk did not decode");
-            };
-            assert_eq!(returned, pos);
-            assert_eq!(stored.chunk().pos(), pos);
-            assert_eq!(stored.chunk().block(0, marker.y, 0), stone);
-            if let Some(claim) = active {
-                let current = regions.owner_of(claim).unwrap();
-                let region = regions.get_mut(current).unwrap();
-                assert!(region.chunks.insert_stored(*stored, 3));
-                region.sections.add_ref(claim);
-                assert!(region.chunks.is_writable(pos));
-                assert_eq!(region.chunks.viewer_count(pos), 0);
-                assert_eq!(region.chunks.block(marker), Some(stone));
-                let pin = region.chunks.pin_simulation(pos).unwrap();
-                assert!(release(&mut regions, &mut active));
-                assert!(!release(&mut regions, &mut active));
-                assert!(replace(&mut writer, vec![]).is_empty());
-                let current = regions.owner_of(claim).unwrap();
-                let region = regions.get_mut(current).unwrap();
-                region.chunks.release_simulation(pin).unwrap();
-                assert_eq!(region.chunks.unload_unused(1000), vec![pos]);
-                region.sections.remove_ref(claim);
-            } else {
-                assert!(regions.get(owner).unwrap().chunks.is_empty());
-            }
-        }
+            regions.resolve(tick);
+        };
+        poll(&mut terrain, &mut regions, 2);
+        assert!(terrain.take_owned_saved_pin(retired).is_none());
+        assert!(regions.get(owner).unwrap().chunks.is_empty());
         regions.get_mut(owner).unwrap().sections.remove_ref(section);
+        regions.resolve(3);
+        assert!(regions.owner_of(section).is_none());
+
+        // The same disk lane now admits a fresh claim with no pre-existing
+        // holder or section owner. A stale cancellation cannot consume it.
+        let confirmed = replace(&mut writer, vec![target]);
+        let active = terrain
+            .queue_owned_saved_read(&mut regions, &world, confirmed[0], 4)
+            .unwrap()
+            .unwrap();
+        assert_ne!(retired, active);
+        assert!(!terrain.retire_owned_saved_read(&mut regions, retired).unwrap());
+        poll(&mut terrain, &mut regions, 5);
+        assert!(terrain.take_owned_saved_pin(retired).is_none());
+        let pin = terrain.take_owned_saved_pin(active).unwrap();
+        assert!(terrain.take_owned_saved_pin(active).is_none());
+        let current = regions.owner_of(section).unwrap();
+        let region = regions.get_mut(current).unwrap();
+        assert!(region.chunks.is_writable(target));
+        assert_eq!(region.chunks.viewer_count(target), 0);
+        assert_eq!(region.chunks.block(marker), Some(stone));
+        assert!(replace(&mut writer, vec![]).is_empty());
+        region.chunks.release_simulation(pin).unwrap();
+        assert_eq!(region.chunks.unload_unused(1000), vec![target]);
+        region.sections.remove_ref(section);
         regions.resolve(1001);
+
+        // A missing disk record must not become flat generated terrain
+        // even though the storage/world profile is non-pregen.
+        let absent = ChunkPos::new(1, 0);
+        let confirmed = replace(&mut writer, vec![absent]);
+        let missing = terrain
+            .queue_owned_saved_read(&mut regions, &world, confirmed[0], 1002)
+            .unwrap()
+            .unwrap();
+        poll(&mut terrain, &mut regions, 1003);
+        assert!(terrain.take_owned_saved_pin(missing).is_none());
+        assert!(replace(&mut writer, vec![]).is_empty());
         regions.check();
         assert_eq!(regions.owner_of(section), None);
-        assert!(terrain.finish().unwrap().is_empty());
+        let confirmed = replace(&mut writer, vec![target]);
+        let closing = terrain
+            .queue_owned_saved_read(&mut regions, &world, confirmed[0], 1004)
+            .unwrap()
+            .unwrap();
+        assert_ne!(closing, missing);
+        terrain.finish(&mut regions, &world, 1005).unwrap();
+        regions.resolve(1005);
+        assert!(regions.owner_of(section).is_none());
+        assert!(replace(&mut writer, vec![]).is_empty());
         writer.finish(metadata).unwrap();
         assert!(open().forced_chunks().unwrap().is_empty());
         assert_eq!(fs::read(path).unwrap(), before);
