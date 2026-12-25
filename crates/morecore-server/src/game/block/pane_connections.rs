@@ -24,23 +24,36 @@ fn ordinary_full_block(name: &str) -> bool {
             | "grass_block"
             | "dirt"
             | "bedrock"
-            | "oak_planks"
-            | "spruce_planks"
-            | "birch_planks"
-            | "jungle_planks"
-            | "acacia_planks"
-            | "dark_oak_planks"
             | "glass"
             | "tinted_glass"
     ) || name.ends_with("_stained_glass")
 }
 
-/// The complete side of a dry double slab is a known full face. Single
-/// slabs never supply a full horizontal face, regardless of half.
-fn full_dry_slab(state: BlockState) -> bool {
-    block_has_tag(state.block_id(), "slabs")
-        && state.get("type") == Some("double")
-        && state.get("waterlogged") == Some("false")
+fn connection(neighbor: BlockState, slab_faces: bool) -> Option<bool> {
+    let name = neighbor.block().name;
+    if is_pane_or_bars(neighbor)
+        || block_has_tag(neighbor.block_id(), "walls")
+        || block_has_tag(neighbor.block_id(), "planks")
+        || ordinary_full_block(name)
+    {
+        return Some(true);
+    }
+    if block_has_tag(neighbor.block_id(), "slabs") {
+        // Single slabs never have a full side. Double slabs remain opt-in.
+        return Some(
+            slab_faces
+                && neighbor.get("type") == Some("double")
+                && neighbor.get("waterlogged") == Some("false"),
+        );
+    }
+    if neighbor.is_air()
+        || matches!(name, "barrier" | "water" | "lava")
+        || block_has_tag(neighbor.block_id(), "leaves")
+        || block_has_tag(neighbor.block_id(), "fences")
+    {
+        return Some(false);
+    }
+    None
 }
 
 /// Neighbors must be supplied in North, East, South, West order. An unknown
@@ -54,14 +67,12 @@ pub(in crate::game) fn connected_pane(
         return None;
     }
     for (side, neighbor) in ["north", "east", "south", "west"].into_iter().zip(neighbors) {
-        let Some(neighbor) = neighbor.filter(|neighbor| neighbor.is_valid()) else {
+        let Some(connect) = neighbor
+            .filter(|neighbor| neighbor.is_valid())
+            .and_then(|state| connection(state, slab_faces))
+        else {
             continue;
         };
-        let name = neighbor.block().name;
-        let connect = is_pane_or_bars(neighbor)
-            || block_has_tag(neighbor.block_id(), "walls")
-            || ordinary_full_block(name)
-            || (slab_faces && full_dry_slab(neighbor));
         let value = if connect { "true" } else { "false" };
         if state.get(side) != Some(value) {
             state = state.with(side, value)?;
@@ -134,6 +145,28 @@ mod tests {
         assert_eq!(connections(connected), [true, false, true, true]);
         assert_eq!(connected.get("waterlogged"), Some("true"));
         assert_eq!(connected.block_id(), initial.block_id());
+    }
+
+    #[test]
+    fn known_planks_connect_but_unmodeled_geometry_does_not_clear_other_arms() {
+        let start = BlockState::parse(
+            "blue_stained_glass_pane[north=false,east=true,south=true,west=true,waterlogged=true]",
+        )
+        .unwrap();
+        let other = block("obsidian");
+        for name in ["crimson_planks", "mangrove_planks", "pale_oak_planks"] {
+            let neighbors = [
+                Some(block(name)),
+                Some(other),
+                Some(BlockState::AIR),
+                Some(block("oak_leaves")),
+            ];
+            let after = legacy(start, neighbors).unwrap();
+            assert_eq!(connections(after), [true, true, false, false]);
+            assert_eq!(after.get("waterlogged"), Some("true"));
+            let disconnected = start.with("east", "false").unwrap();
+            assert!(!connections(legacy(disconnected, neighbors).unwrap())[1]);
+        }
     }
 
     #[test]
