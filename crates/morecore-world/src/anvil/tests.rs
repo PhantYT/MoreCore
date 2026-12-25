@@ -242,6 +242,32 @@ fn anvil_discards_truncated_staged_payload_before_publishing_slot() {
 }
 
 #[test]
+fn anvil_discards_changed_same_length_stage_and_reopens_old_record() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    let mut writer = RegionFile::open_or_create(&path, REGION).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 5, b"original A")
+        .unwrap();
+    let image = std::fs::read(&path).unwrap();
+    let error = writer
+        .write_chunk_with_staging_fence(A, Compression::Uncompressed, 6, b"staged!!!", || {
+            let mut file = OpenOptions::new().write(true).open(&path)?;
+            file.seek(SeekFrom::Start((image.len() + RECORD_HEADER) as u64))?;
+            file.write_all(b"changed!!")?;
+            file.sync_data()
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("staged Anvil record payload changed"));
+    assert_eq!(&std::fs::read(&path).unwrap()[..image.len()], &image);
+    let mut reopened = RegionFile::open(&path, REGION).unwrap();
+    let a = reopened.read_chunk(A).unwrap().unwrap();
+    assert_eq!(a.timestamp, 5);
+    assert_eq!(a.payload, ChunkPayload::Inline(b"original A".to_vec()));
+}
+
+#[test]
 fn anvil_update_and_confirmation_refuse_truncated_neighbor_with_same_header() {
     let dir = Temp::new();
     let path = dir.file(REGION);

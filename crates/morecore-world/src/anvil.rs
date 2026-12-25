@@ -461,6 +461,19 @@ impl RegionFile {
             return Err(invalid("staged Anvil record was truncated before publication"));
         }
 
+        // An intact extent is not proof that its staged bytes survived. Read
+        // back the record on this same handle before publishing the pointer.
+        if self.read_record_header(location)? != (compression, encoded.len(), false) {
+            return Err(invalid("staged Anvil record header changed before publication"));
+        }
+        let mut observed = [0; SECTOR];
+        for expected in encoded.chunks(observed.len()) {
+            self.file.read_exact(&mut observed[..expected.len()])?;
+            if observed[..expected.len()] != *expected {
+                return Err(invalid("staged Anvil record payload changed before publication"));
+            }
+        }
+
         // A backup may have been linked after staging started. Its authoritative
         // slot must still point at the old record, not the staged payload.
         require_unshared_file(&self.file)?;
