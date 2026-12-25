@@ -50,6 +50,7 @@ fn aimed_transition(
         let top = match hit.block().name {
             "stone_slab" | "oak_slab" => match hit.get("type") {
                 Some("top") => 1.0,
+                Some("bottom") if !fill => f64::from(8.0_f32 / 9.0),
                 Some("bottom") => 0.5,
                 _ => return None,
             },
@@ -135,6 +136,25 @@ mod tests {
             aimed_dry_block(eye, 90.0, |q| Some(if q == p { double } else { BlockState::AIR })),
             None
         );
+    }
+
+    #[test]
+    fn lower_slab_drain_reaches_the_water_surface_not_just_the_outline() {
+        let p = BlockPos::new(0, 3, 0);
+        let surface = f64::from(p.y) + f64::from(8.0_f32 / 9.0);
+        let eye = [0.5, surface + 5.0, 0.5];
+        for name in ["stone_slab", "oak_slab"] {
+            let wet = BlockState::parse(&format!("{name}[type=bottom,waterlogged=true]")).unwrap();
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let read = |state| move |q| Some(if q == p { state } else { BlockState::AIR });
+            assert_eq!(aimed_wet_block(eye, 90.0, false, read(wet)), Some((p, dry)));
+            assert_eq!(
+                aimed_wet_block([0.5, eye[1] + 0.01, 0.5], 90.0, false, read(wet)),
+                None
+            );
+            assert_eq!(aimed_dry_block(eye, 90.0, read(dry)), None);
+            assert_eq!(aimed_dry_block([0.5, 8.5, 0.5], 90.0, read(dry)), Some((p, wet)));
+        }
     }
 
     #[test]

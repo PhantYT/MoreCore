@@ -112,7 +112,8 @@ const lilyIceFixture = lilyFrostFixture || process.env.MC_PLAIN_LILY_PADS_ICE ==
 const oakSlabBucketFixture = process.env.MC_PLAIN_WATER_BUCKET_OAK_SLAB === '1'
 const stoneSlabBucketFixture = process.env.MC_PLAIN_WATER_BUCKET_SLAB === '1' || oakSlabBucketFixture
 const oakSlabDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_OAK_SLAB === '1'
-const slabDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SLAB === '1' || oakSlabDrainFixture
+const slabDrainReachFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SLAB_REACH === '1'
+const slabDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SLAB === '1' || oakSlabDrainFixture || slabDrainReachFixture
 const drainSlabName = oakSlabDrainFixture ? 'oak_slab' : 'stone_slab'
 const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
 const tallFlowerFertilizer = process.env.MC_PLAIN_TALL_FLOWER_FERTILIZER === '1'
@@ -2664,8 +2665,8 @@ async function check (server, actor, viewer, enabled) {
     const trigger = () => actor.bot._client.write('use_item', {
       hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 90 }
     })
-    const moveHigh = async support => {
-      const sky = [support.x + 0.5, 6, support.z + 0.5]
+    const moveHigh = async (support, y = 6) => {
+      const sky = [support.x + 0.5, y, support.z + 0.5]
       const before = actor.positions
       actor.bot.chat('/tp ' + sky.join(' '))
       await wait(() => actor.positions > before && equal(actor.position, sky), 'missing slab extraction eye-column teleport')
@@ -2682,6 +2683,16 @@ async function check (server, actor, viewer, enabled) {
     trigger()
     await sendFence()
     assert.ok(exact(slab, true) && filled() === 0, 'horizontal look drained a slab')
+    if (slabDrainReachFixture) {
+      // The first eye is beyond 5 blocks from water. The second is within
+      // water reach, but beyond 5 blocks from the lower slab's outline.
+      await moveHigh(slab, slab.y + 4.4)
+      look(90)
+      trigger()
+      await sendFence()
+      assert.ok(exact(slab, true) && filled() === 0, 'bucket drained slab beyond the water surface reach')
+      await moveHigh(slab, slab.y + 4.1)
+    }
     let authoritativeEmptySync = 0
     actor.bot._client.on('set_slot', packet => {
       if (packet.slot === 38) authoritativeEmptySync++
@@ -2695,6 +2706,9 @@ async function check (server, actor, viewer, enabled) {
     trigger()
     await sendFence()
     assert.ok(exact(slab, !enabled) && filled() === Number(enabled), 'repeat on one slab created an extra filled bucket')
+    if (slabDrainReachFixture) {
+      console.log(`PASS ${actor.version}: lower-slab water-surface reach ${enabled ? 'drains only inside five blocks' : 'remains disabled'}.`)
+    }
     await moveHigh(second)
     look(90)
     trigger()
