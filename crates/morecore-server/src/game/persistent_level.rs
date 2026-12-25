@@ -2978,6 +2978,7 @@ fn create_owned_file_handle(path: &Path, contents: &[u8]) -> io::Result<File> {
 
 /// A configuration is the last import step. Do not expose a writable prefix
 /// under its final name, or overwrite a file left by another operation.
+#[cfg(test)]
 fn publish_import_config(path: &Path, contents: &[u8]) -> io::Result<()> {
     publish_import_config_after_source_check(path, contents, fence_import_destination, || Ok(()))
 }
@@ -4465,19 +4466,43 @@ fn publish_verified_pregen_group(
     before: &ImportLevelSnapshot,
     source_terrain: &[ImportedSourceTerrain],
 ) -> Result<(), String> {
-    let fmt = |e: &dyn std::fmt::Display| e.to_string();
-    verify_group_import_sources(source_terrain).map_err(|e| fmt(&e))?;
-    before.verify(source_level)?;
+    publish_verified_pregen_group_with_fence(
+        destination,
+        group,
+        source_level,
+        before,
+        source_terrain,
+        fence_import_destination,
+    )
+}
+
+fn publish_verified_pregen_group_with_fence(
+    destination: &Path,
+    group: &Path,
+    source_level: &Path,
+    before: &ImportLevelSnapshot,
+    source_terrain: &[ImportedSourceTerrain],
+    fence: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), String> {
     let source = source_level
         .parent()
         .ok_or("source level.dat has no world directory")?;
-    check_terrain_import_layout(source).map_err(|error| fmt(&error))?;
-    let manifest = pregen_group_manifest(group).map_err(|e| fmt(&e))?;
-    publish_pregen_group_marker(group, manifest.as_bytes()).map_err(|e| fmt(&e))?;
-    publish_import_config(&destination.join("morecore.toml"),
+    let recheck_source = || {
+        verify_group_import_sources(source_terrain)?;
+        before.verify(source_level).map_err(io::Error::other)?;
+        check_terrain_import_layout(source)?;
+        Ok(())
+    };
+    recheck_source().map_err(|error: io::Error| error.to_string())?;
+    let manifest = pregen_group_manifest(group).map_err(|error| error.to_string())?;
+    publish_pregen_group_marker(group, manifest.as_bytes()).map_err(|error| error.to_string())?;
+    publish_import_config_after_source_check(
+        &destination.join("morecore.toml"),
         b"[world]\ndimension = \"overworld\"\nmultiworld = true\npersistent = true\ngenerator = \"pregen-only\"\n",
-    ).map_err(|e| fmt(&e))?;
-    Ok(())
+        fence,
+        recheck_source,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Keep the exact bounded source gzip, not just decoded NBT equality. A save
@@ -6837,6 +6862,52 @@ mod tests {
         symlink(&original, &path).unwrap();
         assert!(ImportLevelSnapshot::capture(&path).is_err());
         assert_eq!(fs::read(&original).unwrap(), exact);
+    }
+
+    #[test]
+    fn grouped_import_rechecks_source_after_destination_fence() {
+        let source = Fixture::new();
+        let destination = Fixture::new();
+        let group = destination.0.join(MULTIWORLD_DIRECTORY);
+        let source_level = source.0.join(LEVEL_FILE);
+        let flat = FlatSettings::default();
+        new_level(
+            &flat,
+            flat_profile(&flat, Dimension::Overworld).unwrap(),
+            "before",
+            GameMode::Survival,
+            "fixture-owner",
+            Dimension::Overworld,
+        )
+        .unwrap()
+        .write_atomic(&source_level)
+        .unwrap();
+        let (snapshot, _) = ImportLevelSnapshot::capture(&source_level).unwrap();
+        for (index, dim) in Dimension::ALL.into_iter().enumerate() {
+            let member = group.join(managed_directory(dim));
+            fs::create_dir_all(&member).unwrap();
+            fs::write(member.join(OWNER_FILE), format!("{:032x}", index + 1)).unwrap();
+        }
+
+        let ready = destination.0.join("morecore.toml");
+        let custom = source.0.join("dimensions");
+        let error = publish_verified_pregen_group_with_fence(
+            &destination.0,
+            &group,
+            &source_level,
+            &snapshot,
+            &[],
+            |dir| {
+                assert!(!ready.exists());
+                fence_import_destination(dir)?;
+                fs::create_dir(&custom)?;
+                fs::write(custom.join("new-data"), b"keep original")
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("source dimensions/ is not empty"), "{error}");
+        assert!(!ready.exists());
+        assert_eq!(fs::read(custom.join("new-data")).unwrap(), b"keep original");
     }
 
     #[test]
