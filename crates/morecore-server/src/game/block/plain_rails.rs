@@ -2,6 +2,8 @@
 use morecore_data::BlockState;
 use morecore_types::{BlockPos, Direction};
 
+use super::toggle_use::{ButtonPress, press_button};
+
 const SIDES: [Direction; 4] = [
     Direction::North,
     Direction::South,
@@ -106,7 +108,7 @@ pub(in crate::game) fn reconcile(
 }
 
 /// Only two or three dry, straight, matching rails on stone. Recompute from
-/// adjacent redstone blocks, not old powered bits, so the line cannot latch.
+/// adjacent redstone blocks and active direct switches, not old powered bits.
 pub(in crate::game) fn powered_line(
     seed: BlockPos,
     initial: BlockState,
@@ -160,7 +162,10 @@ pub(in crate::game) fn powered_line(
             if track(state) && !line.iter().any(|&(member, _)| at == member) {
                 return None;
             }
-            if state.block().name == "redstone_block" {
+            if state.block().name == "redstone_block"
+                || (state.block().name == "lever" && state.get("powered") == Some("true"))
+                || press_button(state) == Some(ButtonPress::AlreadyPowered)
+            {
                 powered = true;
             }
             if side.is_horizontal()
@@ -233,6 +238,49 @@ mod tests {
                 None
             );
             assert_eq!(expected(&[(base, off), (second, off)], Some(beyond)), None);
+        }
+    }
+
+    #[test]
+    fn short_rail_line_follows_direct_lever_and_button_press_and_release() {
+        let start = BlockPos::new(6, 8, 6);
+        let end = start.relative(East);
+        let switch = end.relative(North);
+        let stone = BlockState::default_of("stone").unwrap();
+        for name in ["powered_rail", "activator_rail"] {
+            let off = BlockState::parse(&format!(
+                "{name}[shape=east_west,powered=false,waterlogged=false]"
+            ))
+            .unwrap();
+            let on = off.with("powered", "true").unwrap();
+            for switch_name in ["lever", "stone_button", "oak_button"] {
+                let inactive = BlockState::default_of(switch_name)
+                    .unwrap()
+                    .with("powered", "false")
+                    .unwrap();
+                let active = inactive.with("powered", "true").unwrap();
+                let read = |rail, source| {
+                    move |pos: BlockPos| {
+                        Some(if pos == start || pos == end {
+                            rail
+                        } else if pos == switch {
+                            source
+                        } else if pos.y == 7 {
+                            stone
+                        } else {
+                            BlockState::AIR
+                        })
+                    }
+                };
+                assert_eq!(
+                    powered_line(start, off, read(off, active)),
+                    Some(vec![(start, on), (end, on)])
+                );
+                assert_eq!(
+                    powered_line(start, on, read(on, inactive)),
+                    Some(vec![(start, off), (end, off)])
+                );
+            }
         }
     }
 
