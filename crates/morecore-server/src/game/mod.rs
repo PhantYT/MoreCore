@@ -541,6 +541,19 @@ struct PortalTicket {
 const SAVED_TERRAIN_WAIT: Duration = Duration::from_secs(5);
 const SAVED_TERRAIN_QUEUE: usize = 32;
 
+#[cfg(test)]
+enum OwnedTeleportFixture {
+    Requested {
+        id: PlayerId,
+        destination: [f64; 3],
+    },
+    Detached {
+        player: Box<Player>,
+        destination: [f64; 3],
+        arrive_tick: u64,
+    },
+}
+
 struct RestoreJoin {
     request: JoinRequest,
     saved: Box<PlayerData>,
@@ -940,6 +953,8 @@ pub struct Game {
     #[cfg(test)]
     inject_region_tick_fault: Option<fn(&mut Region, &Shared<'_>)>,
     #[cfg(test)]
+    owned_teleport_fixture: Option<OwnedTeleportFixture>,
+    #[cfg(test)]
     tick_regional_passive_fixtures: bool,
     #[cfg(test)]
     owned_command_ingress: Option<crossbeam_channel::Sender<OwnedFixtureIngress>>,
@@ -1087,6 +1102,8 @@ impl Game {
             region_tick_faults: Vec::new(),
             #[cfg(test)]
             inject_region_tick_fault: None,
+            #[cfg(test)]
+            owned_teleport_fixture: None,
             #[cfg(test)]
             tick_regional_passive_fixtures: false,
             #[cfg(test)]
@@ -2930,7 +2947,15 @@ impl Game {
                         self.player_mut(id).inbox.push_back(packet);
                     }
                 }
-                GameEvent::Left(id, reason) => self.remove_player(id, &reason, None),
+                GameEvent::Left(id, reason) => {
+                    #[cfg(test)]
+                    if matches!(&self.owned_teleport_fixture,
+                        Some(OwnedTeleportFixture::Detached { player, .. }) if player.id == id)
+                    {
+                        self.owned_teleport_fixture = None;
+                    }
+                    self.remove_player(id, &reason, None);
+                }
                 GameEvent::Console(line) => commands::run(self, commands::Source::Console, &line),
                 GameEvent::PinnedVaultInfo(source, response) => {
                     commands::pinned_vault_reply(self, source, response)
@@ -2943,6 +2968,8 @@ impl Game {
             }
         }
 
+        #[cfg(test)]
+        self.admit_owned_teleport_fixture();
         TickTiming::advance(&mut timing, TickPhase::PlayerIoAndClock);
         if let Some(io) = &mut self.player_io {
             let ready = match io.advance() {
@@ -3111,6 +3138,8 @@ impl Game {
             return;
         }
 
+        #[cfg(test)]
+        self.detach_owned_teleport_fixture();
         TickTiming::advance(&mut timing, TickPhase::Flush);
         if self.tick % 600 == 0 {
             self.broadcast_latency();
@@ -3128,6 +3157,140 @@ impl Game {
                 p.conn.flush();
             }
         }
+    }
+
+    /// Owned MT-8 fixture only. Normal commands retain their existing contract.
+    /// The coordinator owns the noncopyable player across exactly one barrier.
+    #[cfg(test)]
+    fn detach_owned_teleport_fixture(&mut self) {
+        use morecore_protocol::packets::play::ForgetChunk;
+        let Some(OwnedTeleportFixture::Requested { id, destination }) = &self.owned_teleport_fixture else {
+            return;
+        };
+        let (id, destination) = (*id, *destination);
+        self.owned_teleport_fixture = None;
+        if self.config.persistent_world
+            || self.config.pregen_only
+            || self.config.single_region
+            || self.player_io.is_some()
+            || !destination.iter().all(|coordinate| coordinate.is_finite())
+        {
+            return;
+        }
+        let Some(arrive_tick) = self.tick.checked_add(1) else {
+            return;
+        };
+        let Some(&(Dimension::Overworld, source)) = self.index.get(&id) else {
+            return;
+        };
+        let world = self.worlds[Dimension::Overworld as usize]
+            .as_mut()
+            .expect("source world");
+        let target = SectionPos::of(ChunkPos::from_block_coords(destination[0], destination[2]));
+        if world.regions.owner_of(target).is_none_or(|owner| owner == source) {
+            return;
+        }
+        let ctx = Shared {
+            config: &self.config,
+            world: &world.info,
+            tick: self.tick,
+            encoder: self.encoder,
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let region = world.regions.get_mut(source).expect("indexed source region");
+        let original = &region.players[region.player_index(id).expect("indexed player")];
+        if original.removed || original.conn.is_closed() || original.awaiting_teleport.is_some() {
+            return;
+        }
+        let mut chunks: Vec<_> = original.view.sent.iter().copied().collect();
+        chunks.sort_unstable();
+        let source_entities: Vec<_> = region
+            .players
+            .iter()
+            .filter(|p| p.viewers.contains(&id))
+            .map(|p| p.entity_id)
+            .collect();
+        let mut player = region.remove_player(&ctx, id).expect("checked source player");
+        self.index.remove(&id);
+        player.inbox.clear();
+        if !source_entities.is_empty() {
+            player.conn.send(&RemoveEntities { ids: source_entities });
+        }
+        for pos in chunks {
+            player.conn.send(&ForgetChunk { x: pos.x, z: pos.z });
+        }
+        player.conn.flush();
+        self.owned_teleport_fixture = Some(OwnedTeleportFixture::Detached {
+            player: Box::new(player),
+            destination,
+            arrive_tick,
+        });
+    }
+
+    /// Run after dequeue so a leave cancels and old packets cannot be replayed
+    /// into a newly visible destination session.
+    #[cfg(test)]
+    fn admit_owned_teleport_fixture(&mut self) {
+        use morecore_protocol::packets::play::SetCenterChunk;
+        let Some(OwnedTeleportFixture::Detached { arrive_tick, .. }) = &self.owned_teleport_fixture else {
+            return;
+        };
+        if self.tick < *arrive_tick {
+            return;
+        }
+        let Some(OwnedTeleportFixture::Detached {
+            player,
+            destination,
+            arrive_tick,
+        }) = self.owned_teleport_fixture.take()
+        else {
+            unreachable!("detached fixture checked")
+        };
+        if self.tick != arrive_tick || player.conn.is_closed() {
+            return;
+        }
+        let world = self.worlds[Dimension::Overworld as usize]
+            .as_mut()
+            .expect("destination world");
+        let mut player = *player;
+        player.removed = false;
+        player.pos = destination;
+        player.on_ground = false;
+        player.viewers.clear();
+        player.visibility_moved = true;
+        player.metadata_dirty = true;
+        player.sent = player::SentPosition {
+            pos: player::quantize(destination),
+            ..Default::default()
+        };
+        player.movement_raw = None;
+        player.swings.clear();
+        player.block_ack = None;
+        let center = player.chunk();
+        let radius = player.view_radius(self.config.view_distance);
+        player.view = ChunkView::new(center, radius);
+        player.claim = claim_of(center, radius);
+        let id = player.id;
+        let yaw = player.yaw;
+        let pitch = player.pitch;
+        let owner = world.add_player(player);
+        let ctx = Shared {
+            config: &self.config,
+            world: &world.info,
+            tick: self.tick,
+            encoder: self.encoder,
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let region = world.regions.get_mut(owner).expect("destination player");
+        let index = region.player_index(id).expect("destination player indexed");
+        region.teleport(&ctx, index, destination, yaw, pitch);
+        region.players[index].conn.send(&SetCenterChunk {
+            x: center.x,
+            z: center.z,
+        });
+        self.index.insert(id, (Dimension::Overworld, owner));
     }
 
     fn advance_regional_passive_fixtures(&mut self) {
@@ -5435,6 +5598,146 @@ mod tests {
                 .all(|(&pos, prior)| read_slot(pos).as_ref() == Some(prior))
         );
         assert_eq!(std::fs::read(&path).unwrap(), persisted);
+    }
+
+    #[test]
+    fn owned_distant_teleport_crosses_tick_barrier_once_or_cancels_on_leave() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{
+            access::AccessControl,
+            outbound::{ConnState, Outbound, PlayerConn},
+            status::StatusStatic,
+        };
+        use morecore_data::packets::PlayS2C;
+        use morecore_protocol::{Reader, packets::play::ItemStack};
+
+        for leave in [false, true] {
+            let dir =
+                std::env::temp_dir().join(format!("morecore-two-phase-tp-{:032x}", rand::random::<u128>()));
+            std::fs::create_dir(&dir).unwrap();
+            let mut props = Properties::default();
+            props.fill_defaults();
+            let mut config = ServerConfig::from_parts(&dir, &props, &CoreFile::default()).unwrap();
+            config.online_mode = false;
+            config.single_region = false;
+            let config = Arc::new(config);
+            let (events_tx, events_rx) = crossbeam_channel::unbounded();
+            let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+            let net = NetShared::new(
+                config.clone(),
+                events_tx.clone(),
+                StatusStatic {
+                    motd: Text::literal("test"),
+                    max_players: 1,
+                    hide_online_players: false,
+                    favicon: None,
+                },
+                access,
+            )
+            .unwrap();
+            let (shutdown, _) = watch::channel(false);
+            let mut game = Game::new(config, Arc::new(net), events_rx, shutdown, &dir).unwrap();
+            let destination = [1024.5, 4.0, 0.5];
+            let mut player = tracker::tests::player(7, [0.5, 4.0, 0.5], 2);
+            let uuid = player.profile.uuid;
+            let entity = player.entity_id;
+            let item = ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 3);
+            player.inventory.set_known(36, Some(item));
+            let (wire, mut outbound) = tokio::sync::mpsc::unbounded_channel();
+            let version = ProtocolVersion::V1_21_11;
+            player.conn = PlayerConn::new(wire, Arc::new(ConnState::new()), version, 1 << 20);
+            let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+            let origin = SectionPos::of(player.chunk());
+            let target = SectionPos::of(ChunkPos::from_block_coords(destination[0], destination[2]));
+            for section in [origin, target] {
+                let owner = world.regions.create();
+                world.regions.get_mut(owner).unwrap().sections.add_ref(section);
+            }
+            world.regions.resolve(0);
+            let source = world.add_player(player);
+            game.index.insert(7, (Dimension::Overworld, source));
+            let owners = |game: &Game| -> Vec<_> {
+                game.worlds[Dimension::Overworld as usize]
+                    .as_ref()
+                    .unwrap()
+                    .regions
+                    .iter()
+                    .filter(|(_, region)| region.player_index(7).is_some())
+                    .map(|(owner, _)| owner)
+                    .collect()
+            };
+            let mut positions = || -> Vec<_> {
+                let mut teleports = Vec::new();
+                while let Ok(message) = outbound.try_recv() {
+                    let Outbound::Packet(bytes) = message else {
+                        continue;
+                    };
+                    let mut reader = Reader::new(&bytes);
+                    if Some(reader.varint().unwrap()) == PlayS2C::Position.id(version) {
+                        let id = reader.varint().unwrap();
+                        let position = std::array::from_fn(|_| {
+                            f64::from_be_bytes(reader.bytes(8).unwrap().try_into().unwrap())
+                        });
+                        teleports.push((id, position));
+                    }
+                }
+                teleports
+            };
+            game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested { id: 7, destination });
+            assert_eq!(owners(&game), [source]);
+            game.tick_once(None);
+            assert!(owners(&game).is_empty());
+            assert!(!game.index.contains_key(&7));
+            assert!(matches!(
+                &game.owned_teleport_fixture,
+                Some(OwnedTeleportFixture::Detached { player, arrive_tick, .. })
+                    if player.id == 7 && *arrive_tick == game.tick + 1
+            ));
+            assert!(
+                positions().is_empty(),
+                "destination position cannot be published in source tick"
+            );
+            let confirm = |id| {
+                GameEvent::Packet(
+                    7,
+                    command_timing::QueuedPacket::Ordinary(PlayPacket::ConfirmTeleport { id }),
+                )
+            };
+            events_tx.send(confirm(1)).unwrap(); // stale even though it guesses the next sequence
+            if leave {
+                events_tx
+                    .send(GameEvent::Left(7, "fixture disconnected between ticks".into()))
+                    .unwrap();
+            }
+            game.tick_once(None);
+            assert!(game.owned_teleport_fixture.is_none());
+            if leave {
+                assert!(owners(&game).is_empty());
+                assert!(!game.index.contains_key(&7));
+                assert!(positions().is_empty());
+            } else {
+                let owner = game.index[&7].1;
+                assert_eq!(owners(&game), [owner]);
+                assert_ne!(owner, source);
+                let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                assert_eq!(world.regions.owner_of(target), Some(owner));
+                let arrived = game.player(7);
+                assert_eq!(
+                    (arrived.pos, arrived.profile.uuid, arrived.entity_id),
+                    (destination, uuid, entity)
+                );
+                assert_eq!(arrived.inventory.get(36), Some(item));
+                assert_eq!(arrived.awaiting_teleport, Some((1, game.tick)));
+                assert_eq!(positions(), [(1, destination)]);
+                events_tx.send(confirm(1)).unwrap();
+                game.tick_once(None);
+                assert!(game.player(7).awaiting_teleport.is_none());
+                assert_eq!(owners(&game), [owner]);
+                assert!(positions().is_empty());
+            }
+            drop(game);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
