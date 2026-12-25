@@ -48,6 +48,9 @@ fn solid_cover(cover: BlockState) -> bool {
             | "cracked_stone_bricks"
             | "chiseled_stone_bricks"
             | "smooth_stone"
+            | "sand"
+            | "red_sand"
+            | "gravel"
             | "sandstone"
             | "chiseled_sandstone"
             | "cut_sandstone"
@@ -173,6 +176,23 @@ mod tests {
             }
         }
         assert_eq!(replacement(path, None), None);
+    }
+
+    #[test]
+    fn resting_sand_and_gravel_cover_path_and_farmland() {
+        let path = BlockState::default_of("dirt_path").unwrap();
+        let farm = BlockState::parse("farmland[moisture=7]").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        for name in ["sand", "red_sand", "gravel"] {
+            let cover = BlockState::default_of(name).unwrap();
+            assert_eq!(replacement(Some(path), Some(cover)), Some(dirt));
+            assert_eq!(farmland_replacement(farm, Some(cover)), Some(dirt));
+        }
+        for name in ["suspicious_sand", "suspicious_gravel", "sandstone_slab"] {
+            let cover = BlockState::default_of(name).unwrap();
+            assert_eq!(replacement(Some(path), Some(cover)), None);
+            assert_eq!(farmland_replacement(farm, Some(cover)), None);
+        }
     }
 
     #[test]
