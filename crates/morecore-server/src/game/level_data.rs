@@ -266,7 +266,7 @@ impl LevelData {
         path: &Path,
         fence: impl FnOnce(&Path) -> io::Result<()>,
     ) -> Result<(), LevelDataError> {
-        self.replace_synced_file(path)?;
+        let synced = self.replace_synced_file_held(path)?;
         if let Some(parent) = path.parent() {
             let dir = if parent.as_os_str().is_empty() {
                 Path::new(".")
@@ -282,11 +282,28 @@ impl LevelData {
                 "level.dat changed before atomic replacement confirmation",
             )));
         }
+        #[cfg(unix)]
+        if let Some(synced) = synced {
+            use std::os::unix::fs::MetadataExt;
+            let held = synced.metadata().map_err(LevelDataError::VisibleUnconfirmed)?;
+            let named = regular_level_file(path).map_err(LevelDataError::VisibleUnconfirmed)?;
+            if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+                return Err(LevelDataError::VisibleUnconfirmed(io::Error::other(
+                    "level.dat was replaced before atomic replacement confirmation",
+                )));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = synced;
         Ok(())
     }
 
     // Managed checkpoints separate replacement from the directory durability acknowledgment.
     pub(super) fn replace_synced_file(&self, path: &Path) -> Result<(), LevelDataError> {
+        self.replace_synced_file_held(path).map(drop)
+    }
+
+    fn replace_synced_file_held(&self, path: &Path) -> Result<Option<File>, LevelDataError> {
         match regular_level_file(path) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -306,12 +323,17 @@ impl LevelData {
             writer.write_all(&bytes)?;
             writer.sync_all()
         })();
+        #[cfg(not(unix))]
         drop(writer);
         if let Err(error) = result.and_then(|()| fs::rename(&temp, path)) {
             let _ = fs::remove_file(&temp);
             return Err(error.into());
         }
-        Ok(())
+        #[cfg(unix)]
+        let held = Some(writer);
+        #[cfg(not(unix))]
+        let held = None;
+        Ok(held)
     }
 
     /// Compare retained NBT exactly, including floating-point bit patterns and compound order.
@@ -1328,6 +1350,40 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), preserved.unwrap());
         assert!(foreign.same_nbt(&LevelData::read(&path).unwrap()));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_level_atomic_replace_refuses_byte_identical_replacement_after_fence() {
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-leveldat-identical-fence-{:016x}",
+            rand::random::<u64>()
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("level.dat");
+        let level = modern();
+        let result = level.write_atomic_with_directory_fence(&path, |_| {
+            let bytes = fs::read(&path)?;
+            let other = dir.join("other.dat");
+            fs::write(&other, &bytes)?;
+            fs::rename(&other, &path)?;
+            assert_eq!(fs::read(&path)?, bytes);
+            Ok(())
+        });
+        assert!(matches!(
+            result,
+            Err(LevelDataError::VisibleUnconfirmed(error))
+                if error.to_string() == "level.dat was replaced before atomic replacement confirmation"
+        ));
+        assert!(level.same_nbt(&LevelData::read(&path).unwrap()));
+        level.write_atomic(&path).unwrap();
     }
 
     #[test]
