@@ -4853,6 +4853,11 @@ impl Game {
         while let Some(&id) = self.index.keys().next() {
             self.remove_player(id, "server stopped", Some(reason.clone()));
         }
+        #[cfg(test)]
+        if let Some(OwnedTeleportFixture::Detached { player, .. }) = &self.owned_teleport_fixture {
+            let id = player.id;
+            self.remove_player(id, "server stopped during owned handoff", Some(reason));
+        }
         let _ = self.shutdown.send(true);
     }
 }
@@ -6011,21 +6016,33 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    enum OwnedHandoffEnding {
+        Arrive,
+        Disconnect,
+        Shutdown,
+    }
+
     #[test]
     fn persistent_owned_handoff_disconnect_finalizes_one_source_logout() {
-        persistent_owned_handoff_checkpoint(true);
+        persistent_owned_handoff_checkpoint(OwnedHandoffEnding::Disconnect);
     }
 
     #[test]
     fn persistent_owned_handoff_checkpoints_destination_without_source_logout() {
-        persistent_owned_handoff_checkpoint(false);
+        persistent_owned_handoff_checkpoint(OwnedHandoffEnding::Arrive);
     }
 
-    fn persistent_owned_handoff_checkpoint(leave: bool) {
+    #[test]
+    fn persistent_owned_handoff_graceful_stop_drains_detached_source_player() {
+        persistent_owned_handoff_checkpoint(OwnedHandoffEnding::Shutdown);
+    }
+
+    fn persistent_owned_handoff_checkpoint(ending: OwnedHandoffEnding) {
+        let leave = !matches!(ending, OwnedHandoffEnding::Arrive);
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{
             access::AccessControl,
-            outbound::{ConnState, PlayerConn},
+            outbound::{ConnState, Outbound, PlayerConn},
             status::StatusStatic,
         };
         use morecore_protocol::packets::play::ItemStack;
@@ -6064,7 +6081,7 @@ mod tests {
         let mut player = tracker::tests::player(7, source, 2);
         let uuid = player.profile.uuid;
         let stone = morecore_data::item_by_name("stone").unwrap();
-        let (wire, _outbound) = tokio::sync::mpsc::unbounded_channel();
+        let (wire, mut outbound) = tokio::sync::mpsc::unbounded_channel();
         player.conn = PlayerConn::new(wire, Arc::new(ConnState::new()), player.version, 1 << 20);
         player.inventory.set_known(36, Some(ItemStack::new(stone, 1)));
         let record = PersistentPlayer::from_live(&player, Dimension::Overworld.key()).unwrap();
@@ -6122,6 +6139,48 @@ mod tests {
             game.player_records.contains_key(&7),
             "handoff is not an implicit logout"
         );
+        let verify_saved = |expected| {
+            let saved = PlayerData::load(&playerdata, uuid).unwrap().unwrap();
+            assert_eq!(saved.position, expected);
+            assert_eq!(saved.dimension, Dimension::Overworld.key());
+            assert_eq!(saved.inventory.get(36), Some(ItemStack::new(stone, 3)));
+            let profiles = std::fs::read_dir(&playerdata)
+                .unwrap()
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|ext| ext == "dat")
+                })
+                .count();
+            assert_eq!(profiles, 1);
+            std::fs::remove_dir_all(dir).unwrap();
+        };
+        if matches!(ending, OwnedHandoffEnding::Shutdown) {
+            assert!(!game.player_io.as_ref().unwrap().participant_is_drained(uuid));
+            events_tx.send(GameEvent::Shutdown).unwrap();
+            game.run().unwrap();
+            let mut kicks = 0;
+            while let Ok(message) = outbound.try_recv() {
+                match message {
+                    Outbound::Disconnect(_) => kicks += 1,
+                    Outbound::Packet(bytes) => {
+                        let mut reader = morecore_protocol::Reader::new(&bytes);
+                        assert_ne!(
+                            Some(reader.varint().unwrap()),
+                            morecore_data::packets::PlayS2C::Position.id(ProtocolVersion::CANONICAL),
+                            "stopping in transit cannot publish a destination position"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(kicks, 1, "the detached socket participates in graceful stop");
+            verify_saved(source);
+            return;
+        }
         if leave {
             assert!(
                 !game.player_io.as_ref().unwrap().participant_is_drained(uuid),
@@ -6188,23 +6247,7 @@ mod tests {
         }
         game.player_io.take().unwrap().finish().unwrap();
         drop(game);
-        let saved = PlayerData::load(&playerdata, uuid).unwrap().unwrap();
-        assert_eq!(saved.position, if leave { source } else { destination });
-        assert_eq!(saved.dimension, Dimension::Overworld.key());
-        assert_eq!(saved.inventory.get(36), Some(ItemStack::new(stone, 3)));
-        let profiles = std::fs::read_dir(&playerdata)
-            .unwrap()
-            .filter(|entry| {
-                entry
-                    .as_ref()
-                    .unwrap()
-                    .path()
-                    .extension()
-                    .is_some_and(|ext| ext == "dat")
-            })
-            .count();
-        assert_eq!(profiles, 1);
-        std::fs::remove_dir_all(dir).unwrap();
+        verify_saved(if leave { source } else { destination });
     }
 
     #[test]
