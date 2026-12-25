@@ -210,7 +210,8 @@ pub(super) struct ComparatorInputs {
 /// inputs only, and only an inward-facing comparator consults its exact
 /// analog output. This subset excludes conductor chains and distant override
 /// sources. Direct redstone blocks, aligned repeaters and level dust are read
-/// on rear and side; controls/strong power through their mounts are not modeled.
+/// on rear and side; directly adjacent switches only on the rear. Strong
+/// power through their mounts is not modeled.
 pub(super) fn sample_inputs(
     state: BlockState,
     mut neighbor: impl FnMut(Direction) -> Option<BlockState>,
@@ -227,6 +228,17 @@ pub(super) fn sample_inputs(
             "chest" | "composter" if direction == rear => container_signal(direction, source)?,
             "redstone_block" => 15,
             "redstone_wire" => source.get("power")?.parse().ok()?,
+            "lever" if direction == rear => match source.get("powered")? {
+                "true" => 15,
+                "false" => 0,
+                _ => return None,
+            },
+            _ if direction == rear
+                && super::block::toggle_use::press_button(source)
+                    == Some(super::block::toggle_use::ButtonPress::AlreadyPowered) =>
+            {
+                15
+            }
             "redstone_torch" | "redstone_wall_torch" if direction == rear => {
                 if super::block::torch_state::emits_towards(source, toward) {
                     15
@@ -269,6 +281,42 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn comparator_direct_switch_signal_is_rear_only_and_releases() {
+        for rear in [North, South, East, West] {
+            let cmp = block("comparator").with("facing", rear.name()).unwrap();
+            let flank = rear.clockwise();
+            for name in ["lever", "stone_button", "oak_button"] {
+                let off = block(name).with("powered", "false").unwrap();
+                let on = off.with("powered", "true").unwrap();
+                for (switch, expected) in [(on, 15), (off, 0)] {
+                    let sampled = sample_inputs(
+                        cmp,
+                        |side| {
+                            Some(if side == rear {
+                                switch
+                            } else if side == flank {
+                                on
+                            } else {
+                                BlockState::AIR
+                            })
+                        },
+                        |_, _| panic!("switch did not supply a linked analog value"),
+                        |_, _| panic!("switch did not supply a container value"),
+                    );
+                    assert_eq!(
+                        sampled,
+                        Some(ComparatorInputs {
+                            rear: expected,
+                            left: 0,
+                            right: 0
+                        })
+                    );
+                }
+            }
+        }
     }
 
     #[test]
