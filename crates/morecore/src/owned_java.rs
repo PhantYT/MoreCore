@@ -39,22 +39,39 @@ fn wait_bounded(child: &mut Child) -> Result<ExitStatus, String> {
     Err("owned Java subprocess deadline".into())
 }
 
+// A failed previous process can leave its directory behind. A later
+// process with the same PID must neither adopt nor remove that old directory.
+fn reserve_fixture_scratch(root: &Path) -> std::io::Result<PathBuf> {
+    use std::sync::atomic::AtomicU64;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+    let dir = root.join(format!(
+        "morecore-owned-java-{}-{nonce}-{serial}",
+        std::process::id()
+    ));
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    builder.create(&dir)?;
+    Ok(dir)
+}
+
 impl OwnedJava {
     pub(crate) fn start(java: &Path) -> Result<Self, String> {
         if !java.is_absolute() || !java.is_file() {
             return Err("owned Java fixture needs an explicit absolute JDK java executable".into());
         }
-        let dir = std::env::temp_dir().join(format!("morecore-owned-java-{}", std::process::id()));
-        let builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        let builder = {
-            use std::os::unix::fs::DirBuilderExt;
-            let mut builder = builder;
-            builder.mode(0o700);
-            builder
-        };
-        builder
-            .create(&dir)
+        let dir = reserve_fixture_scratch(&std::env::temp_dir())
             .map_err(|error| format!("cannot reserve owned Java scratch: {error}"))?;
         let (sender, lines) = std::sync::mpsc::sync_channel(1);
         let mut fixture = Self {
@@ -187,5 +204,55 @@ impl Drop for OwnedJava {
             let _ = child.wait();
         }
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owned_java_scratch_restarts_preserve_previous_directory() {
+        let root = reserve_fixture_scratch(&std::env::temp_dir()).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let stale = root.join(format!("morecore-owned-java-{}", std::process::id()));
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join("marker"), "previous fixture").unwrap();
+        let first = reserve_fixture_scratch(&root).unwrap();
+        let second = reserve_fixture_scratch(&root).unwrap();
+        assert_ne!(first, second);
+        assert!(first.is_dir() && second.is_dir());
+        assert_eq!(
+            std::fs::read_to_string(stale.join("marker")).unwrap(),
+            "previous fixture"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(first.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an explicit local JDK java executable"]
+    fn owned_java_two_fixtures_start_and_stop_in_separate_scratch() {
+        let java = std::env::var_os("MORECORE_TEST_OWNED_JAVA").unwrap();
+        let first = OwnedJava::start(Path::new(&java)).unwrap();
+        let second = OwnedJava::start(Path::new(&java)).unwrap();
+        assert_ne!(first.dir, second.dir);
+        assert!(first.active().load(Ordering::Acquire) && second.active().load(Ordering::Acquire));
+        let first_dir = first.dir.clone();
+        let second_dir = second.dir.clone();
+        first.stop().unwrap();
+        assert!(!first_dir.exists() && second_dir.is_dir());
+        assert!(second.active().load(Ordering::Acquire));
+        second.stop().unwrap();
+        assert!(!second_dir.exists());
     }
 }
