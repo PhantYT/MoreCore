@@ -7433,6 +7433,10 @@ fn named_teleport_players<T: Copy>(
     }
 }
 
+fn coordinate_teleport_target(target: &str) -> bool {
+    target == "@s" || (!target.starts_with(['@', '~', '^']) && is_valid_name(target))
+}
+
 fn teleport_command(
     g: &mut Game,
     src: Source,
@@ -7450,15 +7454,14 @@ fn teleport_command(
         | [_, x, y, z, "facing", _, _, _] => {
             let (i, origin) = if matches!(args.len(), 4 | 6) || facing.is_some() {
                 let target = args[0];
-                let self_facing = facing.is_some() && target == "@s";
-                if !self_facing && (target.starts_with(['@', '~', '^']) || !is_valid_name(target)) {
+                if !coordinate_teleport_target(target) {
                     error(
                         g,
                         src,
                         Text::literal(if facing.is_some() {
                             "Expected one online player or @s for teleport with facing."
                         } else {
-                            "Usage: /tp <player> <x y z> [yaw pitch] (one online player)"
+                            "Usage: /tp <player|@s> <x y z> [yaw pitch]"
                         }),
                     );
                     return;
@@ -9480,6 +9483,16 @@ mod tests {
         assert_eq!(teleport_rotation(["NaN", "0"], 0.0, 0.0), None);
         assert_eq!(teleport_rotation(["0", "~inf"], 0.0, 0.0), None);
         assert_eq!(teleport_rotation(["^5", "0"], 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn coordinate_teleport_accepts_self_without_enabling_other_selectors() {
+        for target in ["@s", "Player_1"] {
+            assert!(coordinate_teleport_target(target), "{target}");
+        }
+        for target in ["@a", "@e", "@p", "@r", "@s[limit=1]", "~", "^", ""] {
+            assert!(!coordinate_teleport_target(target), "{target}");
+        }
     }
 
     #[test]
