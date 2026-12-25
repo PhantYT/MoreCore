@@ -8800,7 +8800,7 @@ impl Region {
                 placement.parts[0].1 = cold;
             }
         }
-        if creative && ctx.config.experimental_campfire_hay_signal {
+        if ctx.config.experimental_campfire_hay_signal {
             let (at, state) = placement.parts[0];
             if matches!(state.block().name, "campfire" | "soul_campfire")
                 && self.may_use(at.chunk())
