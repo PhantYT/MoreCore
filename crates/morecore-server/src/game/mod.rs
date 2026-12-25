@@ -108,7 +108,7 @@ use rustc_hash::FxHashMap;
 use tokio::sync::watch;
 
 use self::broadcast::Frames;
-use self::level_io::LevelIo;
+use self::level_io::{ForcedChunksRequest, ForcedChunksTicket, LevelIo};
 use self::light_engine::LightEngine;
 use self::persistent_chunks::PersistentChunks;
 use self::persistent_level::{PersistentLevel, WorldMetadata, multiworld_root, open_pregen_group};
@@ -1005,6 +1005,7 @@ pub struct Game {
     snowball_ready_tick: u64,
     passive_chicken: actor_bindings::ActorSlots<passive_fixture::PassiveMob, 1>,
     owned_java_fixture: Option<OwnedJavaRoute>,
+    owned_forced_registry_read: Option<ForcedChunksTicket>,
     pinned_vault: Option<PinnedVaultRoute>,
     passive_stand: Option<stand_fixture::Stand>,
     boss_bars: bossbar::BossBars,
@@ -1147,6 +1148,68 @@ impl Game {
         }
     }
 
+    fn request_owned_forced_registry(&mut self) -> Result<(), &'static str> {
+        if self.stopping
+            || !self.config.bind.ip().is_loopback()
+            || !self.owned_java_fixture_active()
+            || !self.config.persistent_world
+            || self.config.pregen_only
+            || self.config.multiworld
+            || self.config.dimension != Dimension::Overworld
+        {
+            return Err("Owned forced registry is not available.");
+        }
+        if self.owned_forced_registry_read.is_some() {
+            return Err("Owned forced registry read is already queued.");
+        }
+        let Some((_, level)) = self.worlds[Dimension::Overworld as usize]
+            .as_mut()
+            .and_then(|world| world.storage.as_mut())
+        else {
+            return Err("Owned forced registry is not available.");
+        };
+        let ticket = level
+            .try_forced_chunks(ForcedChunksRequest::Read)
+            .map_err(|_| "Owned forced registry read could not be queued.")?
+            .ok_or("Owned forced registry worker is busy.")?;
+        self.owned_forced_registry_read = Some(ticket);
+        tracing::info!("Owned forced registry read queued.");
+        Ok(())
+    }
+
+    fn poll_owned_forced_registry(&mut self) {
+        let Some(ticket) = self.owned_forced_registry_read else {
+            return;
+        };
+        let result = self.worlds[Dimension::Overworld as usize]
+            .as_mut()
+            .and_then(|world| world.storage.as_mut())
+            .ok_or_else(|| std::io::Error::other("level storage unavailable"))
+            .and_then(|(_, level)| level.take_forced_chunks(ticket));
+        match result {
+            Ok(None) => {}
+            Ok(Some(positions)) => {
+                self.owned_forced_registry_read = None;
+                if positions.is_empty() {
+                    tracing::info!("Owned forced registry is empty.");
+                } else {
+                    let keys = positions
+                        .iter()
+                        .map(|pos| format!("{},{}", pos.x, pos.z))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    tracing::info!(
+                        "Owned forced registry durable keys: {keys}. No chunks loaded by this query."
+                    );
+                }
+            }
+            Err(error) => {
+                self.owned_forced_registry_read = None;
+                tracing::warn!(%error, "Owned forced registry read was not confirmed.");
+            }
+        }
+    }
+
     pub fn new(
         config: Arc<ServerConfig>,
         net: Arc<NetShared>,
@@ -1256,6 +1319,7 @@ impl Game {
             snowball: None,
             snowball_ready_tick: 0,
             owned_java_fixture: None,
+            owned_forced_registry_read: None,
             pinned_vault: None,
             passive_stand: None,
             boss_bars: bossbar::BossBars::default(),
@@ -3097,6 +3161,7 @@ impl Game {
             }
         }
 
+        self.poll_owned_forced_registry();
         #[cfg(test)]
         self.admit_owned_teleport_fixture();
         TickTiming::advance(&mut timing, TickPhase::PlayerIoAndClock);

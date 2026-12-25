@@ -5744,6 +5744,12 @@ pub(super) fn run_measured(
         }
         return;
     }
+    if src == Source::Console && label == "morecore" && args.as_slice() == ["owned-forced-registry"] {
+        if let Err(message) = g.request_owned_forced_registry() {
+            error(g, src, Text::literal(message));
+        }
+        return;
+    }
     // Give the local console a useful readiness diagnostic, but don't
     // advertise the absent route to clients or start a worker.
     if label == "vault-info" && src == Source::Console && !g.pinned_vault_active() {

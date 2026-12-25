@@ -2,10 +2,12 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
+import { gunzipSync, gzipSync } from 'node:zlib'
+import nbt from 'prismarine-nbt'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient } from './local-client.mjs'
 
@@ -21,7 +23,8 @@ let child, viewer, finished, done
 const env = { ...process.env }
 delete env.MORECORE_OWNED_JAVA_FIXTURE
 
-async function phase (label, optIn, choice, bind = '127.0.0.1') {
+async function phase (label, optIn, choice, bind = '127.0.0.1', registry = null) {
+  if (registry) await writeFile(join(root, 'morecore.toml'), '[world]\npersistent = true\n')
   await writeFile(join(root, 'eula.txt'), 'eula=true\n')
   await writeFile(join(root, 'ops.json'), JSON.stringify([{ name, uuid, level: 3 }]))
   await writeFile(join(root, 'server.properties'), `online-mode=false\nserver-ip=${bind}\nserver-port=0\nview-distance=2\n`)
@@ -61,6 +64,18 @@ async function phase (label, optIn, choice, bind = '127.0.0.1') {
     return
   }
   await until(() => port && lines.some(line => line.includes('Done (')))
+  if (registry) {
+    child.stdin.write('morecore owned-forced-registry\n')
+    await until(() => lines.some(line => line.includes(registry)))
+    assert.equal(lines.filter(line => line.includes('Owned forced registry read queued.')).length, 1)
+    assert.equal(lines.filter(line => line.includes(registry)).length, 1)
+    await assert.rejects(stat(join(root, 'morecore-world', 'region')), { code: 'ENOENT' })
+    child.stdin.end('stop\n')
+    await until(() => finished, true)
+    assert.deepEqual(await done, { code: 0, signal: null })
+    assert.ok(lines.some(line => line.includes('Owned Java archive disabled')))
+    return
+  }
   viewer = openClient(port, '1.21.11', name)
   let hasTerrain = false
   const replies = []
@@ -74,7 +89,7 @@ async function phase (label, optIn, choice, bind = '127.0.0.1') {
   await until(() => replies.some(r => r.includes(expected) && r.includes('Loaded plugins (0)')))
   // The operator sees the normal MoreCore command, but never the local fixture's ping.
   await until(() => commandTrees.some(tree => tree.includes('"morecore"')))
-  assert.ok(commandTrees.every(tree => !tree.includes('owned-java-ping')))
+  assert.ok(commandTrees.every(tree => !tree.includes('owned-java-ping') && !tree.includes('owned-forced-registry')))
   const pong = () => lines.filter(line => line.includes('Owned Java: pong'))
   const unavailable = () => lines.filter(line => line.includes('Owned Java fixture is not available.'))
   const before = replies.length
@@ -88,6 +103,13 @@ async function phase (label, optIn, choice, bind = '127.0.0.1') {
   await until(() => optIn ? pong().length >= 1 : unavailable().length >= 1)
   assert.equal(pong().length, optIn ? 1 : 0)
   assert.equal(unavailable().length, optIn ? 0 : 1)
+  const beforeRegistry = replies.length
+  viewer.client.chat('/morecore owned-forced-registry')
+  await until(() => replies.slice(beforeRegistry).some(reply => reply.includes('Usage: /morecore pregen')))
+  assert.ok(lines.every(line => !line.includes('Owned forced registry')))
+  child.stdin.write('morecore owned-forced-registry\n')
+  await until(() => lines.some(line => line.includes('Owned forced registry is not available.')))
+  assert.ok(lines.every(line => !line.includes('Owned forced registry read queued.')))
   child.stdin.end('stop\n')
   await until(() => finished, true)
   assert.deepEqual(await done, { code: 0, signal: null })
@@ -104,6 +126,14 @@ try {
   await phase('invalid executable', true, 'invalid-java')
   await phase('non-loopback', true, resolve(java), '0.0.0.0')
   await phase('owned enabled', true, resolve(java))
+  await phase('registry empty', true, resolve(java), '127.0.0.1', 'Owned forced registry is empty.')
+  // Seed the detached test instance, not a running world. There is deliberately no command to write this registry.
+  const levelPath = join(root, 'morecore-world', 'level.dat')
+  const parsed = nbt.parseUncompressed(gunzipSync(await readFile(levelPath)))
+  parsed.value.Data.value.MoreCoreManaged.value.forced_chunks_v1 = { type: 'intArray', value: [-8, -9, 20, -4] }
+  await writeFile(levelPath, gzipSync(nbt.writeUncompressed(parsed)))
+  await phase('registry reopened', true, resolve(java), '127.0.0.1', 'Owned forced registry durable keys: -8,-9; 20,-4.')
+  console.log('PASS owned forced registry console query: default off, no player route, exact reopened keys, no terrain loaded.')
   console.log('PASS owned Java runtime: default off, refused invalid/non-loopback, visible with local client, disabled cleanly.')
   console.log('PASS owned Java console ping: default off, absent from player tree and route, exact one local pong, clean stop.')
 } finally {
