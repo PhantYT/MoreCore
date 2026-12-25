@@ -6013,6 +6013,15 @@ mod tests {
 
     #[test]
     fn persistent_owned_handoff_disconnect_finalizes_one_source_logout() {
+        persistent_owned_handoff_checkpoint(true);
+    }
+
+    #[test]
+    fn persistent_owned_handoff_checkpoints_destination_without_source_logout() {
+        persistent_owned_handoff_checkpoint(false);
+    }
+
+    fn persistent_owned_handoff_checkpoint(leave: bool) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{
             access::AccessControl,
@@ -6061,15 +6070,35 @@ mod tests {
         let record = PersistentPlayer::from_live(&player, Dimension::Overworld.key()).unwrap();
         let older = record.snapshot(&player, Dimension::Overworld.key()).unwrap();
         game.player_io.as_mut().unwrap().queue_save(older);
+        let playerdata = dir.join(persistent_level::WORLD_DIRECTORY).join("playerdata");
+        let drain = |game: &mut Game| {
+            let io = game.player_io.as_mut().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !io.participant_is_drained(uuid) {
+                assert!(
+                    Instant::now() < deadline,
+                    "player checkpoint never became durable"
+                );
+                assert!(io.advance().unwrap().is_empty());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        if !leave {
+            drain(&mut game);
+            let before = PlayerData::load(&playerdata, uuid).unwrap().unwrap();
+            assert_eq!(before.position, source);
+            assert_eq!(before.inventory.get(36), Some(ItemStack::new(stone, 1)));
+        }
         player.inventory.set_known(36, Some(ItemStack::new(stone, 3)));
+        let due = if leave { 20 } else { game.tick + 2 };
         game.player_records.insert(
             7,
             OnlineRecord {
                 data: record,
-                checkpoint_at: 20,
+                checkpoint_at: due,
             },
         );
-        game.autosave.schedule(20, 7);
+        game.autosave.schedule(due, 7);
 
         let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
         let origin = SectionPos::of(player.chunk());
@@ -6093,29 +6122,74 @@ mod tests {
             game.player_records.contains_key(&7),
             "handoff is not an implicit logout"
         );
-        assert!(
-            !game.player_io.as_ref().unwrap().participant_is_drained(uuid),
-            "older checkpoint is admitted"
-        );
-
-        events_tx
-            .send(GameEvent::Left(7, "lost in transit".into()))
-            .unwrap();
-        events_tx
-            .send(GameEvent::Left(7, "duplicate leave".into()))
-            .unwrap();
-        game.tick_once(None);
-        assert!(!game.stopping);
-        assert!(game.owned_teleport_fixture.is_none());
-        assert!(!game.index.contains_key(&7));
-        assert!(!game.player_records.contains_key(&7));
-        assert!(game.autosave.take_due(u64::MAX).is_none());
-        assert!(game.players().all(|p| p.id != 7));
+        if leave {
+            assert!(
+                !game.player_io.as_ref().unwrap().participant_is_drained(uuid),
+                "older checkpoint is admitted"
+            );
+            events_tx
+                .send(GameEvent::Left(7, "lost in transit".into()))
+                .unwrap();
+            events_tx
+                .send(GameEvent::Left(7, "duplicate leave".into()))
+                .unwrap();
+            game.tick_once(None);
+            assert!(!game.stopping);
+            assert!(game.owned_teleport_fixture.is_none());
+            assert!(!game.index.contains_key(&7));
+            assert!(!game.player_records.contains_key(&7));
+            assert!(game.autosave.take_due(u64::MAX).is_none());
+            assert!(game.players().all(|p| p.id != 7));
+        } else {
+            assert!(game.player_io.as_ref().unwrap().participant_is_drained(uuid));
+            let during = PlayerData::load(&playerdata, uuid).unwrap().unwrap();
+            assert_eq!(during.position, source);
+            assert_eq!(during.inventory.get(36), Some(ItemStack::new(stone, 1)));
+            game.tick_once(None);
+            assert_eq!(game.tick, due);
+            assert!(!game.stopping);
+            assert!(game.owned_teleport_fixture.is_none());
+            let (dimension, new_owner) = game.index[&7];
+            assert_eq!(dimension, Dimension::Overworld);
+            assert_ne!(new_owner, owner);
+            let world = game.worlds[dimension as usize].as_ref().unwrap();
+            assert_eq!(world.regions.owner_of(target), Some(new_owner));
+            assert_eq!(
+                world
+                    .regions
+                    .iter()
+                    .filter(|(_, r)| r.player_index(7).is_some())
+                    .count(),
+                1
+            );
+            assert_eq!(game.player(7).inventory.get(36), Some(ItemStack::new(stone, 3)));
+            assert_eq!(game.player_records.len(), 1);
+            assert_eq!(
+                game.player_records[&7].checkpoint_at,
+                due + game.config.autosave_interval_ticks
+            );
+            assert!(game.player_io.as_ref().unwrap().has_pending_writes());
+            let (teleport_id, _) = game.player(7).awaiting_teleport.unwrap();
+            events_tx
+                .send(GameEvent::Packet(
+                    7,
+                    command_timing::QueuedPacket::Ordinary(PlayPacket::ConfirmTeleport { id: teleport_id }),
+                ))
+                .unwrap();
+            game.tick_once(None);
+            assert!(game.player(7).awaiting_teleport.is_none());
+            drain(&mut game);
+            game.tick_once(None);
+            assert!(game.player_io.as_ref().unwrap().participant_is_drained(uuid));
+            assert_eq!(
+                game.player_records[&7].checkpoint_at,
+                due + game.config.autosave_interval_ticks
+            );
+        }
         game.player_io.take().unwrap().finish().unwrap();
         drop(game);
-        let playerdata = dir.join(persistent_level::WORLD_DIRECTORY).join("playerdata");
         let saved = PlayerData::load(&playerdata, uuid).unwrap().unwrap();
-        assert_eq!(saved.position, source, "destination was never admitted");
+        assert_eq!(saved.position, if leave { source } else { destination });
         assert_eq!(saved.dimension, Dimension::Overworld.key());
         assert_eq!(saved.inventory.get(36), Some(ItemStack::new(stone, 3)));
         let profiles = std::fs::read_dir(&playerdata)
