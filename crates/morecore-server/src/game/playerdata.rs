@@ -1020,7 +1020,7 @@ fn sync_replace_playerdata(_: &Path, _: &Path, _: &str, _: &[u8]) -> Result<(), 
     .into())
 }
 
-fn validate(position: &[f64; 3], rotation: &[f32; 2], dimension: &str) -> Result<(), Error> {
+pub(super) fn validate(position: &[f64; 3], rotation: &[f32; 2], dimension: &str) -> Result<(), Error> {
     if !position.iter().all(|x| x.is_finite())
         || position[0].abs() >= 3.0e7
         || position[1].abs() >= 2.0e7

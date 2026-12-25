@@ -8,7 +8,7 @@ use morecore_types::Dimension;
 use super::{
     inventory::{Inventory, SLOTS},
     player::Player,
-    playerdata::PlayerData,
+    playerdata::{self, PlayerData},
 };
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -23,6 +23,13 @@ pub enum Error {
     NonEmptyCraftingSlots,
     #[error("saved health or food state is incomplete or unsupported")]
     UnsupportedVitals,
+    #[error("live position or rotation cannot be saved")]
+    InvalidLivePose,
+}
+
+fn validate_live_pose(player: &Player, dimension: &str) -> Result<(), Error> {
+    playerdata::validate(&player.pos, &[player.yaw, player.pitch], dimension)
+        .map_err(|_| Error::InvalidLivePose)
 }
 
 // These are serialized as NBT doubles/floats. Equality must preserve the
@@ -59,6 +66,7 @@ impl PersistentPlayer {
     /// Build a new envelope for a player known to have no existing disk record.
     pub fn from_live(player: &Player, dimension: &str) -> Result<Self, Error> {
         player_has_no_crafting_items(player)?;
+        validate_live_pose(player, dimension)?;
         let data = PlayerData::new(
             player.profile.uuid,
             player.pos,
@@ -131,6 +139,7 @@ impl PersistentPlayer {
     pub fn checkpoint(&mut self, player: &Player, dimension: &str) -> Result<Option<PlayerData>, Error> {
         Self::verify(&self.data, player.profile.uuid, dimension)?;
         player_has_no_crafting_items(player)?;
+        validate_live_pose(player, dimension)?;
         if !self.checkpoint_dirty
             && same_checkpoint_pose(
                 self.data.position,
@@ -180,6 +189,7 @@ impl PersistentPlayer {
     pub fn into_snapshot(mut self, player: &Player, dimension: &str) -> Result<PlayerData, Error> {
         Self::verify(&self.data, player.profile.uuid, dimension)?;
         player_has_no_crafting_items(player)?;
+        validate_live_pose(player, dimension)?;
         self.update(player);
         Ok(self.data)
     }
@@ -490,6 +500,34 @@ mod tests {
             Some(&Tag::List(marker.clone()))
         );
         assert_eq!(compound(&third).get("UnknownUnchanged"), Some(&Tag::List(marker)));
+    }
+
+    #[test]
+    fn unsavable_live_pose_does_not_replace_checkpoint_baseline() {
+        let mut p = player("InvalidPose");
+        let mut state = PersistentPlayer::from_live(&p, OVERWORLD).unwrap();
+        let original = state.checkpoint(&p, OVERWORLD).unwrap().unwrap();
+        let yaw = p.yaw;
+        p.yaw = f32::NAN;
+        assert!(matches!(
+            state.checkpoint(&p, OVERWORLD),
+            Err(Error::InvalidLivePose)
+        ));
+        assert!(matches!(
+            state.snapshot(&p, OVERWORLD),
+            Err(Error::InvalidLivePose)
+        ));
+        assert!(matches!(
+            PersistentPlayer::from_live(&p, OVERWORLD),
+            Err(Error::InvalidLivePose)
+        ));
+        p.yaw = yaw;
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
+        p.pos[2] += 1.0;
+        let next = state.checkpoint(&p, OVERWORLD).unwrap().unwrap();
+        let reopened = PlayerData::decode_gzip(&next.encode_gzip().unwrap()).unwrap();
+        assert_eq!(reopened.position, p.pos);
+        assert_ne!(reopened.position, original.position);
     }
 
     #[test]
