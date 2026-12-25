@@ -3336,7 +3336,9 @@ impl Game {
     fn admit_owned_teleport_fixture(&mut self) {
         use morecore_protocol::packets::play::SetCenterChunk;
         let Some(OwnedTeleportFixture::Detached {
-            player, arrive_tick, ..
+            player,
+            destination,
+            arrive_tick,
         }) = &self.owned_teleport_fixture
         else {
             return;
@@ -3347,6 +3349,26 @@ impl Game {
         if self.tick != *arrive_tick || player.conn.is_closed() {
             let id = player.id;
             self.remove_player(id, "owned handoff missed its arrival barrier", None);
+            return;
+        }
+        // A vanished target does not authorize creating replacement ownership.
+        let target = SectionPos::of(ChunkPos::from_block_coords(destination[0], destination[2]));
+        let target_owned = self.worlds[Dimension::Overworld as usize]
+            .as_ref()
+            .and_then(|world| {
+                world
+                    .regions
+                    .owner_of(target)
+                    .and_then(|id| world.regions.get(id))
+            })
+            .is_some_and(|region| region.sections.owns(target));
+        if !target_owned {
+            let id = player.id;
+            self.remove_player(
+                id,
+                "owned handoff target lost its section owner",
+                Some(Text::literal("Teleport destination is no longer available.")),
+            );
             return;
         }
         let Some(OwnedTeleportFixture::Detached {
@@ -6219,6 +6241,7 @@ mod tests {
         Arrive,
         ArriveWithManualSave,
         Disconnect,
+        TargetGone,
         Shutdown,
     }
 
@@ -6242,11 +6265,16 @@ mod tests {
         persistent_owned_handoff_checkpoint(OwnedHandoffEnding::ArriveWithManualSave);
     }
 
+    #[test]
+    fn persistent_owned_handoff_lost_target_saves_source_without_publication() {
+        persistent_owned_handoff_checkpoint(OwnedHandoffEnding::TargetGone);
+    }
+
     fn persistent_owned_handoff_checkpoint(ending: OwnedHandoffEnding) {
         let manual_save = matches!(ending, OwnedHandoffEnding::ArriveWithManualSave);
         let leave = matches!(
             ending,
-            OwnedHandoffEnding::Disconnect | OwnedHandoffEnding::Shutdown
+            OwnedHandoffEnding::Disconnect | OwnedHandoffEnding::Shutdown | OwnedHandoffEnding::TargetGone
         );
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{
@@ -6373,10 +6401,7 @@ mod tests {
             assert_eq!(profiles, 1);
             std::fs::remove_dir_all(dir).unwrap();
         };
-        if matches!(ending, OwnedHandoffEnding::Shutdown) {
-            assert!(!game.player_io.as_ref().unwrap().participant_is_drained(uuid));
-            events_tx.send(GameEvent::Shutdown).unwrap();
-            game.run().unwrap();
+        let mut assert_no_arrival_packets = || {
             let mut kicks = 0;
             while let Ok(message) = outbound.try_recv() {
                 match message {
@@ -6386,13 +6411,19 @@ mod tests {
                         assert_ne!(
                             Some(reader.varint().unwrap()),
                             morecore_data::packets::PlayS2C::Position.id(ProtocolVersion::CANONICAL),
-                            "stopping in transit cannot publish a destination position"
+                            "a cancelled transfer cannot publish a destination position"
                         );
                     }
                     _ => {}
                 }
             }
-            assert_eq!(kicks, 1, "the detached socket participates in graceful stop");
+            assert_eq!(kicks, 1, "the detached socket closes exactly once");
+        };
+        if matches!(ending, OwnedHandoffEnding::Shutdown) {
+            assert!(!game.player_io.as_ref().unwrap().participant_is_drained(uuid));
+            events_tx.send(GameEvent::Shutdown).unwrap();
+            game.run().unwrap();
+            assert_no_arrival_packets();
             verify_saved(source);
             return;
         }
@@ -6401,13 +6432,39 @@ mod tests {
                 !game.player_io.as_ref().unwrap().participant_is_drained(uuid),
                 "older checkpoint is admitted"
             );
-            events_tx
-                .send(GameEvent::Left(7, "lost in transit".into()))
-                .unwrap();
-            events_tx
-                .send(GameEvent::Left(7, "duplicate leave".into()))
-                .unwrap();
+            let target_gone = matches!(ending, OwnedHandoffEnding::TargetGone);
+            if target_gone {
+                let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                let former = world.regions.owner_of(target).unwrap();
+                world.regions.get_mut(former).unwrap().sections.remove_ref(target);
+                game.resolve_regions();
+                let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                assert!(world.regions.owner_of(target).is_none());
+                assert!(world.regions.get(former).is_none());
+            } else {
+                events_tx
+                    .send(GameEvent::Left(7, "lost in transit".into()))
+                    .unwrap();
+                events_tx
+                    .send(GameEvent::Left(7, "duplicate leave".into()))
+                    .unwrap();
+            }
             game.tick_once(None);
+            if target_gone {
+                assert_no_arrival_packets();
+                let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                assert!(world.regions.owner_of(target).is_none());
+                assert!(world.regions.iter().all(|(_, region)| {
+                    !region
+                        .chunks
+                        .is_loaded(ChunkPos::from_block_coords(destination[0], destination[2]))
+                }));
+                // A reader may still report closing the kicked transport.
+                events_tx
+                    .send(GameEvent::Left(7, "closed after refusal".into()))
+                    .unwrap();
+                game.tick_once(None);
+            }
             assert!(!game.stopping);
             assert!(game.owned_teleport_fixture.is_none());
             assert!(!game.index.contains_key(&7));
