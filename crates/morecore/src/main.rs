@@ -576,14 +576,6 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
     )?);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    // Open the managed world and validate all startup state before accepting any connection.
-    let mut game = Game::new(
-        Arc::clone(&config),
-        Arc::clone(&shared),
-        events_rx,
-        shutdown_tx,
-        dir,
-    )?;
     let owned_java = std::env::var_os("MORECORE_OWNED_JAVA_FIXTURE")
         .map(|java| {
             if !config.bind.ip().is_loopback() {
@@ -596,10 +588,6 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
             })
         })
         .transpose()?;
-    if let Some(java) = &owned_java {
-        game.set_owned_java_fixture(java.active(), Box::new(java.requester()));
-        tracing::info!("Owned Java archive enabled (experimental fixture; Bukkit not enabled)");
-    }
     let pinned_vault = std::env::var_os("MORECORE_PINNED_VAULT_DIR")
         .map(|bundle| {
             if !config.bind.ip().is_loopback()
@@ -615,13 +603,25 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
             pinned_vault::PinnedVault::start(Path::new(&bundle), events_tx.clone())
         })
         .transpose()?;
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind(config.bind))
+        .map_err(|e| format!("**** FAILED TO BIND TO PORT! {}: {e}", config.bind))?;
+    // The port is reserved, but no connection is accepted until world validation succeeds.
+    let mut game = Game::new(
+        Arc::clone(&config),
+        Arc::clone(&shared),
+        events_rx,
+        shutdown_tx,
+        dir,
+    )?;
+    if let Some(java) = &owned_java {
+        game.set_owned_java_fixture(java.active(), Box::new(java.requester()));
+        tracing::info!("Owned Java archive enabled (experimental fixture; Bukkit not enabled)");
+    }
     if let Some(vault) = &pinned_vault {
         vault.install(&mut game);
         tracing::info!("Pinned local Vault 1.7.3-b131 enabled");
     }
-    let listener = runtime
-        .block_on(tokio::net::TcpListener::bind(config.bind))
-        .map_err(|e| format!("**** FAILED TO BIND TO PORT! {}: {e}", config.bind))?;
     let actual_bind = listener.local_addr().unwrap_or(config.bind);
     tracing::info!("Starting Minecraft server on {actual_bind}");
     runtime.spawn(listen(listener, Arc::clone(&shared), shutdown_rx.clone()));
