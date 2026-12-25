@@ -1127,6 +1127,15 @@ fn parse_flat(world: &core::WorldSection) -> Result<FlatSettings, ConfigError> {
         file: "morecore.toml",
         message,
     };
+    let dimension = Dimension::Overworld;
+    let min_y = dimension.min_y();
+    let top = min_y + dimension.height() as i32;
+    if !(min_y..top).contains(&world.flat_base_y) {
+        return Err(invalid(
+            "world.flat-base-y must fit the Overworld build height".into(),
+        ));
+    }
+    let mut remaining = (top - world.flat_base_y) as u32;
     let mut layers = Vec::new();
     for part in world
         .flat_layers
@@ -1143,9 +1152,20 @@ fn parse_flat(world: &core::WorldSection) -> Result<FlatSettings, ConfigError> {
             ),
             None => (1, part),
         };
+        if count == 0 || count > remaining {
+            return Err(invalid(
+                "world.flat-layers must have positive heights and fit the Overworld".into(),
+            ));
+        }
+        remaining -= count;
         let block = BlockState::parse(name.trim())
             .ok_or_else(|| invalid(format!("unknown block in layer `{part}`")))?;
         layers.push(FlatLayer { block, height: count });
+    }
+    if layers.is_empty() {
+        return Err(invalid(
+            "world.flat-layers must contain at least one layer".into(),
+        ));
     }
     let biome = morecore_data::biome_by_name(world.flat_biome.trim())
         .ok_or_else(|| invalid(format!("unknown biome `{}`", world.flat_biome)))?;
@@ -1284,6 +1304,39 @@ mod tests {
                 BlockState::parse(surface).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn volatile_flat_settings_reject_layers_that_cannot_fit_build_height() {
+        let properties = Properties::default();
+        for (base, layers) in [
+            (-65, "stone"),
+            (320, "stone"),
+            (319, "stone,stone"),
+            (0, "0*stone"),
+            (0, "385*stone"),
+            (0, ""),
+        ] {
+            let mut config = CoreFile::default();
+            config.world.flat_base_y = base;
+            config.world.flat_layers = layers.into();
+            let error = ServerConfig::from_parts(Path::new("."), &properties, &config).unwrap_err();
+            assert!(
+                error.to_string().contains("world.flat-"),
+                "{base} {layers}: {error}"
+            );
+        }
+
+        // Exactly fills the complete build span; unlike an overflowing
+        // profile, this retains every configured layer in generated terrain.
+        let mut config = CoreFile::default();
+        config.world.flat_base_y = -64;
+        config.world.flat_layers = "383*stone,grass_block".into();
+        let config = ServerConfig::from_parts(Path::new("."), &properties, &config).unwrap();
+        let chunk = morecore_world::FlatGenerator::new(config.flat_for(Dimension::Overworld), -64, 384)
+            .generate(morecore_types::ChunkPos::new(0, 0));
+        assert_eq!(chunk.block(0, -64, 0), BlockState::parse("stone").unwrap());
+        assert_eq!(chunk.block(0, 319, 0), BlockState::parse("grass_block").unwrap());
     }
 
     #[test]
