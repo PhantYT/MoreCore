@@ -2522,6 +2522,16 @@ impl Region {
         changes: &[(BlockPos, BlockState)],
         broken_by: Option<PlayerId>,
     ) -> bool {
+        self.change_blocks_with_unpaired_chest(ctx, changes, broken_by, None)
+    }
+
+    fn change_blocks_with_unpaired_chest(
+        &mut self,
+        ctx: &Shared<'_>,
+        changes: &[(BlockPos, BlockState)],
+        broken_by: Option<PlayerId>,
+        unpaired_chest: Option<BlockPos>,
+    ) -> bool {
         let allow_flowing = ctx.config.experimental_flowing_lava_water_contact;
         let lava_contact = ctx.config.experimental_lava_water_contact;
         let farmland_contact = ctx.config.experimental_farmland_water_edits;
@@ -2582,7 +2592,7 @@ impl Region {
         if !track_edits.is_empty() {
             self.reconcile_plain_rails(ctx, &track_edits);
         }
-        self.notify_block_changes(ctx, changes);
+        self.notify_block_changes_with_unpaired_chest(ctx, changes, unpaired_chest);
         true
     }
 
@@ -3198,15 +3208,24 @@ impl Region {
     }
 
     pub(super) fn notify_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        self.notify_block_changes_with_unpaired_chest(ctx, changes, None);
+    }
+
+    fn notify_block_changes_with_unpaired_chest(
+        &mut self,
+        ctx: &Shared<'_>,
+        changes: &[(BlockPos, BlockState)],
+        unpaired_chest: Option<BlockPos>,
+    ) {
         let pressed = if ctx.config.experimental_pressure_plates {
             self.press_plates_over_support_edits(ctx, changes)
         } else {
             Vec::new()
         };
-        self.notify_ordinary_block_changes(ctx, changes);
+        self.notify_ordinary_block_changes(ctx, changes, unpaired_chest);
         if !pressed.is_empty() {
             // Keep each downstream batch within its existing admission limit.
-            self.notify_ordinary_block_changes(ctx, &pressed);
+            self.notify_ordinary_block_changes(ctx, &pressed, None);
         }
     }
 
@@ -3360,7 +3379,12 @@ impl Region {
         }
     }
 
-    fn notify_ordinary_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+    fn notify_ordinary_block_changes(
+        &mut self,
+        ctx: &Shared<'_>,
+        changes: &[(BlockPos, BlockState)],
+        unpaired_chest: Option<BlockPos>,
+    ) {
         if ctx.config.experimental_concrete_water_contact {
             self.refresh_concrete_contact(ctx, changes);
         }
@@ -3392,7 +3416,7 @@ impl Region {
             self.notify_gravity_changes(ctx, changes);
         }
         if ctx.config.experimental_double_chests {
-            self.refresh_chest_pairs(ctx, changes);
+            self.refresh_chest_pairs(ctx, changes, unpaired_chest);
         }
         if ctx.config.experimental_campfire_hay_signal {
             self.refresh_campfire_hay_signal(ctx, changes);
@@ -5255,7 +5279,12 @@ impl Region {
         self.chest_layout(p, view.pos, view.pair.is_some()) == Some(view.pair)
     }
 
-    fn refresh_chest_pairs(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+    fn refresh_chest_pairs(
+        &mut self,
+        ctx: &Shared<'_>,
+        changed: &[(BlockPos, BlockState)],
+        unpaired_chest: Option<BlockPos>,
+    ) {
         use block::chest_pair::{adjacent_half, pair, reset_single, verify_pair};
         const SIDES: [Direction; 4] = [
             Direction::North,
@@ -5287,6 +5316,12 @@ impl Region {
                         self.change_blocks_raw(ctx, &[(other, single)], None);
                     }
                 }
+            }
+
+            // Sneaking placement against a vertical face leaves this chest
+            // single; still execute orphan repair and every unrelated update.
+            if unpaired_chest == Some(pos) {
+                continue;
             }
 
             // Only join an actually changed single chest, and never guess between two neighbors.
@@ -8953,7 +8988,12 @@ impl Region {
         }
         self.append_creative_wall_bell_support_gain(ctx, i, &mut placement.parts);
         self.append_creative_crop_removals(ctx, i, &mut placement.parts, sponge_drain);
-        if !self.change_blocks(ctx, &placement.parts, None) {
+        let unpaired_chest = (ctx.config.experimental_double_chests
+            && main_state.block().name == "chest"
+            && placement_ctx.sneaking
+            && matches!(face, Direction::Up | Direction::Down))
+        .then_some(main_pos);
+        if !self.change_blocks_with_unpaired_chest(ctx, &placement.parts, None, unpaired_chest) {
             return false;
         }
         if ctx.config.experimental_daylight_detector_periodic

@@ -15,6 +15,7 @@ import prismarineItem from 'prismarine-item'
 import nbt from 'prismarine-nbt'
 import { versions } from './local-client.mjs'
 
+const sneakPlacementFixture = process.env.MC_PLAIN_CHEST_SNEAK_PLACE === '1'
 const stainedCoverFixture = process.env.MC_PLAIN_CHEST_STAINED_GLASS === '1'
 const iceTintedCoverFixture = process.env.MC_PLAIN_CHEST_ICE_TINTED_COVER === '1'
 const glassCoverFixture = iceTintedCoverFixture || stainedCoverFixture || process.env.MC_PLAIN_CHEST_GLASS_COVER === '1'
@@ -219,6 +220,31 @@ async function check (server, actor, viewer, enabled) {
     [chest, partner].every(pos => state.bot.blockAt(pos)?.getProperties()?.facing === 'north') &&
     [type(state, chest), type(state, partner)].sort().join(',') === (enabled ? 'left,right' : 'single,single')),
   'chest half states did not join/split as expected')
+  if (sneakPlacementFixture) {
+    const front = chest.offset(0, 0, -1)
+    const next = front.offset(1, 0, 0)
+    const sneak = value => {
+      if (actor.legacy) {
+        actor.bot._client.write('entity_action', {
+          entityId: actor.bot.entity.id, actionId: value ? 'start_sneaking' : 'stop_sneaking', jumpBoost: 0
+        })
+      } else {
+        actor.bot._client.write('player_input', { inputs: { shift: value } })
+      }
+    }
+    use(actor, front.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+    await wait(() => [actor, viewer].every(state => type(state, front) === 'single'),
+      'first ordinary chest not visible')
+    sneak(true)
+    use(actor, next.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+    sneak(false)
+    await sendFence()
+    await wait(() => [actor, viewer].every(state => [front, next].every(pos =>
+      state.bot.blockAt(pos)?.name === 'chest' && type(state, pos) === 'single')),
+    'sneaking over the floor did not preserve two independent chests')
+    console.log(`PASS ${actor.version}: sneaking over the floor preserves two single chests (double chests ${enabled ? 'on' : 'off'}).`)
+    return
+  }
   if (testPairHotbar) {
     actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(null) })
     await sendFence()
