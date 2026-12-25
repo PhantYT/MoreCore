@@ -40,8 +40,8 @@ impl SnowballFlight {
 
     /// The caller resolves only owned, loaded, in-bound cells. Unknown or
     /// solid cells retire the flight in place. Check the enclosing voxel box
-    /// conservatively: at most 27 cells and no tunneling, but diagonals can
-    /// stop early. This is intentionally not vanilla collision parity.
+    /// with a closed segment test, keeping edge/corner contacts conservative.
+    /// At most 27 cells; this is not vanilla collision-shape parity.
     pub(super) fn step(self, mut air: impl FnMut(BlockPos) -> Option<bool>) -> FlightStep {
         if self.remaining == 0 {
             return FlightStep::Retire;
@@ -56,7 +56,9 @@ impl SnowballFlight {
         for x in a[0].min(b[0])..=a[0].max(b[0]) {
             for y in a[1].min(b[1])..=a[1].max(b[1]) {
                 for z in a[2].min(b[2])..=a[2].max(b[2]) {
-                    if air(BlockPos::new(x, y, z)) != Some(true) {
+                    if segment_touches_cell(self.pos, next, [x, y, z])
+                        && air(BlockPos::new(x, y, z)) != Some(true)
+                    {
                         return FlightStep::Retire;
                     }
                 }
@@ -70,6 +72,33 @@ impl SnowballFlight {
             remaining: self.remaining - 1,
         })
     }
+}
+
+/// Clip the segment's normalized time interval against each closed voxel
+/// slab. The tiny coordinate padding only resolves roundoff at shared faces.
+fn segment_touches_cell(from: [f64; 3], to: [f64; 3], cell: [i32; 3]) -> bool {
+    let (mut enter, mut exit) = (0.0_f64, 1.0_f64);
+    for axis in 0..3 {
+        let start = from[axis];
+        let delta = to[axis] - start;
+        let low = f64::from(cell[axis]);
+        let high = low + 1.0;
+        let padding = (1.0 + low.abs()) * f64::EPSILON * 4.0;
+        if delta == 0.0 {
+            if start < low - padding || start > high + padding {
+                return false;
+            }
+        } else {
+            let a = (low - padding - start) / delta;
+            let b = (high + padding - start) / delta;
+            enter = enter.max(a.min(b));
+            exit = exit.min(a.max(b));
+            if enter > exit {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn cell(pos: [f64; 3]) -> Option<[i32; 3]> {
@@ -94,6 +123,31 @@ mod tests {
             );
         }
         assert_eq!(flight.position(), [0.75, 4.5, 0.5]);
+    }
+
+    #[test]
+    fn diagonal_flight_ignores_off_path_voxels_but_stops_on_corner_contacts() {
+        let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+        for (start, direction, off_path, corner) in [
+            (
+                [0.9, 4.5, 0.2],
+                [diagonal, 0.0, diagonal],
+                (0, 1),
+                [0.5, 4.5, 0.5],
+            ),
+            (
+                [-0.1, 4.5, -0.8],
+                [-diagonal, 0.0, -diagonal],
+                (-2, -1),
+                [-0.5, 4.5, -0.5],
+            ),
+        ] {
+            let flight = SnowballFlight::new(start, direction).unwrap();
+            let read = |p: BlockPos| if (p.x, p.z) == off_path { None } else { Some(true) };
+            assert!(matches!(flight.step(read), FlightStep::Advance(_)));
+            let corner_flight = SnowballFlight::new(corner, direction).unwrap();
+            assert_eq!(corner_flight.step(read), FlightStep::Retire);
+        }
     }
 
     #[test]
