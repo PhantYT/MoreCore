@@ -21,9 +21,16 @@ pub(in crate::game) fn wooden_accepts_items(state: BlockState) -> bool {
 /// Only a stationary quarter-block item centered within the plate's
 /// horizontal sensing footprint, with its feet in the existing contact band.
 pub(in crate::game) fn stationary_item_contact_cell([x, y, z]: [f64; 3]) -> Option<BlockPos> {
-    let center = |axis: f64| (0.25..=0.75).contains(&(axis - axis.floor()));
-    (center(x) && center(z) && VERTICAL.contains(&(y - y.floor())))
-        .then(|| BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32))
+    let cell = [x, y, z].map(f64::floor);
+    if !cell
+        .into_iter()
+        .all(|axis| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&axis))
+    {
+        return None;
+    }
+    let [bx, by, bz] = cell.map(|axis| axis as i32);
+    (within(bx, x, 0.25..=0.75) && within(bz, z, 0.25..=0.75) && within(by, y, VERTICAL))
+        .then_some(BlockPos::new(bx, by, bz))
 }
 
 pub(in crate::game) fn powered(state: BlockState) -> Option<bool> {
@@ -84,13 +91,14 @@ pub(in crate::game) fn idle_plate_edit(state: BlockState, allow_weighted: bool) 
 /// Bounds are closed. The caller separately checks grounding and support.
 pub(in crate::game) fn touches(pos: BlockPos, feet: [f64; 3]) -> bool {
     let [x, y, z] = feet;
-    // Translate the bounds rather than subtracting: e.g. y=10.188 minus 10
-    // can round beyond 0.188, wrongly rejecting a point on the absolute edge.
-    let within = |origin: i32, coordinate: f64, bounds: std::ops::RangeInclusive<f64>| {
-        let origin = f64::from(origin);
-        (origin + bounds.start()..=origin + bounds.end()).contains(&coordinate)
-    };
     within(pos.x, x, HORIZONTAL) && within(pos.y, y, VERTICAL) && within(pos.z, z, HORIZONTAL)
+}
+
+// Translate bounds rather than subtracting: e.g. y=10.188 minus 10
+// can round beyond 0.188, wrongly rejecting a point on the absolute edge.
+fn within(origin: i32, coordinate: f64, bounds: std::ops::RangeInclusive<f64>) -> bool {
+    let origin = f64::from(origin);
+    (origin + bounds.start()..=origin + bounds.end()).contains(&coordinate)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,6 +153,27 @@ pub(in crate::game) fn weighted_touches(pos: BlockPos, feet: [f64; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stationary_item_respects_the_absolute_plate_contact_edges() {
+        let target = BlockPos::new(-2, 10, 4);
+        let edge = [-1.75, 10.188_f64, 4.75];
+        assert_eq!(stationary_item_contact_cell(edge), Some(target));
+        assert!(touches(target, edge));
+        assert_eq!(
+            stationary_item_contact_cell([edge[0], edge[1].next_up(), edge[2]]),
+            None
+        );
+        assert_eq!(
+            stationary_item_contact_cell([edge[0].next_down(), edge[1], edge[2]]),
+            None
+        );
+        assert_eq!(
+            stationary_item_contact_cell([f64::from(i32::MAX) + 1.5, 10.125, 4.5]),
+            None
+        );
+        assert_eq!(stationary_item_contact_cell([f64::NAN, 10.125, 4.5]), None);
+    }
 
     #[test]
     fn only_wooden_plates_admit_exact_stationary_item_contact() {
