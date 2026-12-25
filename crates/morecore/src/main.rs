@@ -490,7 +490,14 @@ fn main() {
                 world_upgrade::prepare(source, destination)
             })
         }
-        _ => None,
+        Some("nogui" | "--nogui") if args.next().is_none() => None,
+        None if command.is_none() => None,
+        _ => {
+            eprintln!(
+                "Unknown MoreCore command or argument. Start with `morecore` or `morecore --nogui`, or supply a supported offline command."
+            );
+            std::process::exit(2);
+        }
     };
     if let Some(result) = result {
         match result {
