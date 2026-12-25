@@ -1139,7 +1139,17 @@ fn parse_flat(world: &core::WorldSection) -> Result<FlatSettings, ConfigError> {
     let mut layers = Vec::new();
     for part in world
         .flat_layers
-        .split(',')
+        .split({
+            let mut in_state = false;
+            move |ch| {
+                match ch {
+                    '[' => in_state = true,
+                    ']' => in_state = false,
+                    _ => {}
+                }
+                ch == ',' && !in_state
+            }
+        })
         .map(str::trim)
         .filter(|p| !p.is_empty())
     {
@@ -1303,6 +1313,32 @@ mod tests {
                 c.flat.layers.last().unwrap().block,
                 BlockState::parse(surface).unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn volatile_flat_layers_keep_multi_property_state_together() {
+        let properties = Properties::default();
+        let config: CoreFile = toml::from_str(
+            "[world]\nflat-layers = 'bedrock,2*stone_slab[type=top,waterlogged=false],grass_block'\n",
+        )
+        .unwrap();
+        let config = ServerConfig::from_parts(Path::new("."), &properties, &config).unwrap();
+        let chunk = morecore_world::FlatGenerator::new(config.flat_for(Dimension::Overworld), -64, 384)
+            .generate(morecore_types::ChunkPos::new(0, 0));
+        let slab = BlockState::parse("stone_slab[type=top,waterlogged=false]").unwrap();
+        assert_eq!(chunk.block(0, 0, 0), BlockState::parse("bedrock").unwrap());
+        assert_eq!(chunk.block(0, 1, 0), slab);
+        assert_eq!(chunk.block(0, 2, 0), slab);
+        assert_eq!(chunk.block(0, 3, 0), BlockState::parse("grass_block").unwrap());
+
+        let mut bad = CoreFile::default();
+        for layers in [
+            "bedrock,stone_slab[type=top,waterlogged=false,grass_block",
+            "bedrock,stone_slab[type=[top],waterlogged=false],grass_block",
+        ] {
+            bad.world.flat_layers = layers.into();
+            assert!(ServerConfig::from_parts(Path::new("."), &properties, &bad).is_err());
         }
     }
 
