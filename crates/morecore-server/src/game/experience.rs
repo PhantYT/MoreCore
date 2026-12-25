@@ -4,6 +4,7 @@ use morecore_protocol::packets::play::SetExperience;
 
 const MAX_GRANT_POINTS: i32 = 64;
 const MAX_VOLATILE_POINTS: u32 = 10_000;
+const MAX_VOLATILE_LEVEL: u32 = 1024;
 
 #[derive(Default)]
 pub(super) struct Experience {
@@ -54,6 +55,9 @@ impl Experience {
             level += 1;
             progress /= level_span(level) as f32;
         }
+        if amount > 0 && level > MAX_VOLATILE_LEVEL {
+            return Err("Volatile experience level award cannot exceed level 1024.");
+        }
         self.total_points = total;
         self.displayed = Some((level, progress));
         Ok(SetExperience {
@@ -70,7 +74,7 @@ impl Experience {
         }
         let old = self.packet();
         let level = old.level + amount;
-        if amount > 0 && level > 1024 {
+        if amount > 0 && level > MAX_VOLATILE_LEVEL as i32 {
             return Err("Volatile experience level award cannot exceed level 1024.");
         }
         if level < 0 {
@@ -93,7 +97,7 @@ impl Experience {
     }
 
     pub(super) fn set_level(&mut self, amount: i32) -> Result<SetExperience, &'static str> {
-        if !(0..=1024).contains(&amount) {
+        if !(0..=MAX_VOLATILE_LEVEL as i32).contains(&amount) {
             return Err("Expected an experience level from 0 to 1024.");
         }
         let old = self.packet();
@@ -161,6 +165,28 @@ fn level_start(level: u32) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn point_award_respects_level_cap_without_mutating_progress_or_total() {
+        let mut xp = Experience::default();
+        xp.set_level(MAX_VOLATILE_LEVEL as i32).unwrap();
+        xp.set_points(level_span(MAX_VOLATILE_LEVEL) as i32 - 2).unwrap();
+        let before = xp.packet();
+        assert!(xp.add_points(4).is_err());
+        let after = xp.packet();
+        assert_eq!(after.progress.to_bits(), before.progress.to_bits());
+        assert_eq!((after.level, after.total), (before.level, before.total));
+
+        let accepted = xp.add_points(-4).unwrap();
+        assert_eq!(accepted.level, MAX_VOLATILE_LEVEL as i32);
+        assert!(accepted.progress < before.progress);
+        xp.set_level(MAX_VOLATILE_LEVEL as i32 - 1).unwrap();
+        xp.set_points(level_span(MAX_VOLATILE_LEVEL - 1) as i32 - 2)
+            .unwrap();
+        let accepted = xp.add_points(4).unwrap();
+        assert_eq!(accepted.level, MAX_VOLATILE_LEVEL as i32);
+        assert_eq!(accepted.total, 4);
+    }
+
     use super::*;
 
     #[test]
