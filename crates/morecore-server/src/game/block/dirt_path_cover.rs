@@ -22,6 +22,20 @@ pub fn farmland_replacement(farm: BlockState, cover: Option<BlockState>) -> Opti
 
 // Do not treat generic collision (e.g. fences or slabs) as a full soil cover.
 fn solid_cover(cover: BlockState) -> bool {
+    if cover.get("type") == Some("double")
+        && cover.get("waterlogged") == Some("false")
+        && matches!(
+            cover.block().name,
+            "stone_slab"
+                | "smooth_stone_slab"
+                | "cobblestone_slab"
+                | "mossy_cobblestone_slab"
+                | "stone_brick_slab"
+                | "mossy_stone_brick_slab"
+        )
+    {
+        return true;
+    }
     let id = cover.block_id();
     matches!(
         cover.block().name,
@@ -98,6 +112,38 @@ mod tests {
                 assert_eq!(farmland_replacement(farm, Some(cover)), expected, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn exact_double_stone_slabs_cover_path_and_farmland_but_single_slabs_do_not() {
+        let path = BlockState::default_of("dirt_path").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        let farm = BlockState::parse("farmland[moisture=7]").unwrap();
+        for name in [
+            "stone_slab",
+            "smooth_stone_slab",
+            "cobblestone_slab",
+            "mossy_cobblestone_slab",
+            "stone_brick_slab",
+            "mossy_stone_brick_slab",
+        ] {
+            for (kind, wet) in [
+                ("top", false),
+                ("bottom", false),
+                ("top", true),
+                ("bottom", true),
+                ("double", false),
+                ("double", true),
+            ] {
+                let key = format!("{name}[type={kind},waterlogged={wet}]");
+                let cover = BlockState::parse(&key).unwrap();
+                let expected = (kind == "double" && !wet).then_some(dirt);
+                assert_eq!(replacement(Some(path), Some(cover)), expected, "{key}");
+                assert_eq!(farmland_replacement(farm, Some(cover)), expected, "{key}");
+            }
+        }
+        assert_eq!(replacement(Some(path), Some(BlockState(u16::MAX))), None);
+        assert_eq!(farmland_replacement(farm, None), None);
     }
 
     #[test]
