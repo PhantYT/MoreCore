@@ -4420,6 +4420,22 @@ async function check (server, actor, viewer, enabled) {
       'exact rooted tall seagrass did not release its two sources')
     assert.ok(exact(flank, 'lower') && exact(flank.offset(0, 1, 0), 'upper'), 'neighboring intact grass changed')
     console.log(`PASS ${actor.version}: only confirmed tall seagrass pair follows the floor edit (flag ${enabled}).`)
+    // Directly breaking either half removes a complete pair and restores
+    // both actual sources, independently of the floor-update feature.
+    for (const [direct, hitUpper] of [[at(0, -2).offset(0, -1, 0), false], [flank, true]]) {
+      const top = direct.offset(0, 1, 0)
+      const support = direct.offset(0, -1, 0)
+      assert.ok(exact(direct, 'lower') && exact(top, 'upper') && have(support, 'dirt'),
+        'direct-half control must begin as an intact rooted pair')
+      actor.bot._client.write('block_dig', {
+        status: 0, location: hitUpper ? top : direct, face: 1, sequence: ++actor.sequence
+      })
+      await wait(() => source(direct) && source(top), 'breaking one half did not restore both exact sources')
+      await sendFence()
+      assert.ok(have(support, 'dirt') && source(direct) && source(top),
+        'direct half break changed support or restored sources did not persist')
+    }
+    console.log(`PASS ${actor.version}: directly breaking either tall seagrass half restores both sources (flag ${enabled}).`)
     return
   }
   if (seagrassFertilizeFixture) {
