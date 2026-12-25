@@ -127,10 +127,37 @@ impl LevelData {
     }
 
     pub(super) fn read_gzip_bytes(path: &Path) -> Result<Vec<u8>, LevelDataError> {
+        Self::read_gzip_bytes_from(path, Self::read_gzip_handle)
+    }
+
+    fn read_gzip_bytes_from(
+        path: &Path,
+        read: impl FnOnce(&File) -> Result<Vec<u8>, LevelDataError>,
+    ) -> Result<Vec<u8>, LevelDataError> {
         if regular_level_file(path)?.len() > MAX_COMPRESSED as u64 {
             return Err(LevelDataError::CompressedLimit);
         }
-        Self::read_gzip_handle(&File::open(path)?)
+        let file = super::persistent_level::open_ordinary_source_read_handle(path)?;
+        let bytes = read(&file)?;
+        let named = regular_level_file(path).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                io::Error::new(io::ErrorKind::InvalidData, "level.dat vanished while reading")
+            } else {
+                error
+            }
+        })?;
+        let held = file.metadata()?;
+        #[cfg(unix)]
+        let same_identity = {
+            use std::os::unix::fs::MetadataExt;
+            (held.dev(), held.ino()) == (named.dev(), named.ino())
+        };
+        #[cfg(not(unix))]
+        let same_identity = true;
+        if !same_identity || held.len() != named.len() || held.modified()? != named.modified()? {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "level.dat changed while reading").into());
+        }
+        Ok(bytes)
     }
 
     /// Read bounded gzip bytes from offset zero of a source handle checked by the caller.
@@ -1122,6 +1149,39 @@ mod tests {
             LevelData::decode_gzip(&bytes).unwrap();
         }
         assert_eq!(fs::read(path).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_level_read_refuses_completed_replacement_after_payload_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-leveldat-replacement-read-{:016x}",
+            rand::random::<u64>()
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("level.dat");
+        let original = modern();
+        original.write_atomic(&path).unwrap();
+        let mut next = original.clone();
+        next.set_checkpoint_clocks(123, 456);
+        let result = LevelData::read_gzip_bytes_from(&path, |held| {
+            let bytes = LevelData::read_gzip_handle(held)?;
+            assert!(LevelData::decode_gzip(&bytes)?.same_nbt(&original));
+            next.write_atomic(&path)?;
+            Ok(bytes)
+        });
+        assert!(matches!(
+            result,
+            Err(LevelDataError::Io(error)) if error.to_string() == "level.dat changed while reading"
+        ));
+        assert!(LevelData::read(&path).unwrap().same_nbt(&next));
     }
 
     #[test]
