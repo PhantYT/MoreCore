@@ -6861,6 +6861,14 @@ mod tests {
     }
 
     async fn regional_stationary_actor_socket(version: ProtocolVersion, departure: RegionalActorDeparture) {
+        regional_stationary_actor_socket_pair(version, version, departure).await;
+    }
+
+    async fn regional_stationary_actor_socket_pair(
+        version: ProtocolVersion,
+        viewer_version: ProtocolVersion,
+        departure: RegionalActorDeparture,
+    ) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::packets::{PlayC2S, PlayS2C};
@@ -7024,7 +7032,7 @@ mod tests {
         let viewer = tokio::spawn(client(
             addr,
             "regionviewer",
-            version,
+            viewer_version,
             viewer_tx,
             Arc::clone(&actor),
             None,
@@ -7404,6 +7412,18 @@ mod tests {
                                     bridge = Some((middle, true));
                                 }
                             } else if ready && region != origin && world.regions.owner_of(middle).is_none() {
+                                let viewer = watcher.expect("admitted watcher");
+                                assert_eq!(game.index[&viewer], (Dimension::Overworld, origin));
+                                let wire = actor.load(Ordering::Acquire);
+                                assert_eq!(
+                                    world.regions.get(origin).unwrap().test_regional_actor_feet(wire),
+                                    Some(at)
+                                );
+                                assert_eq!(
+                                    world.regions.get(region).unwrap().test_regional_actor_feet(wire),
+                                    None
+                                );
+                                assert_eq!((spawn, moved, removal), (1, 0, 0));
                                 split_settle += 1;
                                 if split_settle == 20 {
                                     owner.abort();
@@ -7556,6 +7576,26 @@ mod tests {
     async fn regional_stationary_actor_survives_bridge_section_split() {
         regional_stationary_actor_socket(ProtocolVersion::V1_21_11, RegionalActorDeparture::BridgeSplit)
             .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_actor_bridge_split_keeps_one_legacy_watcher_entity() {
+        regional_stationary_actor_socket_pair(
+            ProtocolVersion::V1_21_4,
+            ProtocolVersion::V1_16_5,
+            RegionalActorDeparture::BridgeSplit,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_actor_bridge_split_keeps_one_1_21_4_watcher_entity() {
+        regional_stationary_actor_socket_pair(
+            ProtocolVersion::V1_16_5,
+            ProtocolVersion::V1_21_4,
+            RegionalActorDeparture::BridgeSplit,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
