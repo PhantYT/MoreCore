@@ -8788,7 +8788,7 @@ impl Region {
                 return false;
             }
         }
-        if creative && ctx.config.experimental_wet_campfire_placement {
+        if ctx.config.experimental_wet_campfire_placement {
             let (at, state) = placement.parts[0];
             if state.get("waterlogged") == Some("true")
                 && self.may_use(at.chunk())

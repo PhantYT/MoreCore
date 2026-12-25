@@ -2029,12 +2029,21 @@ async function check (server, actor, viewer, enabled) {
     }
     await place('stone', 0, dry.offset(0, -1, 0))
     await place('campfire', 1, dry)
-    await place('campfire', 2, ordinary)
+    await actor.bot.creative.setInventorySlot(38, new Item(actor.bot.registry.itemsByName.campfire.id, 1))
+    actor.bot.setQuickBarSlot(2)
+    await wait(() => actor.bot.heldItem?.name === 'campfire', 'Survival wet placement stack missing')
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'Survival mode did not arrive')
+    use(ordinary.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+    await wait(() => have(ordinary, 'campfire'), 'Survival wet campfire placement was not replicated')
+    actor.bot.chat('/gamemode creative')
+    await wait(() => actor.bot.game.gameMode === 'creative', 'Creative mode did not return')
     await place('soul_campfire', 3, soul)
     const cold = (enabled || campfireDrainFixture) && !campfireFlowing
     await wait(() => [ordinary, soul].every(pos =>
       prop(pos, 'waterlogged', !campfireFlowing) && prop(pos, 'lit', !cold)),
       'free-source campfire placement did not publish the exact wet/flame state')
+    console.log(`PASS ${actor.version}: Survival campfire placement follows its source-water setting (flag ${enabled}).`)
     assert.ok([ordinary, soul, dry].every(pos => prop(pos, 'facing', 'west') && prop(pos, 'signal_fire', false)))
     assert.ok(prop(dry, 'lit', true) && prop(dry, 'waterlogged', false))
     if (campfireDrainFixture) {
