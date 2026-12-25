@@ -3587,11 +3587,15 @@ pub fn check_pregen_spawn(source: &Path, selected: &str, spawn: [i32; 3]) -> Res
     ))
 }
 
-fn highest_import_spawn_y(dimension: Dimension, mut safe: impl FnMut(i32) -> bool) -> Option<i32> {
+fn playable_import_spawn_y(dimension: Dimension) -> std::ops::RangeInclusive<i32> {
     let bottom = dimension.min_y();
-    // Nether roof is outside the playable logical height and isn't a suggested spawn.
-    let top = bottom + dimension.logical_height() as i32;
-    (bottom + 1..=top - 2).rev().find(|&y| safe(y))
+    // Require room for both head and floor in the logical gameplay span.
+    // The full stored span includes the Nether roof.
+    bottom + 1..=bottom + dimension.logical_height() as i32 - 2
+}
+
+fn highest_import_spawn_y(dimension: Dimension, mut safe: impl FnMut(i32) -> bool) -> Option<i32> {
+    playable_import_spawn_y(dimension).rev().find(|&y| safe(y))
 }
 
 /// Search one column of one pregenerated chunk for a point accepted by explicit spawn import.
@@ -3634,10 +3638,8 @@ fn nearest_import_spawn_in_chunk(
 ) -> Option<BlockPos> {
     let edge_x = chunk.x * 16;
     let edge_z = chunk.z * 16;
-    let bottom = dimension.min_y();
-    let top = bottom + dimension.logical_height() as i32;
     let mut best = None;
-    for y in bottom + 1..=top - 2 {
+    for y in playable_import_spawn_y(dimension) {
         for z in edge_z..edge_z + 16 {
             for x in edge_x..edge_x + 16 {
                 if x.unsigned_abs() >= 30_000_000 || z.unsigned_abs() >= 30_000_000 {
@@ -5068,11 +5070,12 @@ fn checked_import_spawn_metadata(
         )
     };
     validate_metadata(metadata, dimension).map_err(|e| describe(&e))?;
-    let lowest = dimension.min_y() + 1;
-    let highest = dimension.min_y() + dimension.height() as i32 - 2;
-    if !(lowest..=highest).contains(&spawn.y) {
+    let span = playable_import_spawn_y(dimension);
+    if !span.contains(&spawn.y) {
         return Err(describe(&format_args!(
-            "spawn needs space for a floor, feet and head; allowed Y is {lowest}..={highest}"
+            "spawn needs space for a floor, feet and head; allowed Y is {}..={}",
+            span.start(),
+            span.end()
         )));
     }
     Ok(metadata)
@@ -6929,6 +6932,25 @@ mod tests {
             384,
             BlockPos::new(-1, 319, 0)
         ));
+    }
+
+    #[test]
+    fn nether_spawn_override_and_search_share_playable_height() {
+        let span = playable_import_spawn_y(Dimension::Nether);
+        assert_eq!(span, 1..=126);
+        let meta = WorldMetadata {
+            age: 0,
+            day_time: 0,
+            spawn: BlockPos::new(0, 64, 0),
+            game_mode: GameMode::Survival,
+        };
+        assert!(checked_import_spawn_metadata(meta, BlockPos::new(0, 126, 0), Dimension::Nether).is_ok());
+        assert!(
+            checked_import_spawn_metadata(meta, BlockPos::new(0, 127, 0), Dimension::Nether)
+                .unwrap_err()
+                .contains("allowed Y is 1..=126")
+        );
+        assert_eq!(highest_import_spawn_y(Dimension::Nether, |_| true), Some(126));
     }
 
     #[test]
