@@ -635,14 +635,14 @@ fn write_edit_estimate(report: &mut String, name: &str, region: &RegionStats, de
     let unsampled = region.records - deep.examined;
     writeln!(
         report,
-        "{name} terrain edit estimate: {read_only} restricted inline FULL {:?}; {} inline FULL without detected blocker; {} unknown ({} unassessed payloads, {} unsupported codecs); {} external (read-only; eligible FULL records require pregen-only import); {} known proto not applicable; {} not sampled{}.",
+        "{name} terrain edit estimate: {read_only} restricted inline records {:?}; {} inline FULL without detected blocker; {} unknown ({} unassessed payloads, {} unsupported codecs); {} external (read-only; eligible FULL records require pregen-only import); {} known inline proto not applicable; {} not sampled{}.",
         deep.read_only,
         deep.without_edit_blocker,
         deep.edit_unknown + deep.skipped - (deep.external - deep.sidecars_decoded),
         deep.edit_unknown,
         deep.skipped - (deep.external - deep.sidecars_decoded),
         deep.external,
-        deep.proto,
+        deep.proto - deep.external_proto,
         unsampled,
         if region.scan_limit.is_some() { " (scan truncated)" } else { "" },
     ).unwrap();
@@ -2593,6 +2593,30 @@ mod tests {
     }
 
     #[test]
+    fn edit_estimate_counts_external_proto_only_in_the_external_bucket() {
+        let deep = DeepStats {
+            examined: 4,
+            proto: 2,
+            external: 1,
+            external_proto: 1,
+            sidecars_decoded: 1,
+            read_only: BTreeMap::from([("duplicate NBT key", 1)]),
+            without_edit_blocker: 1,
+            ..DeepStats::default()
+        };
+        let region = RegionStats {
+            records: 5,
+            ..RegionStats::default()
+        };
+        let mut report = String::new();
+        write_edit_estimate(&mut report, "minecraft:overworld", &region, &deep);
+        assert!(report.contains("1 restricted inline records"));
+        assert!(report.contains("1 inline FULL without detected blocker"));
+        assert!(report.contains("1 external (read-only; eligible FULL records require pregen-only import)"));
+        assert!(report.contains("1 known inline proto not applicable; 1 not sampled"));
+    }
+
+    #[test]
     fn deep_readiness_keeps_known_external_proto_blocker_in_partial_scan() {
         let mut stats = RegionStats {
             records: 3,
@@ -3172,7 +3196,9 @@ mod tests {
         fs::write(&path, &region).unwrap();
         let report = inspect_deep(&root.0).unwrap();
         assert!(
-            report.contains(r#"3 restricted inline FULL {"block palette metadata": 1, "block_entities": 2}"#)
+            report.contains(
+                r#"3 restricted inline records {"block palette metadata": 1, "block_entities": 2}"#
+            )
         );
         assert!(report.contains("Sampled inline FULL edit blocker (block_entities): chunk (-31, 0)."));
         assert!(!report.contains("Sampled inline FULL edit blocker (block_entities): chunk (-23, 0)."));
@@ -3182,7 +3208,7 @@ mod tests {
         assert!(report.contains("1 inline FULL without detected blocker"));
         assert!(report.contains("4 unknown (3 unassessed payloads, 1 unsupported codecs)"));
         assert!(report.contains("1 external (read-only; eligible FULL records require pregen-only import)"));
-        assert!(report.contains("1 known proto not applicable"));
+        assert!(report.contains("1 known inline proto not applicable"));
         assert!(!inspect(&root.0).unwrap().contains("terrain edit estimate"));
         assert_eq!(fs::read(path).unwrap(), region);
         assert_eq!(fs::read(root.0.join("level.dat")).unwrap(), original_level);
