@@ -3331,6 +3331,15 @@ mod tests {
 
     #[test]
     fn pregen_only_serves_absent_chunks_as_readonly_air_and_saves_real_edits() {
+        managed_holder_fixture(false);
+    }
+
+    #[test]
+    fn managed_holder_pin_follows_real_region_ownership_and_releases_last_claim() {
+        managed_holder_fixture(true);
+    }
+
+    fn managed_holder_fixture(check_residency: bool) {
         use super::super::world_disk::{StoredChunk, WorldDisk};
         use morecore_data::BlockState;
         let f = Fixture::new();
@@ -3371,6 +3380,96 @@ mod tests {
         assert!(!chunks.is_writable(absent));
         assert!(chunks.frames(absent).is_some());
         assert!(chunks.light_snapshot(absent).is_none());
+        if check_residency {
+            use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+            use crate::game::Shared;
+            use morecore_protocol::frame::FrameEncoder;
+
+            // Both reads have finished. The scenario below does not create,
+            // load or write any terrain; it moves only existing ownership.
+            let path = f.0.join("region/r.0.0.mca");
+            let before = fs::read(&path).unwrap();
+            assert!(chunks.pin_simulation(absent).is_none());
+            let pin = chunks.pin_simulation(present).unwrap();
+            assert_eq!(chunks.viewer_count(present), 0);
+            let original = region;
+            regions.get_mut(original).unwrap().sections.remove_ref(section);
+            let west = SectionPos::new(-2, 0);
+            let bridge = SectionPos::new(-1, 0);
+            let anchor = regions.create();
+            for section in [west, bridge] {
+                regions.get_mut(anchor).unwrap().sections.add_ref(section);
+            }
+            regions.resolve(2);
+            assert_eq!(
+                regions.owner_of(section),
+                Some(anchor),
+                "holder merged with anchor"
+            );
+            assert!(regions.get(original).is_none());
+            let recycled = regions.create();
+            assert_eq!(recycled, original);
+            let unrelated = SectionPos::new(20, 0);
+            regions.get_mut(recycled).unwrap().sections.add_ref(unrelated);
+            regions.get_mut(anchor).unwrap().sections.remove_ref(bridge);
+            regions.resolve(3);
+            regions.check();
+            let current = regions.owner_of(section).unwrap();
+            assert_ne!(current, anchor);
+            assert_ne!(current, recycled);
+            let pin = regions
+                .get_mut(recycled)
+                .unwrap()
+                .chunks
+                .release_simulation(pin)
+                .unwrap_err();
+            let pin = regions
+                .get_mut(anchor)
+                .unwrap()
+                .chunks
+                .release_simulation(pin)
+                .unwrap_err();
+
+            let mut props = Properties::default();
+            props.fill_defaults();
+            let mut config = ServerConfig::from_parts(&f.0, &props, &CoreFile::default()).unwrap();
+            config.persistent_world = true;
+            config.pregen_only = true;
+            let tick_owner = |regions: &mut Regionizer<Region>, tick| {
+                let owner = regions.owner_of(section).unwrap();
+                let ctx = Shared {
+                    config: &config,
+                    world: &world,
+                    tick,
+                    encoder: FrameEncoder::new(None, 4),
+                    has_ops: false,
+                    ground_drop_id: None,
+                };
+                regions.get_mut(owner).unwrap().tick(&ctx, 2, None, None);
+                regions.resolve(tick);
+                regions.check();
+            };
+            tick_owner(&mut regions, 800);
+            assert_eq!(regions.owner_of(section), Some(current));
+            let holder = &mut regions.get_mut(current).unwrap().chunks;
+            assert!(holder.is_writable(present));
+            assert!(
+                !holder.is_loaded(absent),
+                "unpinned placeholder unloads at the same tick"
+            );
+            holder.release_simulation(pin).unwrap();
+            tick_owner(&mut regions, 1000);
+            assert!(
+                regions.owner_of(section).is_none(),
+                "last holder drops its ordinary section ref"
+            );
+            assert!(regions.get(current).is_none());
+            assert_eq!(regions.owner_of(west), Some(anchor));
+            assert_eq!(regions.owner_of(unrelated), Some(recycled));
+            io.finish(&mut regions, &world, 1001).unwrap();
+            assert_eq!(fs::read(path).unwrap(), before);
+            return;
+        }
         let real_pos = BlockPos::new(0, 5, 0);
         let void_pos = BlockPos::new(16, 5, 0);
         let stone = BlockState::parse("stone").unwrap();
