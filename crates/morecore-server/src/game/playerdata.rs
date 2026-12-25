@@ -554,7 +554,7 @@ impl PlayerData {
         let old = Self::load_with_held_image_from(playerdata_dir, self.uuid, read_profile_bytes)?
             .map(|(_, image, file)| (image, file));
         let image = self.encode()?;
-        let reused = match old.filter(|(old, _)| old == &image) {
+        let synced_file = match old.filter(|(old, _)| old == &image) {
             Some((_, file)) => {
                 // Equality alone says nothing about whether the visible file was flushed.
                 // Sync the same handle we decoded, then confirm the profile it names.
@@ -562,10 +562,7 @@ impl PlayerData {
                 file.sync_all()?;
                 Some(file)
             }
-            None => {
-                self.replace_synced_image(playerdata_dir, &image)?;
-                None
-            }
+            None => self.replace_synced_image(playerdata_dir, &image)?,
         };
         // An identical snapshot may follow a rename whose directory sync failed.
         // Confirm durability without rewriting the existing file or its gzip header.
@@ -582,9 +579,9 @@ impl PlayerData {
             ));
         }
         #[cfg(unix)]
-        if let Some(reused) = reused {
+        if let Some(synced_file) = synced_file {
             use std::os::unix::fs::MetadataExt as _;
-            let synced = reused.metadata()?;
+            let synced = synced_file.metadata()?;
             let named = file.metadata()?;
             if (synced.dev(), synced.ino()) != (named.dev(), named.ino()) {
                 return Err(Error::Invalid(
@@ -593,7 +590,7 @@ impl PlayerData {
             }
         }
         #[cfg(not(unix))]
-        let _ = (reused, file);
+        let _ = (synced_file, file);
         Ok(())
     }
 
@@ -601,12 +598,12 @@ impl PlayerData {
     /// file intact. The caller must serialize saves for a single UUID and respect load errors;
     /// never create a fresh object to overwrite a file that failed to load.
     pub fn save(&self, playerdata_dir: &Path) -> Result<(), Error> {
-        self.replace_synced_image(playerdata_dir, &self.encode()?)?;
+        let _ = self.replace_synced_image(playerdata_dir, &self.encode()?)?;
         sync_playerdata_directory(playerdata_dir)?;
         Ok(())
     }
 
-    fn replace_synced_image(&self, playerdata_dir: &Path, image: &[u8]) -> Result<(), Error> {
+    fn replace_synced_image(&self, playerdata_dir: &Path, image: &[u8]) -> Result<Option<File>, Error> {
         let bytes = compress_gzip_image(image)?;
         if !regular_playerdata_path(playerdata_dir, true)? {
             // The managed world owns the parent; create only its profile directory.
@@ -644,12 +641,19 @@ impl PlayerData {
             options.mode(0o600);
         }
         let mut file = options.open(&temp)?;
-        let result = (|| -> io::Result<()> {
+        let result = (|| -> io::Result<Option<File>> {
             let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+            // Unix can retain the exact synced inode across rename for read-back.
+            // Close before rename on other platforms as before.
+            #[cfg(not(unix))]
             drop(file);
             written?;
             fs::rename(&temp, &path)?;
-            Ok(())
+            #[cfg(unix)]
+            let held = Some(file);
+            #[cfg(not(unix))]
+            let held = None;
+            Ok(held)
         })();
         if result.is_err() {
             let _ = fs::remove_file(&temp);
@@ -2115,6 +2119,41 @@ mod tests {
         ));
         assert_eq!(fs::read(&retired).unwrap(), image);
         assert_eq!(fs::read(&profile).unwrap(), image);
+        player.save_if_changed(&dir).unwrap();
+        assert_eq!(fs::read(profile).unwrap(), image);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkpoint_rejects_identical_replacement_of_newly_synced_profile() {
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-player-checkpoint-new-inode-{:016x}",
+            rand::random::<u64>()
+        ));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let profile = dir.join(format!("{}.dat", uuid_string(PLAYER)));
+        let retired = dir.join("retired.dat");
+        let player = sample();
+        let result = player.save_if_changed_with_fence(&dir, |path| {
+            let image = fs::read(&profile)?;
+            fs::rename(&profile, &retired)?;
+            fs::write(&profile, image)?;
+            sync_playerdata_directory(path)
+        });
+        assert!(matches!(
+            result,
+            Err(Error::Invalid(
+                "playerdata replaced before checkpoint confirmation"
+            ))
+        ));
+        let image = fs::read(&profile).unwrap();
+        assert_eq!(fs::read(&retired).unwrap(), image);
         player.save_if_changed(&dir).unwrap();
         assert_eq!(fs::read(profile).unwrap(), image);
     }
