@@ -3094,11 +3094,21 @@ fn access_command(
 
 use morecore_protocol::packets::play::{PlainParticle, PlainParticleKind, SoundCategory};
 
+// Keep the console's Overworld origin when loaded; a standalone Nether or
+// End has no such world and must use its configured dimension instead.
+fn console_origin_dimension(g: &Game) -> Dimension {
+    if g.worlds[Dimension::Overworld as usize].is_some() {
+        Dimension::Overworld
+    } else {
+        g.config.dimension
+    }
+}
+
 fn command_source_position(g: &Game, src: Source) -> (Dimension, [f64; 3]) {
     match src {
         Source::Player(id) => (g.dimension_of(id), g.player(id).pos),
         Source::Console => {
-            let dimension = Dimension::Overworld;
+            let dimension = console_origin_dimension(g);
             let spawn = g.world_for(dimension).spawn;
             (
                 dimension,
@@ -3184,7 +3194,7 @@ const BORDER_WARNING_LIMITS: [(&str, i32); 2] = [("distance", 29_999_984), ("tim
 /// Read the same fields as native login and dimension-change snapshots.
 fn read_border_warning(g: &mut Game, src: Source, kind: Option<&str>) {
     let dimension = match src {
-        Source::Console => Dimension::Overworld,
+        Source::Console => console_origin_dimension(g),
         Source::Player(id) => g.dimension_of(id),
     };
     if g.worlds[dimension as usize].is_none() {
@@ -4608,7 +4618,7 @@ fn execute_dimension(g: &mut Game, src: Source, args: &[&str]) {
     };
     let actual = match src {
         Source::Player(id) => g.dimension_of(id),
-        Source::Console => Dimension::Overworld,
+        Source::Console => console_origin_dimension(g),
     };
     if (actual == want) == expected {
         reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
@@ -6302,7 +6312,7 @@ pub(super) fn run_measured(
         "tp" => teleport_command(g, src, &args, stamp),
         "seed" if args.is_empty() => {
             let dimension = match src {
-                Source::Console => Dimension::Overworld,
+                Source::Console => console_origin_dimension(g),
                 Source::Player(player) => g.dimension_of(player),
             };
             if let Some(seed) = g.world_seed(dimension) {
@@ -8064,6 +8074,61 @@ mod tests {
         ] {
             assert_eq!(loaded_condition_position(args, origin), None);
         }
+    }
+
+    #[test]
+    fn standalone_nether_console_coordinate_commands_use_loaded_spawn() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::net::{NetShared, access::AccessControl, status::StatusStatic};
+        use std::{path::PathBuf, sync::Arc};
+
+        let dir =
+            std::env::temp_dir().join(format!("morecore-console-nether-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let mut config =
+            ServerConfig::from_parts(&dir, &Properties::default(), &CoreFile::default()).unwrap();
+        config.online_mode = false;
+        config.persistent_world = false;
+        config.multiworld = false;
+        config.dimension = Dimension::Nether;
+        let config = Arc::new(config);
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+        let net = NetShared::new(
+            Arc::clone(&config),
+            events_tx,
+            StatusStatic {
+                motd: Text::literal("test"),
+                max_players: 0,
+                hide_online_players: true,
+                favicon: None,
+            },
+            access,
+        )
+        .unwrap();
+        let (shutdown, _rx) = tokio::sync::watch::channel(false);
+        let mut game = Game::new(config, Arc::new(net), events_rx, shutdown, &dir).unwrap();
+        assert!(game.worlds[Dimension::Overworld as usize].is_none());
+        let spawn = game.world_for(Dimension::Nether).spawn;
+        assert_eq!(
+            command_source_position(&game, Source::Console),
+            (
+                Dimension::Nether,
+                [
+                    f64::from(spawn.x) + 0.5,
+                    f64::from(spawn.y),
+                    f64::from(spawn.z) + 0.5
+                ]
+            )
+        );
+        run(&mut game, Source::Console, "execute if loaded ~ ~ ~");
     }
 
     #[test]
