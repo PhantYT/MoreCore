@@ -50,6 +50,18 @@ pub struct Properties {
 }
 
 impl Properties {
+    /// Read modern UTF-8 without changing it, with Java's legacy
+    /// ISO-8859-1 byte mapping as the fallback for older properties files.
+    pub(crate) fn parse_bytes(bytes: &[u8]) -> Self {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Self::parse(text),
+            Err(_) => {
+                let latin1: String = bytes.iter().copied().map(char::from).collect();
+                Self::parse(&latin1)
+            }
+        }
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut p = Self::default();
         let mut logical = String::new();
@@ -243,6 +255,16 @@ fn escape(s: &str, key: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn properties_bytes_prefer_utf8_and_fall_back_to_java_latin1() {
+        let expected = "Café";
+        let modern = Properties::parse_bytes("motd=Café\n".as_bytes());
+        let legacy = Properties::parse_bytes(b"motd=Caf\xe9\n");
+        assert_eq!(modern, legacy);
+        assert_eq!(legacy.get("motd"), Some(expected));
+        assert_eq!(Properties::parse(&legacy.to_file_string()), modern);
+    }
 
     #[test]
     fn java_properties_accepts_lone_cr_with_continuations() {

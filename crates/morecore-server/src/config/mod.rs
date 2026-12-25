@@ -339,8 +339,8 @@ impl ServerConfig {
     /// before the EULA check, so they can be edited before the first real start.
     pub fn load(dir: &Path) -> Result<Self, ConfigError> {
         let props_path = dir.join("server.properties");
-        let (mut props, create_props) = match std::fs::read_to_string(&props_path) {
-            Ok(text) => (Properties::parse(&text), false),
+        let (mut props, create_props) = match std::fs::read(&props_path) {
+            Ok(bytes) => (Properties::parse_bytes(&bytes), false),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Properties::default(), true),
             Err(e) => return Err(io_err(&props_path)(e)),
         };
@@ -1394,6 +1394,37 @@ mod tests {
         assert_eq!(overworld.layers[0].height, 2);
         let end = config.flat_for(Dimension::End);
         assert_eq!(end.layers[0].block, BlockState::parse("end_stone").unwrap());
+    }
+
+    #[test]
+    fn startup_load_keeps_legacy_latin1_motd_through_default_bootstrap() {
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-legacy-properties-{:032x}",
+            rand::random::<u128>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+        let properties = dir.join("server.properties");
+        std::fs::write(
+            &properties,
+            b"online-mode=false\nserver-ip=127.0.0.1\nserver-port=25567\nmotd=Caf\xe9\n",
+        )
+        .unwrap();
+        let config = ServerConfig::load(&dir).unwrap();
+        assert_eq!(config.motd, "Café");
+        assert_eq!(config.bind.port(), 25567);
+        let rewritten = std::fs::read_to_string(&properties).unwrap();
+        assert!(rewritten.contains(r"motd=Caf\u00E9"));
+        let reopened = ServerConfig::load(&dir).unwrap();
+        assert_eq!(reopened.motd, config.motd);
+        assert_eq!(reopened.bind, config.bind);
     }
 
     #[test]
