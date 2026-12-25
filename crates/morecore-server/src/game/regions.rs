@@ -588,7 +588,9 @@ impl<T: RegionData> Regionizer<T> {
         if parts.len() < 2 {
             return;
         }
-        parts.sort_unstable_by_key(|p| std::cmp::Reverse(p.len()));
+        // Keep the largest component; ties and new slot assignment must not
+        // depend on section insertion order or the hash table's bucket order.
+        parts = ordered_split_parts(parts);
         for part in parts.into_iter().skip(1) {
             let split_start = timer(timing);
             if let Some(timing) = &mut *timing {
@@ -735,6 +737,22 @@ fn neighbors_share_hub(live: &[SectionPos]) -> bool {
 
 /// Groups sections into parts where each section is within the merge radius of another one of its
 /// part.
+fn ordered_split_parts(parts: Vec<Vec<SectionPos>>) -> Vec<Vec<SectionPos>> {
+    let mut keyed: Vec<_> = parts
+        .into_iter()
+        .map(|part| {
+            let anchor = part
+                .iter()
+                .map(|pos| (pos.x, pos.z))
+                .min()
+                .expect("nonempty component");
+            ((std::cmp::Reverse(part.len()), anchor), part)
+        })
+        .collect();
+    keyed.sort_unstable_by_key(|(key, _)| *key);
+    keyed.into_iter().map(|(_, part)| part).collect()
+}
+
 fn connected_parts(sections: impl Iterator<Item = SectionPos>) -> Vec<Vec<SectionPos>> {
     let mut left: FxHashSet<SectionPos> = sections.collect();
     let mut parts = Vec::new();
@@ -1257,6 +1275,25 @@ mod tests {
         let huge = SectionRect::around(ChunkPos::new(i32::MAX, i32::MIN), i32::MAX);
         assert_eq!(huge.min, SectionPos::of(ChunkPos::new(0, i32::MIN)));
         assert_eq!(huge.max, SectionPos::of(ChunkPos::new(i32::MAX, -1)));
+    }
+
+    #[test]
+    fn equal_split_components_keep_stable_owner_across_insertion_orders() {
+        let sections = [s(-10, 0), s(-9, 0), s(9, 0), s(10, 0), s(0, 3)];
+        for order in [[0, 1, 2, 3, 4], [4, 3, 2, 1, 0], [1, 4, 3, 0, 2]] {
+            let mut r = Regionizer::<Things>::new(false);
+            let id = r.create();
+            for i in order {
+                r.get_mut(id).unwrap().sections_mut().add_ref(sections[i]);
+            }
+            assert_eq!(r.resolve(1), vec![id, id + 1, id + 2]);
+            r.check();
+            assert_eq!(r.owner_of(sections[0]), Some(id));
+            assert_eq!(r.owner_of(sections[1]), Some(id));
+            assert_eq!(r.owner_of(sections[2]), Some(id + 1));
+            assert_eq!(r.owner_of(sections[3]), Some(id + 1));
+            assert_eq!(r.owner_of(sections[4]), Some(id + 2));
+        }
     }
 
     #[test]
