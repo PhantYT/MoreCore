@@ -932,6 +932,15 @@ impl WorldDisk {
         pos: ChunkPos,
         allow_external: bool,
     ) -> Result<Option<(Vec<u8>, RecordRevision)>, WorldDiskError> {
+        self.read_chunk_image_with_sidecar(pos, allow_external, read_sidecar)
+    }
+
+    fn read_chunk_image_with_sidecar(
+        &self,
+        pos: ChunkPos,
+        allow_external: bool,
+        sidecar: impl FnOnce(&Path) -> Result<Vec<u8>, WorldDiskError>,
+    ) -> Result<Option<(Vec<u8>, RecordRevision)>, WorldDiskError> {
         require_playable_terrain(pos)?;
         let region_dir = self.region_dir(false)?;
         let region_pos = RegionPos::from_chunk(pos);
@@ -939,14 +948,25 @@ impl WorldDisk {
         if !region_file_exists(&path)? {
             return Ok(None);
         }
-        let mut region = RegionFile::open(path, region_pos)?;
+        let mut region = RegionFile::open(&path, region_pos)?;
         let Some(record) = region.read_chunk(pos)? else {
             return Ok(None);
         };
         let (encoded, external) = match record.payload {
             ChunkPayload::Inline(data) => (data, false),
             ChunkPayload::External { file_name } if allow_external => {
-                (read_sidecar(&region_dir.join(file_name))?, true)
+                let encoded = sidecar(&region_dir.join(&file_name))?;
+                self.require_world_root()?;
+                #[cfg(unix)]
+                region.require_current_path(&path)?;
+                let current = region.read_chunk(pos)?.ok_or(WorldDiskError::StaleChunk(pos))?;
+                if current.compression != record.compression
+                    || current.timestamp != record.timestamp
+                    || current.payload != (ChunkPayload::External { file_name })
+                {
+                    return Err(WorldDiskError::StaleChunk(pos));
+                }
+                (encoded, true)
             }
             ChunkPayload::External { .. } => return Err(WorldDiskError::ExternalWrite(pos)),
         };
@@ -3599,6 +3619,38 @@ mod tests {
             .write_chunk(POS, Compression::Uncompressed, 0, &[0, 1, 2])
             .unwrap();
         assert!(matches!(load(&mut disk), Err(WorldDiskError::Chunk(_))));
+    }
+
+    #[test]
+    fn external_chunk_read_refuses_marker_changed_while_reading_sidecar() {
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        let mut writer = RegionFile::open_or_create(&path, region).unwrap();
+        writer
+            .write_chunk(POS, Compression::Uncompressed, 123, &[])
+            .unwrap();
+        drop(writer);
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let marker = 8192 + 4;
+        file.seek(SeekFrom::Start(marker)).unwrap();
+        file.write_all(&[0x80 | Compression::Uncompressed as u8]).unwrap();
+        file.sync_all().unwrap();
+        let sidecar = path.with_file_name(format!("c.{}.{}.mcc", POS.x, POS.z));
+        fs::write(&sidecar, b"fixture sidecar").unwrap();
+        let disk = f.open();
+        assert_eq!(
+            disk.read_chunk_image(POS, true).unwrap().unwrap().0,
+            b"fixture sidecar"
+        );
+        let read = disk.read_chunk_image_with_sidecar(POS, true, |path| {
+            let bytes = read_sidecar(path)?;
+            file.seek(SeekFrom::Start(marker))?;
+            file.write_all(&[Compression::Uncompressed as u8])?;
+            file.sync_all()?;
+            Ok(bytes)
+        });
+        assert!(matches!(read, Err(WorldDiskError::StaleChunk(pos)) if pos == POS));
+        assert!(disk.read_chunk_image(POS, true).unwrap().unwrap().0.is_empty());
     }
 
     #[test]
