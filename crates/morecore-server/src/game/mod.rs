@@ -5740,6 +5740,262 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owned_teleport_retires_source_socket_view_before_destination_packets() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+        use morecore_data::packets::{PlayC2S, PlayS2C};
+        use morecore_protocol::{Reader, Write};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            sync::mpsc,
+            time::timeout,
+        };
+
+        const VERSION: ProtocolVersion = ProtocolVersion::V1_21_11;
+        const DESTINATION: [f64; 3] = [1024.5, 4.0, 0.5];
+        const LIMIT: Duration = Duration::from_secs(8);
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Wire {
+            Position(i32, [f64; 3]),
+            Spawn(i32, [f64; 3]),
+            Remove(i32),
+            Chunk(i32, i32),
+        }
+        fn position(reader: &mut Reader<'_>) -> [f64; 3] {
+            std::array::from_fn(|_| f64::from_be_bytes(reader.bytes(8).unwrap().try_into().unwrap()))
+        }
+        async fn client(
+            addr: std::net::SocketAddr,
+            name: &'static str,
+            sender: mpsc::UnboundedSender<(&'static str, Wire)>,
+        ) {
+            let (mut socket, encoder, mut decoder) = connect_fixture_play(addr, name, VERSION).await.unwrap();
+            let mut scratch = [0; 8192];
+            let mut loaded = false;
+            loop {
+                while let Some(packet) = decoder.next_packet().unwrap() {
+                    let mut r = Reader::new(&packet);
+                    let kind = Some(r.varint().unwrap());
+                    let mut reply = Vec::new();
+                    if kind == PlayS2C::Position.id(VERSION) {
+                        let id = r.varint().unwrap();
+                        let _ = sender.send((name, Wire::Position(id, position(&mut r))));
+                        reply.write_varint(PlayC2S::TeleportConfirm.id(VERSION).unwrap());
+                        reply.write_varint(id);
+                    } else if kind == PlayS2C::SpawnEntity.id(VERSION) {
+                        let id = r.varint().unwrap();
+                        r.bytes(16).unwrap(); // UUID
+                        r.varint().unwrap(); // entity type
+                        let _ = sender.send((name, Wire::Spawn(id, position(&mut r))));
+                    } else if kind == PlayS2C::EntityDestroy.id(VERSION) {
+                        let count = r.varint().unwrap();
+                        for _ in 0..count {
+                            let _ = sender.send((name, Wire::Remove(r.varint().unwrap())));
+                        }
+                    } else if kind == PlayS2C::MapChunk.id(VERSION) {
+                        let x = i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap());
+                        let z = i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap());
+                        let _ = sender.send((name, Wire::Chunk(x, z)));
+                        if !loaded {
+                            loaded = true;
+                            reply.write_varint(PlayC2S::PlayerLoaded.id(VERSION).unwrap());
+                        }
+                    } else if kind == PlayS2C::ChunkBatchFinished.id(VERSION) {
+                        reply.write_varint(PlayC2S::ChunkBatchReceived.id(VERSION).unwrap());
+                        Write::write_f32(&mut reply, 8.0);
+                    }
+                    if !reply.is_empty() {
+                        socket.write_all(&encoder.frame_to_vec(&reply)).await.unwrap();
+                    }
+                }
+                let n = socket.read(&mut scratch).await.unwrap();
+                if n == 0 {
+                    return;
+                }
+                decoder.feed(&scratch[..n]);
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("morecore-two-phase-wire-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut config = ServerConfig::from_parts(&dir, &props, &CoreFile::default()).unwrap();
+        config.online_mode = false;
+        config.compression_threshold = None;
+        config.view_distance = 2;
+        config.tick_threads = 1;
+        config.single_region = false;
+        let config = Arc::new(config);
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+        let net = Arc::new(
+            NetShared::new(
+                config.clone(),
+                events_tx,
+                StatusStatic {
+                    motd: Text::literal("test"),
+                    max_players: 3,
+                    hide_online_players: true,
+                    favicon: None,
+                },
+                access,
+            )
+            .unwrap(),
+        );
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let mut game = Game::new(config, Arc::clone(&net), events_rx, shutdown.clone(), &dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let network = tokio::spawn(crate::net::listen(listener, net, shutdown_rx));
+        let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
+        let clients = ["mover", "sourcewatch", "destwatch"]
+            .map(|name| tokio::spawn(client(addr, name, seen_tx.clone())));
+        let mut baseline = Vec::new();
+        let deadline = tokio::time::Instant::now() + LIMIT;
+        let (mover, sourcewatch, destwatch, entity) = loop {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "source sockets did not establish visibility"
+            );
+            game.tick_once(None);
+            baseline.extend(std::iter::from_fn(|| seen_rx.try_recv().ok()));
+            if let (Some(mover), Some(sourcewatch), Some(destwatch)) = (
+                game.find_player("mover"),
+                game.find_player("sourcewatch"),
+                game.find_player("destwatch"),
+            ) {
+                let entity = game.player(mover).entity_id;
+                if [mover, sourcewatch, destwatch]
+                    .iter()
+                    .all(|&id| game.player(id).awaiting_teleport.is_none())
+                    && baseline
+                        .iter()
+                        .any(|entry| matches!(entry, ("sourcewatch", Wire::Spawn(id, _)) if *id == entity))
+                {
+                    break (mover, sourcewatch, destwatch, entity);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let target_column = ChunkPos::from_block_coords(DESTINATION[0], DESTINATION[2]);
+        let source_owner = game.index[&mover].1;
+        assert_eq!(game.index[&sourcewatch].1, source_owner);
+        game.teleport(destwatch, DESTINATION, 0.0, 0.0);
+        let deadline = tokio::time::Instant::now() + LIMIT;
+        loop {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "destination watcher never became ready"
+            );
+            game.tick_once(None);
+            baseline.extend(std::iter::from_fn(|| seen_rx.try_recv().ok()));
+            if game.index[&destwatch].1 != source_owner
+                && game.player(destwatch).awaiting_teleport.is_none()
+                && baseline.contains(&("destwatch", Wire::Chunk(target_column.x, target_column.z)))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested {
+            id: mover,
+            destination: DESTINATION,
+        });
+        game.tick_once(None);
+        assert!(!game.index.contains_key(&mover));
+        let departure_tick = game.tick;
+        // Hold the real game at the retirement barrier until the source client
+        // has read its removal. Later destination processing cannot cause it.
+        timeout(LIMIT, async {
+            loop {
+                let event = seen_rx.recv().await.unwrap();
+                assert!(!matches!(event, ("mover", Wire::Position(_, pos)) if pos == DESTINATION));
+                assert!(!matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION));
+                if event == ("sourcewatch", Wire::Remove(entity)) { break }
+            }
+        }).await.expect("source watcher receives removal without a destination tick");
+        assert!(
+            timeout(Duration::from_millis(40), async {
+                loop {
+                    let event = seen_rx.recv().await.unwrap();
+                    assert!(!matches!(event, ("mover", Wire::Position(_, pos)) if pos == DESTINATION));
+                    assert!(!matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION));
+                    assert_ne!(event, ("sourcewatch", Wire::Remove(entity)));
+                }
+            }).await.is_err(),
+            "hold the coordinator with no destination tick"
+        );
+        assert_eq!(game.tick, departure_tick);
+        game.tick_once(None);
+        assert_eq!(game.tick, departure_tick + 1);
+        assert_eq!(game.index[&mover], game.index[&destwatch]);
+
+        let mut arrival = Vec::new();
+        let deadline = tokio::time::Instant::now() + LIMIT;
+        while !arrival.contains(&("destwatch", Wire::Spawn(entity, DESTINATION)))
+            || !arrival.contains(&("mover", Wire::Chunk(target_column.x, target_column.z)))
+            || game
+                .index
+                .get(&mover)
+                .is_none_or(|_| game.player(mover).awaiting_teleport.is_some())
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "destination socket did not complete handoff"
+            );
+            game.tick_once(None);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            arrival.extend(std::iter::from_fn(|| seen_rx.try_recv().ok()));
+        }
+        assert_eq!(game.index[&mover], game.index[&destwatch]);
+        assert_eq!(game.player(mover).entity_id, entity);
+        for _ in 0..20 {
+            game.tick_once(None);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            arrival.extend(std::iter::from_fn(|| seen_rx.try_recv().ok()));
+        }
+        let positions: Vec<_> = arrival
+            .iter()
+            .enumerate()
+            .filter_map(|(i, event)| {
+                matches!(event, ("mover", Wire::Position(_, pos)) if *pos == DESTINATION).then_some(i)
+            })
+            .collect();
+        let center = arrival
+            .iter()
+            .position(|event| *event == ("mover", Wire::Chunk(target_column.x, target_column.z)))
+            .unwrap();
+        assert_eq!(positions.len(), 1);
+        assert!(
+            positions[0] < center,
+            "position must precede the destination chunk on the moving socket"
+        );
+        assert_eq!(
+            arrival
+                .iter()
+                .filter(|&&e| e == ("destwatch", Wire::Spawn(entity, DESTINATION)))
+                .count(),
+            1
+        );
+        assert!(
+            !arrival.contains(&("sourcewatch", Wire::Remove(entity))),
+            "source removal cannot repeat"
+        );
+        assert!(clients.iter().all(|client| !client.is_finished()));
+        shutdown.send(true).unwrap();
+        timeout(Duration::from_secs(5), network).await.unwrap().unwrap();
+        for client in clients {
+            client.abort();
+        }
+        drop(game);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn region_tick_fault_shuts_down_without_persisting_partially_edited_region() {
         for tick_threads in [1, 2] {
