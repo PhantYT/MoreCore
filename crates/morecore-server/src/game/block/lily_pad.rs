@@ -32,7 +32,13 @@ pub fn aimed_air_above_source(
     let [x, y, z] = eye;
     let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
     let vertical = pitch.sin();
-    let horizontal = pitch.cos() * REACH;
+    // Exactly down has no horizontal component. cos(pi/2) is not
+    // exactly zero, which would select a neighboring column on a seam.
+    let horizontal = if pitch == std::f64::consts::FRAC_PI_2 {
+        0.0
+    } else {
+        pitch.cos() * REACH
+    };
     let (cx, cz) = (x.floor() as i32, z.floor() as i32);
     // A one-column slice, not a generic collision/shape ray. Any
     // horizontal seam crossing is refused before it reads terrain.
@@ -97,6 +103,29 @@ mod tests {
         }
         let blue = BlockState::default_of("blue_ice").unwrap();
         assert!(!accepted_surface(blue, true));
+    }
+
+    #[test]
+    fn exact_vertical_ray_stays_on_source_column_at_integer_seams() {
+        let water = BlockState::parse("water[level=0]").unwrap();
+        let source = BlockPos::new(0, 3, 0);
+        let target = BlockPos::new(0, 4, 0);
+        let read = |p: BlockPos| {
+            assert_eq!((p.x, p.z), (0, 0));
+            Some(if p == source { water } else { BlockState::AIR })
+        };
+        for yaw in [0.0, 90.0, 180.0, 270.0] {
+            assert_eq!(
+                aimed_air_above_source([0.0, 6.0, 0.0], yaw, 90.0, false, read),
+                Some(target)
+            );
+        }
+        assert_eq!(
+            aimed_air_above_source([0.0, 6.0, 0.0], 90.0, 89.0, false, |_| {
+                panic!("an inclined seam-crossing ray must refuse before reading")
+            }),
+            None
+        );
     }
 
     #[test]
