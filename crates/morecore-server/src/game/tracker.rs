@@ -147,9 +147,7 @@ fn ground_item_fall_cell(state: morecore_data::BlockState) -> FallCell {
     if state.block().name == "soul_sand" {
         return FallCell::SoulSand;
     }
-    if state.block().name == "dirt_path"
-        || super::fall::farmland_top(state.block().name, state.get("moisture")).is_some()
-    {
+    if super::fall::soil_landing_top(state.block().name, state.get("moisture")).is_some() {
         return FallCell::FifteenSixteenths;
     }
     if morecore_data::block_has_tag(state.block_id(), "beds")

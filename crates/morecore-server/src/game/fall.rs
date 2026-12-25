@@ -58,11 +58,15 @@ pub(super) fn wool_on_stone_landing([x, y, z]: [f64; 3], wool_carpet: bool, supp
     wool_carpet && support == Some("stone") && partial_landing_height(x, y, z, 1.0 / 16.0)
 }
 
-/// Ordinary farmland has a full horizontal top at 15/16, with unchanged
-/// collision for all eight exact moisture values. This is not crop trampling.
-pub(super) fn farmland_top(name: &str, moisture: Option<&str>) -> Option<f64> {
-    (name == "farmland" && matches!(moisture, Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7")))
-        .then_some(15.0 / 16.0)
+/// Dirt paths and ordinary farmland share a full horizontal top at 15/16.
+/// Farmland collision is unchanged by moisture; this is not crop trampling.
+pub(super) fn soil_landing_top(name: &str, moisture: Option<&str>) -> Option<f64> {
+    match (name, moisture) {
+        ("dirt_path", None) | ("farmland", Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7")) => {
+            Some(15.0 / 16.0)
+        }
+        _ => None,
+    }
 }
 
 /// A top slab's whole upper face supports a landing even though the
@@ -232,13 +236,26 @@ mod tests {
     #[test]
     fn exact_farmland_top_does_not_depend_on_valid_moisture() {
         for moisture in 0..=7 {
-            let top = farmland_top("farmland", Some(&moisture.to_string())).unwrap();
+            let top = soil_landing_top("farmland", Some(&moisture.to_string())).unwrap();
             assert!(partial_landing_height(4.5, 3.9375, -0.5, top));
             assert!(!partial_landing_height(4.5, 3.9525, -0.5, top));
         }
-        assert_eq!(farmland_top("dirt", Some("0")), None);
-        assert_eq!(farmland_top("farmland", Some("8")), None);
-        assert_eq!(farmland_top("farmland", None), None);
+        assert_eq!(soil_landing_top("dirt", Some("0")), None);
+        assert_eq!(soil_landing_top("farmland", Some("8")), None);
+        assert_eq!(soil_landing_top("farmland", None), None);
+    }
+
+    #[test]
+    fn exact_dirt_path_top_supports_one_normal_fall_without_moisture() {
+        let surface = soil_landing_top("dirt_path", None).unwrap();
+        let landing = 3.0 + surface;
+        assert!(partial_landing_height(4.5, landing, -0.5, surface));
+        assert!(!partial_landing_height(4.5, landing + 0.015, -0.5, surface));
+        assert_eq!(soil_landing_top("dirt_path", Some("7")), None);
+        let mut fall = FallTracker::default();
+        assert_eq!(fall.observe(10.0, 7.0, Air, 1), None);
+        assert_eq!(fall.observe(7.0, landing, Landed, 2), Some(4.0));
+        assert_eq!(fall.observe(landing, landing, Landed, 3), None);
     }
 
     #[test]

@@ -25,6 +25,9 @@ const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
 const testFenceFall = process.env.MC_VITALS_OAK_FENCE_FALL === '1'
 const testVoidDamage = process.env.MC_VITALS_VOID_DAMAGE === '1'
 const testFarmlandFall = process.env.MC_VITALS_FARMLAND_FALL === '1'
+const testPathFall = process.env.MC_VITALS_DIRT_PATH_FALL === '1'
+assert.ok(!(testFarmlandFall && testPathFall), 'select exactly one fractional soil fixture')
+const testSoilFall = testFarmlandFall || testPathFall
 const testCarpetFall = process.env.MC_VITALS_WOOL_CARPET_FALL === '1'
 const testUpperSlabFall = process.env.MC_VITALS_UPPER_SLAB_FALL === '1'
 const testSlabFall = process.env.MC_VITALS_LOWER_SLAB_FALL === '1'
@@ -86,12 +89,12 @@ async function launch (label, experimental, starvation) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || testDrowning || testCarpetFall || testFarmlandFall) {
+  if (experimental || testDrowning || testCarpetFall || testSoilFall) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (experimental ? 'experimental-vitals = true\n' : '') +
       (experimental && testCampfire ? 'experimental-campfire-contact = true\n' : '') +
       (experimental && testPlainHelmetAir ? 'experimental-melee = true\nexperimental-combat-gear = true\n' : '') +
-      (testFarmlandFall ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:farmland"\n' : '') +
+      (testSoilFall ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:${testPathFall ? 'dirt_path' : 'farmland'}"\n` : '') +
       (testCarpetFall ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone"\n' : '') +
       (testDrowning ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,3*minecraft:water"\n' : '') +
       (starvation?.enabled ? 'experimental-starvation = true\n' : '') +
@@ -552,7 +555,7 @@ async function check (server, state, index, enabled) {
     const to = [x, y, z]
     state.bot.chat('/tp ' + to.join(' '))
     await wait(() => state.positions > previous && same(state.position, to), 'fixture teleport not observed')
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === (testFarmlandFall ? 'farmland' : testCarpetFall ? 'stone' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === (testPathFall ? (state.version === '1.16.5' ? 'grass_path' : 'dirt_path') : testFarmlandFall ? 'farmland' : testCarpetFall ? 'stone' : 'grass_block'),
       'flat fixture terrain not loaded')
     await sendFence()
   }
@@ -986,13 +989,15 @@ async function check (server, state, index, enabled) {
     return
   }
 
-  if (testFarmlandFall) {
+  if (testSoilFall) {
+    const soil = testPathFall ? (state.version === '1.16.5' ? 'grass_path' : 'dirt_path') : 'farmland'
     const floor = () => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))
     const landing = 3 + 15 / 16
     const peak = landing + 6.5
     const land = async y => {
       await tele(peak - 0.5)
-      assert.equal(Number(floor()?.getProperties().moisture), 0, 'ordinary dry farmland fixture missing')
+      assert.equal(floor()?.name, soil, 'exact fractional soil fixture missing')
+      if (testFarmlandFall) assert.equal(Number(floor()?.getProperties().moisture), 0, 'dry farmland fixture missing')
       await trip([[peak, false], [peak - 0.5, false], [peak - 1.5, false], [8, false], [6, false], [y, true]])
     }
     const before = state.health.length
@@ -1004,8 +1009,8 @@ async function check (server, state, index, enabled) {
     const after = state.health.length
     await trip([[landing, true], [landing, true]])
     expectUnchanged(after, 'repeated farmland landing cannot charge a second fall')
-    assert.equal(floor()?.name, 'farmland', 'fall accounting must not replace the plot')
-    console.log(`PASS ${state.version}: exact dry farmland landing ${enabled ? 'charges one fall' : 'keeps damage disabled'}, no terrain edits.`)
+    assert.equal(floor()?.name, soil, 'fall accounting must not replace the soil')
+    console.log(`PASS ${state.version}: exact ${soil} landing ${enabled ? 'charges one fall' : 'keeps damage disabled'}, no terrain edits.`)
     return
   }
 
