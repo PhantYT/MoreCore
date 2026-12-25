@@ -432,6 +432,17 @@ fn spawn_packets(target: &Player, v: ProtocolVersion) -> Option<(SpawnEntity, Se
     Some((spawn, meta, head))
 }
 
+/// SpawnEntity carries no ground flag. Seed it without changing the new
+/// viewer's relative-movement base, using the same snapshot as the spawn.
+fn spawn_ground_baseline(target: &Player) -> Option<MoveEntity> {
+    target.sent.on_ground.then_some(MoveEntity {
+        entity_id: target.entity_id,
+        delta: None,
+        rotation: None,
+        on_ground: true,
+    })
+}
+
 type VisibilityChange = (usize, usize, bool);
 
 struct ChunkPlayers {
@@ -714,9 +725,13 @@ fn update_visibility(g: &mut Region, full: bool) {
             let Some((spawn, meta, head)) = spawn_packets(target, version) else {
                 continue;
             };
+            let ground = spawn_ground_baseline(target);
             let equipment = full_equipment(&g.players[t]);
             let conn = &mut g.players[v].conn;
             conn.send(&spawn);
+            if let Some(packet) = ground {
+                conn.send(&packet);
+            }
             conn.send(&meta);
             conn.send(&head);
             if let Some(e) = equipment {
@@ -1511,6 +1526,21 @@ pub(super) mod tests {
         let resent = tracked_movement_sample(&mut p).unwrap();
         assert_eq!(resent.pos, moved.pos);
         assert_eq!(resent.yaw, moved.yaw);
+    }
+
+    #[test]
+    fn new_viewer_ground_flag_uses_the_spawn_snapshot_without_a_position_delta() {
+        let mut target = player(31, [3.5, 65.0, 0.5], 2);
+        // Existing viewers still know the preceding airborne state.
+        target.sent.on_ground = false;
+        target.on_ground = true;
+        assert!(super::spawn_ground_baseline(&target).is_none());
+        target.sent = super::sent_now(&target);
+        let packet = super::spawn_ground_baseline(&target).unwrap();
+        assert_eq!(packet.entity_id, target.entity_id);
+        assert!(packet.on_ground);
+        assert!(packet.delta.is_none());
+        assert!(packet.rotation.is_none());
     }
 
     #[test]
