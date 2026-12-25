@@ -33,7 +33,8 @@ fn connects(wooden: bool, side: Direction, neighbor: BlockState) -> Option<bool>
     if neighbor.is_air()
         || block_has_tag(neighbor.block_id(), "walls")
         || super::pane_connections::is_pane_or_bars(neighbor)
-        || matches!(name, "water" | "lava")
+        || block_has_tag(neighbor.block_id(), "leaves")
+        || matches!(name, "water" | "lava" | "barrier")
     {
         return Some(false);
     }
@@ -79,6 +80,23 @@ mod tests {
 
     fn state(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn fence_drops_arms_towards_barrier_or_leaves_without_guessing_other_geometry() {
+        for fence in ["oak_fence", "nether_brick_fence"] {
+            let wet = state(&format!(
+                "{fence}[north=true,east=true,south=true,west=true,waterlogged=true]"
+            ));
+            let expected = wet.with("north", "false").unwrap().with("east", "false").unwrap();
+            let neighbors = [
+                Some(state("barrier")),
+                Some(state("oak_leaves")),
+                Some(state("enchanting_table")),
+                None,
+            ];
+            assert_eq!(connected_fence(wet, neighbors), Some(expected));
+        }
     }
 
     #[test]
