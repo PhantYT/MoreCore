@@ -203,6 +203,11 @@ impl Sections {
             } else {
                 // Never assigned: remove through the occupied entry, keeping wanted order.
                 entry.remove();
+                // A region whose only claim was cancelled has no owned
+                // dead section to trigger normal end-of-tick reclamation.
+                if self.map.is_empty() {
+                    self.check_connectivity = true;
+                }
             }
         }
     }
@@ -1561,6 +1566,28 @@ mod tests {
         r.check();
         assert_eq!(r.owner_of(s(5, 5)), None);
         assert!(r.owner_of(s(0, 0)).is_some());
+    }
+
+    #[test]
+    fn cancelled_first_claim_reclaims_region_slot_at_resolve() {
+        for single in [false, true] {
+            let mut r = Regionizer::<Things>::new(single);
+            let section = s(-8, 3);
+            let id = add(&mut r, 1, section);
+            remove(&mut r, 1);
+            assert!(r.get(id).is_some());
+            assert!(r.resolve(1).is_empty());
+            assert!(r.get(id).is_none());
+            assert_eq!(r.owner_of(section), None);
+            assert_eq!(r.len(), 0);
+
+            let destination = s(19, -4);
+            assert_eq!(add(&mut r, 2, destination), id);
+            r.resolve(2);
+            r.check();
+            assert_eq!(r.owner_of(destination), Some(id));
+            assert_eq!(r.owner_of(section), None);
+        }
     }
 
     #[test]
