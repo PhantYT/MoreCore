@@ -54,7 +54,8 @@ impl Properties {
     /// ISO-8859-1 byte mapping as the fallback for older properties files.
     pub(crate) fn parse_bytes(bytes: &[u8]) -> Self {
         match std::str::from_utf8(bytes) {
-            Ok(text) => Self::parse(text),
+            // Editors may add a UTF-8 signature; it is not part of the first key.
+            Ok(text) => Self::parse(text.strip_prefix('\u{feff}').unwrap_or(text)),
             Err(_) => {
                 let latin1: String = bytes.iter().copied().map(char::from).collect();
                 Self::parse(&latin1)
@@ -255,6 +256,15 @@ fn escape(s: &str, key: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn properties_bytes_ignore_only_leading_utf8_signature() {
+        let properties =
+            Properties::parse_bytes("\u{feff}server-port=25567\nmotd=inside\u{feff}text\n".as_bytes());
+        assert_eq!(properties.int("server-port"), 25567);
+        assert_eq!(properties.get("motd"), Some("inside\u{feff}text"));
+        assert_eq!(properties.get("\u{feff}server-port"), None);
+    }
 
     #[test]
     fn properties_bytes_prefer_utf8_and_fall_back_to_java_latin1() {

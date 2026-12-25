@@ -1397,6 +1397,32 @@ mod tests {
     }
 
     #[test]
+    fn startup_load_retains_first_port_from_utf8_bom_file() {
+        let dir =
+            std::env::temp_dir().join(format!("morecore-bom-properties-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        std::fs::write(dir.join("eula.txt"), "eula=true\n").unwrap();
+        let properties = dir.join("server.properties");
+        std::fs::write(
+            &properties,
+            "\u{feff}server-port=25567\nserver-ip=127.0.0.1\nonline-mode=false\n",
+        )
+        .unwrap();
+        assert_eq!(ServerConfig::load(&dir).unwrap().bind.port(), 25567);
+        let rewritten = std::fs::read_to_string(&properties).unwrap();
+        assert!(rewritten.contains("\nserver-port=25567\n"));
+        assert!(!rewritten.contains(r"\uFEFFserver-port"));
+        assert_eq!(ServerConfig::load(&dir).unwrap().bind.port(), 25567);
+    }
+
+    #[test]
     fn startup_load_keeps_legacy_latin1_motd_through_default_bootstrap() {
         let dir = std::env::temp_dir().join(format!(
             "morecore-legacy-properties-{:032x}",
