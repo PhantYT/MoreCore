@@ -3340,18 +3340,32 @@ mod tests {
     }
 
     fn managed_holder_fixture(check_residency: bool) {
-        use super::super::world_disk::{StoredChunk, WorldDisk};
+        use super::super::{
+            level_io::{ForcedChunksRequest, LevelIo},
+            persistent_level::PersistentLevel,
+            world_disk::{StoredChunk, WorldDisk},
+        };
         use morecore_data::BlockState;
+        use morecore_types::GameMode;
         let f = Fixture::new();
         let world = WorldInfo::flat_overworld(Default::default());
         let present = ChunkPos::new(0, 0);
         let absent = ChunkPos::new(1, 0);
-        let mut disk = WorldDisk::open(&f.0).unwrap();
+        let open_level = || {
+            PersistentLevel::open(&f.0, &Default::default(), "Managed holder", GameMode::Survival).unwrap()
+        };
+        if check_residency {
+            fs::create_dir(&f.0).unwrap();
+        }
+        let level = check_residency.then(open_level);
+        let mut disk = match &level {
+            Some(level) => level.open_terrain_disk().unwrap(),
+            None => WorldDisk::open(&f.0).unwrap(),
+        };
         disk.save_chunk(&mut StoredChunk::new(world.flat_generator().generate(present)))
             .unwrap();
-        drop(disk);
 
-        let mut io = PersistentChunks::start(&f.0, world.dimension, true).unwrap();
+        let mut io = PersistentChunks::start_disk(disk, true).unwrap();
         let mut regions = Regionizer::<Region>::new(false);
         let region = regions.create();
         let section = SectionPos::of(present);
@@ -3385,12 +3399,33 @@ mod tests {
             use crate::game::Shared;
             use morecore_protocol::frame::FrameEncoder;
 
-            // Both reads have finished. The scenario below does not create,
-            // load or write any terrain; it moves only existing ownership.
-            let path = f.0.join("region/r.0.0.mca");
+            // The real workers share the admitted level's root. Both terrain
+            // reads are complete; from here only the registry changes on disk.
+            let level = level.unwrap();
+            let path = level.world_root().join("region/r.0.0.mca");
+            let metadata = level.metadata();
+            let mut writer = LevelIo::start(level).unwrap();
+            let acknowledge = |writer: &mut LevelIo, ticket| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                loop {
+                    if let Some(positions) = writer.take_forced_chunks(ticket).unwrap() {
+                        return positions;
+                    }
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+            };
             let before = fs::read(&path).unwrap();
             assert!(chunks.pin_simulation(absent).is_none());
-            let pin = chunks.pin_simulation(present).unwrap();
+            assert!(chunks.is_writable(present));
+            let add = writer
+                .try_forced_chunks(ForcedChunksRequest::Replace(vec![present]))
+                .unwrap()
+                .unwrap();
+            let positions = acknowledge(&mut writer, add);
+            assert_eq!(positions, [present]);
+            let pin = chunks.pin_simulation(positions[0]).unwrap();
+            assert!(writer.take_forced_chunks(add).unwrap().is_none());
             assert_eq!(chunks.viewer_count(present), 0);
             let original = region;
             regions.get_mut(original).unwrap().sections.remove_ref(section);
@@ -3457,8 +3492,24 @@ mod tests {
                 !holder.is_loaded(absent),
                 "unpinned placeholder unloads at the same tick"
             );
-            holder.release_simulation(pin).unwrap();
+            let remove = writer
+                .try_forced_chunks(ForcedChunksRequest::Replace(vec![]))
+                .unwrap()
+                .unwrap();
+            // Submission is not publication to the residency consumer. Even
+            // if the worker has already finished, no ack is consumed yet.
             tick_owner(&mut regions, 1000);
+            assert_eq!(regions.owner_of(section), Some(current));
+            assert!(regions.get(current).unwrap().chunks.is_writable(present));
+            assert!(acknowledge(&mut writer, remove).is_empty());
+            regions
+                .get_mut(current)
+                .unwrap()
+                .chunks
+                .release_simulation(pin)
+                .unwrap();
+            assert!(writer.take_forced_chunks(remove).unwrap().is_none());
+            tick_owner(&mut regions, 1200);
             assert!(
                 regions.owner_of(section).is_none(),
                 "last holder drops its ordinary section ref"
@@ -3466,7 +3517,9 @@ mod tests {
             assert!(regions.get(current).is_none());
             assert_eq!(regions.owner_of(west), Some(anchor));
             assert_eq!(regions.owner_of(unrelated), Some(recycled));
-            io.finish(&mut regions, &world, 1001).unwrap();
+            io.finish(&mut regions, &world, 1201).unwrap();
+            writer.finish(metadata).unwrap();
+            assert!(open_level().forced_chunks().unwrap().is_empty());
             assert_eq!(fs::read(path).unwrap(), before);
             return;
         }
