@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const torchDoorFixture = process.env.MC_PLAIN_TORCH_IRON_DOOR === '1'
 const torchBellFixture = process.env.MC_PLAIN_TORCH_BELL === '1'
 const bulbTorchFixture = process.env.MC_PLAIN_COPPER_BULB_TORCH === '1'
 const hopperTorchFixture = process.env.MC_PLAIN_TORCH_HOPPER_LOCK === '1'
@@ -66,7 +67,8 @@ async function launch (label, experimental) {
     (comparatorFixture ? 'experimental-comparators = true\n' : '') +
     (plateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (repeaterFixture ? 'experimental-repeaters = true\n' : '') +
-    ((experimental || stoneBackingFixture || hopperTorchFixture || torchBellFixture) ? 'experimental-redstone-torches = true\n' : '') +
+    ((experimental || stoneBackingFixture || hopperTorchFixture || torchBellFixture || torchDoorFixture) ? 'experimental-redstone-torches = true\n' : '') +
+    (experimental && torchDoorFixture ? 'experimental-direct-iron-doors = true\n' : '') +
     (experimental && torchBellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
     (experimental && hopperTorchFixture ? 'experimental-direct-hopper-lock = true\n' : '') +
     (experimental && stoneBackingFixture ? 'experimental-neighbor-connections = true\n' : ''))
@@ -274,6 +276,31 @@ async function check (server, actor, viewer, enabled) {
       'backing lever did not deliver expected scheduled relight')
     if (hasBulb) await wait(() => rear(false, enabled), 'fresh torch rising edge did not toggle stored bulb light off')
     console.log(`PASS ${actor.version}: directed torch and bulb rising-edge semantics honor the opt-in (flag ${enabled}).`)
+    return
+  }
+  if (torchDoorFixture) {
+    const door = lamp
+    const upper = door.offset(0, 1, 0)
+    const decoy = door.offset(0, 0, -2)
+    const exact = (pos, expected) => [pos, pos.offset(0, 1, 0)].every((part, i) =>
+      both(state => block(state, part)?.name === 'iron_door') &&
+      prop(part, 'half', i === 0 ? 'lower' : 'upper') &&
+      prop(part, 'open', expected) && prop(part, 'powered', expected))
+    await place('iron_door', 2, door)
+    await place('iron_door', 2, decoy)
+    await place('lever', 3, lever)
+    await wait(() => prop(torch, 'lit', true) && prop(torch, 'facing', 'east') &&
+      prop(upper, 'half', 'upper'), 'real wall torch or iron door pair not present')
+    await wait(() => exact(door, enabled) && exact(decoy, false),
+      'lit output did not open only the adjacent iron door pair')
+    const toggle = () => { select(4); use(lever, 1, [0.5, 1, 0.5]) }
+    toggle()
+    await wait(() => prop(lever, 'powered', true) && prop(torch, 'lit', false) &&
+      exact(door, false) && exact(decoy, false), 'scheduled extinguish did not close the door')
+    toggle()
+    await wait(() => prop(lever, 'powered', false) && prop(torch, 'lit', true) &&
+      exact(door, enabled) && exact(decoy, false), 'scheduled relight did not restore the door output')
+    console.log(`PASS ${actor.version}: direct wall torch opens and releases one iron door pair (flag ${enabled}).`)
     return
   }
   if (hopperTorchFixture) {

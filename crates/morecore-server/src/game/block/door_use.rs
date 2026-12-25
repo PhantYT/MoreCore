@@ -89,6 +89,7 @@ pub(in crate::game) fn door_loses_known_floor(
 #[derive(Clone, Copy, Default)]
 pub(in crate::game) struct DoorPowerSources {
     pub repeaters: bool,
+    pub torches: bool,
     pub ordinary_plates: bool,
     pub weighted_plates: bool,
 }
@@ -162,6 +163,8 @@ fn door_pair_direct_power(
                         || press_button(source) == Some(ButtonPress::AlreadyPowered)
                         || (sources.repeaters
                             && super::repeater_state::powers_toward(source, side.opposite()))
+                        || (sources.torches
+                            && super::torch_state::emits_towards(source, side.opposite()))
                         || (sources.ordinary_plates && super::plate_state::powered(source) == Some(true))
                         || (sources.weighted_plates
                             && super::plate_state::weighted_power(source)
@@ -221,6 +224,58 @@ mod tests {
         read: impl FnMut(BlockPos) -> Option<BlockState>,
     ) -> Option<[(BlockPos, BlockState); 2]> {
         wooden_door_direct_power(pos, state, DoorPowerSources::default(), |_, _, _| Some(0), read)
+    }
+
+    #[test]
+    fn exact_direct_wall_torch_opens_and_releases_both_door_halves() {
+        let lower = BlockPos::new(8, 64, 8);
+        let upper = lower.relative(Direction::Up);
+        let input = lower.relative(Direction::West);
+        let state = |name| BlockState::parse(name).unwrap();
+        let outward = state("redstone_wall_torch[facing=east,lit=true]");
+        let into_mount = outward.with("facing", "west").unwrap();
+        let dark = outward.with("lit", "false").unwrap();
+        let enabled = DoorPowerSources {
+            torches: true,
+            ..DoorPowerSources::default()
+        };
+        for name in ["iron_door", "oak_door"] {
+            let on = door(name);
+            let off = on
+                .with("powered", "false")
+                .unwrap()
+                .with("open", "false")
+                .unwrap();
+            let resolve = |current: BlockState, torch, sources| {
+                let top = current.with("half", "upper").unwrap();
+                let read = |p| {
+                    Some(if p == lower {
+                        current
+                    } else if p == upper {
+                        top
+                    } else if p == input {
+                        torch
+                    } else {
+                        BlockState::AIR
+                    })
+                };
+                if name == "iron_door" {
+                    iron_door_direct_power(lower, current, sources, |_, _, _| Some(0), read)
+                } else {
+                    wooden_door_direct_power(lower, current, sources, |_, _, _| Some(0), read)
+                }
+            };
+            assert_eq!(
+                resolve(off, outward, enabled),
+                Some([(lower, on), (upper, on.with("half", "upper").unwrap())])
+            );
+            assert_eq!(
+                resolve(on, dark, enabled),
+                Some([(lower, off), (upper, off.with("half", "upper").unwrap())])
+            );
+            assert_eq!(resolve(off, into_mount, enabled), None);
+            assert_eq!(resolve(off, outward, DoorPowerSources::default()), None);
+        }
     }
 
     #[test]

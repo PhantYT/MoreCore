@@ -3115,6 +3115,7 @@ impl Region {
         };
         let sources = block::door_use::DoorPowerSources {
             repeaters: ctx.config.experimental_repeaters,
+            torches: ctx.config.experimental_redstone_torches,
             ordinary_plates: ctx.config.experimental_pressure_plates,
             weighted_plates: ctx.config.experimental_weighted_plates,
         };
