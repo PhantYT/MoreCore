@@ -2011,6 +2011,46 @@ pub enum RelitNetherDiagnosticError {
     Artifact(ChunkPos, OfflineNetherDiagnosticError),
 }
 
+/// Validate that all nine positions can be exported as selected-stage artifacts.
+pub fn selected_nether_diagnostic_window(center: ChunkPos) -> Result<[ChunkPos; 9], BatchError> {
+    let positions = neighborhood(center)?;
+    let allowed = -MAX_NETHER_PREVIEW_CENTER..=MAX_NETHER_PREVIEW_CENTER;
+    if let Some(&rejected) = positions
+        .iter()
+        .find(|pos| !allowed.contains(&pos.x) || !allowed.contains(&pos.z))
+    {
+        return Err(BatchError::OutOfBounds(rejected));
+    }
+    positions.try_into().map_err(|_| BatchError::Limits)
+}
+
+#[test]
+fn diagnostic_window_requires_exportable_donors_at_all_borders() {
+    let edge = MAX_NETHER_PREVIEW_CENTER;
+    for center in [
+        ChunkPos::new(edge, 0),
+        ChunkPos::new(-edge, 0),
+        ChunkPos::new(0, edge),
+        ChunkPos::new(0, -edge),
+    ] {
+        assert!(matches!(
+            selected_nether_diagnostic_window(center),
+            Err(BatchError::OutOfBounds(pos)) if pos.x.abs() > edge || pos.z.abs() > edge
+        ));
+        assert!(matches!(
+            relight_selected_nether_diagnostics(0, center, [&[]; 9]),
+            Err(RelitNetherDiagnosticError::Neighborhood(BatchError::OutOfBounds(
+                _
+            )))
+        ));
+    }
+    let center = ChunkPos::new(edge - 1, -edge + 1);
+    let allowed = selected_nether_diagnostic_window(center).unwrap();
+    assert_eq!(allowed[0], ChunkPos::new(edge - 2, -edge));
+    assert_eq!(allowed[4], center);
+    assert_eq!(allowed[8], ChunkPos::new(edge, -edge + 2));
+}
+
 /// Read and relight exactly nine selected-stage artifacts in neighborhood order.
 /// All slots are validated before relighting. A matching recording establishes only
 /// consistency with these supplied blocks, not their generation history or suitability
@@ -2022,7 +2062,7 @@ pub fn relight_selected_nether_diagnostics(
 ) -> Result<RelitNetherDiagnostic, RelitNetherDiagnosticError> {
     use RelitNetherDiagnosticError::{Artifact, Neighborhood};
 
-    let positions = neighborhood(center).map_err(Neighborhood)?;
+    let positions = selected_nether_diagnostic_window(center).map_err(Neighborhood)?;
     let mut terrain = Vec::with_capacity(9);
     let mut recorded_center = Vec::new();
     for (index, (pos, bytes)) in positions.into_iter().zip(artifacts).enumerate() {

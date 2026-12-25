@@ -608,6 +608,9 @@ pub(crate) fn run_diagnostic_relight(args: impl Iterator<Item = OsString>) -> Re
     let seed = seed.to_str().and_then(|s| s.parse::<i64>().ok()).ok_or(USAGE)?;
     let coord = |s: &OsString| s.to_str().and_then(|s| s.parse::<i32>().ok()).ok_or(USAGE);
     let center = ChunkPos::new(coord(x)?, coord(z)?);
+    morecore_server::offline_nether_batch::selected_nether_diagnostic_window(center).map_err(|error| {
+        format!("Diagnostic relight refused: {error:?}; all nine positions must be exportable.")
+    })?;
     let mut inputs: [Vec<u8>; 9] = std::array::from_fn(|_| Vec::new());
     for (index, (path, out)) in paths.iter().zip(&mut inputs).enumerate() {
         // Do not echo arbitrary path text into command diagnostics.
