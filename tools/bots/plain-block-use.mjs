@@ -236,7 +236,8 @@ const logNoteFixture = process.env.MC_PLAIN_NOTE_LOG_BASES === '1'
 const stoneNoteFixture = process.env.MC_PLAIN_NOTE_STONE_BASES === '1'
 const glassNoteFixture = process.env.MC_PLAIN_NOTE_GLASS_BASES === '1'
 const sedimentNoteFixture = process.env.MC_PLAIN_NOTE_SEDIMENT_BASES === '1'
-const extendedNoteFixture = process.env.MC_PLAIN_NOTE_EXTENDED_BASES === '1' || familyNoteFixture || furnitureNoteFixture || sedimentNoteFixture || glassNoteFixture || stoneNoteFixture || logNoteFixture
+const noteAirBaseFixture = process.env.MC_PLAIN_NOTE_BASE_AIR === '1'
+const extendedNoteFixture = noteAirBaseFixture || process.env.MC_PLAIN_NOTE_EXTENDED_BASES === '1' || familyNoteFixture || furnitureNoteFixture || sedimentNoteFixture || glassNoteFixture || stoneNoteFixture || logNoteFixture
 const campfireBucketFixture = process.env.MC_PLAIN_CAMPFIRE_WATER_BUCKET === '1'
 const campfireFixture = campfireBucketFixture || process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
 const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
@@ -2531,6 +2532,34 @@ async function check (server, actor, viewer, enabled) {
     ]
     await place('stone', 0, base)
     await place('note_block', 1, note)
+    if (noteAirBaseFixture) {
+      await wait(() => prop(note, 'instrument', enabled ? 'basedrum' : 'harp'),
+        'actual stone base did not select the drum for this profile')
+      const tune = () => { select(4); use(note, 1, [0.5, 1, 0.5]) }
+      tune()
+      if (enabled) {
+        await wait(() => prop(note, 'note', 1) &&
+          events.every(heard => heard[0]?.sound === 'minecraft:block.note_block.basedrum'),
+        'stone-backed note did not play its drum')
+      }
+      actor.bot._client.write('block_dig', { status: 0, location: base, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(base, 'air') && prop(note, 'instrument', 'harp') &&
+        prop(note, 'note', Number(enabled)) && prop(note, 'powered', false),
+      'actual instrument base removal did not silently restore the harp')
+      await sendFence()
+      assert.ok(events.every(heard => heard.length === Number(enabled)), 'base removal played an extra note')
+      tune()
+      if (enabled) {
+        await wait(() => prop(note, 'note', 2) &&
+          events.every(heard => heard[1]?.sound === 'minecraft:block.note_block.harp'),
+        'unsupported air-backed note did not switch its actual sound to harp')
+      }
+      await sendFence()
+      assert.ok(prop(note, 'note', enabled ? 2 : 0) &&
+        events.every(heard => heard.length === (enabled ? 2 : 0)), 'unexpected tuning or audio count')
+      console.log(`PASS ${actor.version}: note base removal restores the harp without resetting pitch (flag ${enabled}).`)
+      return
+    }
     for (const [index, [material, instrument]] of pairs.entries()) {
       const current = enabled ? index : 0
       actor.bot._client.write('block_dig', { status: 0, location: base, face: 1, sequence: ++actor.sequence })
@@ -2571,7 +2600,7 @@ async function check (server, actor, viewer, enabled) {
       await wait(() => have(base, 'air'), 'last known note substrate did not break')
       await place('red_concrete', 0, base)
       await sendFence()
-      assert.ok(prop(note, 'instrument', enabled ? 'bass' : 'harp') &&
+      assert.ok(prop(note, 'instrument', 'harp') &&
         prop(note, 'note', enabled ? pairs.length : 0) &&
         events.every(heard => heard.length === (enabled ? pairs.length : 0)),
       'red concrete acted as wool, or caused unexpected sound or pitch reset')

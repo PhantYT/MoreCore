@@ -432,7 +432,7 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
         return None;
     }
     match base.block().name {
-        "dirt" | "grass_block" => Some("harp"),
+        "air" | "cave_air" | "void_air" | "dirt" | "grass_block" => Some("harp"),
         "stone" | "cobblestone" | "granite" | "diorite" | "andesite" | "netherrack" => Some("basedrum"),
         "polished_granite" | "polished_diorite" | "polished_andesite" | "bricks" | "stone_bricks"
         | "obsidian" | "crying_obsidian" | "blackstone" | "deepslate" => Some("basedrum"),
@@ -3204,7 +3204,13 @@ mod tests {
         let harp = drum.with("instrument", "harp").unwrap();
         assert_eq!(learn_plain_note_base(drum, dirt), Some(harp));
         assert_eq!(learn_plain_note_base(harp, stone), Some(drum));
-        assert!(learn_plain_note_base(drum, BlockState::AIR).is_none());
+        for name in ["air", "cave_air", "void_air"] {
+            let removed = BlockState::default_of(name).unwrap();
+            assert_eq!(learn_plain_note_base(drum, removed), Some(harp));
+        }
+        let unknown = BlockState::default_of("red_concrete").unwrap();
+        assert_eq!(learn_plain_note_base(drum, unknown), None);
+        assert_eq!(learn_plain_note_base(drum, BlockState(u16::MAX)), None);
         assert!(learn_plain_note_base(BlockState::AIR, stone).is_none());
     }
 
