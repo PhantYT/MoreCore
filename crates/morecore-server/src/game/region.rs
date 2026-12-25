@@ -2749,7 +2749,7 @@ impl Region {
     /// known dry air. Publish the exact reducer's air supply only to its
     /// owner, without loading terrain or simulating fluids.
     fn tick_drowning(&mut self, ctx: &Shared<'_>) {
-        use super::vitals::{AirMedium, source_air_medium};
+        use super::vitals::{AirMedium, source_air_medium, water_continues_above};
         use morecore_types::Direction;
 
         let source_water =
@@ -2777,12 +2777,7 @@ impl Region {
                                 && self.chunks.loaded_terrain_block(feet).is_some_and(source_water) =>
                         {
                             let above = self.chunks.loaded_terrain_block(head.relative(Direction::Up));
-                            let source_above = match above {
-                                Some(block) if source_water(block) => Some(true),
-                                Some(block) if dry_air(block) => Some(false),
-                                _ => None,
-                            };
-                            source_air_medium(eye - eye.floor(), source_above)
+                            source_air_medium(eye - eye.floor(), water_continues_above(above))
                         }
                         _ => AirMedium::Uncertain,
                     }

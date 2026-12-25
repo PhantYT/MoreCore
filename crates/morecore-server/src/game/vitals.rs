@@ -1,5 +1,7 @@
 //! Bounded vitals, validated living checkpoints and session-only slow natural regeneration.
 
+use morecore_data::BlockState;
+
 const MAX_HEALTH: f32 = 20.0;
 const MIN_HEALTH: f32 = 1.0;
 const MAX_FOOD: i32 = 20;
@@ -138,11 +140,21 @@ fn water_movement_cost(delta: [f64; 3], include_vertical: bool) -> Option<f32> {
     (cm > 0.0).then_some((0.01 * cm) * 0.01)
 }
 
+/// A known free-water cap continues the same fluid, even when it flows.
+pub(super) fn water_continues_above(above: Option<BlockState>) -> Option<bool> {
+    let above = above.filter(|state| state.is_valid())?;
+    match above.block().name {
+        "water" => Some(true),
+        "air" | "cave_air" | "void_air" => Some(false),
+        _ => None,
+    }
+}
+
 /// Classify eyes inside an exact source-water block (and above source-water feet).
 /// Java uses a full unit under more water and 8/9 of a block for an exposed source.
 /// An unknown cap preserves only the existing low, conservative submerged region.
-pub(super) fn source_air_medium(fraction: f64, source_above: Option<bool>) -> AirMedium {
-    match source_above {
+pub(super) fn source_air_medium(fraction: f64, water_above: Option<bool>) -> AirMedium {
+    match water_above {
         Some(true) => AirMedium::Submerged,
         Some(false) if fraction < f64::from(8.0_f32 / 9.0) => AirMedium::Submerged,
         Some(false) => AirMedium::Dry,
@@ -753,6 +765,24 @@ mod tests {
         assert!(matches!(source_air_medium(0.95, Some(false)), AirMedium::Dry));
         assert!(matches!(source_air_medium(0.95, None), AirMedium::Uncertain));
         assert!(matches!(source_air_medium(0.7, None), AirMedium::Submerged));
+    }
+
+    #[test]
+    fn flowing_water_above_keeps_high_eyes_submerged_in_the_lower_source() {
+        for level in [0, 3, 8, 15] {
+            let cap = BlockState::parse(&format!("water[level={level}]")).unwrap();
+            assert!(matches!(
+                source_air_medium(0.96, water_continues_above(Some(cap))),
+                AirMedium::Submerged
+            ));
+        }
+        let classify = |above| source_air_medium(0.96, water_continues_above(above));
+        assert!(matches!(classify(Some(BlockState::AIR)), AirMedium::Dry));
+        assert!(matches!(
+            classify(Some(BlockState(u16::MAX))),
+            AirMedium::Uncertain
+        ));
+        assert!(matches!(classify(None), AirMedium::Uncertain));
     }
 
     #[test]

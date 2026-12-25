@@ -46,12 +46,13 @@ const testHotFloor = testHotFloorExhaustion || process.env.MC_VITALS_HOT_FLOOR =
 const testAirRecovery = process.env.MC_VITALS_AIR_RECOVERY === '1'
 const testPlainHelmetAir = process.env.MC_VITALS_PLAIN_HELMET_AIR === '1'
 const testAirProtocol = process.env.MC_VITALS_AIR_PROTOCOL === '1'
+const testAirFlowingCap = process.env.MC_VITALS_AIR_FLOWING_CAP === '1'
 const testAirSurface = process.env.MC_VITALS_AIR_SURFACE === '1'
 const testUnderwaterNeighbor = process.env.MC_VITALS_UNDERWATER_NEIGHBOR === '1'
 const testUnderwaterExhaustion = testUnderwaterNeighbor || process.env.MC_VITALS_UNDERWATER_EXHAUSTION === '1'
 const testWadingNeighbor = process.env.MC_VITALS_WADING_NEIGHBOR === '1'
 const testWadingExhaustion = testWadingNeighbor || process.env.MC_VITALS_WADING_EXHAUSTION === '1'
-const testDrowning = testWadingExhaustion || testUnderwaterExhaustion || testAirSurface || testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
+const testDrowning = testWadingExhaustion || testUnderwaterExhaustion || testAirSurface || testAirFlowingCap || testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
 const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
 const testSprintSneak = process.env.MC_VITALS_SPRINT_SNEAK === '1'
 const testSprintSlab = process.env.MC_VITALS_SPRINT_SLAB === '1'
@@ -96,7 +97,7 @@ async function launch (label, experimental, starvation) {
       (experimental && testPlainHelmetAir ? 'experimental-melee = true\nexperimental-combat-gear = true\n' : '') +
       (testSoilFall ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:${testPathFall ? 'dirt_path' : 'farmland'}"\n` : '') +
       (testCarpetFall ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone"\n' : '') +
-      (testDrowning ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,3*minecraft:water"\n' : '') +
+      (testDrowning ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,3*minecraft:water${testAirFlowingCap ? ',minecraft:water[level=3]' : ''}"\n` : '') +
       (starvation?.enabled ? 'experimental-starvation = true\n' : '') +
       (starvation?.death ? 'experimental-death = true\n' : '') +
       (starvation?.food ? 'experimental-food = true\n' : '') +
@@ -347,6 +348,25 @@ async function checkDrowning (server, state, index, enabled) {
     await sustain(moved, 650)
     assert.deepEqual(last(), [20, 20, enabled ? 4 : 5], 'stationary samples or surface crossing changed more vitals')
     console.log(`PASS ${state.version}: one verified source-water movement ${enabled ? 'charges rounded three-axis distance only' : 'is inert without opt-in'}.`)
+    return
+  }
+  if (testAirFlowingCap) {
+    await wait(() => {
+      const column = y => state.bot.blockAt(new Vec3(Math.floor(x), y, 5))
+      const cap = column(7)
+      return [5, 6].every(y => column(y)?.name === 'water' && Number(column(y).getProperties().level) === 0) &&
+        cap?.name === 'water' && Number(cap.getProperties().level) === 3
+    }, 'expected exact source feet/head states and a flowing cap')
+    await sustain([x, 5.34, 5.5], 1050) // eye 6.96: above 8/9 but below the top of the continued fluid
+    if (enabled) {
+      assert.ok(state.air.at(-1) < 300, 'flowing water above did not keep high eyes submerged')
+      await sustain(dry, 1050)
+      assert.equal(state.air.at(-1), 300, 'moving above the flowing cap did not restore air')
+    } else {
+      assert.deepEqual(state.air, [])
+    }
+    assert.equal(hp(), 20)
+    console.log(`PASS ${state.version}: a flowing cap above an exact source ${enabled ? 'keeps high eyes submerged' : 'leaves default vitals untouched'}.`)
     return
   }
   if (testAirSurface) {
