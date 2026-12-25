@@ -1674,6 +1674,88 @@ mod tests {
     }
 
     #[test]
+    fn queued_chunk_save_follows_holder_across_merge_split_and_slot_reuse() {
+        use morecore_data::BlockState;
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut disk = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let anchor = regions.create();
+        let original = regions.create();
+        let west = SectionPos::new(0, 0);
+        let bridge = SectionPos::new(1, 0);
+        let target = ChunkPos::new(16, 0);
+        let east = SectionPos::of(target);
+        assert_eq!(east, SectionPos::new(2, 0));
+        regions.get_mut(anchor).unwrap().sections.add_ref(west);
+        let region = regions.get_mut(original).unwrap();
+        region.sections.add_ref(east);
+        assert!(region.chunks.load(target, 0, &world));
+        regions.resolve(1);
+        assert_eq!(regions.owner_of(east), Some(original));
+        let at = BlockPos::new(target.x * 16, 8, 0);
+        let first = BlockState::default_of("stone").unwrap();
+        let later = BlockState::default_of("dirt").unwrap();
+        let region = regions.get_mut(original).unwrap();
+        assert_eq!(region.chunks.set_block(at, first), Some(BlockState::AIR));
+        disk.queue_saves(&mut regions, 1).unwrap();
+        let (&ticket, pending) = disk.pending.iter().next().unwrap();
+        assert!(matches!(pending, Pending::Save(token) if token.pos == target));
+        assert_eq!(
+            regions.get_mut(original).unwrap().chunks.set_block(at, later),
+            Some(first)
+        );
+
+        regions.get_mut(anchor).unwrap().sections.add_ref(bridge);
+        regions.resolve(2);
+        let merged = regions.owner_of(east).unwrap();
+        assert_eq!(merged, anchor);
+        let reused = regions.create();
+        assert_eq!(reused, original);
+        let distant = SectionPos::new(20, 0);
+        regions.get_mut(reused).unwrap().sections.add_ref(distant);
+        regions.get_mut(merged).unwrap().sections.remove_ref(bridge);
+        regions.resolve(3);
+        regions.check();
+        let current = regions.owner_of(east).unwrap();
+        assert_ne!(current, merged);
+        assert_ne!(current, original);
+        assert_eq!(regions.owner_of(distant), Some(original));
+        assert!(!regions.get(original).unwrap().chunks.is_loaded(target));
+
+        // The second edit cannot bypass the pending snapshot, even after
+        // both owner changes. Acknowledgment updates only the current holder.
+        disk.queue_saves(&mut regions, 1).unwrap();
+        assert_eq!(disk.pending.len(), 1);
+        let done = disk.io.wait().unwrap();
+        assert_eq!(done.ticket, ticket);
+        match &done.result {
+            Ok(DiskReply::ChunkSaved(snapshot)) => {
+                assert_eq!(snapshot.chunk().block(0, at.y, 0), first);
+            }
+            _ => panic!("missing first durable save result"),
+        }
+        disk.apply_result(&mut regions, &world, 4, done, false).unwrap();
+        let region = regions.get(current).unwrap();
+        assert_eq!(region.chunks.block(at), Some(later));
+        assert!(region.chunks.has_unsaved());
+        disk.finish(&mut regions, &world, 5).unwrap();
+
+        let mut reopened = WorldDisk::open(&f.0).unwrap();
+        let saved = reopened
+            .load_chunk(
+                target,
+                world.dimension.min_y(),
+                world.dimension.height(),
+                world.default_biome(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.chunk().block(0, at.y, 0), later);
+    }
+
+    #[test]
     fn dirty_region_cannot_consume_the_next_regions_save_budget() {
         let f = Fixture::new();
         let world = WorldInfo::flat_overworld(Default::default());
