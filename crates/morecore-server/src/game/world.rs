@@ -1341,6 +1341,16 @@ impl Chunks {
     pub fn split_off(&mut self, take: impl Fn(ChunkPos) -> bool) -> Chunks {
         let positions: Vec<ChunkPos> = self.map.keys().copied().filter(|p| take(*p)).collect();
         let mut moved = Chunks::default();
+        // Lighting changes belong to the same section as their source,
+        // including a source that unloaded before this split.
+        self.light_changes.retain(|&pos, adjacent| {
+            if take(pos) {
+                moved.mark_light(pos, *adjacent);
+                false
+            } else {
+                true
+            }
+        });
         for pos in positions {
             if let Some(h) = self.map.remove(&pos) {
                 if let Some(since) = h.ready_since {
@@ -1372,6 +1382,39 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../tools/plugin-preflight/owned_worker_batch.rs"
         ));
+    }
+
+    #[test]
+    fn split_moves_lighting_invalidation_with_source_section_even_after_unload() {
+        let w = world();
+        let mut chunks = Chunks::default();
+        let keep = ChunkPos::new(0, 0);
+        let move_loaded = ChunkPos::new(16, 0);
+        let move_unloaded = ChunkPos::new(17, 0);
+        assert!(chunks.load(keep, 0, &w));
+        assert!(chunks.load(move_loaded, 0, &w));
+        let mut glowing_flat = FlatSettings::default();
+        glowing_flat.layers.push(morecore_world::flat::FlatLayer {
+            block: BlockState::default_of("glowstone").unwrap(),
+            height: 1,
+        });
+        let glowing = WorldInfo::flat_overworld(glowing_flat);
+        assert!(chunks.load(move_unloaded, 0, &glowing));
+        chunks.take_light_changes().for_each(drop);
+        chunks.mark_light(keep, true);
+        chunks.mark_light(move_loaded, false);
+        chunks.add_viewer(keep);
+        chunks.add_viewer(move_loaded);
+        assert_eq!(chunks.unload_unused(UNLOAD_DELAY_TICKS), vec![move_unloaded]);
+        let mut moved = chunks.split_off(|pos| pos.x >= 16);
+        assert!(chunks.is_loaded(keep));
+        assert!(moved.is_loaded(move_loaded));
+        assert!(!moved.is_loaded(move_unloaded));
+        assert_eq!(chunks.take_light_changes().collect::<Vec<_>>(), [(keep, true)]);
+        assert_eq!(
+            moved.take_light_changes().collect::<BTreeMap<_, _>>(),
+            BTreeMap::from([(move_loaded, false), (move_unloaded, true)])
+        );
     }
 
     #[test]
