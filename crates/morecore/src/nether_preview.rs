@@ -595,10 +595,7 @@ pub(crate) fn run_nbt(args: impl Iterator<Item = OsString>) -> Result<Vec<u8>, S
 /// Inspect nine explicit diagnostic files in row order. No world directory is
 /// opened and the report is assembled only after all inputs pass admission.
 pub(crate) fn run_diagnostic_relight(args: impl Iterator<Item = OsString>) -> Result<String, String> {
-    use std::io::Read;
-
     const USAGE: &str = "Usage: morecore nether-diagnostic-relight [--require-match] <seed> <center-x> <center-z> <nw> <n> <ne> <w> <center> <e> <sw> <s> <se>";
-    const MAX_BYTES: usize = 1024 * 1024;
     let args: Vec<_> = args.take(14).collect();
     let require_match = args.first().is_some_and(|flag| flag == "--require-match");
     let args = &args[usize::from(require_match)..];
@@ -613,23 +610,9 @@ pub(crate) fn run_diagnostic_relight(args: impl Iterator<Item = OsString>) -> Re
     let center = ChunkPos::new(coord(x)?, coord(z)?);
     let mut inputs: [Vec<u8>; 9] = std::array::from_fn(|_| Vec::new());
     for (index, (path, out)) in paths.iter().zip(&mut inputs).enumerate() {
-        let mut read = || -> std::io::Result<()> {
-            let metadata = std::fs::symlink_metadata(path)?;
-            if !metadata.is_file() || metadata.len() > MAX_BYTES as u64 {
-                return Err(std::io::Error::other(
-                    "expected a bounded regular diagnostic file",
-                ));
-            }
-            std::fs::File::open(path)?
-                .take(MAX_BYTES as u64 + 1)
-                .read_to_end(out)?;
-            if out.len() > MAX_BYTES {
-                return Err(std::io::Error::other("diagnostic size limit exceeded"));
-            }
-            Ok(())
-        };
         // Do not echo arbitrary path text into command diagnostics.
-        read().map_err(|error| format!("Cannot read diagnostic slot {index}: {error}"))?;
+        *out = read_bounded_fixture(std::path::Path::new(path))
+            .map_err(|error| format!("Cannot read diagnostic slot {index}: {error}"))?;
     }
     let outcome = morecore_server::offline_nether_batch::relight_selected_nether_diagnostics(
         seed,
@@ -674,10 +657,9 @@ pub(crate) fn run_coast_scratch_export(args: impl Iterator<Item = OsString>) -> 
         anvil::RegionPos,
         worldgen_status::{GenerationStage, export_owned_overworld_coast_region},
     };
-    use std::{io::Read, path::Path};
+    use std::path::Path;
 
     const USAGE: &str = "Usage: morecore coast-scratch-export --owned-fixture <new-absolute-directory> <center-x> <center-z> <nw> <n> <ne> <w> <center> <e> <sw> <s> <se>";
-    const MAX_BYTES: usize = 1024 * 1024;
     let args: Vec<_> = args.take(14).collect();
     let [flag, out, x, z, paths @ ..] = args.as_slice() else {
         return Err(USAGE.into());
@@ -690,20 +672,8 @@ pub(crate) fn run_coast_scratch_export(args: impl Iterator<Item = OsString>) -> 
     let center = ChunkPos::new(coord(x)?, coord(z)?);
     let mut records: [Vec<u8>; 9] = std::array::from_fn(|_| Vec::new());
     for (index, (path, record)) in paths.iter().zip(&mut records).enumerate() {
-        let mut read = || -> std::io::Result<()> {
-            let metadata = std::fs::symlink_metadata(path)?;
-            if !metadata.is_file() || metadata.len() > MAX_BYTES as u64 {
-                return Err(std::io::Error::other("expected bounded regular terrain record"));
-            }
-            std::fs::File::open(path)?
-                .take(MAX_BYTES as u64 + 1)
-                .read_to_end(record)?;
-            if record.len() > MAX_BYTES {
-                return Err(std::io::Error::other("terrain record size limit exceeded"));
-            }
-            Ok(())
-        };
-        read().map_err(|error| format!("Cannot read terrain slot {index}: {error}"))?;
+        *record = read_bounded_fixture(Path::new(path))
+            .map_err(|error| format!("Cannot read terrain slot {index}: {error}"))?;
     }
     std::fs::create_dir(out).map_err(|error| format!("Cannot create new scratch directory: {error}"))?;
     let filename = RegionPos::from_chunk(center).file_name();
@@ -726,9 +696,55 @@ pub(crate) fn run_coast_scratch_export(args: impl Iterator<Item = OsString>) -> 
     ))
 }
 
+const MAX_FIXTURE_BYTES: usize = 1024 * 1024;
+
+fn read_bounded_fixture(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{self, Read};
+
+    let file = crate::world_inspect::open_file(path)?;
+    if file.metadata()?.len() > MAX_FIXTURE_BYTES as u64 {
+        return Err(io::Error::other("expected bounded regular fixture file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FIXTURE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_FIXTURE_BYTES {
+        return Err(io::Error::other("fixture size limit exceeded"));
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_offline_fixture_accepts_exact_limit_and_refuses_nonfiles() {
+        let path = std::env::temp_dir().join(format!(
+            "morecore-preview-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let file_path = path.join("fixture");
+        let file = std::fs::File::create(&file_path).unwrap();
+        file.set_len(MAX_FIXTURE_BYTES as u64).unwrap();
+        assert_eq!(read_bounded_fixture(&file_path).unwrap().len(), MAX_FIXTURE_BYTES);
+        file.set_len(MAX_FIXTURE_BYTES as u64 + 1).unwrap();
+        assert!(read_bounded_fixture(&file_path).is_err());
+        assert!(read_bounded_fixture(&path).is_err());
+        #[cfg(unix)]
+        {
+            file.set_len(1).unwrap();
+            let link = path.join("alias");
+            std::os::unix::fs::symlink(&file_path, &link).unwrap();
+            assert!(read_bounded_fixture(&link).is_err());
+        }
+        drop(file);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn native_basalt_pillar_cli_preserves_order_and_biome_refusal() {
