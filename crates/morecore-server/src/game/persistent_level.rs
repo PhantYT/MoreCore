@@ -1961,7 +1961,9 @@ mod paired_root_witness {
                 bytes,
                 "images",
                 ok,
-                || if cut_after { cut() } else { ok() },
+                || {
+                    if cut_after { cut() } else { ok() }
+                },
             )
         };
 
@@ -3462,6 +3464,15 @@ pub fn check_managed_pregen_spawn(
     selected: &str,
     grouped: bool,
 ) -> Result<String, String> {
+    check_managed_pregen_spawn_with_observation(server_dir, selected, grouped, || Ok(()))
+}
+
+fn check_managed_pregen_spawn_with_observation(
+    server_dir: &Path,
+    selected: &str,
+    grouped: bool,
+    after_terrain_read: impl FnOnce() -> Result<(), String>,
+) -> Result<String, String> {
     use super::world_disk::WorldDisk;
     let dimension = selected.parse::<Dimension>().map_err(|error| error.to_string())?;
     let instance = if grouped {
@@ -3498,6 +3509,15 @@ pub fn check_managed_pregen_spawn(
         )
         .map_err(|error| format!("cannot read managed spawn chunk {pos:?}: {error}"))?
         .ok_or_else(|| format!("managed spawn chunk {pos:?} is missing for {}", dimension.key()))?;
+    after_terrain_read()?;
+    check_stopped()?;
+    let (observed, _) =
+        PersistentLevel::read_pregen_metadata(&root, dimension).map_err(|error| error.to_string())?;
+    if !observed.same_nbt(&level) {
+        return Err(
+            "Managed level.dat changed while checking the saved spawn; retry with the world stopped.".into(),
+        );
+    }
     check_stopped()?;
     let landing = match validate_import_spawn(chunk.chunk(), spawn) {
         Ok(()) => "landing passed the import safety check".into(),
@@ -8226,6 +8246,13 @@ mod tests {
         assert!(relocate_managed_pregen_spawn(&override_out, "overworld", [3, 70, 3], false).is_ok());
         assert_eq!(fs::read(&spawn_file).unwrap(), before_terrain);
         assert!(!imported_root.join(SESSION_FILE).exists());
+        let changed = check_managed_pregen_spawn_with_observation(&override_out, "overworld", false, || {
+            relocate_managed_pregen_spawn(&override_out, "overworld", [1, 5, 2], false).map(|_| ())
+        });
+        assert!(changed.unwrap_err().contains("level.dat changed while checking"));
+        assert!(!imported_root.join(SESSION_FILE).exists());
+        assert_eq!(fs::read(&spawn_file).unwrap(), before_terrain);
+        assert!(relocate_managed_pregen_spawn(&override_out, "overworld", [3, 70, 3], false).is_ok());
         let preflight = check_managed_pregen_spawn(&override_out, "overworld", false).unwrap();
         assert!(
             preflight.contains("3 70 3") && preflight.contains("landing passed"),
