@@ -3713,13 +3713,16 @@ pub fn find_pregen_spawn_nearby(source: &Path, selected: &str, coords: [i32; 3])
             else {
                 continue;
             };
-            let verified = decode_source_spawn_payload(
+            let Some(verified) = decode_optional_source_spawn_payload(
                 compression,
                 encoded,
                 dimension,
                 sample,
                 import_default_biome(dimension, biome),
-            )?;
+            )?
+            else {
+                continue;
+            };
             examined += 1;
             if let Some(p) = nearest_import_spawn_in_chunk(dimension, target, pos, |p| {
                 validate_import_spawn(verified.chunk(), p).is_ok()
@@ -4998,6 +5001,17 @@ fn decode_source_spawn_payload(
     spawn: BlockPos,
     default_biome: u16,
 ) -> Result<morecore_world::chunk_nbt::ChunkNbt, String> {
+    decode_optional_source_spawn_payload(compression, encoded, dimension, spawn, default_biome)?
+        .ok_or_else(|| "spawn is not in a fully generated chunk; pregen-only cannot generate a spawn".into())
+}
+
+fn decode_optional_source_spawn_payload(
+    compression: morecore_world::anvil::Compression,
+    encoded: Vec<u8>,
+    dimension: Dimension,
+    spawn: BlockPos,
+    default_biome: u16,
+) -> Result<Option<morecore_world::chunk_nbt::ChunkNbt>, String> {
     use super::world_disk::inflate_import;
     use morecore_world::chunk_nbt::ChunkNbt;
 
@@ -5006,9 +5020,11 @@ fn decode_source_spawn_payload(
         format!("spawn chunk {}, {} in {}: {e}", chunk.x, chunk.z, dimension.key())
     };
     let raw = inflate_import(compression, encoded).map_err(|e| at_spawn(&e))?;
-    let terrain = canonical_import_record_in_dimension(&raw, chunk, false, dimension)
-        .map_err(|e| at_spawn(&e))?
-        .ok_or("spawn is not in a fully generated chunk; pregen-only cannot generate a spawn")?;
+    let Some(terrain) =
+        canonical_import_record_in_dimension(&raw, chunk, false, dimension).map_err(|e| at_spawn(&e))?
+    else {
+        return Ok(None);
+    };
     ChunkNbt::decode_in_dimension(
         &terrain,
         chunk,
@@ -5017,6 +5033,7 @@ fn decode_source_spawn_payload(
         default_biome,
         dimension,
     )
+    .map(Some)
     .map_err(|e| at_spawn(&e))
 }
 
@@ -6938,7 +6955,7 @@ mod tests {
     }
 
     #[test]
-    fn nearby_spawn_reads_neighbor_anvil_when_center_has_no_safe_floor() {
+    fn nearby_spawn_reads_neighbor_anvil_and_skips_only_known_incomplete_chunks() {
         use super::super::world_disk::{StoredChunk, WorldDisk};
         use morecore_types::ChunkPos;
         use morecore_world::Chunk;
@@ -6995,7 +7012,43 @@ mod tests {
         assert!(find_pregen_spawn_near(&f.0, "overworld", [15, 70, 0]).is_err());
         let report = find_pregen_spawn_nearby(&f.0, "overworld", [15, 70, 0]).unwrap();
         assert!(report.contains("across 2 saved chunks: 16 70 0"), "{report}");
-        assert_eq!(fs::read(terrain).unwrap(), before);
+        assert_eq!(fs::read(&terrain).unwrap(), before);
+        drop(disk);
+
+        use morecore_world::anvil::{Compression, RegionFile, RegionPos};
+        let center = ChunkPos::new(0, 0);
+        for (status, incomplete) in [("minecraft:noise", true), ("minecraft:unknown", false)] {
+            let root = Compound::new()
+                .with("DataVersion", DATA_VERSION_1_21_11)
+                .with("xPos", 0i32)
+                .with("yPos", -4i32)
+                .with("zPos", 0i32)
+                .with("Status", status);
+            let mut raw = Vec::new();
+            morecore_nbt::write_named(&mut raw, "", &root).unwrap();
+            let mut region = RegionFile::open_for_update(&terrain, RegionPos::from_chunk(center)).unwrap();
+            region
+                .write_chunk(center, Compression::Uncompressed, 1, &raw)
+                .unwrap();
+            drop(region);
+            let bytes = fs::read(&terrain).unwrap();
+            if incomplete {
+                let report = find_pregen_spawn_nearby(&f.0, "overworld", [15, 70, 0]).unwrap();
+                assert!(report.contains("across 1 saved chunks: 16 70 0"), "{report}");
+                assert!(
+                    find_pregen_spawn_near(&f.0, "overworld", [15, 70, 0])
+                        .unwrap_err()
+                        .contains("not in a fully generated chunk")
+                );
+            } else {
+                assert!(
+                    find_pregen_spawn_nearby(&f.0, "overworld", [15, 70, 0])
+                        .unwrap_err()
+                        .contains("unknown terrain chunk status")
+                );
+            }
+            assert_eq!(fs::read(&terrain).unwrap(), bytes);
+        }
         assert!(!f.0.join("session.lock").exists());
     }
 
