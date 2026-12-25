@@ -12,7 +12,7 @@ pub const CONTACT_FACES: [Direction; 5] = [
 ];
 
 pub fn free_source(state: BlockState) -> bool {
-    state.block().name == "water" && state.get("level") == Some("0")
+    state.is_valid() && state.block().name == "water" && state.get("level") == Some("0")
 }
 
 fn exposed_wet_slab(state: BlockState) -> bool {
@@ -79,6 +79,9 @@ pub fn harden(
     replaced: Option<BlockState>,
     loaded: impl Fn(BlockPos) -> Option<BlockState>,
 ) -> Option<BlockState> {
+    if !powder.is_valid() {
+        return None;
+    }
     let name = powder.block().name.strip_suffix("_powder")?;
     if !name.ends_with("_concrete") {
         return None;
@@ -96,6 +99,24 @@ pub fn harden(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concrete_contact_rejects_invalid_states_without_guessing_water_or_powder() {
+        let p = BlockPos::new(8, 4, 8);
+        let invalid = BlockState(u16::MAX);
+        let powder = BlockState::parse("blue_concrete_powder").unwrap();
+        let concrete = BlockState::parse("blue_concrete").unwrap();
+        let water = BlockState::parse("water[level=0]").unwrap();
+
+        assert!(!contact_source(invalid));
+        assert!(!powder_water_source(invalid));
+        assert_eq!(
+            harden(p, invalid, Some(water), |_| panic!("unexpected read")),
+            None
+        );
+        assert_eq!(harden(p, powder, Some(invalid), |_| Some(invalid)), None);
+        assert_eq!(harden(p, powder, Some(water), |_| None), Some(concrete));
+    }
 
     #[test]
     fn exact_waterlogged_stone_slab_hardens_exposed_faces_and_preserves_color() {
