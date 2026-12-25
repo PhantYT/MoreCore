@@ -53,6 +53,8 @@ pub fn plan(state: BlockState, item: Option<&str>) -> Option<Use> {
                 | "pumpkin_seeds"
                 | "hanging_roots"
                 | "spore_blossom"
+                | "poppy"
+                | "dandelion"
         )
     );
     let guaranteed = matches!(item, Some("cake" | "pumpkin_pie"));
@@ -179,6 +181,27 @@ mod tests {
             assert!(!needs_ground_id(layer_one, Some(stack)));
         }
         assert_eq!(plan(empty, Some("rooted_dirt")), None);
+    }
+
+    #[test]
+    fn common_flowers_fill_empty_composter_without_falling_through_to_placement() {
+        let empty = BlockState::default_of("composter").unwrap();
+        for flower in ["poppy", "dandelion"] {
+            assert_eq!(
+                plan(empty, Some(flower)),
+                Some(Use::Fill {
+                    replacement: empty.with("level", "1").unwrap(),
+                    maturation: None
+                })
+            );
+            for layer in &LEVELS[1..8] {
+                assert_eq!(
+                    plan(empty.with("level", layer).unwrap(), Some(flower)),
+                    Some(Use::Unchanged)
+                );
+            }
+        }
+        assert_eq!(plan(empty, Some("flower_pot")), None);
     }
 
     #[test]
