@@ -28,6 +28,7 @@ const bulbButtonFixture = process.env.MC_PLAIN_COPPER_BULB_BUTTON === '1'
 const bulbLeverFixture = process.env.MC_PLAIN_COPPER_BULB_LEVER === '1'
 const bulbFixture = bulbPlateFixture || bulbButtonFixture || bulbLeverFixture || process.env.MC_PLAIN_COPPER_BULB === '1'
 const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
+const rearSwitchFixture = process.env.MC_PLAIN_COMPARATOR_REAR_SWITCHES === '1'
 const composterSignalFixture = process.env.MC_PLAIN_COMPARATORS_COMPOSTER === '1'
 const honeySignalFixture = process.env.MC_PLAIN_COMPARATORS_HONEY === '1'
 const bottleFixture = process.env.MC_PLAIN_CAULDRON_BOTTLE === '1'
@@ -93,7 +94,7 @@ async function launch (label, experimental) {
     (comparatorBellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
     (experimental || composterSignalFixture || hopperFixture || comparatorPistonFixture || comparatorGateFixture || comparatorTrapdoorFixture || comparatorDoorFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
-    ((endFrameSignalFixture || anchorFixture || cauldronFixture || composterSignalFixture || honeySignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
+    ((rearSwitchFixture || endFrameSignalFixture || anchorFixture || cauldronFixture || composterSignalFixture || honeySignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (bulbRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
     (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\nexperimental-flat-wire = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -264,6 +265,31 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (rearSwitchFixture) {
+    await place('redstone', 1, output, 'redstone_wire')
+    const exact = level => prop(output, 'power', level) && powered(level !== 0)
+    const toggle = pos => { select(4); use(pos, 1, [0.5, 1, 0.5]) }
+    await place('lever', 2, side)
+    toggle(side)
+    await wait(() => prop(side, 'powered', true), 'side switch did not physically toggle')
+    await sendFence()
+    assert.ok(exact(0), 'side switch alone falsely became a rear source')
+    await dig(side)
+    for (const name of ['lever', 'oak_button']) {
+      await place(name, 2, input)
+      assert.ok(prop(input, 'face', 'floor') && prop(input, 'powered', false) && exact(0),
+        'rear switch or exact output was not initially off')
+      toggle(input)
+      await wait(() => prop(input, 'powered', true) && exact(enabled ? 15 : 0),
+        `${name} press did not produce the expected rear output`, 1000)
+      if (name === 'lever') toggle(input)
+      await wait(() => prop(input, 'powered', false) && exact(0),
+        `${name} release retained an incorrect comparator or wire state`)
+      console.log(`PASS ${actor.version}: direct rear ${name} press/release (opt-in ${enabled}).`)
+      await dig(input)
+    }
+    return
+  }
   if (['iron', 'wood'].includes(comparatorDoorFixture)) {
     const name = comparatorDoorFixture === 'iron' ? 'iron_door' : 'oak_door'
     const upper = output.offset(0, 1, 0)
@@ -1036,8 +1062,13 @@ async function check (server, actor, viewer, enabled) {
 try {
   for (const experimental of [false, true]) {
     const server = await launch(experimental ? 'opt-in' : 'default-off', experimental)
-    await Promise.all(versions.map((_, i) => check(server,
-      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experimental)))
+    const runProfile = (_, i) => check(server,
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experimental)
+    if (rearSwitchFixture) {
+      for (const [i, version] of versions.entries()) await runProfile(version, i)
+    } else {
+      await Promise.all(versions.map(runProfile))
+    }
     await stop(server, true)
   }
 } catch (error) {
