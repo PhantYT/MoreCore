@@ -679,42 +679,7 @@ impl Region {
         })
     }
 
-    /// Revalidate a planned cardinal step at the resolved region barrier.
-    /// The caller must have checked terrain for these exact two positions.
-    #[allow(dead_code)] // Not wired to the global diagnostic actor.
-    fn apply_regional_passive_step(
-        &mut self,
-        id: i32,
-        expected: (BlockPos, BlockPos),
-        step: super::passive_fixture::Step,
-        tick: u64,
-    ) -> bool {
-        let Some(actor) = self.passive_actors.iter_mut().find(|actor| actor.id == id) else {
-            return false;
-        };
-        let Ok((from, to)) = actor.plan_step(step, tick) else {
-            return false;
-        };
-        if (from, to) != expected {
-            return false;
-        }
-        let source = SectionPos::of(from.chunk());
-        let target = SectionPos::of(to.chunk());
-        if !self.sections.owns(source) || !self.sections.owns(target) {
-            return false;
-        }
-        if source != target {
-            self.sections.add_ref(target);
-        }
-        actor.commit_step(to, step, tick);
-        if source != target {
-            self.sections.remove_ref(source);
-        }
-        true
-    }
-
-    /// Recheck caller-supplied creator identity and loaded terrain before moving.
-    #[allow(dead_code)] // Not wired to the global diagnostic actor.
+    /// Revalidate the exact actor and endpoints before either terrain probe.
     pub(super) fn apply_checked_regional_passive_step(
         &mut self,
         id: i32,
@@ -723,16 +688,48 @@ impl Region {
         step: super::passive_fixture::Step,
         tick: u64,
     ) -> bool {
-        if !self
+        self.apply_regional_passive_step(id, creator, expected, step, tick, Self::regional_step_cell_clear)
+    }
+
+    fn apply_regional_passive_step(
+        &mut self,
+        id: i32,
+        creator: PlayerId,
+        expected: (BlockPos, BlockPos),
+        step: super::passive_fixture::Step,
+        tick: u64,
+        mut cell_clear: impl FnMut(&Self, BlockPos) -> bool,
+    ) -> bool {
+        let Some(index) = self
             .passive_actors
             .iter()
-            .any(|actor| actor.id == id && actor.creator() == creator)
+            .position(|actor| actor.id == id && actor.creator() == creator)
+        else {
+            return false;
+        };
+        let Ok((from, to)) = self.passive_actors[index].plan_step(step, tick) else {
+            return false;
+        };
+        if (from, to) != expected {
+            return false;
+        }
+        let source = SectionPos::of(from.chunk());
+        let target = SectionPos::of(to.chunk());
+        if !self.sections.owns(source)
+            || !self.sections.owns(target)
+            || !cell_clear(self, from)
+            || !cell_clear(self, to)
         {
             return false;
         }
-        self.regional_step_cell_clear(expected.0)
-            && self.regional_step_cell_clear(expected.1)
-            && self.apply_regional_passive_step(id, expected, step, tick)
+        if source != target {
+            self.sections.add_ref(target);
+        }
+        self.passive_actors[index].commit_step(to, step, tick);
+        if source != target {
+            self.sections.remove_ref(source);
+        }
+        true
     }
 
     fn regional_step_cell_clear(&self, pos: BlockPos) -> bool {
@@ -4603,7 +4600,11 @@ mod tests {
                 .is_ok()
         );
         region.sections.remove_ref(source);
-        assert!(!region.apply_regional_passive_step(42, (west, east), Step::East, 200));
+        assert!(
+            !region.apply_regional_passive_step(42, 7, (west, east), Step::East, 200, |_, _| panic!(
+                "unowned endpoint must not read terrain"
+            ))
+        );
         assert_eq!(region.passive_actors[0].feet(), west);
 
         let other = world.create();
@@ -4612,8 +4613,24 @@ mod tests {
         let owner = world.owner_of(source).unwrap();
         assert_eq!(world.owner_of(target), Some(owner));
         let region = world.get_mut(owner).unwrap();
-        assert!(!region.apply_regional_passive_step(42, (east, west), Step::East, 201));
-        assert!(region.apply_regional_passive_step(42, (west, east), Step::East, 201));
+        assert!(
+            !region.apply_regional_passive_step(42, 7, (east, west), Step::East, 201, |_, _| panic!(
+                "stale endpoints must not read terrain"
+            ))
+        );
+        assert!(
+            !region.apply_regional_passive_step(42, 8, (west, east), Step::East, 201, |_, _| panic!(
+                "wrong creator must not read terrain"
+            ))
+        );
+        let mut probes = Vec::new();
+        assert!(
+            region.apply_regional_passive_step(42, 7, (west, east), Step::East, 201, |_, pos| {
+                probes.push(pos);
+                true
+            })
+        );
+        assert_eq!(probes, [west, east]);
         region.sections.remove_ref(target);
         world.resolve(401);
         assert_eq!(world.owner_of(source), None);
