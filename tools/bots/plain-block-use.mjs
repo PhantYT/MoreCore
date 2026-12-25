@@ -85,7 +85,8 @@ const composterFixture = heldCompostExtractFixture || firstCompostFixture || pro
 const survivalSpongeFixture = process.env.MC_PLAIN_SURVIVAL_SPONGE_POCKET === '1'
 const spongePaneName = process.env.MC_PLAIN_SPONGE_PANE
 const spongeCopperBars = /^(waxed_)?((exposed|weathered|oxidized)_)?copper_bars$/.test(spongePaneName)
-const spongePaneFixture = spongeCopperBars || ['glass_pane', 'iron_bars'].includes(spongePaneName)
+const spongeStainedPaneFixture = spongePaneName === 'red_stained_glass_pane'
+const spongePaneFixture = spongeStainedPaneFixture || spongeCopperBars || ['glass_pane', 'iron_bars'].includes(spongePaneName)
 const spongeCopperChain = process.env.MC_PLAIN_SPONGE_COPPER_CHAIN === '1'
 const spongeChainFixture = spongeCopperChain || process.env.MC_PLAIN_SPONGE_CHAIN === '1'
 const spongeStairsFixture = process.env.MC_PLAIN_SPONGE_STAIRS === '1'
@@ -2836,6 +2837,9 @@ async function check (server, actor, viewer, enabled) {
       property(state, source, 'hanging') === String(spongeHangingLanternFixture) && property(state, source, 'waterlogged') === String(wet))
     const paneFaces = ['north', 'east', 'south', 'west']
     const hasPane = spongePaneFixture && Boolean(actor.bot.registry.itemsByName[spongePaneName])
+    if (spongeStainedPaneFixture) {
+      assert.ok(hasPane, 'the pinned protocol must support real red stained glass panes')
+    }
     let paneConnections
     const mountedPane = wet => have(source, spongePaneName) && both(state =>
       paneFaces.every((side, i) => property(state, source, side) === paneConnections[i]) &&
@@ -3082,6 +3086,10 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(isSource(outside) && isSource(overflow), 'absorption crossed the stone ring or partially drained oversize terrain')
     assert.ok(ring.every(pos => have(pos, 'stone')), 'absorption mutated ring terrain')
     if (hasWetRoots) assert.ok(have(rootsCap, 'stone'), 'absorption mutated the hanging roots ceiling')
+    if (spongeStainedPaneFixture) {
+      assert.ok(mountedPane(!enabled), 'red pane color, connections or water state changed after the open-pocket control')
+      console.log(`PASS ${actor.version}: red stained pane sealed sponge pocket (opt-in ${enabled}).`)
+    }
     console.log(`PASS ${actor.version}: ${enabled ? 'sealed source pocket absorbed; oversized pocket unchanged' : 'bounded sponge absorption remains disabled'}.`)
     return
   }

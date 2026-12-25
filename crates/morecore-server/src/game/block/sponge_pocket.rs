@@ -75,19 +75,18 @@ pub fn absorb(
             {
                 // A free-standing chain retains its axis and copper finish.
                 state.with("waterlogged", "false")?
-            } else if (matches!(
-                state.block().name,
-                "glass_pane"
-                    | "copper_grate"
-                    | "exposed_copper_grate"
-                    | "weathered_copper_grate"
-                    | "oxidized_copper_grate"
-                    | "waxed_copper_grate"
-                    | "waxed_exposed_copper_grate"
-                    | "waxed_weathered_copper_grate"
-                    | "waxed_oxidized_copper_grate"
-            ) || (state.block().name.ends_with("_bars")
-                && morecore_data::block_has_tag(state.block_id(), "bars")))
+            } else if (super::pane_connections::is_pane_or_bars(state)
+                || matches!(
+                    state.block().name,
+                    "copper_grate"
+                        | "exposed_copper_grate"
+                        | "weathered_copper_grate"
+                        | "oxidized_copper_grate"
+                        | "waxed_copper_grate"
+                        | "waxed_exposed_copper_grate"
+                        | "waxed_weathered_copper_grate"
+                        | "waxed_oxidized_copper_grate"
+                ))
                 && state.get("waterlogged") == Some("true")
             {
                 // Panes, bars and grates stand without an attachment.
@@ -909,7 +908,56 @@ mod tests {
                 assert_eq!(plan(dry), None);
             }
         }
-        assert_eq!(plan(parse("red_stained_glass_pane[waterlogged=true]")), None);
+    }
+
+    #[test]
+    fn exact_wet_stained_panes_keep_their_color_and_connection_mask() {
+        let start = BlockPos::new(8, 40, 8);
+        let pane = start.relative(Direction::East);
+        let next = pane.relative(Direction::East);
+        let source = BlockState::parse("water[level=0]").unwrap();
+        for color in [
+            "white",
+            "orange",
+            "magenta",
+            "light_blue",
+            "yellow",
+            "lime",
+            "pink",
+            "gray",
+            "light_gray",
+            "cyan",
+            "purple",
+            "blue",
+            "brown",
+            "green",
+            "red",
+            "black",
+        ] {
+            let wet = BlockState::parse(&format!(
+                "{color}_stained_glass_pane[north=true,east=false,south=true,west=false,waterlogged=true]"
+            ))
+            .unwrap();
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let read = |state, p| {
+                Some(if p == pane {
+                    state
+                } else if p == next {
+                    source
+                } else {
+                    BlockState::AIR
+                })
+            };
+            assert_eq!(
+                absorb(start, |p| read(wet, p)),
+                Some(vec![(pane, dry), (next, BlockState::AIR)])
+            );
+            assert_eq!(absorb(start, |p| read(dry, p)), None);
+            assert_eq!(
+                absorb(start, |p| if p == next { None } else { read(wet, p) }),
+                None
+            );
+        }
     }
 
     #[test]
