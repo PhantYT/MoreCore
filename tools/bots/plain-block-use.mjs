@@ -221,7 +221,8 @@ const railLeverFixture = process.env.MC_PLAIN_POWERED_RAIL_LEVER === '1'
 const railPowerFixture = railButtonFixture || railLeverFixture || railPowerPairFixture || railPowerTripleFixture || process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
 const poweredLeverSupportFixture = process.env.MC_PLAIN_POWERED_LEVER_SUPPORT === '1'
 const poweredButtonSlabFixture = process.env.MC_PLAIN_POWERED_BUTTON_SLAB_SUPPORT === '1'
-const poweredButtonSupportFixture = poweredButtonSlabFixture || process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
+const spruceButtonSupportFixture = process.env.MC_PLAIN_POWERED_SPRUCE_BUTTON_SUPPORT === '1'
+const poweredButtonSupportFixture = spruceButtonSupportFixture || poweredButtonSlabFixture || process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
 const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
 const noteAttackFixture = process.env.MC_PLAIN_NOTE_ATTACK_PREVIEW === '1'
@@ -5344,6 +5345,7 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (poweredButtonSupportFixture) {
+    const buttonName = spruceButtonSupportFixture ? 'spruce_button' : 'oak_button'
     const mount = at(0, 2)
     const button = poweredButtonSlabFixture ? mount.offset(0, 1, 0) : mount
     const actual = poweredButtonSlabFixture ? mount : button.offset(-1, 0, 0)
@@ -5368,23 +5370,23 @@ async function check (server, actor, viewer, enabled) {
     }
     await place('stone', 0, opposite)
     actor.bot._client.write('set_creative_slot', {
-      slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.oak_button.id, 1))
+      slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName[buttonName].id, 1))
     })
     select(1)
     if (poweredButtonSlabFixture) use(actual, 1, [0.5, 1, 0.5])
     else use(actual, 5, [1, 0.5, 0.5])
-    await wait(() => have(button, 'oak_button') &&
+    await wait(() => have(button, buttonName) &&
       prop(button, 'face', poweredButtonSlabFixture ? 'floor' : 'wall') &&
       (poweredButtonSlabFixture || prop(button, 'facing', 'east')) &&
       prop(button, 'powered', false), 'real mounted button did not replicate')
     select(4)
     use(button, 2, [0.5, 0.5, 0])
-    await wait(() => prop(button, 'powered', true), 'real oak-button press did not enter the timed state')
+    await wait(() => prop(button, 'powered', true), 'real button press did not enter the timed state')
     await mine(opposite)
-    assert.ok(have(button, 'oak_button') && prop(button, 'powered', true), 'opposite stone removed the still-pressed button')
+    assert.ok(have(button, buttonName) && prop(button, 'powered', true), 'opposite stone removed the still-pressed button')
     if (poweredButtonSlabFixture) console.log(`CONTROL ${actor.version}: real button pressed before exact upper slab removal.`)
     await mine(actual)
-    await wait(() => enabled ? have(button, 'air') : have(button, 'oak_button'),
+    await wait(() => enabled ? have(button, 'air') : have(button, buttonName),
       'exact mount break did not remove the authoritative still-pressed button')
     if (enabled) {
       if (poweredButtonSlabFixture) await place('stone', 0, actual)
@@ -5394,6 +5396,7 @@ async function check (server, actor, viewer, enabled) {
     } else {
       await wait(() => prop(button, 'powered', false), 'default-off button did not retain its regular release')
     }
+    if (spruceButtonSupportFixture) console.log(`PASS ${actor.version}: pressed spruce button exact backing (opt-in ${enabled}).`)
     console.log(`PASS ${actor.version}: ${enabled ? 'actual mount break removes pressed button and leaves the replacement after original deadline' : 'active button support patch remains disabled'}.`)
     return
   }
@@ -7385,7 +7388,7 @@ try {
     const server = await launch(experimental ? 'opt-in' : 'default-off', experimental)
     const runProfile = (_, i) => check(server,
       enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experimental)
-    if (daylightDetectorFixture || railLineSwitchFixture) {
+    if (daylightDetectorFixture || railLineSwitchFixture || spruceButtonSupportFixture) {
       for (const [i, version] of versions.entries()) await runProfile(version, i)
     } else {
       await Promise.all(versions.map(runProfile))

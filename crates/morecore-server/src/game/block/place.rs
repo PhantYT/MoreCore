@@ -900,8 +900,10 @@ pub(in crate::game) fn known_full_attachment_face(support: BlockState, face: Dir
 /// devices and their scheduled updates are deliberately out of scope.
 pub(in crate::game) fn inactive_switch_uses_face(state: BlockState, face: Direction) -> bool {
     if !state.is_valid()
-        || !(matches!(state.block().name, "lever" | "stone_button")
-            || morecore_data::block_has_tag(state.block_id(), "wooden_buttons"))
+        || !(matches!(
+            state.block().name,
+            "lever" | "stone_button" | "polished_blackstone_button"
+        ) || morecore_data::block_has_tag(state.block_id(), "wooden_buttons"))
         || state.get("powered") != Some("false")
     {
         return false;
@@ -926,8 +928,7 @@ pub(in crate::game) fn powered_button_uses_known_face(
         && matches!(support.block().name, "stone" | "stone_slab")
         && support.get("waterlogged") != Some("true")
         && known_full_attachment_face(support, face)
-        && matches!(state.block().name, "oak_button" | "stone_button")
-        && state.get("powered") == Some("true")
+        && super::toggle_use::press_button(state) == Some(super::toggle_use::ButtonPress::AlreadyPowered)
         && state
             .with("powered", "false")
             .is_some_and(|dry| inactive_switch_uses_face(dry, face))
@@ -2539,6 +2540,27 @@ mod soil_tests {
         }
         let lever = BlockState::parse("lever[face=wall,facing=east,powered=true]").unwrap();
         assert!(!powered_button_uses_known_face(lever, stone, East));
+    }
+
+    #[test]
+    fn supported_powered_button_families_use_the_same_mount_as_inactive_buttons() {
+        let stone = BlockState::default_of("stone").unwrap();
+        for name in [
+            "spruce_button",
+            "crimson_button",
+            "cherry_button",
+            "polished_blackstone_button",
+        ] {
+            for (mount, side) in [("wall", East), ("floor", Up), ("ceiling", Down)] {
+                let off =
+                    BlockState::parse(&format!("{name}[face={mount},facing=east,powered=false]")).unwrap();
+                let on = off.with("powered", "true").unwrap();
+                assert!(inactive_switch_uses_face(off, side));
+                assert!(powered_button_uses_known_face(on, stone, side));
+                assert!(!powered_button_uses_known_face(on, stone, side.opposite()));
+                assert!(!powered_button_uses_known_face(off, stone, side));
+            }
+        }
     }
 
     #[test]
