@@ -175,7 +175,24 @@ fn unescape(s: &str) -> String {
             Some('f') => out.push('\u{c}'),
             Some('u') => {
                 let hex: String = chars.by_ref().take(4).collect();
-                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                let value = u32::from_str_radix(&hex, 16).ok();
+                if let Some(high @ 0xD800..=0xDBFF) = value {
+                    // Java properties encode supplementary characters as two
+                    // adjacent UTF-16 escapes. Do not swallow unrelated input.
+                    let mut tail = chars.clone();
+                    if tail.next() == Some('\\') && tail.next() == Some('u') {
+                        let escaped: String = tail.by_ref().take(4).collect();
+                        if escaped.len() == 4
+                            && let Ok(low @ 0xDC00..=0xDFFF) = u32::from_str_radix(&escaped, 16)
+                        {
+                            let scalar = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+                            out.push(char::from_u32(scalar).expect("paired UTF-16 surrogates"));
+                            chars = tail;
+                            continue;
+                        }
+                    }
+                }
+                match value.and_then(char::from_u32) {
                     Some(ch) => out.push(ch),
                     None => out.push_str(&hex),
                 }
@@ -216,6 +233,20 @@ fn escape(s: &str, key: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supplementary_unicode_survives_properties_bootstrap_and_reopen() {
+        let mut properties = Properties::parse(r"motd=\uD83C\uDF84 \uD83D\uDE00");
+        assert_eq!(properties.get("motd"), Some("🎄 😀"));
+        properties.set("world🌍", "строка 😀");
+        assert!(properties.fill_defaults());
+        let serialized = properties.to_file_string();
+        assert!(serialized.contains(r"motd=\uD83C\uDF84 \uD83D\uDE00"));
+        let reopened = Properties::parse(&serialized);
+        assert_eq!(reopened.get("motd"), Some("🎄 😀"));
+        assert_eq!(reopened.get("world🌍"), Some("строка 😀"));
+        assert_eq!(unescape(r"\uD83C\u0041"), "D83CA");
+    }
 
     #[test]
     fn parses_vanilla_files() {
