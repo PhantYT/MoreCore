@@ -57,6 +57,7 @@ pub(in super::super) fn ignition(
     pos: BlockPos,
     mut read: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<Vec<(BlockPos, BlockState)>> {
+    let mut read = |p| read(p).filter(|s| s.is_valid());
     if !interior(read(pos)?) {
         return None;
     }
@@ -140,6 +141,10 @@ pub(in super::super) fn collapse(
     mut read: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<Vec<BlockPos>> {
     const STEPS: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+    if !state.is_valid() {
+        return None;
+    }
+    let mut read = |p| read(p).filter(|s| s.is_valid());
     let frame = obsidian(state);
     let mut broken = Vec::new();
     for axis in [Axis::X, Axis::Z] {
@@ -243,6 +248,41 @@ mod tests {
         map.insert(side, BlockState::parse("crying_obsidian").unwrap());
         assert!(ignition(pos, |p| Some(map.get(&p).copied().unwrap_or(BlockState::AIR))).is_none());
     }
+    #[test]
+    fn unknown_block_state_refuses_portal_ignition_and_collapse() {
+        let pos = BlockPos::new(0, 10, 0);
+        let invalid = BlockState(u16::MAX);
+        let map = frame(Axis::X, 2, 3, pos);
+        for unknown in [
+            pos,
+            pos.relative(morecore_types::Direction::Down),
+            BlockPos::new(2, 11, 0),
+        ] {
+            let read = |p| {
+                Some(if p == unknown {
+                    invalid
+                } else {
+                    map.get(&p).copied().unwrap_or(BlockState::AIR)
+                })
+            };
+            assert!(ignition(pos, read).is_none());
+        }
+        let removed = BlockPos::new(0, 9, 0);
+        assert!(collapse(removed, invalid, |_| panic!("invalid origin read terrain")).is_none());
+        let obsidian = BlockState::parse("obsidian").unwrap();
+        let unreadable = BlockPos::new(-1, 10, 0);
+        let read = |p| {
+            Some(if p == unreadable {
+                invalid
+            } else if p == pos {
+                Axis::X.portal()
+            } else {
+                BlockState::AIR
+            })
+        };
+        assert!(collapse(removed, obsidian, read).is_none());
+    }
+
     #[test]
     fn collapse_follows_only_connected_same_axis_cells_and_rejects_unknown_edges() {
         let removed = BlockPos::new(0, 9, 0);
