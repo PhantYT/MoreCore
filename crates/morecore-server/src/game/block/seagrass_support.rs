@@ -5,11 +5,16 @@ use morecore_data::BlockState;
 use super::concrete_contact::free_source;
 
 fn known_floor(state: BlockState) -> bool {
-    state.is_valid()
-        && matches!(
-            state.block().name,
-            "dirt" | "grass_block" | "stone" | "sand" | "red_sand"
-        )
+    if !state.is_valid() {
+        return false;
+    }
+    match state.block().name {
+        "dirt" | "grass_block" | "stone" | "sand" | "red_sand" => true,
+        "stone_slab" => {
+            state.get("waterlogged") == Some("false") && matches!(state.get("type"), Some("top" | "double"))
+        }
+        _ => false,
+    }
 }
 
 pub fn can_place(target: Option<BlockState>, floor: Option<BlockState>) -> bool {
@@ -71,6 +76,34 @@ pub fn tall_after_floor_break(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_dry_stone_slab_upper_face_supports_both_seagrass_heights() {
+        let water = BlockState::parse("water[level=0]").unwrap();
+        let short = BlockState::parse("seagrass").unwrap();
+        let lower = BlockState::parse("tall_seagrass[half=lower]").unwrap();
+        let upper = lower.with("half", "upper").unwrap();
+        for kind in ["top", "double", "bottom"] {
+            let floor = BlockState::parse(&format!("stone_slab[type={kind},waterlogged=false]"));
+            assert!(floor.is_some());
+            let supported = kind != "bottom";
+            assert_eq!(can_place(Some(water), floor), supported);
+            assert_eq!(
+                fertilize(short, Some(water), floor),
+                supported.then_some((lower, upper))
+            );
+            assert_eq!(
+                after_floor_break(Some(short), floor, BlockState::AIR),
+                supported.then_some(water)
+            );
+            assert_eq!(
+                tall_after_floor_break(lower, Some(upper), floor, BlockState::AIR),
+                supported.then_some(water)
+            );
+        }
+        let unverified_wet_floor = BlockState::parse("stone_slab[type=top,waterlogged=true]");
+        assert!(!can_place(Some(water), unverified_wet_floor));
+    }
 
     #[test]
     fn exact_tall_pair_releases_source_only_on_direct_known_floor_break() {
