@@ -92,7 +92,7 @@ pub(in crate::game) fn reset_single(state: BlockState) -> Option<BlockState> {
     state.with("type", "single")
 }
 
-/// Admit the proved non-conducting glass and ice full cubes. Tinted
+/// Admit free water and the proved non-conducting glass and ice cubes. Tinted
 /// glass blocks light but not vanilla chest lids. Unknown covers stay
 /// blocked rather than inferring redstone conductivity from appearance.
 pub(in crate::game) fn clear_lid(above: BlockState) -> bool {
@@ -101,7 +101,7 @@ pub(in crate::game) fn clear_lid(above: BlockState) -> bool {
     }
     let cover = above.block().name;
     above.is_air()
-        || matches!(cover, "glass" | "tinted_glass" | "ice" | "frosted_ice")
+        || matches!(cover, "water" | "glass" | "tinted_glass" | "ice" | "frosted_ice")
         || cover.ends_with("_stained_glass")
 }
 
@@ -165,6 +165,16 @@ mod tests {
             assert!(!clear_lid(block(cover)), "{cover} not in the supported subset");
         }
         assert!(!clear_lid(BlockState(u16::MAX)));
+    }
+
+    #[test]
+    fn free_water_above_a_chest_does_not_obstruct_its_lid() {
+        for level in 0..=15 {
+            let water = BlockState::parse(&format!("water[level={level}]")).unwrap();
+            assert!(clear_lid(water), "water level {level}");
+        }
+        let waterlogged_cover = BlockState::parse("oak_slab[type=top,waterlogged=true]").unwrap();
+        assert!(!clear_lid(waterlogged_cover));
     }
 
     #[test]
