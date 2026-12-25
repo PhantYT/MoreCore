@@ -4979,7 +4979,7 @@ impl Region {
                     if let Some(direction) = facing(state) {
                         let rear = pos.relative(direction.opposite());
                         if block::observer_state::interior_receiver(rear) {
-                            receivers.push(rear);
+                            receivers.push((rear, pos));
                         }
                     }
                 }
@@ -4995,10 +4995,10 @@ impl Region {
         // The entire receiver neighborhood is in the observer chunk retained by
         // its active pulse. Process both committed edges after restoring the
         // queue, before this region can unload or transfer any chunk.
-        receivers.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
-        receivers.dedup();
+        receivers.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
         let mut bulbs = Vec::new();
-        for pos in receivers {
+        for same in receivers.chunk_by(|a, b| a.0 == b.0) {
+            let pos = same[0].0;
             if !self.may_use(pos.chunk()) {
                 continue;
             }
@@ -5021,6 +5021,15 @@ impl Region {
             }
             if ctx.config.experimental_empty_pistons && state.block().name == "piston" {
                 self.try_arm_empty_piston(ctx, pos, true);
+                continue;
+            }
+            if ctx.config.experimental_comparators
+                && let Some(input) = block::comparator_state::input_direction(state)
+            {
+                let input = pos.relative(input);
+                if same.iter().any(|&(_, source)| source == input) {
+                    self.schedule_direct_observer_comparator(ctx.tick, pos, state);
+                }
                 continue;
             }
             if state.block().name == "redstone_lamp" {

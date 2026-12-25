@@ -228,6 +228,13 @@ pub(super) fn sample_inputs(
             "chest" | "composter" if direction == rear => container_signal(direction, source)?,
             "redstone_block" => 15,
             "redstone_wire" => source.get("power")?.parse().ok()?,
+            "observer" if direction == rear => {
+                if super::block::observer_state::output(source) == Some(toward) {
+                    15
+                } else {
+                    0
+                }
+            }
             "lever" if direction == rear => match source.get("powered")? {
                 "true" => 15,
                 "false" => 0,
@@ -281,6 +288,42 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn exact_observer_output_reaches_only_comparator_rear_in_its_direction() {
+        for rear in [North, South, East, West] {
+            let cmp = block("comparator").with("facing", rear.name()).unwrap();
+            let aimed = block("observer[powered=true]")
+                .with("facing", rear.name())
+                .unwrap();
+            let dark = aimed.with("powered", "false").unwrap();
+            let opposite = aimed.with("facing", rear.opposite().name()).unwrap();
+            for (at, source, expected) in [
+                (rear, aimed, 15),
+                (rear, opposite, 0),
+                (rear, dark, 0),
+                (
+                    rear.clockwise(),
+                    aimed.with("facing", rear.clockwise().name()).unwrap(),
+                    0,
+                ),
+            ] {
+                assert_eq!(
+                    sample_inputs(
+                        cmp,
+                        |side| Some(if side == at { source } else { BlockState::AIR }),
+                        |_, _| panic!("observer is not a retained comparator output"),
+                        |_, _| panic!("observer is not a container")
+                    ),
+                    Some(ComparatorInputs {
+                        rear: expected,
+                        left: 0,
+                        right: 0
+                    })
+                );
+            }
+        }
     }
 
     #[test]

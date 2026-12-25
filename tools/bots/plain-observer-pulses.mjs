@@ -17,6 +17,7 @@ import { versions } from './local-client.mjs'
 const lampHandoffFixture = process.env.MC_PLAIN_OBSERVER_LAMP_HANDOFF === '1'
 const lampFixture = process.env.MC_PLAIN_OBSERVER_LAMP === '1'
 const gateFixture = process.env.MC_PLAIN_OBSERVER_GATE === '1'
+const comparatorPulseFixture = process.env.MC_PLAIN_OBSERVER_COMPARATOR === '1'
 const pistonFixture = process.env.MC_PLAIN_OBSERVER_PISTON === '1'
 const hopperFixture = process.env.MC_PLAIN_OBSERVER_HOPPER === '1'
 const bellFixture = process.env.MC_PLAIN_OBSERVER_BELL === '1'
@@ -63,8 +64,10 @@ async function launch (label, experimental, persistent) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
-    ((experimental || bellFixture || hopperFixture || gateFixture || pistonFixture) ? 'experimental-observer-pulses = true\n' : '') +
+    ((experimental || bellFixture || hopperFixture || gateFixture || pistonFixture || comparatorPulseFixture) ? 'experimental-observer-pulses = true\n' : '') +
     (experimental && gateFixture ? 'experimental-direct-fence-gates = true\n' : '') +
+    (comparatorPulseFixture ? 'experimental-flat-wire = true\n' : '') +
+    (experimental && comparatorPulseFixture ? 'experimental-comparators = true\n' : '') +
     (experimental && pistonFixture ? 'experimental-empty-pistons = true\n' : '') +
     (experimental && hopperFixture ? 'experimental-direct-hopper-lock = true\n' : '') +
     (experimental && bellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
@@ -331,6 +334,43 @@ async function check (server, actor, viewer, enabled, persistent) {
     for (const applied of events) assert.deepEqual(applied, [...pair, ...pair])
     assert.ok([back, side].every(pos => prop(pos, 'powered', false) && prop(pos, 'open', false)))
     console.log(`PASS ${actor.version}: only rear gate opens during exact active observer pulse (gate flag ${enabled}).`)
+    return
+  }
+  if (comparatorPulseFixture) {
+    const dust = back.offset(0, 0, -1)
+    actor.bot._client.write('look', { yaw: 180, pitch: 0, ...ground })
+    await place('comparator', back)
+    await place('comparator', side)
+    use('redstone', dust)
+    await wait(() => has(dust, 'redstone_wire'), 'comparator output dust did not deploy')
+    actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+    await place('observer', observer)
+    assert.ok(prop(observer, 'facing', 'south') && prop(observer, 'powered', false))
+    assert.ok(prop(back, 'facing', 'south') && prop(side, 'facing', 'south') && prop(dust, 'power', 0))
+    const events = states.map(() => [])
+    for (const [i, state] of states.entries()) state.bot.on('blockUpdate', (_prev, next) => {
+      if (!next) return
+      const { position: at, name } = next
+      const { powered, power } = next.getProperties()
+      if (at.equals(observer) && name === 'observer') events[i].push(['observer', powered])
+      else if (at.equals(back) && name === 'comparator') events[i].push(['rear', powered])
+      else if (at.equals(side) && name === 'comparator') events[i].push(['side', powered])
+      else if (at.equals(dust) && name === 'redstone_wire') events[i].push(['dust', Number(power)])
+    })
+    await place('stone', front)
+    if (persistent) await sleep(350)
+    else await wait(() => events.every(e => e.filter(([part]) => part === 'observer').length >= 2),
+      'actual observer did not finish its pulse')
+    await fence()
+    await sleep(200)
+    for (const seen of events) {
+      assert.deepEqual(seen.filter(([part]) => part === 'observer'), persistent ? [] : [['observer', true], ['observer', false]])
+      assert.deepEqual(seen.filter(([part]) => part === 'rear'), enabled ? [['rear', true], ['rear', false]] : [])
+      assert.deepEqual(seen.filter(([part]) => part === 'dust'), enabled ? [['dust', 15], ['dust', 0]] : [])
+      assert.ok(!seen.some(([part]) => part === 'side'), 'perpendicular comparator changed')
+    }
+    assert.ok(prop(back, 'powered', false) && prop(side, 'powered', false) && prop(dust, 'power', 0))
+    console.log(`PASS ${actor.version}: direct rear observer comparator pulse and exact dust (flag ${enabled}, persistent ${persistent}).`)
     return
   }
   if (pistonFixture) {

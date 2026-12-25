@@ -106,7 +106,8 @@ impl Region {
         comparator::chest_signal(&slots[..count])
     }
 
-    fn comparator_target(&self, config: &ServerConfig, pos: BlockPos, state: BlockState) -> Option<u8> {
+    fn comparator_target(&self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> Option<u8> {
+        let config = ctx.config;
         let inputs = sample_inputs(
             state,
             |side| {
@@ -119,6 +120,12 @@ impl Region {
                         || (name == "repeater" && !config.experimental_repeaters)
                         || (matches!(name, "redstone_torch" | "redstone_wall_torch")
                             && !config.experimental_redstone_torches)
+                        || (name == "observer"
+                            && (!config.experimental_direct_redstone
+                                || !config.experimental_observer_pulses
+                                || ctx.world.dimension != morecore_types::Dimension::Overworld
+                                || !super::block::observer_state::interior_receiver(pos)
+                                || !self.observers.owes_fall(pos.relative(side), source)))
                     {
                         BlockState::AIR
                     } else {
@@ -149,6 +156,12 @@ impl Region {
             inputs.left,
             inputs.right,
         ))
+    }
+
+    /// One directional observer receiver, already validated by its committed
+    /// edge dispatch. Reuse the ordinary bounded comparator tick queue.
+    pub(super) fn schedule_direct_observer_comparator(&mut self, now: u64, pos: BlockPos, state: BlockState) {
+        self.comparators.ticks.schedule(now, pos, state);
     }
 
     /// Collect nearby loaded comparators and let the delayed tick resample.
@@ -196,7 +209,7 @@ impl Region {
                 continue;
             };
             let old = self.comparators.outputs.get(job.pos, state);
-            let Some(target) = self.comparator_target(ctx.config, job.pos, state) else {
+            let Some(target) = self.comparator_target(ctx, job.pos, state) else {
                 // Incomplete samples are not a zero signal. Retire our last
                 // known analog strength without overwriting the block state.
                 if old.is_some() {
