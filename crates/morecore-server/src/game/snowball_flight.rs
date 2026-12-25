@@ -50,12 +50,24 @@ impl SnowballFlight {
         let (Some(a), Some(b)) = (cell(self.pos), cell(next)) else {
             return FlightStep::Retire;
         };
-        if (0..3).any(|axis| a[axis].abs_diff(b[axis]) > 2) {
-            return FlightStep::Retire;
+        let mut low: [i32; 3] = std::array::from_fn(|axis| a[axis].min(b[axis]));
+        let high: [i32; 3] = std::array::from_fn(|axis| a[axis].max(b[axis]));
+        for axis in 0..3 {
+            // At an integral lower bound the closed segment also touches the
+            // preceding voxel's upper face. floor() alone omits that voxel.
+            if self.pos[axis].min(next[axis]) == f64::from(low[axis]) {
+                let Some(previous) = low[axis].checked_sub(1) else {
+                    return FlightStep::Retire;
+                };
+                low[axis] = previous;
+            }
+            if low[axis].abs_diff(high[axis]) > 2 {
+                return FlightStep::Retire;
+            }
         }
-        for x in a[0].min(b[0])..=a[0].max(b[0]) {
-            for y in a[1].min(b[1])..=a[1].max(b[1]) {
-                for z in a[2].min(b[2])..=a[2].max(b[2]) {
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                for z in low[2]..=high[2] {
                     if segment_touches_cell(self.pos, next, [x, y, z])
                         && air(BlockPos::new(x, y, z)) != Some(true)
                     {
@@ -147,6 +159,20 @@ mod tests {
             assert!(matches!(flight.step(read), FlightStep::Advance(_)));
             let corner_flight = SnowballFlight::new(corner, direction).unwrap();
             assert_eq!(corner_flight.step(read), FlightStep::Retire);
+        }
+    }
+
+    #[test]
+    fn exact_lower_face_blocks_flight_without_blocking_a_clear_gap() {
+        for y in [-4.0, 4.0] {
+            let below = y as i32 - 1;
+            let read = |p: BlockPos| Some(p.x != 1 || p.y != below);
+            let touching = SnowballFlight::new([0.75, y, 0.5], [1.0, 0.0, 0.0]).unwrap();
+            assert_eq!(touching.step(read), FlightStep::Retire);
+            assert!(matches!(touching.step(|_| Some(true)), FlightStep::Advance(_)));
+
+            let clear = SnowballFlight::new([0.75, y + 0.01, 0.5], [1.0, 0.0, 0.0]).unwrap();
+            assert!(matches!(clear.step(read), FlightStep::Advance(_)));
         }
     }
 
