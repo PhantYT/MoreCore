@@ -3573,6 +3573,15 @@ impl Game {
                 // Departure already queued the final authoritative snapshot.
                 continue;
             };
+            #[cfg(test)]
+            if matches!(&self.owned_teleport_fixture,
+                Some(OwnedTeleportFixture::Detached { player, .. }) if player.id == id)
+            {
+                // A manual save must not snapshot an active profile at either
+                // pose while its only live player is between region owners.
+                active.pending_players.push_back(id);
+                continue;
+            }
             let &(dimension, region) = self
                 .index
                 .get(&id)
@@ -6018,6 +6027,7 @@ mod tests {
 
     enum OwnedHandoffEnding {
         Arrive,
+        ArriveWithManualSave,
         Disconnect,
         Shutdown,
     }
@@ -6037,8 +6047,17 @@ mod tests {
         persistent_owned_handoff_checkpoint(OwnedHandoffEnding::Shutdown);
     }
 
+    #[test]
+    fn persistent_owned_handoff_save_all_waits_for_destination_owner() {
+        persistent_owned_handoff_checkpoint(OwnedHandoffEnding::ArriveWithManualSave);
+    }
+
     fn persistent_owned_handoff_checkpoint(ending: OwnedHandoffEnding) {
-        let leave = !matches!(ending, OwnedHandoffEnding::Arrive);
+        let manual_save = matches!(ending, OwnedHandoffEnding::ArriveWithManualSave);
+        let leave = matches!(
+            ending,
+            OwnedHandoffEnding::Disconnect | OwnedHandoffEnding::Shutdown
+        );
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{
             access::AccessControl,
@@ -6107,7 +6126,13 @@ mod tests {
             assert_eq!(before.inventory.get(36), Some(ItemStack::new(stone, 1)));
         }
         player.inventory.set_known(36, Some(ItemStack::new(stone, 3)));
-        let due = if leave { 20 } else { game.tick + 2 };
+        let due = if manual_save {
+            10_000
+        } else if leave {
+            20
+        } else {
+            game.tick + 2
+        };
         game.player_records.insert(
             7,
             OnlineRecord {
@@ -6201,11 +6226,34 @@ mod tests {
             assert!(game.players().all(|p| p.id != 7));
         } else {
             assert!(game.player_io.as_ref().unwrap().participant_is_drained(uuid));
+            let departure_tick = game.tick;
+            if manual_save {
+                assert!(
+                    game.request_save_all(commands::Source::Console)
+                        .unwrap()
+                        .contains("queued")
+                );
+                // Exercise the real checkpoint consumer while the coordinator
+                // is paused between the two owned transfer barriers.
+                game.advance_save_all().unwrap();
+                assert_eq!(
+                    game.manual_checkpoint
+                        .as_ref()
+                        .unwrap()
+                        .pending_players
+                        .iter()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    [7]
+                );
+                assert!(game.player_io.as_ref().unwrap().participant_is_drained(uuid));
+                assert!(!game.index.contains_key(&7));
+            }
             let during = PlayerData::load(&playerdata, uuid).unwrap().unwrap();
             assert_eq!(during.position, source);
             assert_eq!(during.inventory.get(36), Some(ItemStack::new(stone, 1)));
             game.tick_once(None);
-            assert_eq!(game.tick, due);
+            assert_eq!(game.tick, departure_tick + 1);
             assert!(!game.stopping);
             assert!(game.owned_teleport_fixture.is_none());
             let (dimension, new_owner) = game.index[&7];
@@ -6223,10 +6271,21 @@ mod tests {
             );
             assert_eq!(game.player(7).inventory.get(36), Some(ItemStack::new(stone, 3)));
             assert_eq!(game.player_records.len(), 1);
-            assert_eq!(
-                game.player_records[&7].checkpoint_at,
+            let next_checkpoint = if manual_save {
+                due
+            } else {
                 due + game.config.autosave_interval_ticks
-            );
+            };
+            assert_eq!(game.player_records[&7].checkpoint_at, next_checkpoint);
+            if manual_save {
+                assert!(
+                    game.manual_checkpoint
+                        .as_ref()
+                        .unwrap()
+                        .pending_players
+                        .is_empty()
+                );
+            }
             assert!(game.player_io.as_ref().unwrap().has_pending_writes());
             let (teleport_id, _) = game.player(7).awaiting_teleport.unwrap();
             events_tx
@@ -6239,11 +6298,20 @@ mod tests {
             assert!(game.player(7).awaiting_teleport.is_none());
             drain(&mut game);
             game.tick_once(None);
+            if manual_save {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while game.manual_checkpoint.is_some() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "save-all did not finish its acknowledged writes"
+                    );
+                    game.tick_once(None);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(!game.stopping);
+            }
             assert!(game.player_io.as_ref().unwrap().participant_is_drained(uuid));
-            assert_eq!(
-                game.player_records[&7].checkpoint_at,
-                due + game.config.autosave_interval_ticks
-            );
+            assert_eq!(game.player_records[&7].checkpoint_at, next_checkpoint);
         }
         game.player_io.take().unwrap().finish().unwrap();
         drop(game);
