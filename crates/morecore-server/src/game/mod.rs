@@ -4358,6 +4358,19 @@ impl Game {
         }
     }
 
+    /// Admission counts sessions, not only currently routable region actors.
+    fn admission_population(&self) -> usize {
+        let active = self.index.len();
+        #[cfg(test)]
+        if matches!(
+            &self.owned_teleport_fixture,
+            Some(OwnedTeleportFixture::Detached { .. })
+        ) {
+            return active.saturating_add(1);
+        }
+        active
+    }
+
     fn enter_world(&mut self, mut req: JoinRequest, saved: Option<Box<PlayerData>>) {
         // Access lists may have changed since this login requested its record.
         if let Some(reason) = self.net.access_denial(req.profile.uuid, req.address, true) {
@@ -4372,11 +4385,11 @@ impl Game {
             );
             return;
         }
-        if self
-            .net
-            .access
-            .player_limit_reached(req.profile.uuid, self.index.len(), self.config.max_players)
-        {
+        if self.net.access.player_limit_reached(
+            req.profile.uuid,
+            self.admission_population(),
+            self.config.max_players,
+        ) {
             reject_join(
                 &mut req,
                 Text::translatable("multiplayer.disconnect.server_full", Vec::new()),
@@ -5850,15 +5863,20 @@ mod tests {
 
     #[test]
     fn owned_distant_teleport_crosses_tick_barrier_once_or_cancels_on_leave() {
-        owned_distant_teleport_barrier(&[(false, false), (true, false)]);
+        owned_distant_teleport_barrier(&[(false, false, false), (true, false, false)]);
     }
 
     #[test]
     fn owned_distant_teleport_uses_current_target_after_region_slot_reuse() {
-        owned_distant_teleport_barrier(&[(false, true)]);
+        owned_distant_teleport_barrier(&[(false, true, false)]);
     }
 
-    fn owned_distant_teleport_barrier(scenarios: &[(bool, bool)]) {
+    #[test]
+    fn owned_distant_teleport_reserves_capacity_until_detached_session_leaves() {
+        owned_distant_teleport_barrier(&[(true, false, true)]);
+    }
+
+    fn owned_distant_teleport_barrier(scenarios: &[(bool, bool, bool)]) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{
             access::AccessControl,
@@ -5868,7 +5886,7 @@ mod tests {
         use morecore_data::packets::PlayS2C;
         use morecore_protocol::{Reader, packets::play::ItemStack};
 
-        for &(leave, churn_target) in scenarios {
+        for &(leave, churn_target, check_capacity) in scenarios {
             let dir =
                 std::env::temp_dir().join(format!("morecore-two-phase-tp-{:032x}", rand::random::<u128>()));
             std::fs::create_dir(&dir).unwrap();
@@ -5877,6 +5895,9 @@ mod tests {
             let mut config = ServerConfig::from_parts(&dir, &props, &CoreFile::default()).unwrap();
             config.online_mode = false;
             config.single_region = false;
+            if check_capacity {
+                config.max_players = 1;
+            }
             let config = Arc::new(config);
             let (events_tx, events_rx) = crossbeam_channel::unbounded();
             let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
@@ -5897,6 +5918,7 @@ mod tests {
             let destination = [1024.5, 4.0, 0.5];
             let mut player = tracker::tests::player(7, [0.5, 4.0, 0.5], 2);
             let uuid = player.profile.uuid;
+            let peer_info = player.info.clone();
             let unrelated = crate::profile::GameProfile::offline("unrelated_profile").uuid;
             assert_ne!(uuid, unrelated);
             let entity = player.entity_id;
@@ -5924,6 +5946,19 @@ mod tests {
                     .filter(|(_, region)| region.player_index(7).is_some())
                     .map(|(owner, _)| owner)
                     .collect()
+            };
+            let peer_join = |id| {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                let req = JoinRequest {
+                    id,
+                    profile: crate::profile::GameProfile::offline("capacity_peer"),
+                    version,
+                    address: std::net::Ipv4Addr::LOCALHOST.into(),
+                    conn: PlayerConn::new(tx, Arc::new(ConnState::new()), version, 1 << 20),
+                    info: peer_info.clone(),
+                    brand: None,
+                };
+                (req, rx)
             };
             let mut positions = || -> Vec<_> {
                 let mut teleports = Vec::new();
@@ -5969,6 +6004,29 @@ mod tests {
                 positions().is_empty(),
                 "destination position cannot be published in source tick"
             );
+            if check_capacity {
+                assert_eq!(game.admission_population(), 1);
+                let next_entity = game.next_entity_id;
+                let (request, mut peer_wire) = peer_join(8);
+                game.join(request);
+                let expected = encode(
+                    &PlayDisconnect {
+                        reason: Text::translatable("multiplayer.disconnect.server_full", Vec::new()),
+                    },
+                    version,
+                )
+                .unwrap();
+                assert!(
+                    matches!(peer_wire.try_recv().unwrap(), Outbound::Disconnect(bytes) if bytes == expected)
+                );
+                assert!(!game.index.contains_key(&8));
+                assert_eq!(
+                    game.next_entity_id, next_entity,
+                    "refusal cannot consume an entity id"
+                );
+                assert!(owners(&game).is_empty());
+                assert!(game.owned_handoff_reserves_profile(uuid));
+            }
             let rebound_target = if churn_target {
                 let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
                 let retired = world.regions.owner_of(target).unwrap();
@@ -6050,6 +6108,14 @@ mod tests {
                 assert!(game.player(7).awaiting_teleport.is_none());
                 assert_eq!(owners(&game), [owner]);
                 assert!(positions().is_empty());
+            }
+            if check_capacity {
+                assert_eq!(game.admission_population(), 0);
+                let (request, _peer_wire) = peer_join(9);
+                game.join(request);
+                assert!(game.index.contains_key(&9));
+                assert_eq!(game.admission_population(), 1);
+                assert!(owners(&game).is_empty());
             }
             drop(game);
             std::fs::remove_dir_all(dir).unwrap();
