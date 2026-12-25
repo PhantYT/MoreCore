@@ -5359,13 +5359,6 @@ fn parse_sound_options(origin: [f64; 3], args: &[&str]) -> Option<SoundOptions> 
         return None;
     }
     for (axis, coordinate) in [x, y, z].into_iter().enumerate() {
-        let number = coordinate.strip_prefix('~').unwrap_or(coordinate);
-        if !number
-            .bytes()
-            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-'))
-        {
-            return None;
-        }
         let value = parse_coord(coordinate, origin[axis])?;
         // Vec3 centers absolute integers horizontally, never relative values or Y.
         let center = axis != 1 && !coordinate.starts_with('~') && !coordinate.contains('.');
@@ -7035,9 +7028,15 @@ fn parse_coord(s: &str, current: f64) -> Option<f64> {
         Some(rest) => (true, rest),
         None => (false, s),
     };
-    let value = if num.is_empty() {
+    let value = if relative && num.is_empty() {
         0.0
     } else {
+        if !num
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-'))
+        {
+            return None;
+        }
         num.parse::<f64>().ok()?
     };
     let value = if relative { current + value } else { value };
@@ -7102,16 +7101,13 @@ fn teleport_rotation(raw: [&str; 2], yaw: f32, pitch: f32) -> Option<(f32, f32)>
 }
 
 fn rotate_facing_coordinates(raw: [&str; 3], origin: [f64; 3]) -> Result<[f64; 3], &'static str> {
-    // This world-coordinate branch accepts decimal and tilde coordinates.
-    if raw.iter().any(|axis| {
-        let spelled = axis.strip_prefix('~').unwrap_or(axis);
-        !spelled
-            .bytes()
-            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-'))
-    }) {
-        return Err("Invalid facing coordinates; use decimal or ~ relative positions.");
-    }
-    let mut pos = teleport_coordinates(raw, origin)?;
+    let mut pos = teleport_coordinates(raw, origin).map_err(|message| {
+        if message == "Invalid coordinates" {
+            "Invalid facing coordinates; use decimal or ~ relative positions."
+        } else {
+            message
+        }
+    })?;
     // Mojang's Vec3 argument centers whole absolute X/Z, but never Y or relative coordinates.
     for i in [0, 2] {
         if !raw[i].starts_with('~') && !raw[i].contains('.') {
@@ -9484,6 +9480,22 @@ mod tests {
         assert_eq!(teleport_rotation(["NaN", "0"], 0.0, 0.0), None);
         assert_eq!(teleport_rotation(["0", "~inf"], 0.0, 0.0), None);
         assert_eq!(teleport_rotation(["^5", "0"], 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn decimal_command_positions_and_angles_share_token_rules() {
+        let origin = [12.0, 64.0, -3.0];
+        for token in ["", "+1", "~+1", "1e2", "~1e2"] {
+            assert!(teleport_coordinate_basis([token, "64", "0"], origin, (0.0, 0.0)).is_err());
+            assert!(rotate_facing_coordinates([token, "64", "0"], origin).is_err());
+            assert_eq!(teleport_rotation([token, "0"], 0.0, 0.0), None);
+            assert!(parse_sound_options(origin, &[token, "64", "0"]).is_none());
+        }
+        assert_eq!(teleport_rotation(["~", "~-.5"], 23.0, 1.0), Some((23.0, 0.5)));
+        assert_eq!(
+            rotate_facing_coordinates(["-1", "~", "2"], origin),
+            Ok([-0.5, 64.0, 2.5])
+        );
     }
 
     #[test]
