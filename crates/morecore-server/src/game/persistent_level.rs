@@ -5662,34 +5662,27 @@ fn canonical_import_record_in_dimension(
     let bottom = dimension.min_y() / 16;
     let sections = (dimension.height() / 16) as i32;
     let valid_base = root.get("yPos") == Some(&Tag::Int(bottom));
-    match root.get_str("Status") {
-        Some("minecraft:full" | "full") if root.get("below_zero_retrogen").is_some() => Err(
+    use morecore_world::worldgen_status::GenerationStage;
+    let status_name = root.get_str("Status");
+    match status_name.and_then(GenerationStage::from_stored_name) {
+        Some(GenerationStage::Full) if root.get("below_zero_retrogen").is_some() => Err(
             "finished terrain contains below_zero_retrogen; complete generation in Java before import".into(),
         ),
-        Some("minecraft:full" | "full") if valid_base => Ok(Some(Cow::Borrowed(raw))),
-        Some("minecraft:full")
-            if flat_import && dimension == Dimension::Overworld && root.get("yPos").is_none() =>
+        Some(GenerationStage::Full) if valid_base => Ok(Some(Cow::Borrowed(raw))),
+        Some(GenerationStage::Full)
+            if status_name == Some("minecraft:full")
+                && flat_import
+                && dimension == Dimension::Overworld
+                && root.get("yPos").is_none() =>
         {
             normalize_legacy_flat_record(&mut root, bottom, sections)?;
             let mut bytes = Vec::new();
             write_named(&mut bytes, &name, &root).map_err(|e| e.to_string())?;
             Ok(Some(Cow::Owned(bytes)))
         }
-        Some("minecraft:full" | "full") => Err("invalid terrain record yPos".into()),
-        Some(
-            "minecraft:empty"
-            | "minecraft:structure_starts"
-            | "minecraft:structure_references"
-            | "minecraft:biomes"
-            | "minecraft:noise"
-            | "minecraft:surface"
-            | "minecraft:carvers"
-            | "minecraft:features"
-            | "minecraft:initialize_light"
-            | "minecraft:light"
-            | "minecraft:spawn",
-        ) if valid_base => Ok(None),
-        Some(_) if !valid_base => Err("invalid terrain record yPos".into()),
+        Some(GenerationStage::Full) => Err("invalid terrain record yPos".into()),
+        Some(_) if valid_base => Ok(None),
+        _ if status_name.is_some() && !valid_base => Err("invalid terrain record yPos".into()),
         _ => Err("unknown terrain chunk status".into()),
     }
 }
@@ -7110,7 +7103,12 @@ mod tests {
 
         use morecore_world::anvil::{Compression, RegionFile, RegionPos};
         let center = ChunkPos::new(0, 0);
-        for (status, incomplete) in [("minecraft:noise", true), ("minecraft:unknown", false)] {
+        for (status, incomplete) in [
+            ("minecraft:noise", true),
+            ("noise", true),
+            ("other:noise", false),
+            ("minecraft:unknown", false),
+        ] {
             let root = Compound::new()
                 .with("DataVersion", DATA_VERSION_1_21_11)
                 .with("xPos", 0i32)

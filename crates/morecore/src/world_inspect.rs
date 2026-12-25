@@ -1548,21 +1548,13 @@ impl DeepReader {
         let status = if *version != DATA_VERSION_1_21_11 || duplicate_keys {
             ChunkStatus::Noncanonical
         } else {
-            match chunk.get_str("Status") {
-                Some("minecraft:full" | "full") => ChunkStatus::Full,
-                Some(
-                    "minecraft:empty"
-                    | "minecraft:structure_starts"
-                    | "minecraft:structure_references"
-                    | "minecraft:biomes"
-                    | "minecraft:noise"
-                    | "minecraft:surface"
-                    | "minecraft:carvers"
-                    | "minecraft:features"
-                    | "minecraft:initialize_light"
-                    | "minecraft:light"
-                    | "minecraft:spawn",
-                ) => ChunkStatus::Proto,
+            use morecore_world::worldgen_status::GenerationStage;
+            match chunk
+                .get_str("Status")
+                .and_then(GenerationStage::from_stored_name)
+            {
+                Some(GenerationStage::Full) => ChunkStatus::Full,
+                Some(_) => ChunkStatus::Proto,
                 _ => ChunkStatus::Noncanonical,
             }
         };

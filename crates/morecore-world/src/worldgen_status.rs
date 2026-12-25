@@ -39,6 +39,15 @@ impl GenerationStage {
         Self::ALL.into_iter().find(|status| status.name() == name)
     }
 
+    /// Stored resource locations may omit the default namespace.
+    /// This does not broaden the exact names accepted by generation plans.
+    pub fn from_stored_name(name: &str) -> Option<Self> {
+        let local = name.strip_prefix("minecraft:").unwrap_or(name);
+        Self::ALL
+            .into_iter()
+            .find(|status| status.name().strip_prefix("minecraft:") == Some(local))
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Empty => "minecraft:empty",
@@ -897,6 +906,26 @@ pub fn read_owned_overworld_coast_region(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stored_generation_status_accepts_only_known_default_namespace_stages() {
+        for stage in GenerationStage::ALL {
+            let local = stage.name().strip_prefix("minecraft:").unwrap();
+            assert_eq!(GenerationStage::from_stored_name(stage.name()), Some(stage));
+            assert_eq!(GenerationStage::from_stored_name(local), Some(stage));
+            assert_eq!(GenerationStage::from_name(local), None);
+        }
+        for unknown in [
+            "",
+            "minecraft:",
+            "other:noise",
+            "minecraft:other:noise",
+            "NOISE",
+            "unknown",
+        ] {
+            assert_eq!(GenerationStage::from_stored_name(unknown), None);
+        }
+    }
+
     use super::*;
     use GenerationStage::*;
 
