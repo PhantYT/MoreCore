@@ -1098,6 +1098,16 @@ impl WorldDisk {
         sync_directory: impl FnMut(&Path) -> io::Result<()>,
         confirm_current_data: impl FnOnce(&mut RegionFile) -> io::Result<()>,
     ) -> Result<(), WorldDiskError> {
+        self.save_chunk_with_verification(stored, sync_directory, confirm_current_data, || Ok(()))
+    }
+
+    fn save_chunk_with_verification(
+        &mut self,
+        stored: &mut StoredChunk,
+        sync_directory: impl FnMut(&Path) -> io::Result<()>,
+        confirm_current_data: impl FnOnce(&mut RegionFile) -> io::Result<()>,
+        after_write: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), WorldDiskError> {
         let chunk = stored.chunk();
         let actual = chunk.dimension();
         if actual != self.dimension {
@@ -1207,6 +1217,18 @@ impl WorldDisk {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| u32::try_from(time.as_secs()).unwrap_or(u32::MAX));
         region.write_chunk(pos, Compression::Zlib, timestamp, &encoded)?;
+        after_write()?;
+        self.require_world_root()?;
+        let mut current = RegionFile::open(&path, region_pos)?;
+        let record = current.read_chunk(pos)?.ok_or(WorldDiskError::StaleChunk(pos))?;
+        #[cfg(unix)]
+        region.require_current_path(&path)?;
+        if record.compression != Compression::Zlib
+            || record.timestamp != timestamp
+            || !matches!(record.payload, ChunkPayload::Inline(data) if data == encoded)
+        {
+            return Err(WorldDiskError::StaleChunk(pos));
+        }
         stored.revision = Some(RecordRevision::new(Compression::Zlib, timestamp, &encoded, false));
         Ok(())
     }
@@ -3937,6 +3959,37 @@ mod tests {
         let before = fs::read(&path).unwrap();
         disk.save_chunk(&mut current).unwrap();
         assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn changed_chunk_save_refuses_a_reverted_region_before_acknowledgment() {
+        let f = Fixture::new();
+        let mut disk = f.open();
+        let mut stored = fresh();
+        disk.save_chunk(&mut stored).unwrap();
+        let old_revision = stored.revision;
+        let (_, path) = f.region(POS);
+        let before = fs::read(&path).unwrap();
+        let pos = BlockPos::new(POS.x * 16, -63, POS.z * 16);
+        assert_eq!(stored.edit_block(pos, stone()), Some(BlockState::AIR));
+        let result = disk.save_chunk_with_verification(
+            &mut stored,
+            |_| panic!("no directory publication for a matched record"),
+            |_| panic!("write must not use the unchanged branch"),
+            || fs::write(&path, &before),
+        );
+        assert!(matches!(result, Err(WorldDiskError::StaleChunk(POS))));
+        assert_eq!(stored.revision, old_revision);
+        let mut reopened = f.open();
+        assert_eq!(
+            load(&mut reopened).unwrap().unwrap().chunk().block(0, -63, 0),
+            BlockState::AIR
+        );
+        disk.save_chunk(&mut stored).unwrap();
+        assert_eq!(
+            load(&mut reopened).unwrap().unwrap().chunk().block(0, -63, 0),
+            stone()
+        );
     }
 
     #[test]
