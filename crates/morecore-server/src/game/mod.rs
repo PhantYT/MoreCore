@@ -7016,7 +7016,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let network = tokio::spawn(crate::net::listen(listener, net, shutdown_rx));
-        let (owner_tx, _owner_rx) = crossbeam_channel::unbounded();
+        let (owner_tx, owner_rx) = crossbeam_channel::unbounded();
         let (viewer_tx, viewer_rx) = crossbeam_channel::unbounded();
         let (movement_tx, movement_rx) = tokio::sync::oneshot::channel();
         let mut movement_tx = Some(movement_tx);
@@ -7050,6 +7050,7 @@ mod tests {
         let mut spawn = 0;
         let mut removal = 0;
         let mut moved = 0;
+        let mut creator_actor_packets = 0;
         let mut anchor_settle = 0;
         let mut step_requested = false;
         let mut settle = 0;
@@ -7100,6 +7101,23 @@ mod tests {
                     }
                     watcher = Some(watching);
                     admitted = true;
+                }
+            }
+            for event in owner_rx.try_iter() {
+                if departure != RegionalActorDeparture::WatcherLosesStepDestination {
+                    continue;
+                }
+                match (creator_actor_packets, event) {
+                    (0, Observation::Spawn) => creator_actor_packets += 1,
+                    (1, Observation::Move(pos)) => {
+                        let to = step_destination.expect("boundary step");
+                        assert_eq!(
+                            pos,
+                            [f64::from(to.x) + 0.5, f64::from(to.y), f64::from(to.z) + 0.5]
+                        );
+                        creator_actor_packets += 1;
+                    }
+                    _ => panic!("unexpected actor packet for creator with both chunks in view"),
                 }
             }
             for event in viewer_rx.try_iter() {
@@ -7512,6 +7530,12 @@ mod tests {
             RegionalActorDeparture::WatcherRoundTrip | RegionalActorDeparture::WatcherLosesStepDestination
         ) {
             assert_eq!(watcher_phase, 3);
+            if departure == RegionalActorDeparture::WatcherLosesStepDestination {
+                assert_eq!(
+                    creator_actor_packets, 2,
+                    "creator sees one spawn and one movement"
+                );
+            }
             assert_eq!(game.index[&creator], game.index[&watcher.unwrap()]);
             assert!(!owner.is_finished() && !viewer.is_finished());
         } else {
@@ -7616,6 +7640,16 @@ mod tests {
     async fn regional_actor_step_removes_watcher_without_destination_view() {
         regional_stationary_actor_socket(
             ProtocolVersion::V1_21_11,
+            RegionalActorDeparture::WatcherLosesStepDestination,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn regional_actor_boundary_step_routes_move_and_removal_to_different_protocols() {
+        regional_stationary_actor_socket_pair(
+            ProtocolVersion::V1_16_5,
+            ProtocolVersion::V1_21_4,
             RegionalActorDeparture::WatcherLosesStepDestination,
         )
         .await;
