@@ -740,6 +740,10 @@ impl Region {
     }
 
     fn regional_step_cell_clear(&self, pos: BlockPos) -> bool {
+        // A retained holder is not evidence that this region still owns its section.
+        if !self.sections.owns(SectionPos::of(pos.chunk())) {
+            return false;
+        }
         let (Some(below), Some(above)) = (pos.y.checked_sub(1), pos.y.checked_add(1)) else {
             return false;
         };
@@ -4624,6 +4628,27 @@ mod tests {
         assert!(actor.expired(2500));
         world.resolve(501);
         assert_eq!(world.owner_of(target), None);
+    }
+
+    #[test]
+    fn regional_step_probe_refuses_loaded_terrain_without_section_ownership() {
+        use super::super::{regions::Regionizer, world::WorldInfo};
+        use morecore_world::FlatSettings;
+
+        let mut world = Regionizer::<Region>::new(false);
+        let id = world.create();
+        let pos = BlockPos::new(-1, 4, 0);
+        let section = SectionPos::of(pos.chunk());
+        let flat = WorldInfo::flat_overworld(FlatSettings::default());
+        let region = world.get_mut(id).unwrap();
+        assert!(region.chunks.load(pos.chunk(), 2, &flat));
+        assert_eq!(region.chunks.loaded_terrain_block(pos), Some(BlockState::AIR));
+        assert!(!region.regional_step_cell_clear(pos));
+
+        region.sections.add_ref(section);
+        assert!(!region.regional_step_cell_clear(pos));
+        world.resolve(1);
+        assert!(world.get(id).unwrap().regional_step_cell_clear(pos));
     }
 
     #[test]
