@@ -53,6 +53,16 @@ impl Properties {
     pub fn parse(text: &str) -> Self {
         let mut p = Self::default();
         let mut logical = String::new();
+        // Java Properties accepts CR, LF and CRLF as one physical line ending.
+        // Normalize only if needed; in particular CRLF cannot create an empty
+        // physical line when resolving a trailing-backslash continuation.
+        let normalized;
+        let text = if text.contains('\r') {
+            normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            normalized.as_str()
+        } else {
+            text
+        };
         let mut lines = text.lines();
         while let Some(line) = lines.next() {
             let trimmed = line.trim_start();
@@ -233,6 +243,16 @@ fn escape(s: &str, key: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_properties_accepts_lone_cr_with_continuations() {
+        let config =
+            Properties::parse("server-port=25567\rmotd=first\\\r  second\r\neula=true\nwhite-list=false\r");
+        assert_eq!(config.int("server-port"), 25567);
+        assert_eq!(config.get("motd"), Some("firstsecond"));
+        assert_eq!(config.get("eula"), Some("true"));
+        assert_eq!(config.get("white-list"), Some("false"));
+    }
 
     #[test]
     fn supplementary_unicode_survives_properties_bootstrap_and_reopen() {
