@@ -51,6 +51,7 @@ const RECIPES: &[(&str, &str)] = &[
     ("diamond_ore", "diamond"),
     ("deepslate_diamond_ore", "diamond"),
     ("nether_quartz_ore", "quartz"),
+    ("resin_clump", "resin_brick"),
     ("ancient_debris", "netherite_scrap"),
     ("sand", "glass"),
     ("red_sand", "glass"),
@@ -1828,6 +1829,30 @@ mod tests {
             assert_eq!(f.contents().0[2], Some(item(cooked, 1)));
         }
         assert_eq!(recipe_output(item_by_name("chorus_flower").unwrap()), None);
+    }
+
+    #[test]
+    fn exact_resin_clump_cooks_to_one_brick_without_spending_spares_early() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("resin_clump", 2));
+        backpack[28] = Some(item("coal", 2));
+        backpack[29] = Some(item("resin_brick", 1));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(!f.click(32, 1, 0));
+        stage(&mut f);
+        for tick in 10..210 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert_eq!(f.backpack, backpack);
+        let cooked_plan = f.tick(210).unwrap();
+        f.adopt(cooked_plan);
+        assert_eq!(f.backpack[27], Some(item("resin_clump", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[29], Some(item("resin_brick", 2)));
+        assert_eq!(f.contents().0[2], Some(item("resin_brick", 1)));
+        for wrong in ["resin_block", "resin_brick", "resin_bricks"] {
+            assert_eq!(recipe_output(item(wrong, 1).item), None);
+        }
     }
 
     #[test]
