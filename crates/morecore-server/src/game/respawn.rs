@@ -18,7 +18,7 @@ pub(super) fn known_bad_landing(
 /// Exact changed support that cannot be trusted at the public spawn. Other
 /// unsupported materials remain unknown to the fallback rather than silently moved.
 pub(super) fn known_bad_floor(is_air: bool, name: &str) -> bool {
-    is_air || name == "magma_block"
+    is_air || matches!(name, "magma_block" | "water" | "lava")
 }
 
 /// At most eight same-height candidates, cardinals before diagonals. The
@@ -76,6 +76,34 @@ mod tests {
         assert!(!sample("stone"));
         assert!(!sample("furnace"));
         assert!(!known_bad_landing(pos, |_| None, |_| Some(true)));
+    }
+
+    #[test]
+    fn loaded_water_or_lava_below_clear_spawn_requests_safe_neighbor() {
+        let spawn = BlockPos::new(1, 4, 1);
+        let west = spawn.offset(-1, 0, 0);
+        let east = spawn.offset(1, 0, 0);
+        for liquid in ["water", "lava"] {
+            let bad = known_bad_landing(
+                spawn,
+                |_| Some(true),
+                |support| {
+                    assert_eq!(support, spawn.offset(0, -1, 0));
+                    Some(known_bad_floor(false, liquid))
+                },
+            );
+            assert!(bad, "free {liquid} cannot support a respawning player");
+            let mut scanned = Vec::new();
+            assert_eq!(
+                adjacent_landing(spawn, |candidate| {
+                    scanned.push(candidate);
+                    candidate == east
+                }),
+                Some(east)
+            );
+            assert_eq!(scanned, vec![west, east]);
+            assert!(!known_bad_landing(spawn, |_| Some(true), |_| None));
+        }
     }
 
     #[test]
