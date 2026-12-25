@@ -1064,6 +1064,11 @@ fn scan_regions_with_limits(
             }
             continue;
         };
+        if deep
+            && !morecore_server::game::persistent_level::terrain_import_region_in_bounds(coords.0, coords.1)
+        {
+            return Err(invalid(format!("{path:?}: out-of-range Anvil region filename")));
+        }
         if stats.files + stats.empty_placeholders >= region_limit {
             stats.scan_limit = Some(RegionScanLimit::RegionFiles(region_limit));
             break;
@@ -2808,6 +2813,29 @@ mod tests {
             (1, MAX_DEEP_BYTES, MAX_DEEP_INPUT, None)
         );
         assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn deep_inspection_refuses_outside_region_names_without_occupied_slots() {
+        let root = Temp::new();
+        let dir = root.0.join("region");
+        fs::create_dir(&dir).unwrap();
+        let edge = dir.join("r.58593.-58594.mca");
+        fs::write(&edge, []).unwrap();
+        let stats = scan_regions(&dir, true, -4).unwrap().unwrap();
+        assert_eq!(stats.empty_placeholders, 1);
+        for name in ["r.58595.0.mca", "r.0.-58595.mca"] {
+            let outside = dir.join(name);
+            for bytes in [vec![], vec![0; 2 * SECTOR as usize]] {
+                fs::write(&outside, &bytes).unwrap();
+                let result = scan_regions(&dir, true, -4);
+                assert!(
+                    matches!(result, Err(error) if error.to_string().contains("out-of-range Anvil region filename"))
+                );
+                assert_eq!(fs::read(&outside).unwrap(), bytes);
+            }
+            fs::remove_file(outside).unwrap();
+        }
     }
 
     #[test]

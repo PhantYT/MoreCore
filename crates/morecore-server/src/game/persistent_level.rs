@@ -4938,6 +4938,11 @@ pub fn terrain_import_chunk_in_bounds(x: i64, z: i64) -> bool {
     (-1_875_000..1_875_000).contains(&x) && (-1_875_000..1_875_000).contains(&z)
 }
 
+/// Region filename bounds shared by terrain import and read-only deep inspection.
+pub fn terrain_import_region_in_bounds(x: i32, z: i32) -> bool {
+    x.unsigned_abs() <= 58_594 && z.unsigned_abs() <= 58_594
+}
+
 /// Parse a canonical terrain sidecar name in the playable chunk range.
 pub fn terrain_sidecar_position(name: &str) -> Option<morecore_types::ChunkPos> {
     let (x, z) = name.strip_prefix("c.")?.strip_suffix(".mcc")?.split_once('.')?;
@@ -5192,7 +5197,7 @@ fn import_selected(
             x: x.parse().map_err(|_| format!("invalid region name: {file}"))?,
             z: z.parse().map_err(|_| format!("invalid region name: {file}"))?,
         };
-        if pos.x.unsigned_abs() > 58_594 || pos.z.unsigned_abs() > 58_594 || pos.file_name() != file {
+        if !terrain_import_region_in_bounds(pos.x, pos.z) || pos.file_name() != file {
             return Err(format!("invalid or out-of-range region: {file}"));
         }
         regions.push((pos, path, revision));
