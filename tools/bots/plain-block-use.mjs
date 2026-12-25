@@ -213,7 +213,8 @@ const gatePowerFixture = gateTorchFixture || gateButtonFixture || gateLeverFixtu
 const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
 const hopperButtonFixture = process.env.MC_PLAIN_HOPPER_SIDE_BUTTON === '1'
 const hopperLockFixture = hopperButtonFixture || hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
-const railPowerPairFixture = process.env.MC_PLAIN_DIRECT_RAIL_PAIR === '1'
+const railLineSwitchFixture = process.env.MC_PLAIN_RAIL_LINE_SWITCHES === '1'
+const railPowerPairFixture = railLineSwitchFixture || process.env.MC_PLAIN_DIRECT_RAIL_PAIR === '1'
 const railPowerTripleFixture = process.env.MC_PLAIN_DIRECT_RAIL_TRIPLE === '1'
 const railButtonFixture = process.env.MC_PLAIN_POWERED_RAIL_BUTTON === '1'
 const railLeverFixture = process.env.MC_PLAIN_POWERED_RAIL_LEVER === '1'
@@ -388,7 +389,7 @@ async function launch (label, experimental) {
       ((concreteWetSlabFixture || (railBucketFixture && experimental)) ? 'experimental-water-bucket-slab = true\n' : '') +
       ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteWaterLevel}]"\n` : '') +
       ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || concreteWetCandleFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || daylightDetectorFixture || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || daylightDetectorFixture || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || railLineSwitchFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       ((daylightLampFixture || ((poweredFloorBellFixture || poweredCeilingBellFixture || poweredWallBellFixture) && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
@@ -5519,6 +5520,22 @@ async function check (server, actor, viewer, enabled) {
         await mine(source)
         await wait(() => exact(false), 'the line retained power after last actual source loss')
         assert.ok(have(diagonal, 'redstone_block'), 'unrelated diagonal control source changed')
+        if (railLineSwitchFixture) {
+          for (const switchName of ['lever', 'oak_button']) {
+            await place(switchName, 1, source)
+            assert.ok(have(source, switchName) && prop(source, 'face', 'floor') &&
+              prop(source, 'powered', false) && exact(false), 'floor switch did not start inactive')
+            const click = () => { select(4); use(source, 1, [0.5, 1, 0.5]) }
+            click()
+            await wait(() => prop(source, 'powered', true) && exact(enabled),
+              `${switchName} did not share the selected state across both ${name} tracks`, 1000)
+            if (switchName === 'lever') click()
+            await wait(() => prop(source, 'powered', false) && exact(false),
+              `${switchName} release did not clear both ${name} tracks`)
+            console.log(`PASS ${actor.version}: ${switchName} press/release on both ${name} tracks (opt-in ${enabled}).`)
+            await mine(source)
+          }
+        }
         if (railPowerTripleFixture) {
           const fourth = first.offset(0, 0, length)
           await place('stone', 0, fourth.offset(0, -1, 0))
@@ -7368,7 +7385,7 @@ try {
     const server = await launch(experimental ? 'opt-in' : 'default-off', experimental)
     const runProfile = (_, i) => check(server,
       enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experimental)
-    if (daylightDetectorFixture) {
+    if (daylightDetectorFixture || railLineSwitchFixture) {
       for (const [i, version] of versions.entries()) await runProfile(version, i)
     } else {
       await Promise.all(versions.map(runProfile))
