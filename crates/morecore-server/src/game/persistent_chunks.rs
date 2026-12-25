@@ -3339,6 +3339,139 @@ mod tests {
         managed_holder_fixture(true);
     }
 
+    #[test]
+    fn managed_forced_saved_read_only_pins_live_claim_after_durable_ack() {
+        use super::super::{
+            level_io::{ForcedChunksRequest, LevelIo},
+            persistent_level::PersistentLevel,
+            world_disk::StoredChunk,
+        };
+        use morecore_data::BlockState;
+        use morecore_types::GameMode;
+
+        let fixture = Fixture::new();
+        fs::create_dir(&fixture.0).unwrap();
+        let open = || {
+            PersistentLevel::open(&fixture.0, &Default::default(), "Saved claim", GameMode::Survival).unwrap()
+        };
+        let level = open();
+        let metadata = level.metadata();
+        let path = level.world_root().join("region/r.0.0.mca");
+        let world = WorldInfo::flat_overworld(Default::default());
+        let target = ChunkPos::new(0, 0);
+        let section = SectionPos::of(target);
+        let marker = BlockPos::new(0, 8, 0);
+        let stone = BlockState::default_of("stone").unwrap();
+        let mut disk = level.open_terrain_disk().unwrap();
+        let mut chunk = StoredChunk::new(world.flat_generator().generate(target));
+        assert_eq!(chunk.edit_block(marker, stone), Some(BlockState::AIR));
+        disk.save_chunk(&mut chunk).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        // One admitted read. The worker only decodes stored terrain: unlike
+        // portal admission its Missing result is never substituted on receipt.
+        let mut terrain = StorageIo::start_disk(disk, 1).unwrap();
+        let mut writer = LevelIo::start(level).unwrap();
+        let replace = |writer: &mut LevelIo, positions: Vec<_>| {
+            let ticket = writer
+                .try_forced_chunks(ForcedChunksRequest::Replace(positions.clone()))
+                .unwrap()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(confirmed) = writer.take_forced_chunks(ticket).unwrap() {
+                    assert_eq!(confirmed, positions);
+                    return confirmed;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        };
+        let queue_read = |terrain: &mut StorageIo, pos| {
+            terrain
+                .submit(DiskWork::LoadChunk {
+                    pos,
+                    dimension: world.dimension,
+                    default_biome: world.default_biome(),
+                })
+                .map_err(|rejected| rejected.why)
+                .unwrap()
+        };
+        let mut regions = Regionizer::<Region>::new(false);
+        let owner = regions.create();
+        // An unrelated section user remains after this particular claim is
+        // retired, so looking up any current owner is not enough to install.
+        regions.get_mut(owner).unwrap().sections.add_ref(section);
+        regions.resolve(1);
+        assert!(regions.get(owner).unwrap().chunks.is_empty());
+
+        for retired in [true, false] {
+            let confirmed = replace(&mut writer, vec![target]);
+            let pos = confirmed[0];
+            let claim = SectionPos::of(pos);
+            regions.get_mut(owner).unwrap().sections.add_ref(claim);
+            let ticket = queue_read(&mut terrain, pos);
+            let mut active = Some(claim);
+            let release = |regions: &mut Regionizer<Region>, active: &mut Option<SectionPos>| {
+                let Some(claim) = active.take() else {
+                    return false;
+                };
+                let current = regions.owner_of(claim).expect("live section claim has an owner");
+                regions.get_mut(current).unwrap().sections.remove_ref(claim);
+                true
+            };
+
+            if retired {
+                assert!(replace(&mut writer, vec![]).is_empty());
+                assert!(release(&mut regions, &mut active));
+                assert!(!release(&mut regions, &mut active));
+                regions.resolve(2);
+                assert_eq!(regions.owner_of(section), Some(owner));
+            }
+
+            let completed = terrain.wait().unwrap();
+            assert_eq!(completed.ticket, ticket);
+            let Ok(DiskReply::Chunk {
+                pos: returned,
+                chunk: Some(stored),
+            }) = completed.result
+            else {
+                panic!("exact saved chunk did not decode");
+            };
+            assert_eq!(returned, pos);
+            assert_eq!(stored.chunk().pos(), pos);
+            assert_eq!(stored.chunk().block(0, marker.y, 0), stone);
+            if let Some(claim) = active {
+                let current = regions.owner_of(claim).unwrap();
+                let region = regions.get_mut(current).unwrap();
+                assert!(region.chunks.insert_stored(*stored, 3));
+                region.sections.add_ref(claim);
+                assert!(region.chunks.is_writable(pos));
+                assert_eq!(region.chunks.viewer_count(pos), 0);
+                assert_eq!(region.chunks.block(marker), Some(stone));
+                let pin = region.chunks.pin_simulation(pos).unwrap();
+                assert!(release(&mut regions, &mut active));
+                assert!(!release(&mut regions, &mut active));
+                assert!(replace(&mut writer, vec![]).is_empty());
+                let current = regions.owner_of(claim).unwrap();
+                let region = regions.get_mut(current).unwrap();
+                region.chunks.release_simulation(pin).unwrap();
+                assert_eq!(region.chunks.unload_unused(1000), vec![pos]);
+                region.sections.remove_ref(claim);
+            } else {
+                assert!(regions.get(owner).unwrap().chunks.is_empty());
+            }
+        }
+        regions.get_mut(owner).unwrap().sections.remove_ref(section);
+        regions.resolve(1001);
+        regions.check();
+        assert_eq!(regions.owner_of(section), None);
+        assert!(terrain.finish().unwrap().is_empty());
+        writer.finish(metadata).unwrap();
+        assert!(open().forced_chunks().unwrap().is_empty());
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+
     fn managed_holder_fixture(check_residency: bool) {
         use super::super::{
             level_io::{ForcedChunksRequest, LevelIo},
