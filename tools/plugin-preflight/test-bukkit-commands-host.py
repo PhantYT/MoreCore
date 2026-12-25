@@ -174,6 +174,32 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-commands-") as director
                             require(expected.getCause() instanceof IllegalStateException);
                             require(thread.getContextClassLoader() == alternate);
                         }
+                        var drift = new ClassLoader(actual) {};
+                        var failure = new IllegalStateException("fixed permission callback failure");
+                        for (var mode : List.of("allow", "deny", "throw")) {
+                            var trace = new ArrayList<String>();
+                            CommandSender sender = new CommandSender() {
+                                public boolean hasPermission(String permission) {
+                                    require(permission.equals("vault.admin"));
+                                    require(thread.getContextClassLoader() == alternate);
+                                    thread.setContextClassLoader(drift);
+                                    if (mode.equals("throw")) throw failure;
+                                    return mode.equals("allow");
+                                }
+                                public void sendMessage(String message) { trace.add(message); }
+                            };
+                            try {
+                                var result = host.dispatch(sender, "vault-info", new String[0]);
+                                require(!mode.equals("throw"));
+                                require(result == (mode.equals("allow")
+                                    ? BukkitCommandsHost.Result.HANDLED : BukkitCommandsHost.Result.DENIED));
+                            } catch (java.lang.reflect.InvocationTargetException expected) {
+                                require(mode.equals("throw") && expected.getCause() == failure);
+                            }
+                            require(thread.getContextClassLoader() == alternate);
+                            require(trace.equals(mode.equals("allow")
+                                ? List.of("vault-info: fixture report") : List.of()));
+                        }
                     } finally { thread.setContextClassLoader(actual); }
                     host.retire(a);
                     require(host.dispatch(op, "vault-info", new String[0]) == none);
@@ -235,3 +261,4 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-commands-") as director
 if not dialogue:
     print("PASS Bukkit command ABI subset: staged owner, explicit exposure, permission, scoped callback and revocation.")
     print("PASS Bukkit command scope rechecked after synchronous permission-lifecycle transition; fresh request only.")
+    print("PASS command permission callback restores the caller loader on allow, deny, and throw.")
