@@ -6218,16 +6218,35 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn owned_teleport_retires_source_socket_view_before_destination_packets() {
-        owned_teleport_socket_barriers(None).await;
+        owned_teleport_socket_barriers([ProtocolVersion::V1_21_11; 3], None).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn owned_teleport_command_replies_only_after_arrival_or_cancellation() {
-        owned_teleport_socket_barriers(Some(OwnedTeleportOutcome::Arrived)).await;
-        owned_teleport_socket_barriers(Some(OwnedTeleportOutcome::Cancelled)).await;
+        owned_teleport_socket_barriers(
+            [ProtocolVersion::V1_21_11; 3],
+            Some(OwnedTeleportOutcome::Arrived),
+        )
+        .await;
+        owned_teleport_socket_barriers(
+            [ProtocolVersion::V1_21_11; 3],
+            Some(OwnedTeleportOutcome::Cancelled),
+        )
+        .await;
     }
 
-    async fn owned_teleport_socket_barriers(command: Option<OwnedTeleportOutcome>) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owned_teleport_legacy_and_1_21_4_wire_preserve_retirement_before_arrival() {
+        use ProtocolVersion::{V1_16_5, V1_21_4};
+        for versions in [[V1_16_5, V1_21_4, V1_16_5], [V1_21_4, V1_16_5, V1_21_4]] {
+            owned_teleport_socket_barriers(versions, Some(OwnedTeleportOutcome::Arrived)).await;
+        }
+    }
+
+    async fn owned_teleport_socket_barriers(
+        versions: [ProtocolVersion; 3],
+        command: Option<OwnedTeleportOutcome>,
+    ) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::packets::{PlayC2S, PlayS2C};
@@ -6239,7 +6258,6 @@ mod tests {
             time::timeout,
         };
 
-        const VERSION: ProtocolVersion = ProtocolVersion::V1_21_11;
         const DESTINATION: [f64; 3] = [1024.5, 4.0, 0.5];
         const LIMIT: Duration = Duration::from_secs(8);
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -6248,6 +6266,7 @@ mod tests {
             Spawn(i32, [f64; 3]),
             Remove(i32),
             Chunk(i32, i32),
+            Forget(ChunkPos),
             CommandResult(OwnedTeleportOutcome),
         }
         fn position(reader: &mut Reader<'_>) -> [f64; 3] {
@@ -6256,13 +6275,20 @@ mod tests {
         async fn client(
             addr: std::net::SocketAddr,
             name: &'static str,
+            version: ProtocolVersion,
             sender: mpsc::UnboundedSender<(&'static str, Wire)>,
         ) {
-            let (mut socket, encoder, mut decoder) = connect_fixture_play(addr, name, VERSION).await.unwrap();
+            let (mut socket, encoder, mut decoder) = connect_fixture_play(addr, name, version).await.unwrap();
+            let legacy = version == ProtocolVersion::V1_16_5;
+            let player_spawn = if legacy {
+                PlayS2C::NamedEntitySpawn
+            } else {
+                PlayS2C::SpawnEntity
+            };
             let notices = [OwnedTeleportOutcome::Arrived, OwnedTeleportOutcome::Cancelled].map(|result| {
                 (
                     result,
-                    encode(&Game::owned_teleport_result_packet(result), VERSION).unwrap(),
+                    encode(&Game::owned_teleport_result_packet(result), version).unwrap(),
                 )
             });
             let mut scratch = [0; 8192];
@@ -6277,31 +6303,50 @@ mod tests {
                     let mut r = Reader::new(&packet);
                     let kind = Some(r.varint().unwrap());
                     let mut reply = Vec::new();
-                    if kind == PlayS2C::Position.id(VERSION) {
-                        let id = r.varint().unwrap();
-                        let _ = sender.send((name, Wire::Position(id, position(&mut r))));
-                        reply.write_varint(PlayC2S::TeleportConfirm.id(VERSION).unwrap());
+                    if kind == PlayS2C::Position.id(version) {
+                        let (id, pos) = if legacy {
+                            let pos = position(&mut r);
+                            r.bytes(9).unwrap(); // yaw, pitch and legacy relative flags
+                            (r.varint().unwrap(), pos)
+                        } else {
+                            let id = r.varint().unwrap();
+                            (id, position(&mut r))
+                        };
+                        let _ = sender.send((name, Wire::Position(id, pos)));
+                        reply.write_varint(PlayC2S::TeleportConfirm.id(version).unwrap());
                         reply.write_varint(id);
-                    } else if kind == PlayS2C::SpawnEntity.id(VERSION) {
+                    } else if kind == player_spawn.id(version) {
                         let id = r.varint().unwrap();
                         r.bytes(16).unwrap(); // UUID
-                        r.varint().unwrap(); // entity type
+                        if !legacy {
+                            r.varint().unwrap(); // entity type
+                        }
                         let _ = sender.send((name, Wire::Spawn(id, position(&mut r))));
-                    } else if kind == PlayS2C::EntityDestroy.id(VERSION) {
+                    } else if kind == PlayS2C::EntityDestroy.id(version) {
                         let count = r.varint().unwrap();
                         for _ in 0..count {
                             let _ = sender.send((name, Wire::Remove(r.varint().unwrap())));
                         }
-                    } else if kind == PlayS2C::MapChunk.id(VERSION) {
+                    } else if kind == PlayS2C::UnloadChunk.id(version) {
+                        let first = i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap());
+                        let second = i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap());
+                        assert!(r.is_empty());
+                        let pos = if legacy {
+                            ChunkPos::new(first, second)
+                        } else {
+                            ChunkPos::new(second, first)
+                        };
+                        let _ = sender.send((name, Wire::Forget(pos)));
+                    } else if kind == PlayS2C::MapChunk.id(version) {
                         let x = i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap());
                         let z = i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap());
                         let _ = sender.send((name, Wire::Chunk(x, z)));
-                        if !loaded {
+                        if !legacy && !loaded {
                             loaded = true;
-                            reply.write_varint(PlayC2S::PlayerLoaded.id(VERSION).unwrap());
+                            reply.write_varint(PlayC2S::PlayerLoaded.id(version).unwrap());
                         }
-                    } else if kind == PlayS2C::ChunkBatchFinished.id(VERSION) {
-                        reply.write_varint(PlayC2S::ChunkBatchReceived.id(VERSION).unwrap());
+                    } else if kind == PlayS2C::ChunkBatchFinished.id(version) {
+                        reply.write_varint(PlayC2S::ChunkBatchReceived.id(version).unwrap());
                         Write::write_f32(&mut reply, 8.0);
                     }
                     if !reply.is_empty() {
@@ -6360,8 +6405,13 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let network = tokio::spawn(crate::net::listen(listener, net, shutdown_rx));
         let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
-        let clients = ["mover", "sourcewatch", "destwatch"]
-            .map(|name| tokio::spawn(client(addr, name, seen_tx.clone())));
+        let [mover_version, source_version, dest_version] = versions;
+        let clients = [
+            ("mover", mover_version),
+            ("sourcewatch", source_version),
+            ("destwatch", dest_version),
+        ]
+        .map(|(name, version)| tokio::spawn(client(addr, name, version, seen_tx.clone())));
         let mut baseline = Vec::new();
         let deadline = tokio::time::Instant::now() + LIMIT;
         let (mover, sourcewatch, destwatch, entity) = loop {
@@ -6402,6 +6452,7 @@ mod tests {
             game.tick_once(None);
             baseline.extend(std::iter::from_fn(|| seen_rx.try_recv().ok()));
             if game.index[&destwatch].1 != source_owner
+                && !game.player(mover).view.has_pending()
                 && game.player(destwatch).awaiting_teleport.is_none()
                 && baseline.contains(&("destwatch", Wire::Chunk(target_column.x, target_column.z)))
             {
@@ -6432,21 +6483,34 @@ mod tests {
                 requester: None,
             });
         }
+        let mut expected_forgets: Vec<_> = game.player(mover).view.sent.iter().copied().collect();
+        expected_forgets.sort_unstable();
+        assert!(!expected_forgets.is_empty());
         game.tick_once(None);
         assert!(!game.index.contains_key(&mover));
         assert!(game.owned_teleport_ingress.is_none());
         let departure_tick = game.tick;
         // Hold the real game at the retirement barrier until the source client
         // has read its removal. Later destination processing cannot cause it.
+        let mut forgets = Vec::new();
+        let mut removed = false;
         timeout(LIMIT, async {
-            loop {
+            while !removed || forgets.len() < expected_forgets.len() {
                 let event = seen_rx.recv().await.unwrap();
                 assert!(!matches!(event, (_, Wire::CommandResult(_))), "queue acceptance is not a wire result");
                 assert!(!matches!(event, ("mover", Wire::Position(_, pos)) if pos == DESTINATION));
                 assert!(!matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION));
-                if event == ("sourcewatch", Wire::Remove(entity)) { break }
+                if event == ("sourcewatch", Wire::Remove(entity)) {
+                    assert!(!removed);
+                    removed = true;
+                }
+                if let ("mover", Wire::Forget(pos)) = event {
+                    forgets.push(pos);
+                    assert!(expected_forgets.starts_with(&forgets));
+                }
             }
-        }).await.expect("source watcher receives removal without a destination tick");
+        }).await.expect("source retirement and old chunk unloads precede destination tick");
+        assert_eq!(forgets, expected_forgets);
         assert!(
             timeout(Duration::from_millis(40), async {
                 loop {
@@ -6455,6 +6519,7 @@ mod tests {
                     assert!(!matches!(event, ("mover", Wire::Position(_, pos)) if pos == DESTINATION));
                     assert!(!matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION));
                     assert_ne!(event, ("sourcewatch", Wire::Remove(entity)));
+                    assert!(!matches!(event, ("mover", Wire::Forget(_))), "old chunks must not be retired twice");
                 }
             }).await.is_err(),
             "hold the coordinator with no destination tick"
@@ -6573,6 +6638,11 @@ mod tests {
                 .filter(|&&e| e == ("destwatch", Wire::Spawn(entity, DESTINATION)))
                 .count(),
             1
+        );
+        assert!(
+            !arrival
+                .iter()
+                .any(|event| matches!(event, ("mover", Wire::Forget(_))))
         );
         assert!(
             !arrival.contains(&("sourcewatch", Wire::Remove(entity))),
