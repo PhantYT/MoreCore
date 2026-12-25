@@ -295,6 +295,14 @@ impl RegionFile {
     /// Read the encoded bytes, or the .mcc sidecar reference for an external chunk. Validates
     /// the size against both the allocation and the actual file length before allocating memory.
     pub fn read_chunk(&mut self, pos: ChunkPos) -> io::Result<Option<ChunkRecord>> {
+        self.read_chunk_with_fence(pos, || Ok(()))
+    }
+
+    fn read_chunk_with_fence(
+        &mut self,
+        pos: ChunkPos,
+        after_slot_check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Option<ChunkRecord>> {
         self.check_handle()?;
         let slot = self.pos.slot(pos)?;
         let location = self.slots[slot];
@@ -312,6 +320,33 @@ impl RegionFile {
         // A completed update can move this slot and recycle its old sectors
         // for another chunk. Validate the pointer before interpreting its bytes.
         // This is a point-in-time check, not a concurrent writer lock.
+        self.require_current_read_slot(slot, location)?;
+        if location.count == 0 {
+            return Ok(None);
+        }
+        after_slot_check()?;
+
+        let (compression, data_len, external) = self.read_record_header(location)?;
+        let payload = if external {
+            ChunkPayload::External {
+                file_name: format!("c.{}.{}.mcc", pos.x, pos.z),
+            }
+        } else {
+            let mut data = vec![0; data_len];
+            self.file.read_exact(&mut data)?;
+            ChunkPayload::Inline(data)
+        };
+        // A writer may publish and recycle the old extent during the read.
+        // Bracket the payload with slot checks, without claiming a writer lock.
+        self.require_current_read_slot(slot, location)?;
+        Ok(Some(ChunkRecord {
+            compression,
+            timestamp: location.timestamp,
+            payload,
+        }))
+    }
+
+    fn require_current_read_slot(&mut self, slot: usize, location: Location) -> io::Result<()> {
         self.file.seek(SeekFrom::Start((slot * 4) as u64))?;
         let mut packed = [0; 4];
         self.file.read_exact(&mut packed)?;
@@ -322,7 +357,7 @@ impl RegionFile {
         }
 
         if location.count == 0 {
-            return Ok(None);
+            return Ok(());
         }
 
         // The same slot can move back to the same packed extent after two
@@ -336,21 +371,7 @@ impl RegionFile {
             ));
         }
 
-        let (compression, data_len, external) = self.read_record_header(location)?;
-        let payload = if external {
-            ChunkPayload::External {
-                file_name: format!("c.{}.{}.mcc", pos.x, pos.z),
-            }
-        } else {
-            let mut data = vec![0; data_len];
-            self.file.read_exact(&mut data)?;
-            ChunkPayload::Inline(data)
-        };
-        Ok(Some(ChunkRecord {
-            compression,
-            timestamp: location.timestamp,
-            payload,
-        }))
+        Ok(())
     }
 
     /// Reads the record header and positions the file at the start of the encoded payload.

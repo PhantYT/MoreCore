@@ -148,6 +148,32 @@ fn stale_anvil_reader_refuses_returned_extent_with_new_timestamp() {
 }
 
 #[test]
+fn anvil_read_refuses_slot_recycled_after_initial_observation() {
+    let tmp = Temp::new();
+    let path = tmp.file(REGION);
+    let mut writer = RegionFile::open_or_create(&path, REGION).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 1, b"old A")
+        .unwrap();
+    let mut reader = RegionFile::open(&path, REGION).unwrap();
+
+    let error = reader
+        .read_chunk_with_fence(A, || {
+            writer.write_chunk(A, Compression::Uncompressed, 2, b"new A")?;
+            writer.write_chunk(B, Compression::Uncompressed, 3, b"new B")
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("location changed after opening"));
+    let mut reopened = RegionFile::open(&path, REGION).unwrap();
+    for (pos, expected) in [(A, b"new A"), (B, b"new B")] {
+        assert_eq!(
+            reopened.read_chunk(pos).unwrap().unwrap().payload,
+            ChunkPayload::Inline(expected.to_vec())
+        );
+    }
+}
+
+#[test]
 fn stale_anvil_reader_refuses_recycled_sectors_from_another_slot() {
     let dir = Temp::new();
     let path = dir.file(REGION);
