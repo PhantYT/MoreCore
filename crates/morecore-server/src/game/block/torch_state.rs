@@ -29,14 +29,15 @@ pub(in crate::game) fn support_direction(state: BlockState) -> Option<Direction>
     }
 }
 
-/// Exact removal of ordinary stone or a dry double stone slab. Unlit
+/// Exact removal of ordinary stone or an admitted dry stone slab. Unlit
 /// torches use the same backing; side edits must not change either state.
 pub(in crate::game) fn loses_stone_backing(state: BlockState, backing: BlockState, face: Direction) -> bool {
     backing.is_valid()
         && (backing.block().name == "stone"
             || (backing.block().name == "stone_slab"
-                && backing.get("type") == Some("double")
-                && backing.get("waterlogged") == Some("false")))
+                && backing.get("waterlogged") == Some("false")
+                && (backing.get("type") == Some("double")
+                    || (face == Direction::Up && backing.get("type") == Some("top")))))
         && support_direction(state) == Some(face.opposite())
 }
 
@@ -102,7 +103,6 @@ mod tests {
                 }
                 for excluded in [
                     "stone_slab[type=bottom]",
-                    "stone_slab[type=top]",
                     "stone_slab[type=top,waterlogged=true]",
                     "oak_slab[type=double]",
                 ] {
@@ -111,6 +111,21 @@ mod tests {
             }
         }
         assert!(!loses_stone_backing(block("torch"), slab, Up));
+    }
+
+    #[test]
+    fn dry_top_stone_slab_loses_only_its_standing_redstone_torch() {
+        let slab = block("stone_slab[type=top,waterlogged=false]");
+        for lit in ["true", "false"] {
+            let floor = block("redstone_torch").with("lit", lit).unwrap();
+            let wall = block("redstone_wall_torch[facing=east]")
+                .with("lit", lit)
+                .unwrap();
+            for face in Direction::ALL {
+                assert_eq!(loses_stone_backing(floor, slab, face), face == Up);
+                assert!(!loses_stone_backing(wall, slab, face));
+            }
+        }
     }
 
     #[test]
