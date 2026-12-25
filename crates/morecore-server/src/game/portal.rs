@@ -44,8 +44,17 @@ pub(super) fn touched_columns(center: f64) -> [Option<i32>; 2] {
 pub(super) fn detect(
     pos: [f64; 3],
     sneaking: bool,
-    mut block: impl FnMut(BlockPos) -> Option<BlockState>,
+    block: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<PortalKind> {
+    sample_contact(pos, sneaking, block).flatten()
+}
+
+/// Outer None is uncertain terrain, not proof the player left a portal.
+pub(super) fn sample_contact(
+    pos: [f64; 3],
+    sneaking: bool,
+    mut block: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<Option<PortalKind>> {
     let [x, y, z] = pos;
     if !x.is_finite()
         || !y.is_finite()
@@ -60,21 +69,23 @@ pub(super) fn detect(
     let height = if sneaking { 1.5 } else { 1.8 };
     // Landing exactly at a block boundary does not overlap the next cell.
     let top_exclusive = (y + height).ceil() as i32;
+    let mut unknown = false;
     for bx in touched_columns(x).into_iter().flatten() {
         for bz in touched_columns(z).into_iter().flatten() {
             for by in feet..top_exclusive {
-                let Some(state) = block(BlockPos::new(bx, by, bz)) else {
+                let Some(state) = block(BlockPos::new(bx, by, bz)).filter(|s| s.is_valid()) else {
+                    unknown = true;
                     continue;
                 };
                 match state.block().name {
-                    "nether_portal" => return Some(PortalKind::Nether),
-                    "end_portal" => return Some(PortalKind::End),
+                    "nether_portal" => return Some(Some(PortalKind::Nether)),
+                    "end_portal" => return Some(Some(PortalKind::End)),
                     _ => {}
                 }
             }
         }
     }
-    None
+    (!unknown).then_some(None)
 }
 
 #[derive(Default)]
@@ -114,6 +125,10 @@ impl PortalTimer {
             .then_some(kind)
     }
 
+    pub(super) fn observe_uncertain(&mut self) {
+        self.dwell = None;
+    }
+
     /// On reconnect, a saved exit position can already be inside a portal. Require a real exit
     /// after the surrounding chunk arrives, rather than immediately bouncing back after login.
     pub(super) fn guard_restored_position(&mut self) {
@@ -147,6 +162,34 @@ pub(super) fn scaled_target(source: Dimension, target: Dimension, pos: [f64; 3])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_contact_does_not_clear_restored_portal_exit_guard() {
+        let position = [0.5, 65.0, 0.5];
+        let portal = BlockState::default_of("nether_portal").unwrap();
+        let kind = Some(PortalKind::Nether);
+        let mut timer = PortalTimer::default();
+        timer.guard_restored_position();
+        for unknown in [None, Some(BlockState(u16::MAX))] {
+            assert_eq!(
+                sample_contact(position, false, |p| if p.y == 65 {
+                    unknown
+                } else {
+                    Some(BlockState::AIR)
+                }),
+                None
+            );
+            timer.observe_uncertain();
+            assert_eq!(timer.observe(kind, GameMode::Creative, 4), None);
+        }
+        assert_eq!(sample_contact(position, false, |_| Some(portal)), Some(kind));
+        assert_eq!(
+            sample_contact(position, false, |_| Some(BlockState::AIR)),
+            Some(None)
+        );
+        timer.observe(None, GameMode::Creative, 8);
+        assert_eq!(timer.observe(kind, GameMode::Creative, 12), kind);
+    }
 
     #[test]
     fn restored_position_inside_portal_must_exit_before_reentry() {

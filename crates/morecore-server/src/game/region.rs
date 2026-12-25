@@ -1923,11 +1923,17 @@ impl Region {
             }
             let source = ctx.world.dimension;
             let position = player.pos;
-            let contact = super::portal::detect(position, player.sneaking, |pos| {
+            let Some(contact) = super::portal::sample_contact(position, player.sneaking, |pos| {
+                if !(ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y) {
+                    return Some(BlockState::AIR);
+                }
                 player.view.sent.contains(&pos.chunk()).then_some(())?;
-                self.chunks.block(pos)
-            })
-            .filter(|portal| portal.destination(source).is_some());
+                self.chunks.loaded_terrain_block(pos)
+            }) else {
+                player.portal_timer.observe_uncertain();
+                continue;
+            };
+            let contact = contact.filter(|portal| portal.destination(source).is_some());
             if let Some(kind) = player.portal_timer.observe(contact, player.game_mode, ctx.tick) {
                 self.tasks.push(GlobalTask::Portal {
                     player: player.id,
