@@ -889,7 +889,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "time" => {
                     let n = t.literal(0, name, false);
                     let set = t.literal(n, "set", false);
-                    t.server_argument(set, "time", word, true);
+                    for (preset, _) in TIME_PRESETS {
+                        t.literal(set, preset, true);
+                    }
+                    t.argument(set, "time", word, true);
                     let query = t.literal(n, "query", false);
                     for value in TIME_QUERIES {
                         t.literal(query, value, true);
@@ -1350,7 +1353,12 @@ fn options<'a>(
         ("worldborder", ["warning"]) => &["distance", "time"],
         ("time", []) => &["set", "add", "query"],
         ("time", ["query"]) => &TIME_QUERIES,
-        ("time", ["set"]) => &["day", "noon", "night", "midnight"],
+        ("time", ["set"]) => {
+            return TIME_PRESETS
+                .into_iter()
+                .map(|(name, _)| name.to_owned())
+                .collect();
+        }
         ("whitelist", []) => &["on", "off", "list", "reload", "add", "remove"],
         ("morecore", []) => &[
             "pregen",
@@ -5529,12 +5537,8 @@ fn title_time(value: &str) -> Option<i32> {
 /// Parse exact nonnegative durations, with named times allowed only for set.
 fn clock_time(raw: &str, allow_preset: bool) -> Option<i64> {
     if allow_preset {
-        match raw {
-            "day" => return Some(1000),
-            "noon" => return Some(6000),
-            "night" => return Some(13000),
-            "midnight" => return Some(18000),
-            _ => {}
+        if let Some((_, ticks)) = TIME_PRESETS.into_iter().find(|&(name, _)| name == raw) {
+            return Some(ticks);
         }
     }
     // Preserve all previously accepted nonnegative integer ticks, including leading plus.
@@ -5584,6 +5588,13 @@ fn decimal_tick_duration(raw: &str) -> Option<i64> {
     let numerator = fraction.parse::<u128>().ok()? * (factor as u128);
     ticks.checked_add(((numerator + denominator / 2) / denominator) as i64)
 }
+
+const TIME_PRESETS: [(&str, i64); 4] = [
+    ("day", 1000),
+    ("noon", 6000),
+    ("night", 13000),
+    ("midnight", 18000),
+];
 
 const TIME_QUERIES: [&str; 3] = ["day", "daytime", "gametime"];
 
@@ -8845,6 +8856,34 @@ mod tests {
         ] {
             assert_eq!(clock_time(raw, true), None, "{raw}");
         }
+    }
+
+    #[test]
+    fn clock_tree_has_executable_presets_only_under_set() {
+        use morecore_protocol::packets::commands::NodeKind;
+
+        let tree = tree_for(2);
+        let literal = |parent: usize, expected: &str| {
+            tree.nodes[parent].children.iter().copied().find_map(|id| {
+                let id = id as usize;
+                matches!(&tree.nodes[id].kind, NodeKind::Literal(name) if name == expected).then_some(id)
+            })
+        };
+        let time = literal(0, "time").unwrap();
+        let set = literal(time, "set").unwrap();
+        let add = literal(time, "add").unwrap();
+        assert_eq!(
+            options(2, &["time", "set"], Vec::new, |_| Vec::new()),
+            ["day", "noon", "night", "midnight"]
+        );
+        for name in ["day", "noon", "night", "midnight"] {
+            assert!(tree.nodes[literal(set, name).unwrap()].executable);
+            assert!(literal(add, name).is_none());
+        }
+        assert!(tree.nodes[set].children.iter().any(|&id| {
+            let node = &tree.nodes[id as usize];
+            node.executable && matches!(&node.kind, NodeKind::Argument { .. })
+        }));
     }
 
     #[test]
