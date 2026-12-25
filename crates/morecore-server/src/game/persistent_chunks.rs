@@ -2771,6 +2771,75 @@ mod tests {
     }
 
     #[test]
+    fn departed_portal_read_never_installs_in_recycled_region_slot() {
+        use super::super::world_disk::StoredChunk;
+        use morecore_data::BlockState;
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let target = ChunkPos::new(0, 0);
+        let section = SectionPos::of(target);
+        let at = BlockPos::new(0, 8, 0);
+        let stone = BlockState::default_of("stone").unwrap();
+        {
+            let mut disk = WorldDisk::open(&f.0).unwrap();
+            let mut stored = StoredChunk::new(world.flat_generator().generate(target));
+            assert_eq!(stored.edit_block(at, stone), Some(BlockState::AIR));
+            disk.save_chunk(&mut stored).unwrap();
+        }
+        let path = f.0.join("region/r.0.0.mca");
+        let before = fs::read(&path).unwrap();
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let original = regions.create();
+        regions.get_mut(original).unwrap().sections.add_ref(section);
+        regions.resolve(1);
+        assert!(io.preload_portal(target, &world).unwrap());
+
+        regions.get_mut(original).unwrap().sections.remove_ref(section);
+        regions.resolve(2);
+        let reused = regions.create();
+        assert_eq!(reused, original);
+        let unrelated = SectionPos::new(16, 0);
+        regions.get_mut(reused).unwrap().sections.add_ref(unrelated);
+        regions.resolve(3);
+        assert_eq!(regions.owner_of(unrelated), Some(original));
+        assert_eq!(regions.owner_of(section), None);
+        let done = io.io.wait().unwrap();
+        match &done.result {
+            Ok(DiskReply::Chunk {
+                pos,
+                chunk: Some(stored),
+            }) => {
+                assert_eq!(*pos, target);
+                assert_eq!(stored.chunk().block(0, at.y, 0), stone);
+            }
+            _ => panic!("missing actual saved portal preload"),
+        }
+        io.apply_result(&mut regions, &world, 3, done, false).unwrap();
+        assert!(regions.get(original).unwrap().chunks.is_empty());
+        assert_eq!(regions.owner_of(section), None);
+        assert!(!io.loading.contains(&target));
+        assert_eq!(io.portal_reads, 0);
+
+        // No orphan reservation survives cancellation: a new claimant can
+        // read the exact same saved chunk and receive one normal holder.
+        let current = regions.create();
+        assert_ne!(current, original);
+        regions.get_mut(current).unwrap().sections.add_ref(section);
+        regions.resolve(4);
+        assert!(io.preload_portal(target, &world).unwrap());
+        let done = io.io.wait().unwrap();
+        io.apply_result(&mut regions, &world, 5, done, false).unwrap();
+        assert_eq!(regions.owner_of(section), Some(current));
+        assert_eq!(regions.get(current).unwrap().chunks.block(at), Some(stone));
+        assert!(regions.get(original).unwrap().chunks.is_empty());
+        regions.check();
+        io.finish(&mut regions, &world, 6).unwrap();
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
     fn pregen_audit_counts_missing_without_writing_managed_terrain() {
         use super::super::world_disk::StoredChunk;
         let f = Fixture::new();
