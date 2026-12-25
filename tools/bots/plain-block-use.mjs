@@ -129,8 +129,12 @@ const cobblestoneSoilCoverFixture = process.env.MC_PLAIN_SOIL_COBBLESTONE_COVER 
 const dirtSoilCoverFixture = process.env.MC_PLAIN_SOIL_DIRT_COVER === '1'
 const allPlankSoilCoverFixture = process.env.MC_PLAIN_SOIL_ALL_PLANK_COVERS === '1'
 const plankSoilCoverFixture = allPlankSoilCoverFixture || process.env.MC_PLAIN_SOIL_PLANK_COVER === '1'
+const doubleSlabSoilCoverFixture = process.env.MC_PLAIN_SOIL_DOUBLE_SLAB_COVER === '1'
 const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
 const farmlandCoverFixture = process.env.MC_PLAIN_FARMLAND_STONE_COVER === '1'
+if (doubleSlabSoilCoverFixture && pathCoverFixture === farmlandCoverFixture) {
+  throw new Error('Select exactly one of MC_PLAIN_DIRT_PATH_COVER and MC_PLAIN_FARMLAND_STONE_COVER')
+}
 const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
 const wetCampfireHayFixture = process.env.MC_PLAIN_WET_CAMPFIRE_HAY_SIGNAL === '1'
 const campfireDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_CAMPFIRE === '1'
@@ -2119,6 +2123,22 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: ${enabled ? 'dry signal smoke follows direct hay, not nearby hay, without changing flame or direction' : 'campfire hay signal remains disabled'}.`)
     return
   }
+  const checkDoubleSlabSoilCover = async (position, soilIsUnchanged, label) => {
+    const soil = position.offset(0, -1, 0)
+    const exactSlab = type => both(state => block(state, position)?.name === 'stone_slab' &&
+      property(state, position, 'type') === type && property(state, position, 'waterlogged') === 'false')
+    await place('stone_slab', 4, position)
+    await wait(() => exactSlab('bottom'), 'first placement did not publish an exact dry bottom slab')
+    await sendFence()
+    assert.ok(soilIsUnchanged(soil), 'single slab incorrectly converted ' + label)
+    use(position, 1)
+    await wait(() => exactSlab('double'), 'second placement did not publish an exact dry double slab')
+    await sendFence()
+    await wait(() => enabled ? both(state => block(state, soil)?.name === 'dirt') : soilIsUnchanged(soil),
+      'double slab did not respect the ' + label + ' cover setting')
+    assert.ok(exactSlab('double'), 'soil update modified its slab cover')
+    console.log(`PASS ${actor.version}: dry double slab ${label} conversion (flag ${enabled}); single slab preserved soil.`)
+  }
   if (farmlandCoverFixture) {
     const covered = at(0, 2)
     const gated = at(0, -2)
@@ -2145,6 +2165,11 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(covered, 'stone') && farmland(under(gated)) && farmland(under(beside)) &&
       have(gated, 'oak_fence_gate'),
     'lateral stone or gate incorrectly converted farmland')
+    if (doubleSlabSoilCoverFixture) {
+      actor.bot._client.write('block_dig', { status: 0, location: gated, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(gated, 'air'), 'farmland gate did not clear for the slab')
+      await checkDoubleSlabSoilCover(gated, farmland, 'farmland')
+    }
     if (dirtSoilCoverFixture || plankSoilCoverFixture || terracottaSoilCoverFixture || cobblestoneSoilCoverFixture || quartzSoilCoverFixture) {
       const cap = quartzSoilCoverFixture ? 'quartz_block' : cobblestoneSoilCoverFixture ? 'cobblestone' : terracottaSoilCoverFixture ? 'purple_terracotta' : allPlankSoilCoverFixture
         ? (actor.legacy ? 'crimson_planks' : 'bamboo_planks') : plankSoilCoverFixture ? 'oak_planks' : 'dirt'
@@ -2189,6 +2214,12 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('block_dig', { status: 0, location: above(target), face: 1, sequence: ++actor.sequence })
     await wait(() => have(above(target), 'air'), 'cover removal did not clear exact top stone')
     assert.ok(have(target, enabled ? 'dirt' : path), 'cover removal rewrote a completed or disabled path state')
+    if (doubleSlabSoilCoverFixture) {
+      const position = above(gate)
+      actor.bot._client.write('block_dig', { status: 0, location: position, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(position, 'air'), 'path gate did not clear for the slab')
+      await checkDoubleSlabSoilCover(position, soil => have(soil, path), 'path')
+    }
     if (dirtSoilCoverFixture || plankSoilCoverFixture || terracottaSoilCoverFixture || cobblestoneSoilCoverFixture || quartzSoilCoverFixture) {
       const cap = quartzSoilCoverFixture ? 'quartz_block' : cobblestoneSoilCoverFixture ? 'cobblestone' : terracottaSoilCoverFixture ? 'purple_terracotta' : allPlankSoilCoverFixture
         ? (actor.legacy ? 'crimson_planks' : 'bamboo_planks') : plankSoilCoverFixture ? 'oak_planks' : 'dirt'
