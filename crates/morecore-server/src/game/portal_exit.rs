@@ -148,7 +148,11 @@ pub(super) fn plan(
         {
             return None;
         }
-        *memo.entry(p).or_insert_with(|| read(p))
+        // Unknown registry states are not confirmed terrain, even at an
+        // untouched corner. Never send them into block classifiers.
+        *memo
+            .entry(p)
+            .or_insert_with(|| read(p).filter(|state| state.is_valid()))
     };
     for (_, _, dy, dz, dx) in offsets {
         let Some(y) = origin
@@ -231,6 +235,34 @@ mod tests {
         for (p, _) in result.blocks {
             assert!(p.y > 63);
             assert!(p.z == 0);
+        }
+    }
+
+    #[test]
+    fn portal_exit_refuses_unrecognized_foundation_passage_and_untouched_corner() {
+        let center = BlockPos::new(0, 65, 0);
+        let invalid = BlockState(u16::MAX);
+        assert!(!invalid.is_valid());
+        for pos in [
+            BlockPos::new(0, 63, 0),
+            BlockPos::new(0, 65, 0),
+            BlockPos::new(-1, 68, 0),
+        ] {
+            let terrain = |p: BlockPos| {
+                Some(if p == pos {
+                    invalid
+                } else if p.y <= 63 {
+                    block("netherrack")
+                } else {
+                    BlockState::AIR
+                })
+            };
+            let (min, max) = (63, 68); // Exactly one candidate height.
+            let expected = plan(center, min, max, |p| if p == pos { None } else { terrain(p) })
+                .map(|plan| (plan.arrival, plan.blocks));
+            let actual = plan(center, min, max, terrain).map(|plan| (plan.arrival, plan.blocks));
+            assert_eq!(actual, expected);
+            assert!(actual.is_some(), "unaffected candidate remains eligible");
         }
     }
 
