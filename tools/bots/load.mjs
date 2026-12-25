@@ -23,6 +23,10 @@ const splitTiming = process.env.MC_BENCH_SPLIT_TICKS === '1'
 const slowTiming = process.env.MC_BENCH_SLOW_TICKS === '1'
 const selfTpTiming = process.env.MORECORE_TIMING_SELF_TP === '1'
 const waveSize = spreadWaveSize(process.env.MC_BENCH_SPREAD_WAVE_SIZE)
+const churn = process.env.MC_BENCH_REGION_CHURN === '1'
+if (churn && (topology !== 'spread' || count < 16 || count > 128 || waveSize < 1 || waveSize > 32)) {
+  throw new Error('Region churn requires spread, 16–128 clients and waves of 1–32')
+}
 if (splitTiming && slowTiming) throw new Error('Choose either slow or ownership-split tick timing')
 if (!Number.isInteger(count) || count < 1 || count > maxClients ||
     !Number.isInteger(hold) || hold < 5 || hold > 180 ||
@@ -150,6 +154,46 @@ try {
   if (clients.some(c => c.ended)) throw new Error(`Login failures: ${JSON.stringify(clients.filter(c => c.ended).slice(0, 8).map(c => [c.version, c.error]))}`)
   console.log(`Joined ${clients.length} local clients on ${versions.join(', ')}`)
   const arrivals = await samplePhase('arrivals', (performance.now() - arrivalsStart) / 1000)
+  let regionChurn = null
+  if (churn) {
+    // All but the first client move to non-adjacent sections. Keeping one
+    // observer at the origin prevents a transient abandoned origin region.
+    const away = clients.slice(1).map((c, i) => ({ c, x: (i + 1) * 1024 + 0.5 }))
+    const move = async (phase, positions) => {
+      observedPhase = phase
+      const start = performance.now()
+      const deadline = start + 180_000
+      const arrived = ({ c, x }) => !c.ended && c.x === x && c.z === 0.5 && c.centerChunkReady
+      const waves = spreadWaves(positions, waveSize)
+      const dispatchMs = await dispatchSpreadWaves(waves, ({ c, x }) => {
+        if (c.ended) throw new Error('Client disconnected during region churn')
+        c.client.chat(`/tp ${x} 4 0.5`)
+      }, wave => sleepUntil(() => wave.every(arrived), deadline - performance.now()))
+      await sleepUntil(() => positions.every(arrived), deadline - performance.now())
+      if (clients.some(c => c.ended)) throw new Error('Client disconnected during region churn')
+      return { movedClients: positions.length, elapsedSec: (performance.now() - start) / 1000, dispatchMs }
+    }
+    const { elapsedSec: outwardSec, ...outward } = await move('churn-spread', away)
+    const peak = await samplePhase('churn-peak', outwardSec, outward)
+    const expectedPeak = mode === 'regions' ? count : 1
+    if (peak.regions !== expectedPeak) throw new Error(`Expected ${expectedPeak} regions after churn spread, got ${peak.regions}`)
+    const returned = await move('churn-return', away.map(({ c }) => ({ c, x: 0.5 })))
+    // Returning clients is not enough: old loaded chunks retain region
+    // refs for 600 ticks. Observe the actual topology before spreading again.
+    observedPhase = 'churn-retire'
+    const retireStart = performance.now()
+    const retireDeadline = retireStart + 90_000
+    let retired
+    do {
+      retired = await samplePhase('churn-retire', (performance.now() - retireStart) / 1000)
+      if (clients.some(c => c.ended)) throw new Error('Client disconnected while retiring regions')
+      // With radius two the overlapping clients occupy exactly a 7×7 view.
+      if (retired.regions === 1 && retired.chunks === 49) break
+      if (performance.now() >= retireDeadline) throw new Error('Old chunk holders did not retire')
+      await sleep(1000)
+    } while (true)
+    regionChurn = { peak, returned, retired, minimumPeakSlots: peak.regions }
+  }
   let redistribution = null
   if (topology === 'spread') {
     observedPhase = 'redistribution'
@@ -238,7 +282,7 @@ try {
   if (result.regions !== expectedRegions || result.workers !== expectedWorkers) {
     throw new Error(`Expected ${expectedRegions} regions / ${expectedWorkers} workers, got ${result.regions} / ${result.workers}`)
   }
-  console.log(JSON.stringify({ result, arrivals, redistribution, topology, mode, count, hold, tickWorkers, spreadWaveSize: waveSize, rollingMeanUnder5: result.meanMspt < 5, targetMeanUnder5: result.holdWindow.kind === 'post-boundary' ? result.meanMspt < 5 : null, ...(splitTiming ? { splitTicks: timingTicks } : slowTiming ? { slowTicks: timingTicks } : {}) }))
+  console.log(JSON.stringify({ result, arrivals, redistribution, ...(regionChurn ? { regionChurn } : {}), topology, mode, count, hold, tickWorkers, spreadWaveSize: waveSize, rollingMeanUnder5: result.meanMspt < 5, targetMeanUnder5: result.holdWindow.kind === 'post-boundary' ? result.meanMspt < 5 : null, ...(splitTiming ? { splitTicks: timingTicks } : slowTiming ? { slowTicks: timingTicks } : {}) }))
 } finally {
   for (const { client } of clients) client.end()
   if (server && !done) {
