@@ -3634,6 +3634,92 @@ mod tests {
     }
 
     #[test]
+    fn serial_and_parallel_region_ticks_preserve_button_deadlines_through_topology() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{region_tick_fault::tick_regions, regions::Regionizer, world::WorldInfo};
+        use morecore_protocol::frame::FrameEncoder;
+        use std::path::Path;
+
+        let mut properties = Properties::default();
+        properties.fill_defaults();
+        let mut core = CoreFile::default();
+        core.world.experimental_block_use = true;
+        let config = ServerConfig::from_parts(Path::new("."), &properties, &core).unwrap();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let positions = [BlockPos::new(8, 4, 8), BlockPos::new(264, 4, 8)];
+        let endpoints = positions.map(|pos| SectionPos::of(pos.chunk()));
+        let bridge = SectionPos::new(1, 0);
+        let on = BlockState::parse("stone_button[face=floor,facing=north,powered=true]").unwrap();
+        let off = on.with("powered", "false").unwrap();
+        let ctx = |tick| Shared {
+            config: &config,
+            world: &world,
+            tick,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let run = |parallel| {
+            let mut regions = Regionizer::<Region>::new(false);
+            for section in endpoints {
+                let owner = regions.create();
+                regions.get_mut(owner).unwrap().sections.add_ref(section);
+            }
+            regions.resolve(0);
+            for (i, pos) in positions.into_iter().enumerate() {
+                let owner = regions.owner_of(endpoints[i]).unwrap();
+                let region = regions.get_mut(owner).unwrap();
+                assert_eq!(region.set_block(pos, on, &ctx(0)), Some(BlockState::AIR));
+                assert!(region.schedule_button(ButtonRelease {
+                    kind: ReleaseKind::Button,
+                    pos,
+                    expected: on,
+                    released: off,
+                    due: 4 + i as u64,
+                }));
+            }
+            let mut states = Vec::new();
+            for tick in 1..=6 {
+                let owner = regions.owner_of(endpoints[0]).unwrap();
+                if tick == 2 {
+                    regions.get_mut(owner).unwrap().sections.add_ref(bridge);
+                } else if tick == 3 {
+                    regions.get_mut(owner).unwrap().sections.remove_ref(bridge);
+                }
+                regions.resolve(tick);
+                regions.check();
+                assert_eq!(regions.len(), if tick == 2 { 1 } else { 2 });
+                let parallel_phase = parallel && regions.len() > 1;
+                let slots = regions.slots_mut();
+                let mut tick_regions = move || {
+                    tick_regions(slots, world.dimension, tick, parallel_phase, |region| {
+                        if parallel_phase {
+                            assert_eq!(rayon::current_num_threads(), 2);
+                        }
+                        region.tick(&ctx(tick), 2, None, None);
+                    })
+                };
+                let faults = if parallel_phase {
+                    pool.install(tick_regions)
+                } else {
+                    tick_regions()
+                };
+                assert!(faults.is_empty());
+                regions.check();
+                states.push(positions.map(|pos| {
+                    let owner = regions.owner_of(SectionPos::of(pos.chunk())).unwrap();
+                    regions.get(owner).unwrap().chunks.block(pos).unwrap()
+                }));
+            }
+            states
+        };
+        let expected = vec![[on, on], [on, on], [on, on], [off, on], [off, off], [off, off]];
+        assert_eq!(run(false), expected);
+        assert_eq!(run(true), expected);
+    }
+
+    #[test]
     fn daylight_lamp_runtime_lights_and_releases_after_four_ticks_only_when_opted_in() {
         use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
         use crate::game::regions::Regionizer;
