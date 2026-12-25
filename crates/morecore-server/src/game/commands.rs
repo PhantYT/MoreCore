@@ -5588,13 +5588,19 @@ fn decimal_tick_duration(raw: &str) -> Option<i64> {
 
 const TIME_QUERIES: [&str; 3] = ["day", "daytime", "gametime"];
 
+const TICKS_PER_DAY: i64 = 24_000;
+
+fn displayed_day_time(day_time: i64) -> i64 {
+    // Java command feedback uses signed remainder for imported negative DayTime.
+    day_time % TICKS_PER_DAY
+}
+
 fn query_time(kind: &str, day_time: i64, age: i64) -> Option<i64> {
-    const DAY: i64 = 24_000;
     const WRAP: i64 = i32::MAX as i64;
     // Java uses truncating division and signed remainder, also for negative saved DayTime.
     match kind {
-        "day" => Some((day_time / DAY) % WRAP),
-        "daytime" => Some(day_time % DAY),
+        "day" => Some((day_time / TICKS_PER_DAY) % WRAP),
+        "daytime" => Some(displayed_day_time(day_time)),
         "gametime" => Some(age % WRAP),
         _ => None,
     }
@@ -6478,7 +6484,7 @@ pub(super) fn run_measured(
                 );
                 return;
             };
-            let shown = g.set_time(dimension, is_add, value).rem_euclid(24000);
+            let shown = displayed_day_time(g.set_time(dimension, is_add, value));
             reply(
                 g,
                 src,
@@ -7773,6 +7779,21 @@ mod tests {
         assert_eq!(query_time("daytime", 48_006, wrap + 9), Some(6));
         assert_eq!(query_time("gametime", 48_006, wrap + 9), Some(9));
         assert_eq!(query_time("invalid", 0, 0), None);
+    }
+
+    #[test]
+    fn time_mutation_feedback_keeps_the_same_signed_day_phase_as_query() {
+        for (stored_day_time, phase) in [
+            (-48_001, -1),
+            (-24_000, 0),
+            (-23_999, -23_999),
+            (-1, -1),
+            (0, 0),
+            (24_001, 1),
+        ] {
+            assert_eq!(displayed_day_time(stored_day_time), phase);
+            assert_eq!(query_time("daytime", stored_day_time, 120), Some(phase));
+        }
     }
 
     #[test]
