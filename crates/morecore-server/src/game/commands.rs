@@ -3134,7 +3134,13 @@ fn parse_block_coordinate(raw: &str, origin: f64) -> Option<i32> {
         value.parse::<i32>().ok()?
     };
     if relative {
-        (origin.floor() as i32).checked_add(value)
+        let block = origin.floor();
+        // Float-to-integer casts saturate and map NaN to zero. A missing or
+        // out-of-domain source must not resolve to an unrelated block.
+        if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&block) {
+            return None;
+        }
+        (block as i32).checked_add(value)
     } else {
         Some(value)
     }
@@ -8444,6 +8450,19 @@ mod tests {
         for invalid in ["#minecraft:logs", "stone[]", "stone{}", "mod:stone", "cave_air"] {
             assert!(plain_command_block(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn relative_block_coordinates_reject_unrepresentable_source_positions() {
+        for origin in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 3e9, -3e9] {
+            assert_eq!(parse_block_coordinate("~-2147483647", origin), None);
+            assert_eq!(parse_block_coordinate("~2147483647", origin), None);
+            assert_eq!(parse_block_coordinate("12", origin), Some(12));
+        }
+        let edge = f64::from(i32::MAX);
+        assert_eq!(parse_block_coordinate("~", edge + 0.5), Some(i32::MAX));
+        assert_eq!(parse_block_coordinate("~1", edge), None);
+        assert_eq!(parse_block_coordinate("~-1", edge + 1.0), None);
     }
 
     #[test]
