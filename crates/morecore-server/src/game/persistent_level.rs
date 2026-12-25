@@ -15,7 +15,7 @@ use std::{
 
 use morecore_data::{BIOMES, BlockState};
 use morecore_nbt::{Compound, List, Tag};
-use morecore_types::{BlockPos, Dimension, GameMode, Identifier};
+use morecore_types::{BlockPos, ChunkPos, Dimension, GameMode, Identifier};
 use morecore_world::FlatSettings;
 
 use super::chest_journal_file::read_pending;
@@ -27,6 +27,8 @@ const SESSION_FILE: &str = ".morecore-session.lock";
 const LEVEL_FILE: &str = "level.dat";
 const META_TAG: &str = "MoreCoreManaged";
 const SCHEMA: i32 = 1;
+const FORCED_CHUNKS_TAG: &str = "forced_chunks_v1";
+pub const MAX_FORCED_CHUNKS: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PersistentLevelError {
@@ -64,6 +66,8 @@ pub enum PersistentLevelError {
     StaleLevel,
     #[error("invalid managed level metadata: {0}")]
     Metadata(&'static str),
+    #[error("invalid managed forced chunk registry: {0}")]
+    ForcedChunks(&'static str),
     #[error("unresolved chest transfer journal in {root:?}; startup refused, journal preserved")]
     PendingChestJournal { root: PathBuf },
     #[error("cannot safely check chest transfer journal in {root:?}; startup refused: {source}")]
@@ -2438,9 +2442,76 @@ impl PersistentLevel {
             self.metadata = metadata;
             self.directory_sync_pending = true;
         }
+        self.finish_directory_sync(&path, fence)
+    }
+
+    /// Read the durable owned flat Overworld registry. This is registry data
+    /// only: no chunk residency is implied and no terrain is loaded here.
+    pub fn forced_chunks(&self) -> Result<Vec<ChunkPos>, PersistentLevelError> {
+        if self.directory_sync_pending {
+            return Err(PersistentLevelError::ForcedChunks(
+                "level checkpoint is not yet confirmed",
+            ));
+        }
+        decode_forced_chunks(self.forced_chunk_marker()?)
+    }
+
+    /// Checkpoint the complete forced-position set under the existing world
+    /// session. Blocking storage operation; invoke only from a level worker.
+    pub fn save_forced_chunks(&mut self, positions: &[ChunkPos]) -> Result<(), PersistentLevelError> {
+        self.save_forced_chunks_with_fence(positions, sync_import_directory)
+    }
+
+    fn forced_chunk_marker(&self) -> Result<&Compound, PersistentLevelError> {
+        let marker = self
+            .level
+            .data()
+            .get_compound(META_TAG)
+            .expect("opened managed level");
+        if self.dimension != Dimension::Overworld || marker.get("terrain").is_some() {
+            return Err(PersistentLevelError::ForcedChunks(
+                "requires a managed flat Overworld",
+            ));
+        }
+        Ok(marker)
+    }
+
+    fn save_forced_chunks_with_fence(
+        &mut self,
+        positions: &[ChunkPos],
+        fence: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), PersistentLevelError> {
+        if positions.len() > MAX_FORCED_CHUNKS || positions.iter().any(|&pos| !forced_chunk_in_bounds(pos)) {
+            return Err(PersistentLevelError::ForcedChunks(
+                "too many chunks or coordinates outside the world",
+            ));
+        }
+        let mut canonical = positions.to_vec();
+        canonical.sort_unstable_by_key(|pos| (pos.x, pos.z));
+        canonical.dedup();
+
+        let path = self.root.join(LEVEL_FILE);
+        self.verify_checkpoint_path(&path)?;
+        if canonical != decode_forced_chunks(self.forced_chunk_marker()?)? {
+            let mut next = self.level.clone();
+            let value = (!canonical.is_empty())
+                .then(|| Tag::IntArray(canonical.iter().flat_map(|pos| [pos.x, pos.z]).collect()));
+            next.set_forced_chunk_metadata(FORCED_CHUNKS_TAG, value);
+            next.replace_synced_file(&path)?;
+            self.level = next;
+            self.directory_sync_pending = true;
+        }
+        self.finish_directory_sync(&path, fence)
+    }
+
+    fn finish_directory_sync(
+        &mut self,
+        path: &Path,
+        fence: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), PersistentLevelError> {
         if self.directory_sync_pending {
             fence(&self.root)?;
-            self.verify_checkpoint_path(&path)?;
+            self.verify_checkpoint_path(path)?;
             self.directory_sync_pending = false;
         }
         Ok(())
@@ -2681,6 +2752,36 @@ fn owned_marker<'a>(level: &'a LevelData, uid: &str) -> Result<&'a Compound, Per
     Ok(meta)
 }
 
+fn forced_chunk_in_bounds(pos: ChunkPos) -> bool {
+    terrain_import_chunk_in_bounds(i64::from(pos.x), i64::from(pos.z))
+}
+
+fn decode_forced_chunks(marker: &Compound) -> Result<Vec<ChunkPos>, PersistentLevelError> {
+    let bad = || PersistentLevelError::ForcedChunks("noncanonical forced chunk metadata");
+    let Some(tag) = marker.get(FORCED_CHUNKS_TAG) else {
+        return Ok(Vec::new());
+    };
+    let Tag::IntArray(values) = tag else {
+        return Err(bad());
+    };
+    if values.is_empty() || values.len() % 2 != 0 || values.len() > MAX_FORCED_CHUNKS * 2 {
+        return Err(bad());
+    }
+    let mut positions = Vec::with_capacity(values.len() / 2);
+    for pair in values.chunks_exact(2) {
+        let pos = ChunkPos::new(pair[0], pair[1]);
+        if !forced_chunk_in_bounds(pos)
+            || positions
+                .last()
+                .is_some_and(|last: &ChunkPos| (last.x, last.z) >= (pos.x, pos.z))
+        {
+            return Err(bad());
+        }
+        positions.push(pos);
+    }
+    Ok(positions)
+}
+
 fn validate_managed(
     level: &LevelData,
     uid: &str,
@@ -2710,6 +2811,12 @@ fn validate_managed(
     if meta.get_compound("flat") != Some(profile) {
         return Err(PersistentLevelError::FlatChanged);
     }
+    if meta.get(FORCED_CHUNKS_TAG).is_some() && dimension != Dimension::Overworld {
+        return Err(PersistentLevelError::ForcedChunks(
+            "requires a managed flat Overworld",
+        ));
+    }
+    decode_forced_chunks(meta)?;
     let selected = level
         .data()
         .get_compound("WorldGenSettings")
@@ -2734,6 +2841,11 @@ fn validate_pregen(
     if marker.get_str("terrain") != Some("pregen-only") {
         return Err(PersistentLevelError::Unowned(
             "world was not imported as pregen-only",
+        ));
+    }
+    if marker.get(FORCED_CHUNKS_TAG).is_some() {
+        return Err(PersistentLevelError::ForcedChunks(
+            "not supported in pregen-only terrain",
         ));
     }
     let dimension_matches = if dimension == Dimension::Overworld {
@@ -5914,6 +6026,84 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn managed_forced_chunks_roundtrip_signed_bounds_and_noop() {
+        let fixture = Fixture::new();
+        let mut world = fixture.open().unwrap();
+        let path = world.world_root().join(LEVEL_FILE);
+        assert!(world.forced_chunks().unwrap().is_empty());
+        let signed = ChunkPos::new(-2, -17);
+        let edge = ChunkPos::new(-1_875_000, 1_874_999);
+        world.save_forced_chunks(&[signed, signed, edge]).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        world
+            .save_forced_chunks_with_fence(&[edge, signed], |_| panic!("no-op must not sync"))
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        for bad in [
+            vec![ChunkPos::new(1_875_000, 0)],
+            vec![signed; MAX_FORCED_CHUNKS + 1],
+        ] {
+            assert!(matches!(
+                world.save_forced_chunks(&bad),
+                Err(PersistentLevelError::ForcedChunks(_))
+            ));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        let mut metadata = world.metadata();
+        metadata.age += 1;
+        world.save(metadata).unwrap();
+        drop(world);
+        let mut reopened = fixture.open().unwrap();
+        assert_eq!(reopened.metadata(), metadata);
+        assert_eq!(reopened.forced_chunks().unwrap(), vec![edge, signed]);
+        reopened.save_forced_chunks(&[]).unwrap();
+        drop(reopened);
+        let reopened = fixture.open().unwrap();
+        assert_eq!(reopened.metadata(), metadata);
+        assert!(reopened.forced_chunks().unwrap().is_empty());
+        assert!(!reopened.world_root().join("region").exists());
+    }
+
+    #[test]
+    fn managed_forced_chunks_retry_failed_fence_and_refuse_corrupt_reopen() {
+        let fixture = Fixture::new();
+        let mut world = fixture.open().unwrap();
+        let pos = ChunkPos::new(-1, 16);
+        let failed = world.save_forced_chunks_with_fence(&[pos], |_| Err(io::Error::other("sync failed")));
+        assert!(matches!(failed, Err(PersistentLevelError::Io(_))));
+        assert!(matches!(
+            world.forced_chunks(),
+            Err(PersistentLevelError::ForcedChunks(_))
+        ));
+        let path = world.world_root().join(LEVEL_FILE);
+        let bytes = fs::read(&path).unwrap();
+        world.save_forced_chunks(&[pos]).unwrap();
+        assert_eq!(world.forced_chunks().unwrap(), vec![pos]);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        drop(world);
+        assert_eq!(fixture.open().unwrap().forced_chunks().unwrap(), vec![pos]);
+        let valid = LevelData::read(&path).unwrap();
+        for bad in [
+            Tag::IntArray(vec![-1, 16, -1, 16]),
+            Tag::IntArray(vec![1, 0, -1, 0]),
+            Tag::IntArray(vec![0]),
+            Tag::IntArray(vec![1_875_000, 0]),
+            Tag::IntArray(vec![0; MAX_FORCED_CHUNKS * 2 + 2]),
+            Tag::String("not a position set".into()),
+        ] {
+            let mut invalid = valid.clone();
+            invalid.set_forced_chunk_metadata(FORCED_CHUNKS_TAG, Some(bad));
+            invalid.write_atomic(&path).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            assert!(matches!(
+                fixture.open(),
+                Err(PersistentLevelError::ForcedChunks(_))
+            ));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
         }
     }
 

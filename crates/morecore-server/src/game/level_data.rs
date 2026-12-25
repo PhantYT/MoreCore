@@ -363,6 +363,17 @@ impl LevelData {
         }
     }
 
+    pub(super) fn set_forced_chunk_metadata(&mut self, key: &str, value: Option<Tag>) {
+        let Some(Tag::Compound(marker)) = self.data_mut().get_mut("MoreCoreManaged") else {
+            unreachable!("forced chunk metadata requires a managed level");
+        };
+        if let Some(value) = value {
+            marker.insert(key, value);
+        } else {
+            marker.remove(key);
+        }
+    }
+
     /// Keep a narrowly typed whitelist for vanilla round-trips, not runtime simulation.
     /// Permissions, gamerules, hardcore, and other dimensions' state are deliberately excluded.
     pub(super) fn copy_native_environment_from(&mut self, source: &LevelData) {
