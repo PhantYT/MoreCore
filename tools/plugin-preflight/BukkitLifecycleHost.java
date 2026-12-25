@@ -112,11 +112,13 @@ public final class BukkitLifecycleHost {
                 // Flag first so a partially staged host scope is still revoked.
                 staged = true;
                 scope.stage(instance);
+                if (Boolean.TRUE.equals(isEnabled.invoke(instance))) throw new IllegalStateException("enabled during staging");
                 scoped(onLoad);
                 if (Boolean.TRUE.equals(isEnabled.invoke(instance))) throw new IllegalStateException("enabled during load");
                 scoped(setEnabled, true);
                 if (!Boolean.TRUE.equals(isEnabled.invoke(instance))) throw new IllegalStateException("not enabled");
                 scope.publish(instance);
+                if (!Boolean.TRUE.equals(isEnabled.invoke(instance))) throw new IllegalStateException("disabled during publication");
                 running = true;
             } catch (ReflectiveOperationException | RuntimeException | Error failure) {
                 try { close(); }

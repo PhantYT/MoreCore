@@ -170,6 +170,43 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                     require(commands.dispatch(op, label, input) == unknown && calls.equals(List.of(replacement)));
                     require(events.equals(List.of("load", "enable", "disable")));
                 }
+                static void stateDrift(BukkitLifecycleHost host, Object candidate,
+                                       ClassLoader owner, Server server, PluginDescriptionFile description,
+                                       File folder, List<String> events, boolean duringStage)
+                        throws ReflectiveOperationException {
+                    var plugin = (org.bukkit.plugin.java.JavaPlugin) candidate;
+                    var scope = new BukkitLifecycleHost.Scope() {
+                        private void transition(boolean enable) {
+                            var thread = Thread.currentThread();
+                            var before = thread.getContextClassLoader();
+                            thread.setContextClassLoader(owner);
+                            try { plugin.setEnabled(enable); }
+                            finally { thread.setContextClassLoader(before); }
+                        }
+                        public void stage(Object instance) {
+                            events.add("stage");
+                            if (duringStage) transition(true);
+                        }
+                        public void publish(Object instance) {
+                            events.add("publish");
+                            transition(false);
+                        }
+                        public void revoke(Object instance) { events.add("revoke"); }
+                    };
+                    events.clear();
+                    var session = host.bind(candidate, owner, server, description, folder, scope);
+                    try {
+                        session.start();
+                        throw new AssertionError("lifecycle accepted host-scope state drift");
+                    } catch (IllegalStateException expected) {
+                        require(expected.getMessage().equals(duringStage ?
+                            "enabled during staging" : "disabled during publication"));
+                    }
+                    session.stop();
+                    require(!plugin.isEnabled());
+                    require(events.equals(duringStage ? List.of("stage", "enable", "revoke", "disable") :
+                        List.of("stage", "load", "enable", "publish", "disable", "revoke")));
+                }
                 public static void main(String[] args) throws Exception {
                     var thread = Thread.currentThread();
                     var original = thread.getContextClassLoader();
@@ -186,6 +223,12 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                             public void publish(Object plugin) { events.add("publish"); }
                             public void revoke(Object plugin) { events.add("revoke"); }
                         };
+                        stateDrift(host, factory.newInstance(server, description, folder, events, false, false),
+                            owner, server, description, folder, events, true);
+                        stateDrift(host, factory.newInstance(server, description, folder, events, false, false),
+                            owner, server, description, folder, events, false);
+                        require(thread.getContextClassLoader() == original);
+                        events.clear();
                         var first = factory.newInstance(server, description, folder, events, false, false);
                         try {
                             host.bind(first, owner, new Server() {}, description, folder, scopes);
@@ -306,3 +349,4 @@ print("PASS initialized JavaPlugin ABI subset: exact server binding, enabled fla
 print("PASS owned command publication compensated after downstream failure; exact label reused and retired.")
 
 print("PASS failed host-scope revocation quarantines lifecycle admission; separate clean host remains usable.")
+print("PASS host lifecycle rejects enabled-state drift in staging or publication and retires the scope.")
