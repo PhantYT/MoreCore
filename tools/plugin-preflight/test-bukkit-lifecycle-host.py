@@ -77,6 +77,8 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                 private final List<String> events;
                 private final boolean failEnable;
                 private final boolean failDisable;
+                private boolean reenableOnDisable;
+                public void reenableOnDisable() { reenableOnDisable = true; }
                 public Fixture(Server server, PluginDescriptionFile metadata, File folder,
                                List<String> events, boolean failEnable, boolean failDisable) {
                     super(server, metadata, folder);
@@ -96,6 +98,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                 public void onDisable() {
                     check(false); events.add("disable");
                     if (failDisable) throw new IllegalStateException("fixed disable failure");
+                    if (reenableOnDisable) setEnabled(true);
                 }
             }
         """,
@@ -317,6 +320,28 @@ with tempfile.TemporaryDirectory(prefix="morecore-bukkit-lifecycle-") as directo
                             require(expected.getMessage().contains("quarantined"));
                         }
                         require(events.isEmpty());
+                        // A callback can return normally while leaving its plugin enabled.
+                        var driftHost = new BukkitLifecycleHost(Probe.class.getClassLoader());
+                        var drift = factory.newInstance(server, description, folder, events, false, false);
+                        drift.getClass().getMethod("reenableOnDisable").invoke(drift);
+                        var driftSession = driftHost.bind(drift, owner, server, description, folder, scopes);
+                        driftSession.start();
+                        try {
+                            driftSession.stop();
+                            throw new AssertionError("reenabled plugin was acknowledged as disabled");
+                        } catch (IllegalStateException expected) {
+                            require(expected.getMessage().equals("plugin remained enabled after disable"));
+                        }
+                        driftSession.stop();
+                        require(events.equals(List.of("stage", "load", "enable", "publish", "revoke", "disable", "enable")));
+                        require(thread.getContextClassLoader() == original);
+                        events.clear();
+                        try {
+                            driftHost.bind(replacement, owner, server, description, folder, scopes);
+                            throw new AssertionError("admitted replacement over a still-enabled plugin");
+                        } catch (IllegalStateException expected) {
+                            require(expected.getMessage().contains("quarantined"));
+                        }
                         // A separate host with clean scopes still operates normally.
                         var next = host.bind(replacement, owner, server, description, folder, scopes);
                         next.start();
@@ -350,3 +375,4 @@ print("PASS owned command publication compensated after downstream failure; exac
 
 print("PASS failed host-scope revocation quarantines lifecycle admission; separate clean host remains usable.")
 print("PASS host lifecycle rejects enabled-state drift in staging or publication and retires the scope.")
+print("PASS host lifecycle quarantines a plugin that remains enabled after disable.")

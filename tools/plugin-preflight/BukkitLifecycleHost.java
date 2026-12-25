@@ -154,6 +154,8 @@ public final class BukkitLifecycleHost {
             }
             try {
                 if (Boolean.TRUE.equals(isEnabled.invoke(instance))) scoped(setEnabled, false);
+                if (Boolean.TRUE.equals(isEnabled.invoke(instance)))
+                    throw new IllegalStateException("plugin remained enabled after disable");
             } catch (ReflectiveOperationException | RuntimeException | Error disable) {
                 // The enabled bit does not prove that the disable callback finished.
                 quarantined = true;
