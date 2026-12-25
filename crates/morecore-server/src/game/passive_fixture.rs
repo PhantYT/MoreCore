@@ -755,6 +755,19 @@ impl PassiveMob {
         (start..start + limit).map(|heading| WANDER_ROUTE[heading % WANDER_ROUTE.len()])
     }
 
+    /// Select only steps the actor could execute on the intended tick.
+    pub(super) fn planned_follow_step(
+        &self,
+        owner: [f64; 3],
+        due: u64,
+        mut eligible: impl FnMut(BlockPos, BlockPos) -> bool,
+    ) -> Option<Step> {
+        self.follow_candidates(owner).into_iter().flatten().find(|&step| {
+            self.plan_step(step, due)
+                .is_ok_and(|(from, to)| eligible(from, to))
+        })
+    }
+
     /// The caller checks both floor/air columns without loading either chunk.
     pub fn plan_step(&self, step: Step, now: u64) -> Result<(BlockPos, BlockPos), &'static str> {
         if self.expired(now) {
@@ -1539,6 +1552,34 @@ mod tests {
         chicken.set_wandering(true, 500);
         assert_eq!(chicken.due_wander_step(520), Some(Step::East));
         assert_eq!(chicken.due_wander_step(2_400), None);
+    }
+
+    #[test]
+    fn regional_follow_plan_skips_tether_refusal_and_checks_due_tick_cooldown() {
+        let start = BlockPos::new(0, 4, 0);
+        let mut chicken = PassiveMob::new(42, 7, start, 100, Species::Chicken, 1);
+        let from = BlockPos::new(4, 4, 4);
+        chicken.commit_step(from, Step::South, 200);
+        let owner = [7.5, 4.0, 2.5];
+        let due = 200 + STEP_COOLDOWN;
+        assert_eq!(
+            chicken.follow_candidates(owner),
+            [Some(Step::East), Some(Step::North)]
+        );
+        assert_eq!(
+            chicken.planned_follow_step(owner, due - 1, |_, _| panic!("cooldown")),
+            None
+        );
+        let mut candidates = Vec::new();
+        assert_eq!(
+            chicken.planned_follow_step(owner, due, |from, to| {
+                candidates.push((from, to));
+                true
+            }),
+            Some(Step::North)
+        );
+        assert_eq!(candidates, [(from, BlockPos::new(4, 4, 3))]);
+        assert_eq!(chicken.feet(), from);
     }
 
     #[test]

@@ -649,11 +649,7 @@ impl Region {
             return None;
         }
         actor
-            .follow_candidates(player.pos)
-            .into_iter()
-            .flatten()
-            .find(|&step| {
-                let to = step.destination(from);
+            .planned_follow_step(player.pos, now.checked_add(1)?, |from, to| {
                 in_scope(from, to) && self.regional_step_cell_clear(to)
             })
             .map(|step| (from, step))
