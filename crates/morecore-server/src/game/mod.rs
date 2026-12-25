@@ -5221,6 +5221,115 @@ fn info_entry(p: &Player) -> PlayerInfoEntry {
 mod tests {
     use super::*;
 
+    #[test]
+    fn managed_game_reopens_forced_registry_without_loading_terrain() {
+        use super::level_io::ForcedChunksRequest;
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-game-forced-registry-{:032x}",
+            rand::random::<u128>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let properties = Properties::parse("online-mode=false\nserver-ip=127.0.0.1\n");
+        let core: CoreFile = toml::from_str("[world]\npersistent = true").unwrap();
+        let mut config = ServerConfig::from_parts(&dir, &properties, &core).unwrap();
+        config.single_region = true;
+        assert!(config.persistent_world && !config.multiworld && !config.pregen_only);
+        let config = Arc::new(config);
+
+        let boot = || {
+            let (events_tx, events_rx) = crossbeam_channel::unbounded();
+            let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+            let net = NetShared::new(
+                Arc::clone(&config),
+                events_tx.clone(),
+                StatusStatic {
+                    motd: Text::literal("test"),
+                    max_players: 0,
+                    hide_online_players: true,
+                    favicon: None,
+                },
+                access,
+            )
+            .unwrap();
+            let (shutdown, _rx) = watch::channel(false);
+            let game = Game::new(Arc::clone(&config), Arc::new(net), events_rx, shutdown, &dir).unwrap();
+            (game, events_tx)
+        };
+        fn level_io(game: &mut Game) -> &mut LevelIo {
+            &mut game.worlds[Dimension::Overworld as usize]
+                .as_mut()
+                .unwrap()
+                .storage
+                .as_mut()
+                .unwrap()
+                .1
+        }
+        fn read(game: &mut Game) -> Vec<ChunkPos> {
+            let ticket = level_io(game)
+                .try_forced_chunks(ForcedChunksRequest::Read)
+                .unwrap()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                game.tick_once(None);
+                if let Some(positions) = level_io(game).take_forced_chunks(ticket).unwrap() {
+                    return positions;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        let initial = ChunkPos::new(-8, -9);
+        let replacement = ChunkPos::new(20, -4);
+        let mut stopped = PersistentLevel::open(
+            &dir,
+            &config.flat_for(Dimension::Overworld),
+            "MoreCore",
+            config.game_mode,
+        )
+        .unwrap();
+        stopped.save_forced_chunks(&[initial]).unwrap();
+        let root = stopped.world_root().to_owned();
+        drop(stopped);
+
+        let (mut first, events) = boot();
+        assert_eq!(read(&mut first), vec![initial]);
+        let world = first.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+        assert!(!world.has_chunk(initial));
+        assert!(world.regions.iter().all(|(_, region)| region.chunks.is_empty()));
+        assert!(!root.join("region").exists());
+        assert!(
+            level_io(&mut first)
+                .try_forced_chunks(ForcedChunksRequest::Replace(vec![replacement]))
+                .unwrap()
+                .is_some()
+        );
+        // Normal Game shutdown must drain admitted storage work even if
+        // the test does not observe the registry acknowledgment itself.
+        events.send(GameEvent::Shutdown).unwrap();
+        first.run().unwrap();
+
+        let (mut second, events) = boot();
+        assert_eq!(read(&mut second), vec![replacement]);
+        let world = second.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+        assert!(!world.has_chunk(initial) && !world.has_chunk(replacement));
+        assert!(world.regions.iter().all(|(_, region)| region.chunks.is_empty()));
+        assert!(!root.join("region").exists());
+        events.send(GameEvent::Shutdown).unwrap();
+        second.run().unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_fixture_loopback_client_requests_missing_chunk_and_rejoins_after_restart() {
         native_fixture_loopback(
