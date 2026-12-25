@@ -5757,6 +5757,15 @@ mod tests {
 
     #[test]
     fn owned_distant_teleport_crosses_tick_barrier_once_or_cancels_on_leave() {
+        owned_distant_teleport_barrier(&[(false, false), (true, false)]);
+    }
+
+    #[test]
+    fn owned_distant_teleport_uses_current_target_after_region_slot_reuse() {
+        owned_distant_teleport_barrier(&[(false, true)]);
+    }
+
+    fn owned_distant_teleport_barrier(scenarios: &[(bool, bool)]) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{
             access::AccessControl,
@@ -5766,7 +5775,7 @@ mod tests {
         use morecore_data::packets::PlayS2C;
         use morecore_protocol::{Reader, packets::play::ItemStack};
 
-        for leave in [false, true] {
+        for &(leave, churn_target) in scenarios {
             let dir =
                 std::env::temp_dir().join(format!("morecore-two-phase-tp-{:032x}", rand::random::<u128>()));
             std::fs::create_dir(&dir).unwrap();
@@ -5863,6 +5872,43 @@ mod tests {
                 positions().is_empty(),
                 "destination position cannot be published in source tick"
             );
+            let rebound_target = if churn_target {
+                let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                let retired = world.regions.owner_of(target).unwrap();
+                let current = world.regions.create();
+                for offset in 1..=3 {
+                    world
+                        .regions
+                        .get_mut(current)
+                        .unwrap()
+                        .sections
+                        .add_ref(SectionPos::new(target.x + offset, target.z));
+                }
+                // Drive the same coordinator resolver used before region ticks;
+                // the held player is deliberately absent from both sides.
+                game.resolve_regions();
+                let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                assert_eq!(world.regions.owner_of(target), Some(current));
+                assert!(world.regions.get(retired).is_none());
+                let recycled = world.regions.create();
+                assert_eq!(recycled, retired);
+                let unrelated = SectionPos::new(target.x + 20, target.z);
+                world
+                    .regions
+                    .get_mut(recycled)
+                    .unwrap()
+                    .sections
+                    .add_ref(unrelated);
+                game.resolve_regions();
+                let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                assert_eq!(world.regions.owner_of(unrelated), Some(recycled));
+                assert_eq!(world.regions.owner_of(target), Some(current));
+                assert!(owners(&game).is_empty());
+                assert!(positions().is_empty());
+                Some((current, recycled, unrelated))
+            } else {
+                None
+            };
             let confirm = |id| {
                 GameEvent::Packet(
                     7,
@@ -5888,6 +5934,12 @@ mod tests {
                 assert_ne!(owner, source);
                 let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
                 assert_eq!(world.regions.owner_of(target), Some(owner));
+                if let Some((current, recycled, unrelated)) = rebound_target {
+                    assert_eq!(owner, current);
+                    assert_eq!(world.regions.owner_of(unrelated), Some(recycled));
+                    let former = world.regions.get(recycled).unwrap();
+                    assert!(former.players.is_empty() && former.chunks.is_empty());
+                }
                 let arrived = game.player(7);
                 assert_eq!(
                     (arrived.pos, arrived.profile.uuid, arrived.entity_id),
