@@ -12,7 +12,11 @@ env = {key: os.environ[key] for key in ("SystemRoot",) if key in os.environ}
 sources = {
     "org/bukkit/plugin/java/JavaPlugin.java": """
         package org.bukkit.plugin.java;
-        public class JavaPlugin { public boolean isEnabled() { return true; } }
+        public class JavaPlugin {
+            private boolean enabled = true;
+            public boolean isEnabled() { return enabled; }
+            public void setEnabled(boolean enabled) { this.enabled = enabled; }
+        }
     """,
     "org/bukkit/scheduler/BukkitTask.java": """
         package org.bukkit.scheduler;
@@ -39,6 +43,38 @@ sources = {
             static void require(boolean value) {
                 if (!value) throw new AssertionError();
             }
+            static void refusesDrift(boolean disable) {
+                var thread = Thread.currentThread();
+                var owner = new JavaPlugin();
+                var ownerLoader = owner.getClass().getClassLoader();
+                var hostLoader = new ClassLoader(ownerLoader) {};
+                var foreignLoader = new ClassLoader(ownerLoader) {};
+                var host = new PaperOwnedTickScheduler(owner);
+                var view = host.view();
+                thread.setContextClassLoader(ownerLoader);
+                view.runTask(owner, () -> {
+                    if (disable) owner.setEnabled(false);
+                    else thread.setContextClassLoader(foreignLoader);
+                });
+                var later = view.runTask(owner, () -> { throw new AssertionError("task ran after owner drift"); });
+                thread.setContextClassLoader(hostLoader);
+                try {
+                    host.tick();
+                    throw new AssertionError("scheduler accepted owner drift");
+                } catch (IllegalStateException expected) {
+                    require(expected.getMessage().contains("changed the admitted owner state"));
+                }
+                require(later.isCancelled() && thread.getContextClassLoader() == hostLoader);
+                owner.setEnabled(true);
+                thread.setContextClassLoader(ownerLoader);
+                try {
+                    host.tick();
+                    throw new AssertionError("drifted scheduler was reused");
+                } catch (IllegalStateException expected) {
+                    require(expected.getMessage().equals("Unadmitted tick"));
+                }
+            }
+
             public static void main(String[] args) {
                 var thread = Thread.currentThread();
                 var owner = new JavaPlugin();
@@ -86,7 +122,10 @@ sources = {
                 } catch (IllegalStateException expected) {
                     require(expected != exact);
                 }
+                refusesDrift(true);
+                refusesDrift(false);
                 System.out.println("PASS: owned tick snapshot, cancellation, and failure retirement.");
+                System.out.println("PASS: owned tick retires after enabled-state or context-loader drift.");
             }
         }
     """,

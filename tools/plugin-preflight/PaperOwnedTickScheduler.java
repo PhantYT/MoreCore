@@ -86,6 +86,8 @@ final class PaperOwnedTickScheduler {
                 var callback = task.callback;
                 task.callback = null;
                 callback.run();
+                if (!owner.isEnabled() || thread.getContextClassLoader() != ownerLoader)
+                    throw new IllegalStateException("Scheduled callback changed the admitted owner state");
             }
         } catch (RuntimeException | Error failure) {
             retire();
