@@ -547,12 +547,21 @@ enum OwnedTeleportFixture {
     Requested {
         id: PlayerId,
         destination: [f64; 3],
+        requester: Option<PlayerId>,
     },
     Detached {
         player: Box<Player>,
         destination: [f64; 3],
+        requester: Option<PlayerId>,
         arrive_tick: u64,
     },
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OwnedTeleportOutcome {
+    Arrived,
+    Cancelled,
 }
 
 struct RestoreJoin {
@@ -3261,15 +3270,63 @@ impl Game {
         )
     }
 
+    /// Enqueue an owned fixture request without acknowledging completed movement.
+    #[cfg(test)]
+    fn queue_owned_teleport_fixture(
+        &mut self,
+        requester: PlayerId,
+        id: PlayerId,
+        destination: [f64; 3],
+    ) -> bool {
+        if self.owned_teleport_fixture.is_some()
+            || !self.index.contains_key(&requester)
+            || !self.index.contains_key(&id)
+        {
+            return false;
+        }
+        self.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested {
+            id,
+            destination,
+            requester: Some(requester),
+        });
+        true
+    }
+
+    #[cfg(test)]
+    fn owned_teleport_result_packet(result: OwnedTeleportOutcome) -> SystemChat {
+        SystemChat {
+            content: Text::literal(match result {
+                OwnedTeleportOutcome::Arrived => "Owned teleport arrived.",
+                OwnedTeleportOutcome::Cancelled => "Owned teleport cancelled.",
+            }),
+            overlay: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn finish_owned_teleport_reply(&mut self, requester: Option<PlayerId>, result: OwnedTeleportOutcome) {
+        if let Some(id) = requester.filter(|id| self.index.contains_key(id)) {
+            let player = self.player_mut(id);
+            if !player.removed && !player.conn.is_closed() {
+                player.conn.send(&Self::owned_teleport_result_packet(result));
+            }
+        }
+    }
+
     /// Owned MT-8 fixture only. Normal commands retain their existing contract.
     /// The coordinator owns the noncopyable player across exactly one barrier.
     #[cfg(test)]
     fn detach_owned_teleport_fixture(&mut self) {
         use morecore_protocol::packets::play::ForgetChunk;
-        let Some(OwnedTeleportFixture::Requested { id, destination }) = &self.owned_teleport_fixture else {
+        let Some(OwnedTeleportFixture::Requested {
+            id,
+            destination,
+            requester,
+        }) = &self.owned_teleport_fixture
+        else {
             return;
         };
-        let (id, destination) = (*id, *destination);
+        let (id, destination, requester) = (*id, *destination, *requester);
         self.owned_teleport_fixture = None;
         if self.config.pregen_only
             || self.config.single_region
@@ -3277,12 +3334,15 @@ impl Game {
                 && (self.player_io.is_none() || !self.player_records.contains_key(&id)))
             || !destination.iter().all(|coordinate| coordinate.is_finite())
         {
+            self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
         }
         let Some(arrive_tick) = self.tick.checked_add(1) else {
+            self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
         };
         let Some(&(Dimension::Overworld, source)) = self.index.get(&id) else {
+            self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
         };
         let world = self.worlds[Dimension::Overworld as usize]
@@ -3290,6 +3350,7 @@ impl Game {
             .expect("source world");
         let target = SectionPos::of(ChunkPos::from_block_coords(destination[0], destination[2]));
         if world.regions.owner_of(target).is_none_or(|owner| owner == source) {
+            self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
         }
         let ctx = Shared {
@@ -3303,6 +3364,7 @@ impl Game {
         let region = world.regions.get_mut(source).expect("indexed source region");
         let original = &region.players[region.player_index(id).expect("indexed player")];
         if original.removed || original.conn.is_closed() || original.awaiting_teleport.is_some() {
+            self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
         }
         let mut chunks: Vec<_> = original.view.sent.iter().copied().collect();
@@ -3326,6 +3388,7 @@ impl Game {
         self.owned_teleport_fixture = Some(OwnedTeleportFixture::Detached {
             player: Box::new(player),
             destination,
+            requester,
             arrive_tick,
         });
     }
@@ -3339,6 +3402,7 @@ impl Game {
             player,
             destination,
             arrive_tick,
+            ..
         }) = &self.owned_teleport_fixture
         else {
             return;
@@ -3372,7 +3436,10 @@ impl Game {
             return;
         }
         let Some(OwnedTeleportFixture::Detached {
-            player, destination, ..
+            player,
+            destination,
+            requester,
+            ..
         }) = self.owned_teleport_fixture.take()
         else {
             unreachable!("detached fixture checked")
@@ -3418,6 +3485,7 @@ impl Game {
             z: center.z,
         });
         self.index.insert(id, (Dimension::Overworld, owner));
+        self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Arrived);
     }
 
     fn advance_regional_passive_fixtures(&mut self) {
@@ -4531,11 +4599,14 @@ impl Game {
         if matches!(&self.owned_teleport_fixture,
             Some(OwnedTeleportFixture::Detached { player, .. }) if player.id == id)
         {
-            let Some(OwnedTeleportFixture::Detached { player, .. }) = self.owned_teleport_fixture.take()
+            let Some(OwnedTeleportFixture::Detached {
+                player, requester, ..
+            }) = self.owned_teleport_fixture.take()
             else {
                 unreachable!("detached fixture checked")
             };
             self.finish_removed_player(*player, Dimension::Overworld, reason, kick);
+            self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
         }
         let Some((dim, region)) = self.index.remove(&id) else {
@@ -5871,7 +5942,11 @@ mod tests {
                 }
                 teleports
             };
-            game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested { id: 7, destination });
+            game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested {
+                id: 7,
+                destination,
+                requester: None,
+            });
             assert_eq!(owners(&game), [source]);
             assert!(
                 !game.owned_handoff_reserves_profile(uuid),
@@ -5983,6 +6058,16 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn owned_teleport_retires_source_socket_view_before_destination_packets() {
+        owned_teleport_socket_barriers(None).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owned_teleport_command_replies_only_after_arrival_or_cancellation() {
+        owned_teleport_socket_barriers(Some(OwnedTeleportOutcome::Arrived)).await;
+        owned_teleport_socket_barriers(Some(OwnedTeleportOutcome::Cancelled)).await;
+    }
+
+    async fn owned_teleport_socket_barriers(command: Option<OwnedTeleportOutcome>) {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::packets::{PlayC2S, PlayS2C};
@@ -6003,6 +6088,7 @@ mod tests {
             Spawn(i32, [f64; 3]),
             Remove(i32),
             Chunk(i32, i32),
+            CommandResult(OwnedTeleportOutcome),
         }
         fn position(reader: &mut Reader<'_>) -> [f64; 3] {
             std::array::from_fn(|_| f64::from_be_bytes(reader.bytes(8).unwrap().try_into().unwrap()))
@@ -6013,10 +6099,21 @@ mod tests {
             sender: mpsc::UnboundedSender<(&'static str, Wire)>,
         ) {
             let (mut socket, encoder, mut decoder) = connect_fixture_play(addr, name, VERSION).await.unwrap();
+            let notices = [OwnedTeleportOutcome::Arrived, OwnedTeleportOutcome::Cancelled].map(|result| {
+                (
+                    result,
+                    encode(&Game::owned_teleport_result_packet(result), VERSION).unwrap(),
+                )
+            });
             let mut scratch = [0; 8192];
             let mut loaded = false;
             loop {
                 while let Some(packet) = decoder.next_packet().unwrap() {
+                    if let Some((result, _)) = notices.iter().find(|(_, body)| body.as_slice() == &packet[..])
+                    {
+                        let _ = sender.send((name, Wire::CommandResult(*result)));
+                        continue;
+                    }
                     let mut r = Reader::new(&packet);
                     let kind = Some(r.varint().unwrap());
                     let mut reply = Vec::new();
@@ -6076,7 +6173,7 @@ mod tests {
         let net = Arc::new(
             NetShared::new(
                 config.clone(),
-                events_tx,
+                events_tx.clone(),
                 StatusStatic {
                     motd: Text::literal("test"),
                     max_players: 3,
@@ -6143,10 +6240,15 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested {
-            id: mover,
-            destination: DESTINATION,
-        });
+        if command.is_some() {
+            assert!(game.queue_owned_teleport_fixture(sourcewatch, mover, DESTINATION));
+        } else {
+            game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested {
+                id: mover,
+                destination: DESTINATION,
+                requester: None,
+            });
+        }
         game.tick_once(None);
         assert!(!game.index.contains_key(&mover));
         let departure_tick = game.tick;
@@ -6155,6 +6257,7 @@ mod tests {
         timeout(LIMIT, async {
             loop {
                 let event = seen_rx.recv().await.unwrap();
+                assert!(!matches!(event, (_, Wire::CommandResult(_))), "queue acceptance is not a wire result");
                 assert!(!matches!(event, ("mover", Wire::Position(_, pos)) if pos == DESTINATION));
                 assert!(!matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION));
                 if event == ("sourcewatch", Wire::Remove(entity)) { break }
@@ -6164,6 +6267,7 @@ mod tests {
             timeout(Duration::from_millis(40), async {
                 loop {
                     let event = seen_rx.recv().await.unwrap();
+                assert!(!matches!(event, (_, Wire::CommandResult(_))), "queue acceptance is not a wire result");
                     assert!(!matches!(event, ("mover", Wire::Position(_, pos)) if pos == DESTINATION));
                     assert!(!matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION));
                     assert_ne!(event, ("sourcewatch", Wire::Remove(entity)));
@@ -6172,6 +6276,69 @@ mod tests {
             "hold the coordinator with no destination tick"
         );
         assert_eq!(game.tick, departure_tick);
+        if command == Some(OwnedTeleportOutcome::Cancelled) {
+            events_tx
+                .send(GameEvent::Left(
+                    mover,
+                    "owned request cancelled in transit".into(),
+                ))
+                .unwrap();
+            game.tick_once(None);
+            assert_eq!(game.tick, departure_tick + 1);
+            assert!(!game.index.contains_key(&mover));
+            assert!(game.owned_teleport_fixture.is_none());
+            let mut results = Vec::new();
+            let deadline = tokio::time::Instant::now() + LIMIT;
+            while results.is_empty() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "requester never received cancellation"
+                );
+                game.tick_once(None);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                while let Ok(event) = seen_rx.try_recv() {
+                    assert!(!matches!(event, ("mover", Wire::Position(_, pos)) if pos == DESTINATION));
+                    assert!(
+                        !matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION)
+                    );
+                    if matches!(event, (_, Wire::CommandResult(_))) {
+                        results.push(event);
+                    }
+                }
+            }
+            // A repeated close and further ticks cannot complete the command again.
+            events_tx
+                .send(GameEvent::Left(mover, "second owned close".into()))
+                .unwrap();
+            for _ in 0..20 {
+                game.tick_once(None);
+                tokio::time::sleep(Duration::from_millis(2)).await;
+                while let Ok(event) = seen_rx.try_recv() {
+                    assert!(!matches!(event, ("mover", Wire::Position(_, pos)) if pos == DESTINATION));
+                    assert!(
+                        !matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION)
+                    );
+                    if matches!(event, (_, Wire::CommandResult(_))) {
+                        results.push(event);
+                    }
+                }
+            }
+            assert_eq!(
+                results,
+                [(
+                    "sourcewatch",
+                    Wire::CommandResult(OwnedTeleportOutcome::Cancelled)
+                )]
+            );
+            shutdown.send(true).unwrap();
+            timeout(Duration::from_secs(5), network).await.unwrap().unwrap();
+            for client in clients {
+                client.abort();
+            }
+            drop(game);
+            std::fs::remove_dir_all(dir).unwrap();
+            return;
+        }
         game.tick_once(None);
         assert_eq!(game.tick, departure_tick + 1);
         assert_eq!(game.index[&mover], game.index[&destwatch]);
@@ -6227,6 +6394,16 @@ mod tests {
             !arrival.contains(&("sourcewatch", Wire::Remove(entity))),
             "source removal cannot repeat"
         );
+        let replies: Vec<_> = arrival
+            .iter()
+            .copied()
+            .filter(|event| matches!(event, (_, Wire::CommandResult(_))))
+            .collect();
+        if let Some(result) = command {
+            assert_eq!(replies, [("sourcewatch", Wire::CommandResult(result))]);
+        } else {
+            assert!(replies.is_empty());
+        }
         assert!(clients.iter().all(|client| !client.is_finished()));
         shutdown.send(true).unwrap();
         timeout(Duration::from_secs(5), network).await.unwrap().unwrap();
@@ -6371,7 +6548,11 @@ mod tests {
         let owner = world.add_player(player);
         game.index.insert(7, (Dimension::Overworld, owner));
 
-        game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested { id: 7, destination });
+        game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested {
+            id: 7,
+            destination,
+            requester: None,
+        });
         game.tick_once(None);
         assert!(matches!(
             &game.owned_teleport_fixture,
