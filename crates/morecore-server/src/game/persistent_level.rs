@@ -2979,9 +2979,26 @@ fn create_owned_file_handle(path: &Path, contents: &[u8]) -> io::Result<File> {
 /// A configuration is the last import step. Do not expose a writable prefix
 /// under its final name, or overwrite a file left by another operation.
 fn publish_import_config(path: &Path, contents: &[u8]) -> io::Result<()> {
-    publish_import_file_with(path, contents, fence_import_destination, |stage, destination| {
-        fs::hard_link(stage, destination)
-    })
+    publish_import_config_after_source_check(path, contents, fence_import_destination, || Ok(()))
+}
+
+fn publish_import_config_after_source_check(
+    path: &Path,
+    contents: &[u8],
+    destination_fence: impl FnOnce(&Path) -> io::Result<()>,
+    check_source: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    publish_import_file_with(
+        path,
+        contents,
+        |dir| {
+            destination_fence(dir)?;
+            // Staging and destination sync can take time. Revalidate the source
+            // only after those steps, immediately before installing readiness.
+            check_source()
+        },
+        |stage, destination| fs::hard_link(stage, destination),
+    )
 }
 
 // Called only after the actual ready entry became visible. Do not describe a
@@ -5410,24 +5427,33 @@ fn import_selected(
                 dimension.key()
             ));
         }
-        // Standalone publication has its own source fence; grouped members defer theirs.
-        verify_import_region_set(
-            &source_region_dir,
-            &source_directory,
-            regions
-                .iter()
-                .map(|(_, path, revision)| (path.as_path(), revision))
-                .chain(
-                    sidecars
-                        .values()
-                        .map(|(path, revision)| (path.as_path(), revision)),
-                ),
+        // Grouped members defer source confirmation to group publication.
+        publish_import_config_after_source_check(
+            &destination.join("morecore.toml"),
+            config.as_bytes(),
+            fence_import_destination,
+            || {
+                verify_import_region_set(
+                    &source_region_dir,
+                    &source_directory,
+                    regions
+                        .iter()
+                        .map(|(_, path, revision)| (path.as_path(), revision))
+                        .chain(
+                            sidecars
+                                .values()
+                                .map(|(path, revision)| (path.as_path(), revision)),
+                        ),
+                )?;
+                ImportBorder::verify(&source_terrain, source_border.as_ref())?;
+                source_level
+                    .verify_standalone(&level_path)
+                    .map_err(io::Error::other)?;
+                check_terrain_import_layout(&source)?;
+                Ok(())
+            },
         )
         .map_err(|e| fmt(&e))?;
-        ImportBorder::verify(&source_terrain, source_border.as_ref()).map_err(|e| fmt(&e))?;
-        source_level.verify_standalone(&level_path)?;
-        check_terrain_import_layout(&source).map_err(|error| fmt(&error))?;
-        publish_import_config(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
         Ok(format!(
             "Imported {chunks} {} terrain chunks into {}; omitted {protochunks} known incomplete protochunks; normalized {normalized} legacy flat records from the official upgrader. Start MoreCore from that directory after manually accepting the EULA. Players, entities/POI and other dimensions were not imported.\n",
             if dimension == Dimension::Overworld {
@@ -6095,6 +6121,34 @@ mod tests {
         })
         .unwrap();
         assert_eq!(synced, [region, terrain, root]);
+    }
+
+    #[test]
+    fn standalone_import_rechecks_custom_layout_after_destination_fence() {
+        let source = Fixture::new();
+        let destination = Fixture::new();
+        let ready = destination.0.join("morecore.toml");
+        let custom = source.0.join("dimensions");
+        fs::create_dir(&custom).unwrap();
+        assert!(check_terrain_import_layout(&source.0).unwrap());
+
+        let result = publish_import_config_after_source_check(
+            &ready,
+            b"[world]\npersistent = true\n",
+            |dir| {
+                assert!(!ready.exists());
+                fence_import_destination(dir)?;
+                fs::write(custom.join("new-dimension-data"), b"keep original")
+            },
+            || check_terrain_import_layout(&source.0).map(|_| ()),
+        );
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::InvalidData));
+        assert!(!ready.exists());
+        assert_eq!(fs::read_dir(&destination.0).unwrap().count(), 0);
+        assert_eq!(
+            fs::read(custom.join("new-dimension-data")).unwrap(),
+            b"keep original"
+        );
     }
 
     #[test]
