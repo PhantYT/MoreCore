@@ -196,6 +196,84 @@ impl OwnedJava {
     }
 }
 
+/// A single owner for all post-bootstrap subprocess I/O. The game gets
+/// only a bounded sender for typed, fixed ping requests.
+pub(crate) struct OwnedJavaWorker {
+    request: std::sync::mpsc::SyncSender<u64>,
+    state: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+impl OwnedJavaWorker {
+    pub(crate) fn start(
+        mut fixture: OwnedJava,
+        reply: impl Fn(Arc<AtomicBool>, u64, bool) + Send + 'static,
+    ) -> Result<Self, String> {
+        let state = fixture.active();
+        let epoch = Arc::clone(&state);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stopping);
+        let (request, work) = std::sync::mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name("morecore-owned-java-worker".into())
+            .spawn(move || {
+                while !cancelled.load(Ordering::Acquire) {
+                    let ticket = match work.recv_timeout(Duration::from_millis(100)) {
+                        Ok(ticket) => ticket,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    if cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let outcome = fixture.exchange("COMMAND ping", "OK COMMAND pong");
+                    if !cancelled.load(Ordering::Acquire) {
+                        reply(Arc::clone(&epoch), ticket, outcome.is_ok());
+                    }
+                    outcome?;
+                }
+                fixture.stop()
+            })
+            .map_err(|error| format!("cannot start owned Java request worker: {error}"))?;
+        Ok(Self {
+            request,
+            state,
+            stopping,
+            thread: Some(thread),
+        })
+    }
+
+    pub(crate) fn active(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.state)
+    }
+
+    pub(crate) fn requester(&self) -> impl Fn(u64) -> bool + Send + Sync + 'static {
+        let queue = self.request.clone();
+        let cancelled = Arc::clone(&self.stopping);
+        move |ticket| !cancelled.load(Ordering::Acquire) && queue.try_send(ticket).is_ok()
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        self.stopping.store(true, Ordering::Release);
+        self.thread.take().map_or(Ok(()), |thread| {
+            thread
+                .join()
+                .map_err(|_| "owned Java request worker panicked".to_owned())?
+        })
+    }
+
+    pub(crate) fn stop(mut self) -> Result<(), String> {
+        self.finish()
+    }
+}
+
+impl Drop for OwnedJavaWorker {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
 impl Drop for OwnedJava {
     fn drop(&mut self) {
         self.state.store(false, Ordering::Release);
@@ -254,5 +332,30 @@ mod tests {
         assert!(second.active().load(Ordering::Acquire));
         second.stop().unwrap();
         assert!(!second_dir.exists());
+    }
+
+    #[test]
+    #[ignore = "requires an explicit local JDK java executable"]
+    fn owned_java_ping_worker_runs_fixed_command_and_stops() {
+        let java = std::env::var_os("MORECORE_TEST_OWNED_JAVA").unwrap();
+        let java = OwnedJava::start(Path::new(&java)).unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = OwnedJavaWorker::start(java, move |epoch, ticket, success| {
+            send.send((epoch, ticket, success)).unwrap();
+        })
+        .unwrap();
+        let epoch = worker.active();
+        let request = worker.requester();
+        assert!(request(42));
+        let (observed, ticket, success) = receive.recv_timeout(LIMIT).unwrap();
+        assert!(Arc::ptr_eq(&observed, &epoch));
+        assert_eq!((ticket, success), (42, true));
+        worker.stop().unwrap();
+        assert!(!request(43));
+        assert!(!epoch.load(Ordering::Acquire));
+        assert!(matches!(
+            receive.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
     }
 }

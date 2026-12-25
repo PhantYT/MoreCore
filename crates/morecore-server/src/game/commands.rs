@@ -5737,6 +5737,13 @@ pub(super) fn run_measured(
             })
             .expect("fixture command capture capacity");
     }
+    // A fixed local console route, never exposed in a player's command tree.
+    if src == Source::Console && label == "morecore" && args.as_slice() == ["owned-java-ping"] {
+        if let Err(message) = g.request_owned_java_ping() {
+            error(g, src, Text::literal(message));
+        }
+        return;
+    }
     // Give the local console a useful readiness diagnostic, but don't
     // advertise the absent route to clients or start a worker.
     if label == "vault-info" && src == Source::Console && !g.pinned_vault_active() {

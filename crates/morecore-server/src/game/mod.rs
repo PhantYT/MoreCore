@@ -175,6 +175,7 @@ pub enum GameEvent {
     /// A console command line.
     Console(String),
     PinnedVaultInfo(commands::Source, Option<String>),
+    OwnedJavaPong(Arc<std::sync::atomic::AtomicBool>, u64, bool),
     Access(Box<crate::net::access::AccessResult>),
     Shutdown,
 }
@@ -977,7 +978,7 @@ pub struct Game {
     snowball: Option<snowball_flight::LocalSnowball>,
     snowball_ready_tick: u64,
     passive_chicken: actor_bindings::ActorSlots<passive_fixture::PassiveMob, 1>,
-    owned_java_fixture: Option<Arc<std::sync::atomic::AtomicBool>>,
+    owned_java_fixture: Option<OwnedJavaRoute>,
     pinned_vault: Option<PinnedVaultRoute>,
     passive_stand: Option<stand_fixture::Stand>,
     boss_bars: bossbar::BossBars,
@@ -991,6 +992,53 @@ pub struct Game {
     /// Initial mode of future sessions, settable only when no world is saved.
     join_game_mode: morecore_types::GameMode,
     advance_day_time: bool,
+}
+
+struct OwnedJavaRoute {
+    epoch: Arc<std::sync::atomic::AtomicBool>,
+    send: Box<dyn Fn(u64) -> bool + Send + Sync>,
+    last_ticket: u64,
+    pending: Option<(u64, Instant)>,
+}
+
+impl OwnedJavaRoute {
+    fn take_current(
+        &mut self,
+        epoch: &Arc<std::sync::atomic::AtomicBool>,
+        ticket: u64,
+        now: Instant,
+    ) -> bool {
+        let Some((pending, deadline)) = self.pending else {
+            return false;
+        };
+        if !Arc::ptr_eq(&self.epoch, epoch) || pending != ticket {
+            return false;
+        }
+        self.pending = None;
+        now < deadline
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn owned_java_reply_consumes_only_current_worker_ticket_once() {
+    use std::sync::atomic::AtomicBool;
+    let now = Instant::now();
+    let epoch = Arc::new(AtomicBool::new(true));
+    let retired = Arc::new(AtomicBool::new(false));
+    let mut route = OwnedJavaRoute {
+        epoch: Arc::clone(&epoch),
+        send: Box::new(|_| true),
+        last_ticket: 3,
+        pending: Some((3, now + Duration::from_secs(1))),
+    };
+    assert!(!route.take_current(&retired, 3, now));
+    assert!(!route.take_current(&epoch, 2, now));
+    assert!(route.take_current(&epoch, 3, now));
+    assert!(!route.take_current(&epoch, 3, now));
+    route.pending = Some((4, now));
+    assert!(!route.take_current(&epoch, 4, now));
+    assert!(route.pending.is_none());
 }
 
 struct PinnedVaultRoute {
@@ -1013,14 +1061,64 @@ impl Game {
             .is_some_and(|route| route.active.load(std::sync::atomic::Ordering::Acquire))
     }
 
-    pub fn set_owned_java_fixture(&mut self, state: Arc<std::sync::atomic::AtomicBool>) {
-        self.owned_java_fixture = Some(state);
+    pub fn set_owned_java_fixture(
+        &mut self,
+        epoch: Arc<std::sync::atomic::AtomicBool>,
+        send: Box<dyn Fn(u64) -> bool + Send + Sync>,
+    ) {
+        self.owned_java_fixture = Some(OwnedJavaRoute {
+            epoch,
+            send,
+            last_ticket: 0,
+            pending: None,
+        });
     }
 
     fn owned_java_fixture_active(&self) -> bool {
         self.owned_java_fixture
             .as_ref()
-            .is_some_and(|state| state.load(std::sync::atomic::Ordering::Acquire))
+            .is_some_and(|route| route.epoch.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    fn request_owned_java_ping(&mut self) -> Result<(), &'static str> {
+        if self.stopping || !self.owned_java_fixture_active() {
+            return Err("Owned Java fixture is not available.");
+        }
+        let route = self.owned_java_fixture.as_mut().expect("checked route");
+        let now = Instant::now();
+        if route.pending.is_some_and(|(_, deadline)| now < deadline) {
+            return Err("Owned Java fixture is busy.");
+        }
+        route.pending = None;
+        let ticket = route
+            .last_ticket
+            .checked_add(1)
+            .ok_or("Owned Java ticket range exhausted.")?;
+        if !(route.send)(ticket) {
+            return Err("Owned Java fixture is busy or unavailable.");
+        }
+        route.last_ticket = ticket;
+        route.pending = Some((ticket, now + Duration::from_secs(16)));
+        Ok(())
+    }
+
+    fn complete_owned_java_ping(
+        &mut self,
+        epoch: &Arc<std::sync::atomic::AtomicBool>,
+        ticket: u64,
+        success: bool,
+    ) {
+        let Some(route) = &mut self.owned_java_fixture else {
+            return;
+        };
+        if self.stopping || !route.take_current(epoch, ticket, Instant::now()) {
+            return;
+        }
+        if success && epoch.load(std::sync::atomic::Ordering::Acquire) {
+            tracing::info!("Owned Java: pong");
+        } else if !success {
+            tracing::warn!("Owned Java fixture did not answer.");
+        }
     }
 
     pub fn new(
@@ -2951,6 +3049,9 @@ impl Game {
                 GameEvent::Console(line) => commands::run(self, commands::Source::Console, &line),
                 GameEvent::PinnedVaultInfo(source, response) => {
                     commands::pinned_vault_reply(self, source, response)
+                }
+                GameEvent::OwnedJavaPong(epoch, ticket, success) => {
+                    self.complete_owned_java_ping(&epoch, ticket, success);
                 }
                 GameEvent::Access(result) => self.access_changed(*result),
                 GameEvent::Shutdown => self.stopping = true,

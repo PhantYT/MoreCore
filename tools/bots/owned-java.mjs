@@ -64,17 +64,38 @@ async function phase (label, optIn, choice, bind = '127.0.0.1') {
   viewer = openClient(port, '1.21.11', name)
   let hasTerrain = false
   const replies = []
+  const commandTrees = []
+  viewer.client.on('declare_commands', packet => commandTrees.push(JSON.stringify(packet)))
   viewer.client.on('map_chunk', () => { hasTerrain = true })
   viewer.client.on('system_chat', packet => replies.push(JSON.stringify(packet)))
   await until(() => hasTerrain)
   viewer.client.chat('/plugins')
   const expected = optIn ? 'Owned Java lifecycle fixture active: OwnedLifecycle' : 'Java/Paper plugin bridge is not implemented'
   await until(() => replies.some(r => r.includes(expected) && r.includes('Loaded plugins (0)')))
+  // The operator sees the normal MoreCore command, but never the local fixture's ping.
+  await until(() => commandTrees.some(tree => tree.includes('"morecore"')))
+  assert.ok(commandTrees.every(tree => !tree.includes('owned-java-ping')))
+  const pong = () => lines.filter(line => line.includes('Owned Java: pong'))
+  const unavailable = () => lines.filter(line => line.includes('Owned Java fixture is not available.'))
+  const before = replies.length
+  // Send an ordinary Play command even though the fixture route is absent from completion.
+  viewer.client.chat('/morecore owned-java-ping')
+  await until(() => replies.slice(before).some(reply => reply.includes('Usage: /morecore pregen')))
+  assert.equal(pong().length, 0)
+  assert.equal(unavailable().length, 0)
+
+  child.stdin.write('morecore owned-java-ping\n')
+  await until(() => optIn ? pong().length >= 1 : unavailable().length >= 1)
+  assert.equal(pong().length, optIn ? 1 : 0)
+  assert.equal(unavailable().length, optIn ? 0 : 1)
   child.stdin.end('stop\n')
   await until(() => finished, true)
   assert.deepEqual(await done, { code: 0, signal: null })
   assert.equal(lines.some(l => l.includes('Owned Java archive enabled')), optIn)
   assert.equal(lines.some(l => l.includes('Owned Java archive disabled')), optIn)
+  assert.equal(pong().length, optIn ? 1 : 0, 'exactly one console pong only when enabled')
+  assert.equal(unavailable().length, optIn ? 0 : 1)
+  assert.ok(replies.every(reply => !reply.includes('Owned Java: pong')))
   if (!viewer.ended) viewer.client.end()
 }
 
@@ -84,6 +105,7 @@ try {
   await phase('non-loopback', true, resolve(java), '0.0.0.0')
   await phase('owned enabled', true, resolve(java))
   console.log('PASS owned Java runtime: default off, refused invalid/non-loopback, visible with local client, disabled cleanly.')
+  console.log('PASS owned Java console ping: default off, absent from player tree and route, exact one local pong, clean stop.')
 } finally {
   if (viewer && !viewer.ended) viewer.client.end()
   if (child && !finished) {

@@ -589,11 +589,15 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
             if !config.bind.ip().is_loopback() {
                 return Err("owned Java fixture requires an explicit loopback bind".into());
             }
-            owned_java::OwnedJava::start(Path::new(&java))
+            let fixture = owned_java::OwnedJava::start(Path::new(&java))?;
+            let replies = events_tx.clone();
+            owned_java::OwnedJavaWorker::start(fixture, move |epoch, ticket, success| {
+                let _ = replies.send(GameEvent::OwnedJavaPong(epoch, ticket, success));
+            })
         })
         .transpose()?;
     if let Some(java) = &owned_java {
-        game.set_owned_java_fixture(java.active());
+        game.set_owned_java_fixture(java.active(), Box::new(java.requester()));
         tracing::info!("Owned Java archive enabled (experimental fixture; Bukkit not enabled)");
     }
     let pinned_vault = std::env::var_os("MORECORE_PINNED_VAULT_DIR")
