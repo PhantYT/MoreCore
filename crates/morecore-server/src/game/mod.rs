@@ -170,6 +170,13 @@ pub struct JoinRequest {
 pub enum GameEvent {
     Join(Box<JoinRequest>),
     Packet(PlayerId, command_timing::QueuedPacket),
+    /// Private one-shot intake for the owned loopback matrix; never decoded from the network.
+    #[cfg(test)]
+    OwnedTeleport {
+        requester: PlayerId,
+        subject: PlayerId,
+        destination: [f64; 3],
+    },
     /// The connection ended (reason for the log).
     Left(PlayerId, String),
     /// A console command line.
@@ -555,6 +562,14 @@ enum OwnedTeleportFixture {
         requester: Option<PlayerId>,
         arrive_tick: u64,
     },
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct OwnedTeleportIngress {
+    requester: (PlayerId, u128),
+    subject: (PlayerId, u128),
+    destination: [f64; 3],
 }
 
 #[cfg(test)]
@@ -965,6 +980,8 @@ pub struct Game {
     #[cfg(test)]
     owned_teleport_fixture: Option<OwnedTeleportFixture>,
     #[cfg(test)]
+    owned_teleport_ingress: Option<OwnedTeleportIngress>,
+    #[cfg(test)]
     tick_regional_passive_fixtures: bool,
     #[cfg(test)]
     owned_command_ingress: Option<crossbeam_channel::Sender<OwnedFixtureIngress>>,
@@ -1211,6 +1228,8 @@ impl Game {
             inject_region_tick_fault: None,
             #[cfg(test)]
             owned_teleport_fixture: None,
+            #[cfg(test)]
+            owned_teleport_ingress: None,
             #[cfg(test)]
             tick_regional_passive_fixtures: false,
             #[cfg(test)]
@@ -3054,6 +3073,14 @@ impl Game {
                         self.player_mut(id).inbox.push_back(packet);
                     }
                 }
+                #[cfg(test)]
+                GameEvent::OwnedTeleport {
+                    requester,
+                    subject,
+                    destination,
+                } => {
+                    self.handle_owned_teleport_ingress(requester, subject, destination);
+                }
                 GameEvent::Left(id, reason) => self.remove_player(id, &reason, None),
                 GameEvent::Console(line) => commands::run(self, commands::Source::Console, &line),
                 GameEvent::PinnedVaultInfo(source, response) => {
@@ -3268,6 +3295,73 @@ impl Game {
             &self.owned_teleport_fixture,
             Some(OwnedTeleportFixture::Detached { player, .. }) if player.profile.uuid == uuid
         )
+    }
+
+    #[cfg(test)]
+    fn owned_teleport_session(&self, id: PlayerId, operator: bool) -> Option<(PlayerId, u128)> {
+        let &(Dimension::Overworld, _) = self.index.get(&id)? else {
+            return None;
+        };
+        let player = self.player(id);
+        (!player.removed
+            && !player.conn.is_closed()
+            && player.address.to_canonical().is_loopback()
+            && (!operator
+                || (player.op_level >= 4 && self.net.access.operator_level(player.profile.uuid) >= 4)))
+            .then_some((id, player.profile.uuid))
+    }
+
+    /// The harness grants one exact local operator/subject pair and one target.
+    /// No normal command or decoded packet can construct this intake.
+    #[cfg(test)]
+    fn arm_owned_teleport_ingress(
+        &mut self,
+        requester: PlayerId,
+        subject: PlayerId,
+        destination: [f64; 3],
+    ) -> bool {
+        if self.owned_teleport_ingress.is_some()
+            || self.owned_teleport_fixture.is_some()
+            || self.config.persistent_world
+            || self.config.single_region
+            || self.config.pregen_only
+            || !destination.iter().all(|coordinate| coordinate.is_finite())
+        {
+            return false;
+        }
+        let Some(requester) = self.owned_teleport_session(requester, true) else {
+            return false;
+        };
+        let Some(subject) = self.owned_teleport_session(subject, false) else {
+            return false;
+        };
+        self.owned_teleport_ingress = Some(OwnedTeleportIngress {
+            requester,
+            subject,
+            destination,
+        });
+        true
+    }
+
+    #[cfg(test)]
+    fn handle_owned_teleport_ingress(
+        &mut self,
+        requester: PlayerId,
+        subject: PlayerId,
+        destination: [f64; 3],
+    ) {
+        let Some(grant) = self.owned_teleport_ingress else {
+            return;
+        };
+        if grant.requester.0 != requester || grant.subject.0 != subject || grant.destination != destination {
+            return;
+        }
+        self.owned_teleport_ingress = None;
+        if self.owned_teleport_session(requester, true) == Some(grant.requester)
+            && self.owned_teleport_session(subject, false) == Some(grant.subject)
+        {
+            self.queue_owned_teleport_fixture(requester, subject, destination);
+        }
     }
 
     /// Enqueue an owned fixture request without acknowledging completed movement.
@@ -6235,6 +6329,16 @@ mod tests {
         config.single_region = false;
         let config = Arc::new(config);
         let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        if command.is_some() {
+            let uuid = crate::profile::uuid_string(GameProfile::offline("sourcewatch").uuid);
+            std::fs::write(
+                dir.join("ops.json"),
+                format!(
+                    r#"[{{"uuid":"{uuid}","name":"sourcewatch","level":4,"bypassesPlayerLimit":false}}]"#
+                ),
+            )
+            .unwrap();
+        }
         let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
         let net = Arc::new(
             NetShared::new(
@@ -6307,7 +6411,20 @@ mod tests {
         }
 
         if command.is_some() {
-            assert!(game.queue_owned_teleport_fixture(sourcewatch, mover, DESTINATION));
+            let request = || GameEvent::OwnedTeleport {
+                requester: sourcewatch,
+                subject: mover,
+                destination: DESTINATION,
+            };
+            // The identical private event has no action until this matrix
+            // explicitly authorizes its exact ordinary-access session pair.
+            events_tx.send(request()).unwrap();
+            game.tick_once(None);
+            assert!(game.owned_teleport_fixture.is_none());
+            assert_eq!(game.index[&mover].1, source_owner);
+            assert!(!game.arm_owned_teleport_ingress(destwatch, mover, DESTINATION));
+            assert!(game.arm_owned_teleport_ingress(sourcewatch, mover, DESTINATION));
+            events_tx.send(request()).unwrap();
         } else {
             game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested {
                 id: mover,
@@ -6317,6 +6434,7 @@ mod tests {
         }
         game.tick_once(None);
         assert!(!game.index.contains_key(&mover));
+        assert!(game.owned_teleport_ingress.is_none());
         let departure_tick = game.tick;
         // Hold the real game at the retirement barrier until the source client
         // has read its removal. Later destination processing cannot cause it.
