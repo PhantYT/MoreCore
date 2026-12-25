@@ -519,11 +519,16 @@ fn forget_viewers<const MEASURE: bool>(
 /// In the opposite-side-driven branch, many dense audiences iterate this same side.
 /// Compact once instead of repeatedly walking the hash table's buckets. A one-player
 /// split needs no allocation, and sparse audiences still use direct index lookups.
-fn forget_split_ground_item_viewers(
-    items: &mut [GroundItem],
+fn forget_split_ground_item_viewers<'a>(
+    items: impl IntoIterator<Item = &'a mut GroundItem>,
     players: &mut [Player],
     other_index: &FxHashMap<PlayerId, usize>,
 ) {
+    // A chunk-only split side has no observers to revoke. Do not visit
+    // item payloads or their audience sets when there is no opposite player.
+    if other_index.is_empty() {
+        return;
+    }
     let mut audience = SplitAudience::new(other_index);
     for item in items {
         let entity_id = item.entity_id;
@@ -4046,6 +4051,14 @@ mod tests {
         record_idle_activity(&mut last, 1, || later);
         assert_eq!(last, later);
         assert!(later.saturating_duration_since(last) < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn ground_item_split_with_no_opposite_players_never_visits_payloads() {
+        let no_item_visits = std::iter::from_fn(|| -> Option<&'static mut GroundItem> {
+            panic!("a chunk-only split side cannot hold an opposite viewer")
+        });
+        forget_split_ground_item_viewers(no_item_visits, &mut [], &FxHashMap::default());
     }
 
     #[test]
