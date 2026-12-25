@@ -14,7 +14,7 @@ use std::sync::{
 };
 
 use morecore_data::BlockState;
-use morecore_types::{BlockPos, ChunkPos, Dimension};
+use morecore_types::{BlockPos, ChunkPos, Dimension, ProtocolVersion};
 use morecore_world::{Chunk, FlatGenerator, FlatSettings, StateInfo, block_light, palette::View};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -1188,7 +1188,12 @@ impl Chunks {
 
     /// Finds the nearest safe portal cell in loaded chunks only. The horizontal search is
     /// capped to 16 blocks and examines at most a 3×3 chunk window, never loading terrain.
-    pub(super) fn nether_portal_exit_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+    pub(super) fn nether_portal_exit_near(
+        &self,
+        center: BlockPos,
+        radius: i32,
+        version: ProtocolVersion,
+    ) -> Option<BlockPos> {
         const BORDER: i32 = 29_999_984;
         if radius < 0 {
             return None;
@@ -1210,7 +1215,10 @@ impl Chunks {
                     continue;
                 };
                 for &p in &holder.nether_portals {
-                    if !(x_min..=x_max).contains(&p.x) || !(z_min..=z_max).contains(&p.z) {
+                    if !(x_min..=x_max).contains(&p.x)
+                        || !(z_min..=z_max).contains(&p.z)
+                        || (version == ProtocolVersion::V1_16_5 && !(0..=254).contains(&p.y))
+                    {
                         continue;
                     }
                     let h2 =
@@ -2276,7 +2284,10 @@ mod tests {
         let portal_z = BlockState::parse("nether_portal[axis=z]").unwrap();
         let obsidian = BlockState::default_of("obsidian").unwrap();
         let stone = BlockState::default_of("stone").unwrap();
-        assert_eq!(chunks.nether_portal_exit_near(center, 16), None);
+        assert_eq!(
+            chunks.nether_portal_exit_near(center, 16, ProtocolVersion::V1_21_11),
+            None
+        );
         for p in [west, east] {
             assert!(chunks.load(p.chunk(), 0, &w));
             assert!(chunks.map[&p.chunk()].nether_portals.is_empty());
@@ -2284,20 +2295,63 @@ mod tests {
             chunks.set_block(p, portal_x).unwrap();
             chunks.set_block(p.offset(0, 1, 0), portal_z).unwrap();
         }
-        assert_eq!(chunks.nether_portal_exit_near(center, 1), Some(west));
+        assert_eq!(
+            chunks.nether_portal_exit_near(center, 1, ProtocolVersion::V1_21_11),
+            Some(west)
+        );
         chunks.set_block(west.offset(0, 1, 0), stone).unwrap();
-        assert_eq!(chunks.nether_portal_exit_near(center, 1), Some(east));
+        assert_eq!(
+            chunks.nether_portal_exit_near(center, 1, ProtocolVersion::V1_21_11),
+            Some(east)
+        );
         chunks.set_block(east.offset(0, -1, 0), BlockState::AIR).unwrap();
-        assert_eq!(chunks.nether_portal_exit_near(center, 16), None);
+        assert_eq!(
+            chunks.nether_portal_exit_near(center, 16, ProtocolVersion::V1_21_11),
+            None
+        );
         chunks.set_block(west.offset(0, 1, 0), BlockState::AIR).unwrap();
-        assert_eq!(chunks.nether_portal_exit_near(center, 1), Some(west));
+        assert_eq!(
+            chunks.nether_portal_exit_near(center, 1, ProtocolVersion::V1_21_11),
+            Some(west)
+        );
         chunks.set_block(west, BlockState::AIR).unwrap();
         assert!(!chunks.map[&west.chunk()].nether_portals.contains(&west));
-        assert_eq!(chunks.nether_portal_exit_near(center, 16), None);
-        assert_eq!(chunks.nether_portal_exit_near(center, -1), None);
         assert_eq!(
-            chunks.nether_portal_exit_near(BlockPos::new(i32::MIN, 4, 0), 16),
+            chunks.nether_portal_exit_near(center, 16, ProtocolVersion::V1_21_11),
             None
+        );
+        assert_eq!(
+            chunks.nether_portal_exit_near(center, -1, ProtocolVersion::V1_21_11),
+            None
+        );
+        assert_eq!(
+            chunks.nether_portal_exit_near(BlockPos::new(i32::MIN, 4, 0), 16, ProtocolVersion::V1_21_11),
+            None
+        );
+    }
+
+    #[test]
+    fn legacy_portal_search_chooses_nearest_usable_exit_in_same_region() {
+        let w = world();
+        let mut chunks = Chunks::default();
+        let high = BlockPos::new(1, 255, 1);
+        let low = high.offset(0, -1, 0);
+        let portal = BlockState::default_of("nether_portal").unwrap();
+        let base = BlockState::default_of("obsidian").unwrap();
+        assert!(chunks.load(high.chunk(), 0, &w));
+        chunks.set_block(low.offset(0, -1, 0), base).unwrap();
+        chunks.set_block(low, portal).unwrap();
+        // Separate X coordinates keep each portal's solid floor below it.
+        let high = high.offset(1, 0, 0);
+        chunks.set_block(high.offset(0, -1, 0), base).unwrap();
+        chunks.set_block(high, portal).unwrap();
+        assert_eq!(
+            chunks.nether_portal_exit_near(high, 2, ProtocolVersion::V1_21_11),
+            Some(high)
+        );
+        assert_eq!(
+            chunks.nether_portal_exit_near(high, 2, ProtocolVersion::V1_16_5),
+            Some(low)
         );
     }
 
@@ -2313,18 +2367,30 @@ mod tests {
         let w = WorldInfo::flat_overworld(flat);
         let mut generated = Chunks::default();
         assert!(generated.load(p.chunk(), 0, &w));
-        assert_eq!(generated.nether_portal_exit_near(p, 0), Some(p));
+        assert_eq!(
+            generated.nether_portal_exit_near(p, 0, ProtocolVersion::V1_21_11),
+            Some(p)
+        );
         assert_eq!(generated.unload_unused(UNLOAD_DELAY_TICKS), vec![p.chunk()]);
-        assert_eq!(generated.nether_portal_exit_near(p, i32::MAX), None);
+        assert_eq!(
+            generated.nether_portal_exit_near(p, i32::MAX, ProtocolVersion::V1_21_11),
+            None
+        );
 
         let mut chunk = world().generator.generate(p.chunk());
         chunk.set_block(p.x & 15, p.y, p.z & 15, portal).unwrap();
         chunk.compact();
         let mut restored = Chunks::default();
         assert!(restored.insert_stored(StoredChunk::new(chunk), 0));
-        assert_eq!(restored.nether_portal_exit_near(p, 0), Some(p));
+        assert_eq!(
+            restored.nether_portal_exit_near(p, 0, ProtocolVersion::V1_21_11),
+            Some(p)
+        );
         let distant = p.offset(17, 0, 0);
-        assert_eq!(restored.nether_portal_exit_near(distant, i32::MAX), None);
+        assert_eq!(
+            restored.nether_portal_exit_near(distant, i32::MAX, ProtocolVersion::V1_21_11),
+            None
+        );
     }
 
     #[test]

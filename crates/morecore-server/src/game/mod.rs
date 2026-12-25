@@ -711,8 +711,7 @@ impl WorldRuntime {
             .iter()
             .flatten()
             .filter_map(|&id| self.regions.get(id))
-            .filter_map(|r| r.chunks.nether_portal_exit_near(center, RADIUS))
-            .filter(|pos| version != ProtocolVersion::V1_16_5 || (0..=254).contains(&pos.y))
+            .filter_map(|r| r.chunks.nether_portal_exit_near(center, RADIUS, version))
             .min_by_key(|pos| {
                 let dx = i64::from(pos.x) - i64::from(center.x);
                 let dy = i64::from(pos.y) - i64::from(center.y);
