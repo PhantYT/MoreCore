@@ -104,6 +104,14 @@ impl Pair {
         known.then_some(false)
     }
 
+    /// The caller attests the live observer hold; this samples only its
+    /// directed output and never admits power from the front of the piston.
+    pub(in crate::game) fn observer_pulse(self, neighbors: [Option<BlockState>; 6]) -> bool {
+        Direction::ALL.into_iter().zip(neighbors).any(|(side, source)| {
+            side != self.facing && source.and_then(super::observer_state::output) == Some(side.opposite())
+        })
+    }
+
     pub(in crate::game) fn extend(
         self,
         base: BlockState,
@@ -369,6 +377,37 @@ mod tests {
         ];
         for (direct, comparator, expected) in cases {
             assert_eq!(combine_sampled_power(direct, comparator), expected);
+        }
+    }
+
+    #[test]
+    fn exact_piston_observer_pulse_requires_directed_output_and_never_uses_front() {
+        let base = BlockPos::new(8, 64, 8);
+        let pair = Pair::new(
+            base,
+            BlockState::parse("piston[facing=north,extended=false]").unwrap(),
+            0,
+            255,
+            false,
+        )
+        .unwrap();
+        for side in Direction::ALL {
+            for output in Direction::ALL {
+                let active = BlockState::parse(&format!(
+                    "observer[facing={},powered=true]",
+                    output.opposite().name()
+                ))
+                .unwrap();
+                for powered in [false, true] {
+                    let mut neighbors = [None; 6];
+                    neighbors[side.id() as usize] =
+                        active.with("powered", if powered { "true" } else { "false" });
+                    assert_eq!(
+                        pair.observer_pulse(neighbors),
+                        powered && side != pair.facing && output == side.opposite()
+                    );
+                }
+            }
         }
     }
 

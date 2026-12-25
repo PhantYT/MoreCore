@@ -3802,11 +3802,16 @@ impl Region {
         candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
         candidates.dedup();
         for pos in candidates {
-            self.try_arm_empty_piston(ctx, pos);
+            self.try_arm_empty_piston(ctx, pos, false);
         }
     }
 
-    fn piston_power(&self, ctx: &Shared<'_>, pair: block::piston_stroke::Pair) -> Option<bool> {
+    fn piston_power(
+        &self,
+        ctx: &Shared<'_>,
+        pair: block::piston_stroke::Pair,
+        extension: block::piston_stroke::Extension,
+    ) -> Option<bool> {
         let read = |pos| self.chunks.loaded_terrain_block(pos);
         let direct = pair.power(
             ctx.config.experimental_pressure_plates,
@@ -3815,23 +3820,41 @@ impl Region {
             ctx.config.experimental_redstone_torches,
             read,
         );
-        if direct == Some(true) || !ctx.config.experimental_comparators {
+        if direct == Some(true) {
             return direct;
         }
-        let adjacent = Direction::ALL.map(|side| {
+        let allow_observers = matches!(extension, block::piston_stroke::Extension::Empty)
+            && ctx.config.experimental_direct_redstone
+            && ctx.config.experimental_observer_pulses
+            && ctx.world.dimension == morecore_types::Dimension::Overworld
+            && block::observer_state::interior_receiver(pair.base);
+        if !allow_observers && !ctx.config.experimental_comparators {
+            return direct;
+        }
+        let mut adjacent = Direction::ALL.map(|side| {
             if side == pair.facing {
                 Some(BlockState::AIR)
             } else {
                 read(pair.base.relative(side))
             }
         });
-        block::piston_stroke::combine_sampled_power(
-            direct,
-            self.direct_comparator_power(ctx, pair.base, adjacent),
-        )
+        if allow_observers
+            && self.admit_direct_observer_inputs(ctx, pair.base, &mut adjacent)
+            && pair.observer_pulse(adjacent)
+        {
+            return Some(true);
+        }
+        if ctx.config.experimental_comparators {
+            block::piston_stroke::combine_sampled_power(
+                direct,
+                self.direct_comparator_power(ctx, pair.base, adjacent),
+            )
+        } else {
+            direct
+        }
     }
 
-    fn try_arm_empty_piston(&mut self, ctx: &Shared<'_>, pos: BlockPos) {
+    fn try_arm_empty_piston(&mut self, ctx: &Shared<'_>, pos: BlockPos, observer_only: bool) {
         use block::piston_stroke::Pair;
         if !self.may_use(pos.chunk()) || self.pistons.contains(pos) {
             return;
@@ -3854,7 +3877,9 @@ impl Region {
         else {
             return;
         };
-        if self.piston_power(ctx, pair) != Some(true) {
+        if (observer_only && !matches!(extension, block::piston_stroke::Extension::Empty))
+            || self.piston_power(ctx, pair, extension) != Some(true)
+        {
             return;
         }
         let _ = self
@@ -3918,7 +3943,7 @@ impl Region {
                         self.retire_piston(stroke);
                         continue;
                     };
-                    if self.piston_power(ctx, pair) != Some(true) {
+                    if self.piston_power(ctx, pair, stroke.extension) != Some(true) {
                         self.retire_piston(stroke);
                         continue;
                     }
@@ -3951,7 +3976,7 @@ impl Region {
                         self.retire_piston(stroke);
                         continue;
                     };
-                    if self.piston_power(ctx, pair) != Some(false) {
+                    if self.piston_power(ctx, pair, stroke.extension) != Some(false) {
                         stroke.phase = Phase::Extended { due: None };
                     } else {
                         let deadline = due.unwrap_or_else(|| ctx.tick.saturating_add(1));
@@ -4270,7 +4295,7 @@ impl Region {
                 } else if ctx.config.experimental_empty_pistons
                     && matches!(state.block().name, "piston" | "sticky_piston")
                 {
-                    self.try_arm_empty_piston(ctx, pos);
+                    self.try_arm_empty_piston(ctx, pos, false);
                 } else if ctx.config.experimental_direct_wooden_trapdoors
                     && block::toggle_use::hand_openable_trapdoor(state)
                 {
@@ -4992,6 +5017,10 @@ impl Region {
                 && morecore_data::block_has_tag(state.block_id(), "fence_gates")
             {
                 self.refresh_direct_gate_at(ctx, pos, state);
+                continue;
+            }
+            if ctx.config.experimental_empty_pistons && state.block().name == "piston" {
+                self.try_arm_empty_piston(ctx, pos, true);
                 continue;
             }
             if state.block().name == "redstone_lamp" {

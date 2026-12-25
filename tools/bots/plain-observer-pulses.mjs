@@ -17,6 +17,7 @@ import { versions } from './local-client.mjs'
 const lampHandoffFixture = process.env.MC_PLAIN_OBSERVER_LAMP_HANDOFF === '1'
 const lampFixture = process.env.MC_PLAIN_OBSERVER_LAMP === '1'
 const gateFixture = process.env.MC_PLAIN_OBSERVER_GATE === '1'
+const pistonFixture = process.env.MC_PLAIN_OBSERVER_PISTON === '1'
 const hopperFixture = process.env.MC_PLAIN_OBSERVER_HOPPER === '1'
 const bellFixture = process.env.MC_PLAIN_OBSERVER_BELL === '1'
 const bulbFixture = process.env.MC_PLAIN_OBSERVER_COPPER_BULB === '1'
@@ -62,8 +63,9 @@ async function launch (label, experimental, persistent) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
-    ((experimental || bellFixture || hopperFixture || gateFixture) ? 'experimental-observer-pulses = true\n' : '') +
+    ((experimental || bellFixture || hopperFixture || gateFixture || pistonFixture) ? 'experimental-observer-pulses = true\n' : '') +
     (experimental && gateFixture ? 'experimental-direct-fence-gates = true\n' : '') +
+    (experimental && pistonFixture ? 'experimental-empty-pistons = true\n' : '') +
     (experimental && hopperFixture ? 'experimental-direct-hopper-lock = true\n' : '') +
     (experimental && bellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
     (lampFixture || lampHandoffFixture ? 'experimental-observer-lamps = true\n' : '') +
@@ -329,6 +331,42 @@ async function check (server, actor, viewer, enabled, persistent) {
     for (const applied of events) assert.deepEqual(applied, [...pair, ...pair])
     assert.ok([back, side].every(pos => prop(pos, 'powered', false) && prop(pos, 'open', false)))
     console.log(`PASS ${actor.version}: only rear gate opens during exact active observer pulse (gate flag ${enabled}).`)
+    return
+  }
+  if (pistonFixture) {
+    const head = back.offset(0, 0, -1)
+    await place('piston', back)
+    await place('piston', side)
+    await place('observer', observer)
+    assert.ok(prop(observer, 'facing', 'south') && prop(observer, 'powered', false))
+    assert.ok(prop(back, 'facing', 'north') && prop(side, 'facing', 'north') && has(head, 'air'))
+    // Free the rear piston head cell before starting a real pulse.
+    positionPacket(actor, [x - 1, 4, 5.5], true)
+    await fence(actor)
+    const events = states.map(() => [])
+    for (const [i, state] of states.entries()) state.bot.on('blockUpdate', (_prev, next) => {
+      if (!next) return
+      const { position: at, name } = next
+      const { powered, extended, facing, type } = next.getProperties()
+      if (at.equals(observer) && name === 'observer') events[i].push(['observer', powered])
+      else if (at.equals(back) && name === 'piston') events[i].push(['base', extended, facing])
+      else if (at.equals(head)) events[i].push(['head', name, facing, type])
+      else if (at.equals(side) && name === 'piston') events[i].push(['side', extended])
+    })
+    await place('stone', front)
+    if (persistent) await sleep(350)
+    else await wait(() => events.every(e => e.filter(([part]) => part === 'observer').length >= 2),
+      'actual observer did not commit both edges')
+    await fence()
+    await sleep(200)
+    for (const seen of events) {
+      assert.deepEqual(seen.filter(([part]) => part === 'observer'), persistent ? [] : [['observer', true], ['observer', false]])
+      assert.deepEqual(seen.filter(([part]) => part === 'base'), enabled ? [['base', true, 'north'], ['base', false, 'north']] : [])
+      assert.deepEqual(seen.filter(([part]) => part === 'head'), enabled ? [['head', 'piston_head', 'north', 'normal'], ['head', 'air', undefined, undefined]] : [])
+      assert.ok(!seen.some(([part]) => part === 'side'), 'perpendicular piston changed')
+    }
+    assert.ok(prop(back, 'extended', false) && prop(side, 'extended', false) && has(head, 'air'))
+    console.log(`PASS ${actor.version}: exact rear observer pulse and empty piston stroke (flag ${enabled}, persistent ${persistent}).`)
     return
   }
   if (hopperFixture) {
