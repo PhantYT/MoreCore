@@ -3151,6 +3151,15 @@ impl Game {
         }
     }
 
+    /// Ownership of login identity outlives the source region index.
+    #[cfg(test)]
+    fn owned_handoff_reserves_profile(&self, uuid: u128) -> bool {
+        matches!(
+            &self.owned_teleport_fixture,
+            Some(OwnedTeleportFixture::Detached { player, .. }) if player.profile.uuid == uuid
+        )
+    }
+
     /// Owned MT-8 fixture only. Normal commands retain their existing contract.
     /// The coordinator owns the noncopyable player across exactly one barrier.
     #[cfg(test)]
@@ -4119,6 +4128,14 @@ impl Game {
             reject_join(&mut req, reason);
             return;
         }
+        #[cfg(test)]
+        if self.owned_handoff_reserves_profile(req.profile.uuid) {
+            reject_join(
+                &mut req,
+                Text::literal("Player transfer is still in progress. Please reconnect."),
+            );
+            return;
+        }
         if self
             .restore_joins
             .iter()
@@ -4154,6 +4171,14 @@ impl Game {
         // Access lists may have changed since this login requested its record.
         if let Some(reason) = self.net.access_denial(req.profile.uuid, req.address, true) {
             reject_join(&mut req, reason);
+            return;
+        }
+        #[cfg(test)]
+        if self.owned_handoff_reserves_profile(req.profile.uuid) {
+            reject_join(
+                &mut req,
+                Text::literal("Player transfer is still in progress. Please reconnect."),
+            );
             return;
         }
         if self
@@ -5669,6 +5694,8 @@ mod tests {
             let destination = [1024.5, 4.0, 0.5];
             let mut player = tracker::tests::player(7, [0.5, 4.0, 0.5], 2);
             let uuid = player.profile.uuid;
+            let unrelated = crate::profile::GameProfile::offline("unrelated_profile").uuid;
+            assert_ne!(uuid, unrelated);
             let entity = player.entity_id;
             let item = ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 3);
             player.inventory.set_known(36, Some(item));
@@ -5714,8 +5741,17 @@ mod tests {
             };
             game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested { id: 7, destination });
             assert_eq!(owners(&game), [source]);
+            assert!(
+                !game.owned_handoff_reserves_profile(uuid),
+                "active source has the regular online identity"
+            );
             game.tick_once(None);
             assert!(owners(&game).is_empty());
+            assert!(
+                game.owned_handoff_reserves_profile(uuid),
+                "the gap retains exactly the migrating identity"
+            );
+            assert!(!game.owned_handoff_reserves_profile(unrelated));
             assert!(!game.index.contains_key(&7));
             assert!(matches!(
                 &game.owned_teleport_fixture,
@@ -5740,6 +5776,7 @@ mod tests {
             }
             game.tick_once(None);
             assert!(game.owned_teleport_fixture.is_none());
+            assert!(!game.owned_handoff_reserves_profile(uuid));
             if leave {
                 assert!(owners(&game).is_empty());
                 assert!(!game.index.contains_key(&7));
