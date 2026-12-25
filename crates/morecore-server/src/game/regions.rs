@@ -345,7 +345,9 @@ impl<T: RegionData> Regionizer<T> {
     }
 
     pub fn len(&self) -> usize {
-        self.slots.iter().filter(|s| s.is_some()).count()
+        // The resolver and insert reclaim every vacant slot before returning.
+        // Tick scheduling asks for the live count even after large split bursts.
+        self.slots.len() - self.free.len()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (RegionId, &T)> {
@@ -629,6 +631,16 @@ impl<T: RegionData> Regionizer<T> {
     /// Checks the bookkeeping (tests and debug builds).
     #[cfg(test)]
     pub fn check(&self) {
+        let free: FxHashSet<_> = self.free.iter().copied().collect();
+        assert_eq!(free.len(), self.free.len(), "duplicate recycled slot");
+        assert!(free.iter().all(|&id| (id as usize) < self.slots.len()));
+        for (index, slot) in self.slots.iter().enumerate() {
+            assert_eq!(
+                slot.is_none(),
+                free.contains(&(index as RegionId)),
+                "slot {index}"
+            );
+        }
         let mut seen = 0;
         for (id, region) in self.iter() {
             let sections = region.sections();
@@ -1625,6 +1637,33 @@ mod tests {
             assert_eq!(r.owner_of(destination), Some(id));
             assert_eq!(r.owner_of(section), None);
         }
+    }
+
+    #[test]
+    fn live_region_count_tracks_vacant_slots_after_churn_merge_and_split() {
+        let mut r = Regionizer::<Things>::new(false);
+        for label in 0..256 {
+            add(&mut r, label, s(label as i32 * 4, 0));
+        }
+        r.resolve(1);
+        assert_eq!(r.len(), 256);
+        r.check();
+        for label in 1..256 {
+            remove(&mut r, label);
+        }
+        r.resolve(2);
+        r.check();
+        assert_eq!((r.slots.len(), r.free.len(), r.len()), (256, 255, 1));
+        add(&mut r, 256, s(1, 0));
+        assert_eq!(r.len(), 2);
+        r.resolve(3);
+        r.check();
+        assert_eq!(r.len(), 1);
+        let owner = r.owner_of(s(0, 0)).unwrap();
+        r.get_mut(owner).unwrap().sections_mut().add_ref(s(-9, 0));
+        r.resolve(4);
+        r.check();
+        assert_eq!((r.slots.len(), r.free.len(), r.len()), (256, 254, 2));
     }
 
     #[test]
