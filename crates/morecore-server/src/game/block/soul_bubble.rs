@@ -49,7 +49,9 @@ pub fn restore_source(
     let drag = enabled.drag(old_support)?;
     if !bubble
         .is_some_and(|s| s.is_valid() && s.block().name == "bubble_column" && s.get("drag") == Some(drag))
-        || !open(top)
+        // A stone cap placed after creation cannot contain another
+        // source or bubble cell. It must not strand the existing column.
+        || !(open(top) || top.is_some_and(|s| s.is_valid() && s.block().name == "stone"))
     {
         return None;
     }
@@ -59,6 +61,38 @@ pub fn restore_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn breaking_support_retires_existing_bubble_under_a_late_stone_cap() {
+        let water = BlockState::parse("water[level=0]");
+        let cap = BlockState::default_of("stone");
+        for (root, drag, enabled) in [
+            (
+                "soul_sand",
+                "false",
+                Enabled {
+                    soul: true,
+                    magma: false,
+                },
+            ),
+            (
+                "magma_block",
+                "true",
+                Enabled {
+                    soul: false,
+                    magma: true,
+                },
+            ),
+        ] {
+            let root = BlockState::default_of(root);
+            let bubble = BlockState::parse(&format!("bubble_column[drag={drag}]"));
+            assert_eq!(create(enabled, root, water, cap), None);
+            assert_eq!(restore_source(enabled, root, bubble, cap), water);
+            for above in [None, Some(BlockState(u16::MAX)), water, bubble] {
+                assert_eq!(restore_source(enabled, root, bubble, above), None);
+            }
+        }
+    }
+
     #[test]
     fn one_free_source_uses_the_enabled_support_and_exact_drag_state() {
         let water = BlockState::parse("water[level=0]");

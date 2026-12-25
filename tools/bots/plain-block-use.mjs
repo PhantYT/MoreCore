@@ -162,7 +162,8 @@ const netherVineTipFixture = netherVineBasaltFixture || process.env.MC_PLAIN_NET
 const vineCappedSideFixture = process.env.MC_PLAIN_VINE_CAPPED_SIDE === '1'
 const vineCeilingFixture = process.env.MC_PLAIN_VINE_CEILING_LOSS === '1' || vineCappedSideFixture
 const magmaBubbleFixture = process.env.MC_PLAIN_MAGMA_BUBBLE === '1'
-const soulBubbleFixture = process.env.MC_PLAIN_SOUL_BUBBLE === '1' || magmaBubbleFixture
+const bubbleLateCapFixture = process.env.MC_PLAIN_BUBBLE_LATE_CAP === '1'
+const soulBubbleFixture = bubbleLateCapFixture || process.env.MC_PLAIN_SOUL_BUBBLE === '1' || magmaBubbleFixture
 const bubbleSupport = magmaBubbleFixture ? 'magma_block' : 'soul_sand'
 const bubbleCounterSupport = magmaBubbleFixture ? 'soul_sand' : 'magma_block'
 const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
@@ -1517,16 +1518,34 @@ async function check (server, actor, viewer, enabled) {
     await place(bubbleSupport, 1, base(source))
     await sleep(120)
     assert.ok(water(source) && water(covered), 'bubble column started before its scheduled tick')
+    const lateCap = source.offset(0, 1, 0)
+    const applyLateCap = async () => {
+      actor.bot.chat(`/setblock ${lateCap.x} ${lateCap.y} ${lateCap.z} stone`)
+      await wait(() => have(lateCap, 'stone'), 'actual late stone cap was not installed')
+    }
     if (enabled && !soulBubbleFlowing) {
       await wait(() => have(source, 'bubble_column') && prop(source, 'drag', magmaBubbleFixture),
         `isolated free source did not become a ${bubbleDirection} bubble column`)
       assert.ok(water(covered) && water(lateral) && (!magmaBubbleFixture || water(opposite)) && have(source.offset(0, 1, 0), 'air'))
+      if (bubbleLateCapFixture) {
+        await applyLateCap()
+        assert.ok(have(source, 'bubble_column'), 'cap did not coexist with the already-created bubble')
+      }
       await clear(base(source))
       await wait(() => water(source), `direct ${bubbleSupport} removal did not restore exact source water`)
     } else {
       await sleep(1100)
       assert.ok(water(source) && water(covered) && water(lateral) && (!magmaBubbleFixture || water(opposite)),
         'disabled or flowing source entered the single-cell bubble path')
+      if (bubbleLateCapFixture) {
+        await applyLateCap()
+        await clear(base(source))
+      }
+    }
+    if (bubbleLateCapFixture) {
+      assert.ok(have(lateCap, 'stone') && water(source) && water(covered) && water(lateral),
+        'late cap, blocked creation control, or neighboring source changed')
+      console.log(`PASS ${actor.version}: late stone cap does not strand a ${bubbleDirection} bubble after support loss (flag ${enabled}).`)
     }
     console.log(`PASS ${actor.version}: ${enabled && !soulBubbleFlowing ? `known one-cell ${bubbleDirection} bubble after delay; direct support loss restores source` : 'bubble guard leaves water unchanged'}.`)
     return
