@@ -45,7 +45,9 @@ impl fmt::Display for ChunkNbtError {
             Self::UnsupportedVersion(v) => write!(f, "chunk DataVersion {v} is not {DATA_VERSION}"),
             Self::UnknownBlockOrProperty(name) => write!(f, "unknown block or property: {name}"),
             Self::UnknownBiome(name) => write!(f, "unknown biome: {name}"),
-            Self::UnsafeEdit(key) => write!(f, "cannot edit a chunk with unsupported {key} records"),
+            Self::UnsafeEdit(key) => {
+                write!(f, "cannot edit a chunk with unsupported {key} records")
+            }
         }
     }
 }
@@ -206,7 +208,7 @@ fn read_section_biomes(tag: &Compound) -> Result<Option<Vec<u16>>> {
 /// Screen the bounded biome data using the same decoder as a loaded full chunk.
 /// This does not decode block palettes or determine overall import eligibility.
 pub fn validate_chunk_biome_data(document: &Compound, min_y: i32, height: u32) -> Result<()> {
-    validate_chunk_section_data(document, min_y, height, "biomes", |section| {
+    validate_chunk_section_data(document, min_y, height, |section| {
         read_section_biomes(section).map(drop)
     })
 }
@@ -232,7 +234,7 @@ pub fn explicit_nether_biome_sections(document: &Compound) -> Result<[bool; 8]> 
 
 /// Screen block palettes one bounded section at a time without constructing a chunk.
 pub fn validate_chunk_block_data(document: &Compound, min_y: i32, height: u32) -> Result<()> {
-    validate_chunk_section_data(document, min_y, height, "block_states", |section| {
+    validate_chunk_section_data(document, min_y, height, |section| {
         read_section_blocks(section).map(drop)
     })
 }
@@ -267,20 +269,12 @@ fn validate_chunk_section_data(
     document: &Compound,
     min_y: i32,
     height: u32,
-    field: &str,
     validate: impl Fn(&Compound) -> Result<()>,
 ) -> Result<()> {
     let (bottom, top) = section_bounds(min_y, height)?;
-    let entries = section_entries(document).map_err(ChunkNbtError::Invalid)?;
-    if entries.len() > (height / 16 + 2) as usize {
-        return Err(ChunkNbtError::Invalid("sections"));
-    }
-    for entry in entries {
-        let y = section_y(entry)?;
-        if (bottom..top).contains(&y) {
+    for entry in checked_section_entries(document, bottom, top)? {
+        if (bottom..top).contains(&section_y(entry)?) {
             validate(entry)?;
-        } else if entry.get(field).is_some() {
-            return Err(ChunkNbtError::Invalid("data-bearing section outside dimension"));
         }
     }
     Ok(())
@@ -1891,6 +1885,24 @@ mod tests {
                 .unwrap();
             assert!(matches!(document.encode(), Err(ChunkNbtError::UnsafeEdit(key)) if key == field));
         }
+    }
+
+    #[test]
+    fn lightweight_palette_checks_require_the_same_layout_as_full_terrain() {
+        let section = |y| Compound::new().with("Y", y);
+        let document = |entries| header().with("sections", List::Compound(entries));
+        for root in [
+            document(vec![section(0_i8), section(0_i8)]),
+            document(vec![section(21_i8)]),
+            document(vec![section(20_i8).with("biomes", Compound::new())]),
+        ] {
+            assert!(validate_chunk_section_layout(&root, -64, 384).is_err());
+            assert!(validate_chunk_block_data(&root, -64, 384).is_err());
+            assert!(validate_chunk_biome_data(&root, -64, 384).is_err());
+        }
+        let root = document(vec![section(-5_i8), section(0_i8), section(20_i8)]);
+        assert!(validate_chunk_block_data(&root, -64, 384).is_ok());
+        assert!(validate_chunk_biome_data(&root, -64, 384).is_ok());
     }
 
     #[test]
