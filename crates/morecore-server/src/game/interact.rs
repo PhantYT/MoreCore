@@ -5199,6 +5199,17 @@ impl Region {
         let Some(sound) = block::place_sound::place_sound(state) else {
             return;
         };
+        self.broadcast_predicted_block_sound(ctx, actor, pos, sound, 0.8);
+    }
+
+    fn broadcast_predicted_block_sound(
+        &mut self,
+        ctx: &Shared<'_>,
+        actor: PlayerId,
+        pos: BlockPos,
+        sound: &str,
+        pitch: f32,
+    ) {
         // At unit volume vanilla's ordinary block sound travels 16 blocks.
         const RADIUS_SQUARED: f64 = 16.0 * 16.0;
         let center = [pos.x, pos.y, pos.z].map(|coordinate| f64::from(coordinate) + 0.5);
@@ -5207,8 +5218,8 @@ impl Region {
             sound,
             pos,
             volume: 1.0,
-            pitch: 0.8,
-            // A stable per-placement variation input for modern clients.
+            pitch,
+            // A stable per-action variation input for modern clients.
             seed: pos.pack() ^ ctx.tick.rotate_left(21) as i64 ^ actor.rotate_left(9) as i64,
         };
         let mut frames = Frames::new(&event, ctx.encoder);
@@ -7596,7 +7607,14 @@ impl Region {
             return self.try_tune_plain_note(ctx, pos, state);
         }
         if let Some(edits) = block::door_use::toggle_door(pos, state, |s| self.chunks.block(s)) {
-            return edits.iter().all(|(pos, _)| allowed(*pos)) && self.change_blocks(ctx, &edits, None);
+            let actor = p.id;
+            if !edits.iter().all(|(pos, _)| allowed(*pos)) || !self.change_blocks(ctx, &edits, None) {
+                return false;
+            }
+            if let Some(sound) = block::door_use::plain_door_sound(edits[0].1) {
+                self.broadcast_predicted_block_sound(ctx, actor, pos, sound, 0.95);
+            }
+            return true;
         }
         if ctx.config.experimental_repeaters {
             if let Some(toggled) = block::repeater_state::cycle_delay(state) {

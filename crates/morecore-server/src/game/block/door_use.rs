@@ -56,6 +56,30 @@ pub(in crate::game) fn toggle_door(
     Some(if lower { [a, b] } else { [b, a] })
 }
 
+/// Ordinary wooden door sound set. Other door sound families are not inferred.
+pub(in crate::game) fn plain_door_sound(next: BlockState) -> Option<&'static str> {
+    if !next.is_valid()
+        || !matches!(
+            next.block().name,
+            "oak_door"
+                | "spruce_door"
+                | "birch_door"
+                | "jungle_door"
+                | "acacia_door"
+                | "dark_oak_door"
+                | "mangrove_door"
+                | "pale_oak_door"
+        )
+    {
+        return None;
+    }
+    match next.get("open")? {
+        "true" => Some("minecraft:block.wooden_door.open"),
+        "false" => Some("minecraft:block.wooden_door.close"),
+        _ => None,
+    }
+}
+
 pub(in crate::game) fn known_door_floor(floor: BlockState) -> bool {
     floor.is_valid()
         && (floor.block().name == "stone"
@@ -199,6 +223,20 @@ fn door_pair_direct_power(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_wooden_sound_follows_the_committed_open_bit() {
+        let oak = BlockState::parse("oak_door[half=upper,open=false,powered=true]").unwrap();
+        assert_eq!(plain_door_sound(oak), Some("minecraft:block.wooden_door.close"));
+        assert_eq!(
+            plain_door_sound(oak.with("open", "true").unwrap()),
+            Some("minecraft:block.wooden_door.open")
+        );
+        for name in ["iron_door", "copper_door", "crimson_door", "oak_trapdoor"] {
+            assert_eq!(plain_door_sound(BlockState::default_of(name).unwrap()), None);
+        }
+        assert_eq!(plain_door_sound(BlockState(u16::MAX)), None);
+    }
 
     const LOWER: BlockPos = BlockPos::new(0, 64, -16);
     const UPPER: BlockPos = BlockPos::new(0, 65, -16);

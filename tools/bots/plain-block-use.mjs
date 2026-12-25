@@ -252,6 +252,7 @@ const copperLanternWaxFixture = process.env.MC_PLAIN_COPPER_LANTERN_WAX === '1'
 const copperChainWaxFixture = process.env.MC_PLAIN_COPPER_CHAIN_WAX === '1'
 const wetCopperDecorationFixture = copperLanternWaxFixture || copperChainWaxFixture
 const copperFixture = copperBarsWaxFixture || liveBulbWaxFixture || wetCopperTrapdoorFixture || process.env.MC_PLAIN_COPPER_USE === '1'
+const doorSoundFixture = process.env.MC_PLAIN_WOOD_DOOR_SOUND === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const multipartCollision = process.env.MC_PLAIN_MULTIPART_COLLISION === '1'
 const cakeOffhandFixture = process.env.MC_PLAIN_CAKE_OFFHAND_FOOD === '1'
@@ -7201,6 +7202,47 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   await place('oak_door', 0, door, doorTop)
+  if (doorSoundFixture) {
+    const heard = states.map(state => {
+      const events = []
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          const name = event.soundName ?? event.sound?.data?.soundName
+          if (name?.startsWith('minecraft:block.wooden_door.')) events.push({ name, event })
+        })
+      }
+      return events
+    })
+    const open = value => both(state => [door, doorTop]
+      .every(pos => property(state, pos, 'open') === String(value)))
+    select(4)
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'door sound fixture did not enter Survival')
+    await sendFence()
+    assert.ok(open(false))
+    use(doorTop, 1, [0.5, 1, 0.5])
+    if (enabled) {
+      await wait(() => open(true) && heard[1].length >= 1, 'opening both halves did not sound for observer')
+      use(door, 1, [0.5, 1, 0.5])
+      await wait(() => open(false) && heard[1].length >= 2, 'closing both halves did not sound for observer')
+    }
+    await sendFence()
+    assert.ok(open(false), 'default-off door silently changed state')
+    assert.deepEqual(heard[0], [], 'actor must not receive duplicate predicted audio')
+    assert.deepEqual(heard[1].map(({ name }) => name), enabled
+      ? ['minecraft:block.wooden_door.open', 'minecraft:block.wooden_door.close']
+      : [])
+    if (enabled) {
+      for (const [index, pos] of [doorTop, door].entries()) {
+        const { event } = heard[1][index]
+        assert.equal(event.x, pos.x * 8 + 4)
+        assert.equal(event.y, pos.y * 8 + 4)
+        assert.equal(event.z, pos.z * 8 + 4)
+      }
+    }
+    console.log(`PASS ${actor.version}: wooden door observer audio ${enabled ? 'plays once per committed action' : 'remains disabled'}.`)
+    return
+  }
   await place('oak_trapdoor', 1, trapdoor)
   await place('lever', 2, lever)
   await place('iron_door', 3, iron, ironTop)
