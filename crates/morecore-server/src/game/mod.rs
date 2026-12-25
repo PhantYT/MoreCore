@@ -3684,10 +3684,12 @@ impl Game {
                 {
                     continue;
                 }
-                let contact = end_gateway::contact(p.pos, p.sneaking, |pos| {
+                let Some(contact) = end_gateway::sample_contact(p.pos, p.sneaking, |pos| {
                     p.view.sent.contains(&pos.chunk()).then_some(())?;
-                    region.chunks.block(pos)
-                });
+                    region.chunks.loaded_terrain_block(pos)
+                }) else {
+                    continue;
+                };
                 if let Some(passage) = self.end_gateway_passages.get_mut(&p.id) {
                     if !passage.allows(contact.is_some(), self.tick) {
                         continue;
@@ -3701,7 +3703,7 @@ impl Game {
                     region.chunks.end_gateway_exit(source).and_then(|target| {
                         end_gateway::exact_landing(source, target, |pos| {
                             let owner = world.regions.owner_of(SectionPos::of(pos.chunk()))?;
-                            world.regions.get(owner)?.chunks.block(pos)
+                            world.regions.get(owner)?.chunks.loaded_terrain_block(pos)
                         })
                     })
                 });

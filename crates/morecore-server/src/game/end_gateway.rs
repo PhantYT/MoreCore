@@ -36,12 +36,34 @@ fn contact_cells([x, y, z]: [f64; 3], sneaking: bool) -> impl Iterator<Item = Bl
         })
 }
 
-pub(super) fn contact(
+/// Outer None is an incomplete contact observation, not a confirmed exit.
+pub(super) fn sample_contact(
     pos: [f64; 3],
     sneaking: bool,
     mut block: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<Option<BlockPos>> {
+    let mut observed = false;
+    let mut unknown = false;
+    for cell in contact_cells(pos, sneaking) {
+        let Some(state) = block(cell).filter(|s| s.is_valid()) else {
+            unknown = true;
+            continue;
+        };
+        observed = true;
+        if state.block().name == "end_gateway" {
+            return Some(Some(cell));
+        }
+    }
+    (observed && !unknown).then_some(None)
+}
+
+#[cfg(test)]
+fn contact(
+    pos: [f64; 3],
+    sneaking: bool,
+    block: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<BlockPos> {
-    contact_cells(pos, sneaking).find(|&p| block(p).is_some_and(|s| s.block().name == "end_gateway"))
+    sample_contact(pos, sneaking, block).flatten()
 }
 
 pub(super) fn exact_landing(
@@ -58,7 +80,7 @@ pub(super) fn exact_landing(
     }
     // A gateway is non-solid in either body cell. The normal arrival guard
     // uses contact() so a reciprocal link still needs exit and cooldown.
-    let clear = |s: BlockState| s.is_air() || s.block().name == "end_gateway";
+    let clear = |s: BlockState| s.is_valid() && (s.is_air() || s.block().name == "end_gateway");
     if !clear(block(target)?) || !clear(block(BlockPos::new(target.x, target.y + 1, target.z))?) {
         return None;
     }
@@ -114,6 +136,34 @@ mod tests {
 
     fn state(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn unloaded_or_unknown_gateway_contact_cannot_unlock_a_reciprocal_arrival() {
+        let position = [0.5, 65.0, 0.5];
+        let gateway = BlockPos::new(0, 65, 0);
+        let portal = state("end_gateway");
+        let mut passage = Passage::start(0);
+        for unknown in [None, Some(BlockState(u16::MAX))] {
+            let contact = sample_contact(position, false, |p| {
+                if p == gateway {
+                    unknown
+                } else {
+                    Some(BlockState::AIR)
+                }
+            });
+            assert_eq!(contact, None);
+            if let Some(contact) = contact {
+                passage.allows(contact.is_some(), 40);
+            }
+            assert!(!passage.allows(true, 41));
+        }
+        let clear = sample_contact(position, false, |_| Some(BlockState::AIR)).unwrap();
+        assert_eq!(clear, None);
+        passage.allows(clear.is_some(), 42);
+        let known = sample_contact(position, false, |p| (p == gateway).then_some(portal)).unwrap();
+        assert_eq!(known, Some(gateway));
+        assert!(passage.allows(known.is_some(), 43));
     }
 
     #[test]
