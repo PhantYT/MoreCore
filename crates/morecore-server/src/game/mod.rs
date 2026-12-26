@@ -558,7 +558,10 @@ enum OwnedTeleportFixture {
     },
     Detached {
         player: Box<Player>,
+        // Source checkpoint provenance; this fixture transfers within one world.
+        dimension: Dimension,
         destination: [f64; 3],
+        target: SectionPos,
         requester: Option<PlayerId>,
         arrive_tick: u64,
     },
@@ -3671,13 +3674,11 @@ impl Game {
             self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
         };
-        let Some(&(Dimension::Overworld, source)) = self.index.get(&id) else {
+        let Some(&(dimension @ Dimension::Overworld, source)) = self.index.get(&id) else {
             self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
         };
-        let world = self.worlds[Dimension::Overworld as usize]
-            .as_mut()
-            .expect("source world");
+        let world = self.worlds[dimension as usize].as_mut().expect("source world");
         let target = SectionPos::of(ChunkPos::from_block_coords(destination[0], destination[2]));
         if world
             .owned_handoff_section_owner(target)
@@ -3720,7 +3721,9 @@ impl Game {
         player.conn.flush();
         self.owned_teleport_fixture = Some(OwnedTeleportFixture::Detached {
             player: Box::new(player),
+            dimension,
             destination,
+            target,
             requester,
             arrive_tick,
         });
@@ -3733,7 +3736,8 @@ impl Game {
         use morecore_protocol::packets::play::SetCenterChunk;
         let Some(OwnedTeleportFixture::Detached {
             player,
-            destination,
+            dimension,
+            target,
             arrive_tick,
             ..
         }) = &self.owned_teleport_fixture
@@ -3749,10 +3753,10 @@ impl Game {
             return;
         }
         // A vanished target does not authorize creating replacement ownership.
-        let target = SectionPos::of(ChunkPos::from_block_coords(destination[0], destination[2]));
-        let Some(owner) = self.worlds[Dimension::Overworld as usize]
+        let dimension = *dimension;
+        let Some(owner) = self.worlds[dimension as usize]
             .as_ref()
-            .and_then(|world| world.owned_handoff_section_owner(target))
+            .and_then(|world| world.owned_handoff_section_owner(*target))
         else {
             let id = player.id;
             self.remove_player(
@@ -3771,7 +3775,7 @@ impl Game {
         else {
             unreachable!("detached fixture checked")
         };
-        let world = self.worlds[Dimension::Overworld as usize]
+        let world = self.worlds[dimension as usize]
             .as_mut()
             .expect("destination world");
         let mut player = *player;
@@ -3816,7 +3820,7 @@ impl Game {
             x: center.x,
             z: center.z,
         });
-        self.index.insert(id, (Dimension::Overworld, owner));
+        self.index.insert(id, (dimension, owner));
         self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Arrived);
     }
 
@@ -4945,12 +4949,15 @@ impl Game {
             Some(OwnedTeleportFixture::Detached { player, .. }) if player.id == id)
         {
             let Some(OwnedTeleportFixture::Detached {
-                player, requester, ..
+                player,
+                dimension,
+                requester,
+                ..
             }) = self.owned_teleport_fixture.take()
             else {
                 unreachable!("detached fixture checked")
             };
-            self.finish_removed_player(*player, Dimension::Overworld, reason, kick);
+            self.finish_removed_player(*player, dimension, reason, kick);
             self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
         }
@@ -6726,8 +6733,9 @@ mod tests {
             assert!(!game.index.contains_key(&7));
             assert!(matches!(
                 &game.owned_teleport_fixture,
-                Some(OwnedTeleportFixture::Detached { player, arrive_tick, .. })
-                    if player.id == 7 && *arrive_tick == game.tick + 1
+                Some(OwnedTeleportFixture::Detached {
+                    player, dimension: Dimension::Overworld, target: section, arrive_tick, ..
+                }) if player.id == 7 && *section == target && *arrive_tick == game.tick + 1
             ));
             assert!(
                 positions().is_empty(),
