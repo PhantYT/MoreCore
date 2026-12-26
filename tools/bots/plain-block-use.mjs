@@ -915,10 +915,17 @@ async function check (server, actor, viewer, enabled) {
       await wait(() => have(pos, 'air'), 'ore fixture block did not break')
     }
     const click = () => use(ore, 2, [0.5, 0.5, 0])
+    const breakEvents = []
+    viewer.bot._client.on('world_event', event => {
+      const { location, effectId } = event
+      if (effectId === 2001 && location.x === ore.x && location.y === ore.y && location.z === ore.z) {
+        breakEvents.push(event)
+      }
+    })
     await place('stone', 0, floor)
     await place('stone', 1, blockerBase)
-    for (const [index, name] of oreNames.entries()) {
-      if (index > 0) await mine(ore)
+    for (const name of oreNames) {
+      const before = breakEvents.length
       await place(name, 2, ore)
       const lit = value => have(ore, name) && both(state => property(state, ore, 'lit') === String(value))
       assert.ok(lit(false), 'ordinary ore placement should begin unlit')
@@ -949,12 +956,15 @@ async function check (server, actor, viewer, enabled) {
       click()
       await sendFence()
       assert.ok(lit(enabled), 'repeated touch was not idempotent or ignored default off')
+      assert.equal(breakEvents.length, before, 'a light-only touch emitted block-break feedback')
       if (redstoneOreSurvivalTouchFixture) {
         actor.bot.chat('/gamemode creative')
         await wait(() => actor.bot.game.gameMode === 'creative', 'ore touch actor did not return to Creative')
       }
+      await mine(ore)
+      await wait(() => breakEvents.length === before + 1, 'real ore mining did not emit exactly one break effect')
     }
-    console.log(`PASS ${actor.version}: ${enabled ? 'visible empty hand lights exact ore family; blocked and occupied-hand controls stay unlit' : 'ore touch remains disabled'}.`)
+    console.log(`PASS ${actor.version}: ore touch ${enabled ? 'lights without break feedback' : 'remains disabled'}; actual mining still emits one break effect.`)
     return
   }
   if (setblockTorchFixture) {

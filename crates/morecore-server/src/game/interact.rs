@@ -6778,7 +6778,9 @@ impl Region {
                         .is_some_and(BlockState::is_air)
             })
         {
-            self.change_blocks(ctx, &[(pos, lit)], Some(self.players[player].id));
+            // The ore remains in place. Do not send block-break particles or
+            // sound to observers when only the lit property changes.
+            self.change_blocks(ctx, &[(pos, lit)], None);
         }
         true
     }
