@@ -3733,7 +3733,6 @@ impl Game {
     /// into a newly visible destination session.
     #[cfg(test)]
     fn admit_owned_teleport_fixture(&mut self) {
-        use morecore_protocol::packets::play::SetCenterChunk;
         let Some(OwnedTeleportFixture::Detached {
             player,
             dimension,
@@ -3778,27 +3777,6 @@ impl Game {
         let world = self.worlds[dimension as usize]
             .as_mut()
             .expect("destination world");
-        let mut player = *player;
-        player.removed = false;
-        player.pos = destination;
-        player.on_ground = false;
-        player.viewers.clear();
-        player.visibility_moved = true;
-        player.metadata_dirty = true;
-        player.sent = player::SentPosition {
-            pos: player::quantize(destination),
-            ..Default::default()
-        };
-        player.movement_raw = None;
-        player.swings.clear();
-        player.block_ack = None;
-        let center = player.chunk();
-        let radius = player.view_radius(self.config.view_distance);
-        player.view = ChunkView::new(center, radius);
-        player.claim = claim_of(center, radius);
-        let id = player.id;
-        let yaw = player.yaw;
-        let pitch = player.pitch;
         // The coordinator owns the world exclusively until insertion. Do not
         // use normal join admission, which is allowed to create a fresh region.
         let ctx = Shared {
@@ -3813,13 +3791,7 @@ impl Game {
             .regions
             .get_mut(owner)
             .expect("checked destination section owner");
-        region.add_player(player);
-        let index = region.player_index(id).expect("destination player indexed");
-        region.teleport(&ctx, index, destination, yaw, pitch);
-        region.players[index].conn.send(&SetCenterChunk {
-            x: center.x,
-            z: center.z,
-        });
+        let id = region.admit_detached_player(&ctx, *player, destination);
         self.index.insert(id, (dimension, owner));
         self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Arrived);
     }

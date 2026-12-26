@@ -845,6 +845,45 @@ impl Region {
         self.visibility_dirty = true;
     }
 
+    /// Install transferred ownership in an already selected live region.
+    /// The coordinator resolves ownership and publishes the global index separately.
+    #[cfg(test)]
+    pub(super) fn admit_detached_player(
+        &mut self,
+        ctx: &Shared<'_>,
+        mut player: Player,
+        destination: [f64; 3],
+    ) -> PlayerId {
+        player.removed = false;
+        player.pos = destination;
+        player.on_ground = false;
+        player.viewers.clear();
+        player.visibility_moved = true;
+        player.metadata_dirty = true;
+        player.sent = super::player::SentPosition {
+            pos: super::player::quantize(destination),
+            ..Default::default()
+        };
+        player.movement_raw = None;
+        player.swings.clear();
+        player.block_ack = None;
+        let center = player.chunk();
+        let radius = player.view_radius(ctx.config.view_distance);
+        player.view = super::ChunkView::new(center, radius);
+        player.claim = super::claim_of(center, radius);
+        let id = player.id;
+        let yaw = player.yaw;
+        let pitch = player.pitch;
+        self.add_player(player);
+        let index = self.player_index(id).expect("destination player indexed");
+        self.teleport(ctx, index, destination, yaw, pitch);
+        self.players[index].conn.send(&SetCenterChunk {
+            x: center.x,
+            z: center.z,
+        });
+        id
+    }
+
     pub(super) fn schedule_button(&mut self, release: ButtonRelease) -> bool {
         let pos = release.pos;
         if !self.may_use(pos.chunk()) || !self.buttons.schedule(release) {
