@@ -1368,6 +1368,35 @@ impl Region {
         }
     }
 
+    /// Retire the source view and return the sole player value for the next tick.
+    /// No destination or global routing state is touched by the region.
+    #[cfg(test)]
+    pub(super) fn retire_player_for_handoff(&mut self, ctx: &Shared<'_>, id: PlayerId) -> Option<Player> {
+        use morecore_protocol::packets::play::ForgetChunk;
+        let original = self.players.get(self.player_index(id)?)?;
+        if original.removed || original.conn.is_closed() || original.awaiting_teleport.is_some() {
+            return None;
+        }
+        let mut chunks: Vec<_> = original.view.sent.iter().copied().collect();
+        chunks.sort_unstable();
+        let source_entities: Vec<_> = self
+            .players
+            .iter()
+            .filter(|p| p.viewers.contains(&id))
+            .map(|p| p.entity_id)
+            .collect();
+        let mut player = self.remove_player(ctx, id)?;
+        player.inbox.clear();
+        if !source_entities.is_empty() {
+            player.conn.send(&RemoveEntities { ids: source_entities });
+        }
+        for pos in chunks {
+            player.conn.send(&ForgetChunk { x: pos.x, z: pos.z });
+        }
+        player.conn.flush();
+        Some(player)
+    }
+
     /// Takes a player out: others stop seeing it, its chunks and sections are released.
     pub fn remove_player(&mut self, ctx: &Shared<'_>, id: PlayerId) -> Option<Player> {
         let i = self.index.remove(&id)?;

@@ -3650,7 +3650,6 @@ impl Game {
     /// The coordinator owns the noncopyable player across exactly one barrier.
     #[cfg(test)]
     fn detach_owned_teleport_fixture(&mut self) {
-        use morecore_protocol::packets::play::ForgetChunk;
         let Some(OwnedTeleportFixture::Requested {
             id,
             destination,
@@ -3696,29 +3695,11 @@ impl Game {
             ground_drop_id: None,
         };
         let region = world.regions.get_mut(source).expect("indexed source region");
-        let original = &region.players[region.player_index(id).expect("indexed player")];
-        if original.removed || original.conn.is_closed() || original.awaiting_teleport.is_some() {
+        let Some(player) = region.retire_player_for_handoff(&ctx, id) else {
             self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
-        }
-        let mut chunks: Vec<_> = original.view.sent.iter().copied().collect();
-        chunks.sort_unstable();
-        let source_entities: Vec<_> = region
-            .players
-            .iter()
-            .filter(|p| p.viewers.contains(&id))
-            .map(|p| p.entity_id)
-            .collect();
-        let mut player = region.remove_player(&ctx, id).expect("checked source player");
+        };
         self.index.remove(&id);
-        player.inbox.clear();
-        if !source_entities.is_empty() {
-            player.conn.send(&RemoveEntities { ids: source_entities });
-        }
-        for pos in chunks {
-            player.conn.send(&ForgetChunk { x: pos.x, z: pos.z });
-        }
-        player.conn.flush();
         self.owned_teleport_fixture = Some(OwnedTeleportFixture::Detached {
             player: Box::new(player),
             dimension,
