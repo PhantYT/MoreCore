@@ -3320,8 +3320,6 @@ impl Game {
         }
 
         self.poll_owned_forced_registry();
-        #[cfg(test)]
-        self.admit_owned_teleport_fixture();
         TickTiming::advance(&mut timing, TickPhase::PlayerIoAndClock);
         if let Some(io) = &mut self.player_io {
             let ready = match io.advance() {
@@ -3352,6 +3350,10 @@ impl Game {
         }
         TickTiming::advance(&mut timing, TickPhase::OwnershipBefore);
         self.resolve_regions();
+        // Install at the fresh destination ownership boundary, before its
+        // terrain preparation and region tick. All queued leaves were drained.
+        #[cfg(test)]
+        self.admit_owned_teleport_fixture();
         TickTiming::advance(&mut timing, TickPhase::PrepareTerrain);
         for world in self.worlds.iter_mut().flatten() {
             #[cfg(test)]
@@ -3710,8 +3712,8 @@ impl Game {
         });
     }
 
-    /// Run after dequeue so a leave cancels and old packets cannot be replayed
-    /// into a newly visible destination session.
+    /// Run after dequeue and ownership reconciliation, but before terrain
+    /// preparation, so a leave cancels and arrival observes the current owner.
     #[cfg(test)]
     fn admit_owned_teleport_fixture(&mut self) {
         let Some(OwnedTeleportFixture::Detached {
