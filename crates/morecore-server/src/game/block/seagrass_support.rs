@@ -9,7 +9,7 @@ fn known_floor(state: BlockState) -> bool {
         return false;
     }
     match state.block().name {
-        "dirt" | "grass_block" | "stone" | "sand" | "red_sand" => true,
+        "dirt" | "grass_block" | "stone" | "sand" | "red_sand" | "clay" | "gravel" => true,
         "stone_slab" => {
             state.get("waterlogged") == Some("false") && matches!(state.get("type"), Some("top" | "double"))
         }
@@ -174,6 +174,39 @@ mod tests {
         let magma = BlockState::default_of("magma_block").unwrap();
         assert!(!can_place(Some(water), Some(magma)));
         assert_eq!(after_floor_break(Some(plant), Some(magma), BlockState::AIR), None);
+    }
+
+    #[test]
+    fn exact_clay_and_gravel_support_short_and_tall_seagrass() {
+        let read = |name| BlockState::parse(name).unwrap();
+        let water = read("water[level=0]");
+        let flowing = read("water[level=1]");
+        let short = read("seagrass");
+        let lower = read("tall_seagrass[half=lower]");
+        let upper = read("tall_seagrass[half=upper]");
+        for name in ["clay", "gravel", "magma_block"] {
+            let floor = Some(read(name));
+            let supported = name != "magma_block";
+            assert_eq!(can_place(Some(water), floor), supported, "{name}");
+            assert!(!can_place(Some(flowing), floor), "{name}");
+            assert_eq!(
+                fertilize(short, Some(water), floor),
+                supported.then_some((lower, upper)),
+                "{name}"
+            );
+            assert_eq!(fertilize(short, Some(flowing), floor), None, "{name}");
+            assert_eq!(
+                after_floor_break(Some(short), floor, BlockState::AIR),
+                supported.then_some(water),
+                "{name}"
+            );
+            assert_eq!(
+                tall_after_floor_break(lower, Some(upper), floor, BlockState::AIR),
+                supported.then_some(water),
+                "{name}"
+            );
+            assert_eq!(tall_after_floor_break(lower, None, floor, BlockState::AIR), None);
+        }
     }
 
     #[test]
