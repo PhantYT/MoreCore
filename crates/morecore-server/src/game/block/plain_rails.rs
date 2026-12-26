@@ -52,11 +52,8 @@ pub(in crate::game) fn reconcile(
     let mut index = 0;
     while let Some(&(pos, _)) = component.get(index) {
         index += 1;
-        if known(seed, pos.relative(Direction::Down), &mut loaded)?
-            .block()
-            .name
-            != "stone"
-        {
+        let floor = known(seed, pos.relative(Direction::Down), &mut loaded)?;
+        if floor.get("waterlogged") == Some("true") || super::place::known_rail_floor(floor) != Some(true) {
             return None;
         }
         for side in SIDES {
@@ -107,7 +104,7 @@ pub(in crate::game) fn reconcile(
     Some(edits)
 }
 
-/// Only two or three dry, straight, matching rails on stone. Recompute from
+/// Only two or three dry, straight, matching rails on known dry support. Recompute from
 /// adjacent redstone blocks and active direct switches, not old powered bits.
 pub(in crate::game) fn powered_line(
     seed: BlockPos,
@@ -149,11 +146,8 @@ pub(in crate::game) fn powered_line(
     }
     let mut powered = false;
     for &(pos, _) in &line {
-        if known(seed, pos.relative(Direction::Down), &mut loaded)?
-            .block()
-            .name
-            != "stone"
-        {
+        let floor = known(seed, pos.relative(Direction::Down), &mut loaded)?;
+        if floor.get("waterlogged") == Some("true") || super::place::known_rail_floor(floor) != Some(true) {
             return None;
         }
         for side in Direction::ALL {
@@ -188,6 +182,53 @@ pub(in crate::game) fn powered_line(
 mod tests {
     use super::*;
     use Direction::*;
+
+    #[test]
+    fn both_local_rail_paths_use_the_existing_dry_rail_floor_predicate() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let start = BlockPos::new(6, 8, 6);
+        let end = start.relative(East);
+        let source = end.relative(East);
+        let wrong_axis = parse("rail[shape=north_south,waterlogged=false]");
+        let aligned = wrong_axis.with("shape", "east_west").unwrap();
+        let off = parse("powered_rail[shape=east_west,powered=false,waterlogged=false]");
+        let on = off.with("powered", "true").unwrap();
+        for (floor, supported) in [
+            ("stone", true),
+            ("stone_slab[type=top,waterlogged=false]", true),
+            (
+                "oak_stairs[facing=north,half=top,shape=straight,waterlogged=false]",
+                true,
+            ),
+            ("stone_slab[type=bottom,waterlogged=false]", false),
+            ("stone_slab[type=top,waterlogged=true]", false),
+            ("glass", false),
+        ] {
+            let read = |rail| {
+                move |pos: BlockPos| {
+                    Some(if pos == start || pos == end {
+                        rail
+                    } else if pos == source {
+                        parse("redstone_block")
+                    } else if pos.y == 7 {
+                        parse(floor)
+                    } else {
+                        BlockState::AIR
+                    })
+                }
+            };
+            assert_eq!(
+                reconcile(start, read(wrong_axis)),
+                supported.then_some(vec![(start, aligned), (end, aligned)]),
+                "{floor}"
+            );
+            assert_eq!(
+                powered_line(start, off, read(off)),
+                supported.then_some(vec![(start, on), (end, on)]),
+                "{floor}"
+            );
+        }
+    }
 
     #[test]
     fn exact_two_powered_rails_share_only_real_local_source_and_never_latch() {
