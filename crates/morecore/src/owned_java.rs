@@ -257,10 +257,16 @@ impl OwnedJavaWorker {
     pub(crate) fn requester(&self) -> impl Fn(u64) -> bool + Send + Sync + 'static {
         let queue = self.request.clone();
         let cancelled = Arc::clone(&self.stopping);
-        move |ticket| !cancelled.load(Ordering::Acquire) && queue.try_send(ticket).is_ok()
+        let state = Arc::clone(&self.state);
+        move |ticket| {
+            state.load(Ordering::Acquire)
+                && !cancelled.load(Ordering::Acquire)
+                && queue.try_send(ticket).is_ok()
+        }
     }
 
     fn finish(&mut self) -> Result<(), String> {
+        self.state.store(false, Ordering::Release);
         self.stopping.store(true, Ordering::Release);
         self.thread.take().map_or(Ok(()), |thread| {
             thread
@@ -294,6 +300,38 @@ impl Drop for OwnedJava {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_java_worker_revokes_before_join_and_rejects_inactive_requests() {
+        let state = Arc::new(AtomicBool::new(true));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let (request, work) = std::sync::mpsc::sync_channel(1);
+        let epoch = Arc::clone(&state);
+        let cancelled = Arc::clone(&stopping);
+        let thread = std::thread::spawn(move || {
+            let deadline = Instant::now() + LIMIT;
+            while !cancelled.load(Ordering::Acquire) {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert!(work.try_recv().is_err());
+            assert!(!epoch.load(Ordering::Acquire));
+            Ok(())
+        });
+        let worker = OwnedJavaWorker {
+            request,
+            state: Arc::clone(&state),
+            stopping,
+            thread: Some(thread),
+        };
+        let request = worker.requester();
+        state.store(false, Ordering::Release);
+        assert!(!request(1), "inactive epoch must not accept work");
+        state.store(true, Ordering::Release);
+        drop(request);
+        worker.stop().unwrap();
+        assert!(!state.load(Ordering::Acquire));
+    }
 
     #[test]
     fn owned_java_output_never_revives_a_revoked_epoch() {
