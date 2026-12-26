@@ -81,6 +81,45 @@ fn anvil_checked_read_handle_rewinds_before_loading_header() {
 }
 
 #[test]
+fn anvil_publication_refuses_changed_header_after_sync() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    let mut region = RegionFile::open_or_create(&path, REGION).unwrap();
+    region
+        .write_chunk(B, Compression::Uncompressed, 17, b"neighbor")
+        .unwrap();
+    let error = region
+        .write_chunk_with_fences(
+            A,
+            Compression::Uncompressed,
+            42,
+            b"new",
+            || Ok(()),
+            || {
+                let mut file = std::fs::OpenOptions::new().write(true).open(&path)?;
+                file.seek(SeekFrom::Start((SECTOR + REGION.slot(A)? * 4) as u64))?;
+                file.write_all(&43_u32.to_be_bytes())?;
+                file.sync_data()
+            },
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("header changed"));
+    assert!(
+        region
+            .read_chunk(B)
+            .unwrap_err()
+            .to_string()
+            .contains("publication failed")
+    );
+    let mut reopened = RegionFile::open(&path, REGION).unwrap();
+    assert_eq!(reopened.read_chunk(A).unwrap().unwrap().timestamp, 43);
+    assert_eq!(
+        reopened.read_chunk(B).unwrap().unwrap().payload,
+        ChunkPayload::Inline(b"neighbor".to_vec())
+    );
+}
+
+#[test]
 fn stale_empty_anvil_slot_is_not_reported_absent_after_publication() {
     let dir = Temp::new();
     let path = dir.file(REGION);

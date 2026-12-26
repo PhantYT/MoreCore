@@ -424,6 +424,25 @@ impl RegionFile {
         encoded: &[u8],
         after_payload_sync: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
+        self.write_chunk_with_fences(
+            pos,
+            compression,
+            timestamp,
+            encoded,
+            after_payload_sync,
+            || Ok(()),
+        )
+    }
+
+    fn write_chunk_with_fences(
+        &mut self,
+        pos: ChunkPos,
+        compression: Compression,
+        timestamp: u32,
+        encoded: &[u8],
+        after_payload_sync: impl FnOnce() -> io::Result<()>,
+        after_header_sync: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
         self.check_handle()?;
         if self.write_header.is_none() {
             return Err(io::Error::new(
@@ -512,6 +531,10 @@ impl RegionFile {
         self.write_len_floor = self
             .write_len_floor
             .max(location.offset() + u64::from(count) * SECTOR as u64);
+        // A successful flush is not proof that the published table still
+        // matches this transaction. A mismatch keeps this handle poisoned.
+        after_header_sync()?;
+        self.require_current_write_header()?;
         self.publication_failed = false;
         Ok(())
     }
