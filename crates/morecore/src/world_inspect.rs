@@ -310,6 +310,15 @@ pub fn inspect_players(root: &Path) -> Result<String, String> {
     Ok(report)
 }
 
+fn read_bounded_level_bytes(reader: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(MAX_LEVEL_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_LEVEL_BYTES {
+        return Err(invalid("compressed level.dat is larger than 8 MiB"));
+    }
+    Ok(bytes)
+}
+
 fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
     let root = checked_root(root).map_err(|error| format!("{root:?}: {error}"))?;
     let level_path = root.join("level.dat");
@@ -317,8 +326,7 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
         if file.metadata()?.len() > MAX_LEVEL_BYTES {
             return Err(invalid("compressed level.dat is larger than 8 MiB"));
         }
-        let mut bytes = Vec::new();
-        file.take(MAX_LEVEL_BYTES + 1).read_to_end(&mut bytes)?;
+        let bytes = read_bounded_level_bytes(file)?;
         LevelData::decode_gzip_single_member(&bytes).map_err(|error| invalid(error.to_string()))
     });
     let level = level.map_err(|error| format!("{level_path:?}: {error}"))?;
@@ -2044,6 +2052,19 @@ mod tests {
             assert!(report.contains("unreadable/nonregular entries 1"));
             assert!(!report.contains("must-not-be-read.dat") && !report.contains(&id));
         }
+    }
+
+    #[test]
+    fn world_inspection_rejects_level_input_growth_past_the_read_limit() {
+        let at_limit = io::repeat(0).take(MAX_LEVEL_BYTES);
+        assert_eq!(
+            read_bounded_level_bytes(at_limit).unwrap().len() as u64,
+            MAX_LEVEL_BYTES
+        );
+        let mut growing = io::repeat(0).take(MAX_LEVEL_BYTES + 2);
+        let error = read_bounded_level_bytes(&mut growing).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(growing.limit(), 1);
     }
 
     #[test]
