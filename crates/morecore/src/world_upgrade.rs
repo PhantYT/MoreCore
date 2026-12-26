@@ -379,18 +379,29 @@ fn read_file(path: &Path) -> io::Result<File> {
 }
 
 fn read_level(path: &Path) -> io::Result<Vec<u8>> {
-    let file = read_file(path)?;
-    let size = file.metadata()?.len();
+    read_level_at_publication(path, || Ok(()))
+}
+
+fn read_level_at_publication(
+    path: &Path,
+    after_read: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Vec<u8>> {
+    let mut file = read_file(path)?;
+    let revision = Revision::new(&file.metadata()?)?;
+    let size = revision.size;
     if size > MAX_LEVEL {
         return Err(invalid("compressed level.dat exceeds 8 MiB"));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_LEVEL + 1).read_to_end(&mut bytes)?;
+    (&mut file).take(MAX_LEVEL + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != size {
         return Err(invalid(
             "level.dat changed while reading; use an offline snapshot",
         ));
     }
+    after_read()?;
+    revision.verify(&path.symlink_metadata()?)?;
+    revision.verify(&file.metadata()?)?;
     Ok(bytes)
 }
 
@@ -445,6 +456,20 @@ mod tests {
             .unwrap();
         fs::write(root.join("level.dat"), &level).unwrap();
         level
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_level_read_refuses_byte_identical_path_replacement() {
+        let temp = Temp::new();
+        let bytes = level(&temp.0, DATA_VERSION_1_16_5);
+        let path = temp.0.join("level.dat");
+        let replacement = temp.0.join("replacement");
+        fs::write(&replacement, &bytes).unwrap();
+
+        let error = read_level_at_publication(&path, || fs::rename(&replacement, &path)).unwrap_err();
+        assert!(error.to_string().contains("file changed after preflight"));
+        assert_eq!(read_level(&path).unwrap(), bytes);
     }
 
     #[test]
