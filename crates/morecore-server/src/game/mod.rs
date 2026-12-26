@@ -594,7 +594,10 @@ enum OwnedForcedResidency {
     Registry(ChunkPos, level_io::ForcedChunksTicket),
     Admitted(ChunkPos),
     Read(storage_io::Ticket),
-    Resident,
+    Resident(storage_io::Ticket),
+    Withdrawing(storage_io::Ticket, level_io::ForcedChunksTicket),
+    WithdrawalRefused(storage_io::Ticket),
+    Withdrawn,
     Refused,
 }
 
@@ -742,10 +745,20 @@ impl WorldRuntime {
             },
             Read(ticket) => match chunks.owned_saved_read_state(ticket) {
                 None => state,
-                Some(true) => Resident,
+                Some(true) => Resident(ticket),
                 Some(false) => Refused,
             },
-            Resident | Refused => state,
+            Withdrawing(read, registry) => match level.take_forced_chunks(registry) {
+                Ok(None) => state,
+                Ok(Some(confirmed)) if confirmed.is_empty() => {
+                    match chunks.retire_owned_saved_read(&mut self.regions, read) {
+                        Ok(true) => Withdrawn,
+                        _ => WithdrawalRefused(read),
+                    }
+                }
+                _ => WithdrawalRefused(read),
+            },
+            Resident(_) | WithdrawalRefused(_) | Withdrawn | Refused => state,
         };
         self.owned_forced_residency = Some(next);
     }
@@ -3178,6 +3191,25 @@ impl Game {
         Ok(true)
     }
 
+    #[cfg(test)]
+    fn withdraw_owned_forced_residency(&mut self) -> std::io::Result<bool> {
+        use OwnedForcedResidency::*;
+        let world = self.worlds[Dimension::Overworld as usize]
+            .as_mut()
+            .expect("Overworld");
+        let Some(Resident(read) | WithdrawalRefused(read)) = world.owned_forced_residency else {
+            return Ok(false);
+        };
+        let Some((_, level)) = &mut world.storage else {
+            return Ok(false);
+        };
+        let Some(ticket) = level.try_forced_chunks(level_io::ForcedChunksRequest::Replace(vec![]))? else {
+            return Ok(false);
+        };
+        world.owned_forced_residency = Some(Withdrawing(read, ticket));
+        Ok(true)
+    }
+
     fn tick_once(&mut self, mut timing: Option<&mut TickTiming>) {
         self.tick += 1;
         if self.config.experimental_weather && self.weather.expire(self.tick) {
@@ -5512,10 +5544,11 @@ mod tests {
         };
         let before = std::fs::read(&path).unwrap();
 
-        for (requested, outcome, unavailable_checkpoint) in [
-            (present, OwnedForcedResidency::Resident, false),
-            (missing, OwnedForcedResidency::Refused, false),
-            (present, OwnedForcedResidency::Refused, true),
+        for (requested, expect_resident, unavailable_checkpoint, withdraw) in [
+            (present, true, false, false),
+            (present, true, false, true),
+            (missing, false, false, false),
+            (present, false, true, false),
         ] {
             let (events_tx, events_rx) = crossbeam_channel::unbounded();
             let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
@@ -5561,12 +5594,15 @@ mod tests {
                 }
                 if matches!(
                     state,
-                    OwnedForcedResidency::Resident | OwnedForcedResidency::Refused
+                    OwnedForcedResidency::Resident(_) | OwnedForcedResidency::Refused
                 ) {
-                    assert_eq!(state, outcome);
+                    assert_eq!(
+                        matches!(state, OwnedForcedResidency::Resident(_)),
+                        expect_resident
+                    );
                     assert_eq!(saw_read, !unavailable_checkpoint);
                     assert_eq!(saw_registry_ack, !unavailable_checkpoint);
-                    if outcome == OwnedForcedResidency::Resident {
+                    if expect_resident {
                         let owner = world.regions.owner_of(SectionPos::of(present)).unwrap();
                         let region = world.regions.get(owner).unwrap();
                         assert!(region.players.is_empty() && region.chunks.is_writable(present));
@@ -5580,31 +5616,70 @@ mod tests {
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(1));
             }
-            if outcome == OwnedForcedResidency::Resident {
-                // Reach an actual unload pass with no viewer or edits. The
-                // ready ownership token stays in PersistentChunks until finish.
+            if expect_resident {
+                // Reach an actual unload pass with no viewer or edits. Then
+                // add one independent pin to the same holder. Withdrawing
+                // the registry entry must release only the tracked token.
+                let world_idx = Dimension::Overworld as usize;
                 game.tick = 999;
                 game.tick_once(None);
-                assert!(
-                    game.worlds[Dimension::Overworld as usize]
-                        .as_ref()
-                        .unwrap()
-                        .has_chunk(present)
-                );
+                assert!(game.worlds[world_idx].as_ref().unwrap().has_chunk(present));
+            }
+            if withdraw {
+                let world_idx = Dimension::Overworld as usize;
+                let world = game.worlds[world_idx].as_mut().unwrap();
+                let section = SectionPos::of(present);
+                let owner = world.regions.owner_of(section).unwrap();
+                let independent = world
+                    .regions
+                    .get_mut(owner)
+                    .unwrap()
+                    .chunks
+                    .pin_simulation(present)
+                    .unwrap();
+                assert!(game.withdraw_owned_forced_residency().unwrap());
+                assert!(!game.withdraw_owned_forced_residency().unwrap());
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    game.tick_once(None);
+                    let world = game.worlds[world_idx].as_ref().unwrap();
+                    assert!(world.has_chunk(present));
+                    match world.owned_forced_residency.unwrap() {
+                        OwnedForcedResidency::Withdrawn => break,
+                        OwnedForcedResidency::Withdrawing(..) => {}
+                        state => panic!("unexpected withdrawal state: {state:?}"),
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(!game.withdraw_owned_forced_residency().unwrap());
+                let unload_tick = (game.tick / 200 + 1) * 200;
+                game.tick = unload_tick - 1;
+                game.tick_once(None);
+                let world = game.worlds[world_idx].as_mut().unwrap();
+                let current = world.regions.owner_of(section).unwrap();
+                let holder = &mut world.regions.get_mut(current).unwrap().chunks;
+                assert!(holder.is_writable(present));
+                holder.release_simulation(independent).unwrap();
+                game.tick = unload_tick + 199;
+                game.tick_once(None);
+                let world = game.worlds[world_idx].as_ref().unwrap();
+                assert!(!world.has_chunk(present));
+                assert!(world.regions.owner_of(section).is_none());
             }
             if unavailable_checkpoint {
                 std::fs::rename(&backup, &level_path).unwrap();
             }
             events_tx.send(GameEvent::Shutdown).unwrap();
             assert_eq!(game.run().is_err(), unavailable_checkpoint);
-            assert_eq!(
-                open().forced_chunks().unwrap(),
-                [if unavailable_checkpoint {
-                    missing
-                } else {
-                    requested
-                }]
-            );
+            let expected = if withdraw {
+                vec![]
+            } else if unavailable_checkpoint {
+                vec![missing]
+            } else {
+                vec![requested]
+            };
+            assert_eq!(open().forced_chunks().unwrap(), expected);
             assert_eq!(std::fs::read(&path).unwrap(), before);
         }
     }

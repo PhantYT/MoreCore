@@ -932,7 +932,7 @@ impl PersistentChunks {
     }
 
     #[cfg(test)]
-    fn retire_owned_saved_read(
+    pub(super) fn retire_owned_saved_read(
         &mut self,
         regions: &mut Regionizer<Region>,
         ticket: Ticket,
