@@ -67,7 +67,8 @@ fn aimed_transition(
                     f64::from(8.0_f32 / 9.0)
                 }
             }
-            "campfire" | "soul_campfire" if allow_campfire && !fill => 7.0 / 16.0,
+            // The empty bucket clips source water above the campfire's outline.
+            "campfire" | "soul_campfire" if allow_campfire && !fill => f64::from(8.0_f32 / 9.0),
             _ if !fill => {
                 let dry = hit.with("waterlogged", "false")?;
                 let supported = if super::place::is_known_lantern(hit) {
@@ -436,7 +437,8 @@ mod tests {
     #[test]
     fn contained_campfire_drain_keeps_exact_facing_signal_and_extinguished_state() {
         let p = BlockPos::new(0, 3, 0);
-        let eye = [0.5, 8.4375, 0.5];
+        let surface = f64::from(p.y) + f64::from(8.0_f32 / 9.0);
+        let eye = [0.5, surface + 5.0, 0.5];
         for name in ["campfire", "soul_campfire"] {
             let wet = BlockState::parse(&format!(
                 "{name}[facing=east,signal_fire=true,lit=false,waterlogged=true]"
@@ -446,7 +448,19 @@ mod tests {
             let loaded = |q| Some(if q == p { wet } else { BlockState::AIR });
             assert_eq!(aimed_wet_block(eye, 90.0, true, loaded), Some((p, dry)));
             assert_eq!(aimed_wet_block(eye, 90.0, false, loaded), None);
-            assert_eq!(aimed_wet_block([0.5, 8.4376, 0.5], 90.0, true, loaded), None);
+            let beyond = [0.5, eye[1].next_up(), 0.5];
+            assert_eq!(aimed_wet_block(beyond, 90.0, true, loaded), None);
+            let above = p.relative(Direction::Up);
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, true, |q| {
+                    if q == above {
+                        BlockState::default_of("glass")
+                    } else {
+                        loaded(q)
+                    }
+                }),
+                None
+            );
             assert_eq!(
                 aimed_wet_block(eye, 90.0, true, |q| Some(if q == p {
                     dry
