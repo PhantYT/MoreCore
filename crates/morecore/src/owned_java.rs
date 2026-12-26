@@ -66,6 +66,27 @@ fn reserve_fixture_scratch(root: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+fn supervise_output(stdout: impl Read, sender: std::sync::mpsc::SyncSender<Vec<u8>>, state: &AtomicBool) {
+    let mut output = BufReader::new(stdout);
+    loop {
+        let mut frame = Vec::new();
+        if output
+            .by_ref()
+            .take(MAX_FRAME + 1)
+            .read_until(b'\n', &mut frame)
+            .is_err()
+            || frame.len() as u64 > MAX_FRAME
+            || frame.last() != Some(&b'\n')
+        {
+            break;
+        }
+        if sender.try_send(frame).is_err() {
+            break;
+        }
+    }
+    state.store(false, Ordering::Release);
+}
+
 impl OwnedJava {
     pub(crate) fn start(java: &Path) -> Result<Self, String> {
         if !java.is_absolute() || !java.is_file() {
@@ -80,7 +101,9 @@ impl OwnedJava {
             dir,
             child: None,
             input: None,
-            state: Arc::new(AtomicBool::new(false)),
+            // This epoch is exposed only after the fixed bootstrap succeeds.
+            // Once revoked by shutdown or EOF it must never be revived by a frame.
+            state: Arc::new(AtomicBool::new(true)),
             lines,
         };
         let source = fixture.dir.join("J0LifecycleWorker.java");
@@ -122,27 +145,7 @@ impl OwnedJava {
         std::thread::Builder::new()
             .name("morecore-owned-java".into())
             .spawn(move || {
-                let mut output = BufReader::new(stdout);
-                loop {
-                    let mut frame = Vec::new();
-                    if output
-                        .by_ref()
-                        .take(MAX_FRAME + 1)
-                        .read_until(b'\n', &mut frame)
-                        .is_err()
-                        || frame.len() as u64 > MAX_FRAME
-                        || frame.last() != Some(&b'\n')
-                    {
-                        break;
-                    }
-                    if frame == b"OK COMMAND pong\n" {
-                        state.store(true, Ordering::Release);
-                    }
-                    if sender.try_send(frame).is_err() {
-                        break;
-                    }
-                }
-                state.store(false, Ordering::Release);
+                supervise_output(stdout, sender, &state);
             })
             .map_err(|error| format!("cannot supervise owned Java: {error}"))?;
         for (request, reply) in [
@@ -291,6 +294,29 @@ impl Drop for OwnedJava {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_java_output_never_revives_a_revoked_epoch() {
+        struct ObserveBeforeEof<'a>(&'a AtomicBool, &'a [u8]);
+        impl Read for ObserveBeforeEof<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.1.is_empty() {
+                    assert!(!self.0.load(Ordering::Acquire), "pong revived a revoked epoch");
+                }
+                self.1.read(buf)
+            }
+        }
+
+        let epoch = AtomicBool::new(false);
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        supervise_output(ObserveBeforeEof(&epoch, b"OK COMMAND pong\n"), send, &epoch);
+        assert_eq!(receive.try_recv().unwrap(), b"OK COMMAND pong\n");
+
+        let alive = AtomicBool::new(true);
+        let (send, _receive) = std::sync::mpsc::sync_channel(1);
+        supervise_output(&b""[..], send, &alive);
+        assert!(!alive.load(Ordering::Acquire));
+    }
 
     #[test]
     fn owned_java_scratch_restarts_preserve_previous_directory() {
