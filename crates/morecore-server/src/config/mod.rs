@@ -271,13 +271,37 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> ConfigError + '_ {
 /// A NotFound from the earlier read must never authorize truncating a
 /// newly created file or following a dangling final-component link.
 fn create_default_file(path: &Path, text: &str) -> Result<(), ConfigError> {
+    create_default_file_with_directory_fence(path, text, |parent| {
+        #[cfg(unix)]
+        {
+            std::fs::File::open(parent)?.sync_all()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = parent;
+            Ok(())
+        }
+    })
+}
+
+fn create_default_file_with_directory_fence(
+    path: &Path,
+    text: &str,
+    fence: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), ConfigError> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(io_err(path))?;
     file.write_all(text.as_bytes()).map_err(io_err(path))?;
-    file.sync_all().map_err(io_err(path))
+    file.sync_all().map_err(io_err(path))?;
+    // The file sync does not persist the new directory entry on Unix.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fence(parent).map_err(io_err(parent))
 }
 
 impl ServerConfig {
@@ -1465,6 +1489,18 @@ mod tests {
             }
         }
         let _cleanup = Cleanup(dir.clone());
+        let second = dir.join("other.toml");
+        let fault = create_default_file_with_directory_fence(&second, "# default", |parent| {
+            assert_eq!(parent, dir);
+            assert_eq!(std::fs::read_to_string(&second).unwrap(), "# default");
+            Err(std::io::Error::other("directory sync failed"))
+        });
+        assert!(matches!(
+            fault, Err(ConfigError::Io { path, source })
+                if path == dir && source.to_string() == "directory sync failed"
+        ));
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "# default");
+
         let target = dir.join("morecore.toml");
         assert!(!target.exists());
         std::fs::write(&target, "# administrator file").unwrap();
