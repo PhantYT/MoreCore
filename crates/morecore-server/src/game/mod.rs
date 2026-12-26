@@ -1033,6 +1033,13 @@ impl WorldRuntime {
         Some(plan)
     }
 
+    /// Resolve a live owner without creating a replacement for a stale section entry.
+    #[cfg(test)]
+    fn owned_handoff_section_owner(&self, section: SectionPos) -> Option<RegionId> {
+        let owner = self.regions.owner_of(section)?;
+        self.regions.get(owner)?.sections.owns(section).then_some(owner)
+    }
+
     fn add_player(&mut self, player: Player) -> RegionId {
         let section = SectionPos::of(player.chunk());
         let id = self
@@ -3665,7 +3672,10 @@ impl Game {
             .as_mut()
             .expect("source world");
         let target = SectionPos::of(ChunkPos::from_block_coords(destination[0], destination[2]));
-        if world.regions.owner_of(target).is_none_or(|owner| owner == source) {
+        if world
+            .owned_handoff_section_owner(target)
+            .is_none_or(|owner| owner == source)
+        {
             self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
         }
@@ -3733,16 +3743,10 @@ impl Game {
         }
         // A vanished target does not authorize creating replacement ownership.
         let target = SectionPos::of(ChunkPos::from_block_coords(destination[0], destination[2]));
-        let target_owned = self.worlds[Dimension::Overworld as usize]
+        let Some(owner) = self.worlds[Dimension::Overworld as usize]
             .as_ref()
-            .and_then(|world| {
-                world
-                    .regions
-                    .owner_of(target)
-                    .and_then(|id| world.regions.get(id))
-            })
-            .is_some_and(|region| region.sections.owns(target));
-        if !target_owned {
+            .and_then(|world| world.owned_handoff_section_owner(target))
+        else {
             let id = player.id;
             self.remove_player(
                 id,
@@ -3750,7 +3754,7 @@ impl Game {
                 Some(Text::literal("Teleport destination is no longer available.")),
             );
             return;
-        }
+        };
         let Some(OwnedTeleportFixture::Detached {
             player,
             destination,
@@ -3784,7 +3788,8 @@ impl Game {
         let id = player.id;
         let yaw = player.yaw;
         let pitch = player.pitch;
-        let owner = world.add_player(player);
+        // The coordinator owns the world exclusively until insertion. Do not
+        // use normal join admission, which is allowed to create a fresh region.
         let ctx = Shared {
             config: &self.config,
             world: &world.info,
@@ -3793,7 +3798,11 @@ impl Game {
             has_ops: false,
             ground_drop_id: None,
         };
-        let region = world.regions.get_mut(owner).expect("destination player");
+        let region = world
+            .regions
+            .get_mut(owner)
+            .expect("checked destination section owner");
+        region.add_player(player);
         let index = region.player_index(id).expect("destination player indexed");
         region.teleport(&ctx, index, destination, yaw, pitch);
         region.players[index].conn.send(&SetCenterChunk {
