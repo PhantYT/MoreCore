@@ -6,7 +6,8 @@ use morecore_types::BlockPos;
 use super::concrete_contact::free_source;
 
 const REACH: f64 = 5.0;
-const WATER_SURFACE: f64 = 8.0 / 9.0;
+// Match the source-fluid surface used by bucket and breathing checks.
+const WATER_SURFACE: f64 = (8.0_f32 / 9.0) as f64;
 
 fn ice_surface(state: BlockState) -> bool {
     state.is_valid() && matches!(state.block().name, "ice" | "frosted_ice")
@@ -126,6 +127,25 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn exact_source_water_surface_is_reachable_at_five_blocks() {
+        let water = BlockState::parse("water[level=0]").unwrap();
+        let source = BlockPos::new(4, 3, 5);
+        let target = BlockPos::new(4, 4, 5);
+        let max_eye_y = f64::from(source.y) + f64::from(8.0_f32 / 9.0) + 5.0;
+        let read = |p| Some(if p == source { water } else { BlockState::AIR });
+        for allow_ice in [false, true] {
+            assert_eq!(
+                aimed_air_above_source([4.5, max_eye_y, 5.5], 0.0, 90.0, allow_ice, read),
+                Some(target)
+            );
+            assert_eq!(
+                aimed_air_above_source([4.5, max_eye_y.next_up(), 5.5], 0.0, 90.0, allow_ice, read),
+                None
+            );
+        }
     }
 
     #[test]
