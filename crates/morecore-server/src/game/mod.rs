@@ -6857,6 +6857,7 @@ mod tests {
             Spawn(i32, [f64; 3]),
             Remove(i32),
             Chunk(i32, i32),
+            Center(ChunkPos),
             Forget(ChunkPos),
             CommandResult(OwnedTeleportOutcome),
         }
@@ -6928,6 +6929,10 @@ mod tests {
                             ChunkPos::new(second, first)
                         };
                         let _ = sender.send((name, Wire::Forget(pos)));
+                    } else if kind == PlayS2C::UpdateViewPosition.id(version) {
+                        let pos = ChunkPos::new(r.varint().unwrap(), r.varint().unwrap());
+                        assert!(r.is_empty());
+                        let _ = sender.send((name, Wire::Center(pos)));
                     } else if kind == PlayS2C::MapChunk.id(version) {
                         let x = i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap());
                         let z = i32::from_be_bytes(r.bytes(4).unwrap().try_into().unwrap());
@@ -7018,12 +7023,16 @@ mod tests {
                 game.find_player("destwatch"),
             ) {
                 let entity = game.player(mover).entity_id;
+                let old_observed = game.player(sourcewatch).entity_id;
                 if [mover, sourcewatch, destwatch]
                     .iter()
                     .all(|&id| game.player(id).awaiting_teleport.is_none())
                     && baseline
                         .iter()
                         .any(|entry| matches!(entry, ("sourcewatch", Wire::Spawn(id, _)) if *id == entity))
+                    && baseline
+                        .iter()
+                        .any(|entry| matches!(entry, ("mover", Wire::Spawn(id, _)) if *id == old_observed))
                 {
                     break (mover, sourcewatch, destwatch, entity);
                 }
@@ -7032,6 +7041,8 @@ mod tests {
         };
         let target_column = ChunkPos::from_block_coords(DESTINATION[0], DESTINATION[2]);
         let source_owner = game.index[&mover].1;
+        let old_observed = game.player(sourcewatch).entity_id;
+        let new_observed = game.player(destwatch).entity_id;
         assert_eq!(game.index[&sourcewatch].1, source_owner);
         game.teleport(destwatch, DESTINATION, 0.0, 0.0);
         let deadline = tokio::time::Instant::now() + LIMIT;
@@ -7085,8 +7096,9 @@ mod tests {
         // has read its removal. Later destination processing cannot cause it.
         let mut forgets = Vec::new();
         let mut removed = false;
+        let mut reciprocal_removal = false;
         timeout(LIMIT, async {
-            while !removed || forgets.len() < expected_forgets.len() {
+            while !removed || !reciprocal_removal || forgets.len() < expected_forgets.len() {
                 let event = seen_rx.recv().await.unwrap();
                 assert!(!matches!(event, (_, Wire::CommandResult(_))), "queue acceptance is not a wire result");
                 assert!(!matches!(event, ("mover", Wire::Position(_, pos)) if pos == DESTINATION));
@@ -7095,7 +7107,13 @@ mod tests {
                     assert!(!removed);
                     removed = true;
                 }
+                assert_ne!(event, ("mover", Wire::Center(target_column)), "no destination cache center in the detached tick");
+                if event == ("mover", Wire::Remove(old_observed)) {
+                    assert!(!reciprocal_removal);
+                    reciprocal_removal = true;
+                }
                 if let ("mover", Wire::Forget(pos)) = event {
+                    assert!(reciprocal_removal, "old player visibility must retire before old chunks on the moving socket");
                     forgets.push(pos);
                     assert!(expected_forgets.starts_with(&forgets));
                 }
@@ -7110,6 +7128,8 @@ mod tests {
                     assert!(!matches!(event, ("mover", Wire::Position(_, pos)) if pos == DESTINATION));
                     assert!(!matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION));
                     assert_ne!(event, ("sourcewatch", Wire::Remove(entity)));
+                    assert_ne!(event, ("mover", Wire::Remove(old_observed)));
+                    assert_ne!(event, ("mover", Wire::Center(target_column)));
                     assert!(!matches!(event, ("mover", Wire::Forget(_))), "old chunks must not be retired twice");
                 }
             }).await.is_err(),
@@ -7141,6 +7161,8 @@ mod tests {
                     assert!(
                         !matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION)
                     );
+                    assert_ne!(event, ("mover", Wire::Center(target_column)));
+                    assert_ne!(event, ("mover", Wire::Remove(old_observed)));
                     if matches!(event, (_, Wire::CommandResult(_))) {
                         results.push(event);
                     }
@@ -7158,6 +7180,8 @@ mod tests {
                     assert!(
                         !matches!(event, ("destwatch", Wire::Spawn(id, pos)) if id == entity && pos == DESTINATION)
                     );
+                    assert_ne!(event, ("mover", Wire::Center(target_column)));
+                    assert_ne!(event, ("mover", Wire::Remove(old_observed)));
                     if matches!(event, (_, Wire::CommandResult(_))) {
                         results.push(event);
                     }
@@ -7187,6 +7211,7 @@ mod tests {
         let deadline = tokio::time::Instant::now() + LIMIT;
         while !arrival.contains(&("destwatch", Wire::Spawn(entity, DESTINATION)))
             || !arrival.contains(&("mover", Wire::Chunk(target_column.x, target_column.z)))
+            || !arrival.contains(&("mover", Wire::Spawn(new_observed, DESTINATION)))
             || game
                 .index
                 .get(&mover)
@@ -7218,10 +7243,30 @@ mod tests {
             .iter()
             .position(|event| *event == ("mover", Wire::Chunk(target_column.x, target_column.z)))
             .unwrap();
+        let cache_centers: Vec<_> = arrival
+            .iter()
+            .enumerate()
+            .filter_map(|(i, event)| (*event == ("mover", Wire::Center(target_column))).then_some(i))
+            .collect();
+        let reciprocal_spawns: Vec<_> = arrival
+            .iter()
+            .enumerate()
+            .filter_map(|(i, event)| {
+                (*event == ("mover", Wire::Spawn(new_observed, DESTINATION))).then_some(i)
+            })
+            .collect();
         assert_eq!(positions.len(), 1);
+        assert_eq!(cache_centers.len(), 1);
+        assert_eq!(reciprocal_spawns.len(), 1);
         assert!(
-            positions[0] < center,
-            "position must precede the destination chunk on the moving socket"
+            positions[0] < cache_centers[0] && cache_centers[0] < center && center < reciprocal_spawns[0],
+            "mover must receive position, cache center, destination terrain, then reciprocal spawn"
+        );
+        assert!(!arrival.contains(&("mover", Wire::Remove(old_observed))));
+        assert!(
+            !arrival
+                .iter()
+                .any(|e| matches!(e, ("mover", Wire::Spawn(id, _)) if *id == old_observed))
         );
         assert_eq!(
             arrival
