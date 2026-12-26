@@ -17,6 +17,7 @@ import { versions } from './local-client.mjs'
 const lampHandoffFixture = process.env.MC_PLAIN_OBSERVER_LAMP_HANDOFF === '1'
 const lampFixture = process.env.MC_PLAIN_OBSERVER_LAMP === '1'
 const gateFixture = process.env.MC_PLAIN_OBSERVER_GATE === '1'
+const repeaterPulseFixture = process.env.MC_PLAIN_OBSERVER_REPEATER === '1'
 const comparatorPulseFixture = process.env.MC_PLAIN_OBSERVER_COMPARATOR === '1'
 const pistonFixture = process.env.MC_PLAIN_OBSERVER_PISTON === '1'
 const hopperFixture = process.env.MC_PLAIN_OBSERVER_HOPPER === '1'
@@ -64,10 +65,11 @@ async function launch (label, experimental, persistent) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
-    ((experimental || bellFixture || hopperFixture || gateFixture || pistonFixture || comparatorPulseFixture) ? 'experimental-observer-pulses = true\n' : '') +
+    ((experimental || bellFixture || hopperFixture || gateFixture || pistonFixture || comparatorPulseFixture || repeaterPulseFixture) ? 'experimental-observer-pulses = true\n' : '') +
     (experimental && gateFixture ? 'experimental-direct-fence-gates = true\n' : '') +
-    (comparatorPulseFixture ? 'experimental-flat-wire = true\n' : '') +
+    (comparatorPulseFixture || repeaterPulseFixture ? 'experimental-flat-wire = true\n' : '') +
     (experimental && comparatorPulseFixture ? 'experimental-comparators = true\n' : '') +
+    (experimental && repeaterPulseFixture ? 'experimental-repeaters = true\n' : '') +
     (experimental && pistonFixture ? 'experimental-empty-pistons = true\n' : '') +
     (experimental && hopperFixture ? 'experimental-direct-hopper-lock = true\n' : '') +
     (experimental && bellFixture ? 'experimental-floor-bell-ring = true\n' : '') +
@@ -334,6 +336,51 @@ async function check (server, actor, viewer, enabled, persistent) {
     for (const applied of events) assert.deepEqual(applied, [...pair, ...pair])
     assert.ok([back, side].every(pos => prop(pos, 'powered', false) && prop(pos, 'open', false)))
     console.log(`PASS ${actor.version}: only rear gate opens during exact active observer pulse (gate flag ${enabled}).`)
+    return
+  }
+  if (repeaterPulseFixture) {
+    actor.bot._client.write('look', { yaw: 180, pitch: 0, ...ground })
+    await place('repeater', back)
+    await place('repeater', side)
+    const lamp = back.offset(0, 0, -1)
+    positionPacket(actor, [x - 2, 4, 5.5], true)
+    await fence()
+    await place('redstone_lamp', lamp)
+    // Select four redstone ticks, longer than the observer's two game ticks.
+    actor.bot._client.write('held_item_slot', { slotId: 1 })
+    for (let delay = 2; delay <= 4 && enabled; ++delay) {
+      actor.bot._client.write('block_place', {
+        hand: 0, location: back, direction: 1, cursorX: 0.5, cursorY: 0.1, cursorZ: 0.5,
+        insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+      })
+      await wait(() => prop(back, 'delay', delay), 'repeater delay did not cycle')
+    }
+    actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+    await place('observer', observer)
+    assert.ok(prop(observer, 'facing', 'south') && prop(back, 'facing', 'south') &&
+      prop(side, 'facing', 'south') && prop(lamp, 'lit', false))
+    const events = states.map(() => [])
+    for (const [i, state] of states.entries()) state.bot.on('blockUpdate', (_prev, next) => {
+      if (!next) return
+      const { name, position: at } = next
+      const { powered, lit } = next.getProperties()
+      if (at.equals(observer) && name === 'observer') events[i].push(['observer', powered])
+      else if (at.equals(back) && name === 'repeater') events[i].push(['rear', powered])
+      else if (at.equals(side) && name === 'repeater') events[i].push(['side', powered])
+      else if (at.equals(lamp) && name === 'redstone_lamp') events[i].push(['lamp', lit])
+    })
+    await place('stone', front)
+    if (enabled) {
+      await wait(() => events.every(e => e.some(([part, lit]) => part === 'lamp' && !lit)),
+        'delayed repeater pulse did not light and release its lamp')
+    } else {
+      await sleep(1150)
+    }
+    await fence()
+    for (const seen of events) assert.deepEqual(seen, enabled
+      ? [['observer', true], ['observer', false], ['rear', true], ['lamp', true], ['rear', false], ['lamp', false]]
+      : persistent ? [] : [['observer', true], ['observer', false]])
+    console.log(`PASS ${actor.version}: direct rear observer latches a short delayed repeater pulse (flag ${enabled}, persistent ${persistent}).`)
     return
   }
   if (comparatorPulseFixture) {

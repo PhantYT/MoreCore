@@ -4046,8 +4046,18 @@ impl Region {
                 .comparator_strength_at(behind, source, input.opposite())
                 .map(|strength| strength > 0);
         }
+        let observer_power = config.experimental_observer_pulses
+            && !config.persistent_world
+            && behind.chunk() == pos.chunk()
+            && block::observer_state::interior_receiver(pos)
+            && block::repeater_state::powered_observer_input(
+                state,
+                source,
+                self.observers.owes_fall(behind, source),
+            );
         Some(
-            block::wire_state::direct_source(source)
+            observer_power
+                || block::wire_state::direct_source(source)
                 || block::wire_state::wire_power(source).is_some_and(|p| p > 0)
                 || Self::repeater_emits(source, input.opposite())
                 || (config.experimental_redstone_torches
@@ -4147,6 +4157,14 @@ impl Region {
             .collect();
         candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
         candidates.dedup();
+        self.refresh_repeater_positions(ctx, candidates);
+    }
+
+    fn refresh_repeater_positions(
+        &mut self,
+        ctx: &Shared<'_>,
+        candidates: impl IntoIterator<Item = BlockPos>,
+    ) {
         for pos in candidates {
             if !self.may_use(pos.chunk()) {
                 continue;
@@ -5053,6 +5071,15 @@ impl Region {
                 let input = pos.relative(input);
                 if same.iter().any(|&(_, source)| source == input) {
                     self.schedule_direct_observer_comparator(ctx.tick, pos, state);
+                }
+                continue;
+            }
+            if ctx.config.experimental_repeaters
+                && let Some(input) = block::repeater_state::input_direction(state)
+            {
+                let input = pos.relative(input);
+                if same.iter().any(|&(_, source)| source == input) {
+                    self.refresh_repeater_positions(ctx, [pos]);
                 }
                 continue;
             }

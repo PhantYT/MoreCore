@@ -41,6 +41,13 @@ pub(in crate::game) fn output_direction(state: BlockState) -> Option<Direction> 
     input_direction(state).map(Direction::opposite)
 }
 
+/// A live observer pulse can drive the exact rear of a repeater, never its sides.
+pub(in crate::game) fn powered_observer_input(state: BlockState, rear: BlockState, owes_fall: bool) -> bool {
+    owes_fall
+        && input_direction(state).is_some_and(|input| super::observer_state::facing(rear) == Some(input))
+        && rear.get("powered") == Some("true")
+}
+
 /// A live repeater drives a full block only in its output direction.
 pub(in crate::game) fn powers_toward(state: BlockState, toward: Direction) -> bool {
     output_direction(state) == Some(toward) && state.get("powered") == Some("true")
@@ -163,6 +170,26 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn exact_observer_pulse_feeds_only_the_repeater_rear() {
+        let repeater = block("repeater[facing=south]");
+        let high = block("observer[facing=south,powered=true]");
+        assert!(powered_observer_input(repeater, high, true));
+        assert!(!powered_observer_input(repeater, high, false));
+        for face in ["north", "east", "west", "up", "down"] {
+            assert!(!powered_observer_input(
+                repeater,
+                high.with("facing", face).unwrap(),
+                true
+            ));
+        }
+        assert!(!powered_observer_input(
+            repeater,
+            high.with("powered", "false").unwrap(),
+            true
+        ));
     }
 
     #[test]
