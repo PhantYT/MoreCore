@@ -7666,7 +7666,14 @@ impl Region {
             }
         }
         if let Some(toggled) = block::toggle_use::toggle_single(state) {
-            return self.change_blocks(ctx, &[(pos, toggled)], None);
+            let actor = p.id;
+            if !self.change_blocks(ctx, &[(pos, toggled)], None) {
+                return false;
+            }
+            if let Some(sound) = block::toggle_use::plain_wooden_trapdoor_sound(toggled) {
+                self.broadcast_predicted_block_sound(ctx, actor, pos, sound, 0.95);
+            }
+            return true;
         }
         let facing = horizontal_facing(p.yaw);
         if let Some(toggled) = block::toggle_use::toggle_gate(state, facing) {

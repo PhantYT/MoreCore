@@ -21,6 +21,18 @@ pub(in super::super) fn toggle_single(state: BlockState) -> Option<BlockState> {
     state.with(property, next)
 }
 
+/// The manual wooden trapdoor sound, keyed off the committed open bit.
+pub(in crate::game) fn plain_wooden_trapdoor_sound(state: BlockState) -> Option<&'static str> {
+    if !state.is_valid() || !block_has_tag(state.block_id(), "wooden_trapdoors") {
+        return None;
+    }
+    match state.get("open")? {
+        "true" => Some("minecraft:block.wooden_trapdoor.open"),
+        "false" => Some("minecraft:block.wooden_trapdoor.close"),
+        _ => None,
+    }
+}
+
 pub(in crate::game) fn is_daylight_detector(state: BlockState) -> bool {
     state.is_valid() && state.block().name == "daylight_detector"
 }
@@ -1025,6 +1037,32 @@ pub(in crate::game) fn bite_plain_cake(state: BlockState) -> Option<BlockState> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_wooden_trapdoor_feedback_follows_committed_open_bit() {
+        for name in ["oak_trapdoor", "spruce_trapdoor", "crimson_trapdoor"] {
+            let closed = BlockState::default_of(name)
+                .unwrap()
+                .with("open", "false")
+                .unwrap();
+            let open = toggle_single(closed).unwrap();
+            assert_eq!(
+                plain_wooden_trapdoor_sound(open),
+                Some("minecraft:block.wooden_trapdoor.open")
+            );
+            assert_eq!(
+                plain_wooden_trapdoor_sound(toggle_single(open).unwrap()),
+                Some("minecraft:block.wooden_trapdoor.close")
+            );
+        }
+        for name in ["lever", "iron_trapdoor", "copper_trapdoor"] {
+            assert_eq!(
+                plain_wooden_trapdoor_sound(BlockState::default_of(name).unwrap()),
+                None
+            );
+        }
+        assert_eq!(plain_wooden_trapdoor_sound(BlockState(u16::MAX)), None);
+    }
 
     const HOPPER_BASIC: HopperPowerSources = HopperPowerSources {
         observers: false,
