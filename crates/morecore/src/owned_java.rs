@@ -71,7 +71,9 @@ impl OwnedJava {
         if !java.is_absolute() || !java.is_file() {
             return Err("owned Java fixture needs an explicit absolute JDK java executable".into());
         }
-        let dir = reserve_fixture_scratch(&std::env::temp_dir())
+        let root = std::path::absolute(std::env::temp_dir())
+            .map_err(|error| format!("cannot resolve owned Java scratch: {error}"))?;
+        let dir = reserve_fixture_scratch(&root)
             .map_err(|error| format!("cannot reserve owned Java scratch: {error}"))?;
         let (sender, lines) = std::sync::mpsc::sync_channel(1);
         let mut fixture = Self {

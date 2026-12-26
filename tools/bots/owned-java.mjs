@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -22,6 +22,12 @@ const root = await mkdtemp(join(tmpdir(), 'mc-owned-java-wire-'))
 let child, viewer, finished, done
 const env = { ...process.env }
 delete env.MORECORE_OWNED_JAVA_FIXTURE
+const relativeScratchFixture = process.env.MC_OWNED_JAVA_RELATIVE_TMPDIR === '1'
+const relativeScratchName = 'relative-owned-scratch'
+if (relativeScratchFixture) {
+  await mkdir(join(root, relativeScratchName))
+  env.TMPDIR = relativeScratchName
+}
 
 async function phase (label, optIn, choice, bind = '127.0.0.1', registry = null) {
   if (registry) await writeFile(join(root, 'morecore.toml'), '[world]\npersistent = true\n')
@@ -134,6 +140,10 @@ try {
   await writeFile(levelPath, gzipSync(nbt.writeUncompressed(parsed)))
   await phase('registry reopened', true, resolve(java), '127.0.0.1', 'Owned forced registry durable keys: -8,-9; 20,-4.')
   console.log('PASS owned forced registry console query: default off, no player route, exact reopened keys, no terrain loaded.')
+  if (relativeScratchFixture) {
+    assert.deepEqual(await readdir(join(root, relativeScratchName)), [])
+    console.log('PASS owned Java boots with a relative temporary root and cleans every scratch directory.')
+  }
   console.log('PASS owned Java runtime: default off, refused invalid/non-loopback, visible with local client, disabled cleanly.')
   console.log('PASS owned Java console ping: default off, absent from player tree and route, exact one local pong, clean stop.')
 } finally {
