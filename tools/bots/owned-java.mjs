@@ -23,7 +23,7 @@ let child, viewer, finished, done
 const env = { ...process.env }
 delete env.MORECORE_OWNED_JAVA_FIXTURE
 const relativeScratchFixture = process.env.MC_OWNED_JAVA_RELATIVE_TMPDIR === '1'
-const relativeScratchName = 'relative-owned-scratch'
+const relativeScratchName = 'relative:owned:scratch'
 if (relativeScratchFixture) {
   await mkdir(join(root, relativeScratchName))
   env.TMPDIR = relativeScratchName

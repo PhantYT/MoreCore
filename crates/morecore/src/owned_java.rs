@@ -103,10 +103,11 @@ impl OwnedJava {
         if !outcome?.success() {
             return Err("owned Java compilation failed".into());
         }
+        // The working directory already holds the class files. Passing its absolute
+        // path as a classpath list would split on ':' (Unix) or ';' (Windows).
         let child = clean_command(java)
             .current_dir(&fixture.dir)
-            .args(["-Xmx128m", "-cp"])
-            .arg(&fixture.dir)
+            .args(["-Xmx128m", "-cp", "."])
             .args(["J0LifecycleWorker", "--fixture-owned-archive-bootstrap"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
