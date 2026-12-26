@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const spectatorFixture = process.env.MC_FALLING_SPECTATOR_CLEARANCE === '1'
 const waterStartFixture = process.env.MC_FALLING_WATER_SOURCE_START === '1'
 const waterLandingFixture = waterStartFixture || process.env.MC_FALLING_WATER_SOURCE_LANDING === '1'
 const waterLandingFlowing = process.env.MC_FALLING_WATER_SOURCE_FLOWING_CONTROL === '1'
@@ -251,6 +252,52 @@ async function check (server, actor, viewer, enabled) {
   const second = first.offset(1, 0, 0)
   const slab = first.offset(-1, 0, 0)
   const wall = slab.offset(-1, 0, 0)
+  if (spectatorFixture) {
+    const support = first.offset(0, 2, 0)
+    const source = support.offset(0, 1, 0)
+    actor.bot.chat(`/setblock ${support.x} ${support.y} ${support.z} stone`)
+    await wait(() => has(support, 'stone'), 'raised support not installed')
+    await place('sand', support, source)
+    viewer.bot.chat('/gamemode survival')
+    await wait(() => viewer.bot.game.gameMode === 'survival', 'viewer did not enter Survival')
+    const occupied = [first.x + 0.5, first.y, first.z + 0.5]
+    positionPacket(viewer, occupied, true)
+    await fence(viewer)
+    await wait(() => {
+      const pos = actor.bot.players[viewer.name]?.entity?.position
+      return pos && [pos.x, pos.y, pos.z].every((v, i) => Math.abs(v - occupied[i]) < 0.0001)
+    }, 'actor did not see the Survival obstruction')
+    dig(support)
+    await wait(() => has(support, 'air'), 'support was not removed')
+    if (enabled) {
+      await wait(() => has(source, 'air') && participants.every(state => observed(state, 'flight', first).length === 1),
+        'unsupported sand did not enter the real flight path')
+    }
+    await sleep(650)
+    assert.ok(has(first, 'air'), 'collidable Survival player did not block landing')
+    viewer.bot.chat('/gamemode spectator')
+    await wait(() => viewer.bot.game.gameMode === 'spectator', 'viewer did not enter Spectator')
+    await fence(viewer)
+    if (enabled) {
+      await wait(() => has(first, 'sand') && has(source, 'air') && participants.every(state => {
+        const [flight] = observed(state, 'flight', first)
+        return logs.get(state).some(e => e.event === 'remove' && e.packet.entityId === flight.packet.entityId)
+      }), 'stationary spectator still blocked the same flight')
+      for (const state of participants) {
+        const flights = observed(state, 'flight', first)
+        assert.equal(flights.length, 1)
+        assert.equal(logs.get(state).filter(e =>
+          e.event === 'remove' && e.packet.entityId === flights[0].packet.entityId).length, 1)
+        assert.equal(observed(state, 'item', first).length, 0)
+      }
+    } else {
+      await sleep(350)
+      assert.ok(has(first, 'air') && has(source, 'sand'))
+      assert.ok(participants.every(state => observed(state, 'flight', first).length === 0))
+    }
+    console.log(`PASS ${actor.version}: Survival obstruction ${enabled ? 'clears in place on Spectator without duplicating sand' : 'leaves guarded gravity inactive'}.`)
+    return
+  }
   if (waterStartFixture) {
     const source = first
     const target = first.offset(0, -1, 0)
@@ -1012,7 +1059,7 @@ try {
       enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), ((powderContactFixture || waterLandingFixture) ? wetPowder : feature && !persistent && (!powderFixture || powder)))))
     await stop(server, true)
   }
-  if (!powderFixture && !powderContactFixture && !waterLandingFixture) {
+  if (!spectatorFixture && !powderFixture && !powderContactFixture && !waterLandingFixture) {
     const elevated = await launch('legacy-height-boundary', true, false, 250)
     await checkLegacyHeightBoundary(elevated)
     await stop(elevated, true)

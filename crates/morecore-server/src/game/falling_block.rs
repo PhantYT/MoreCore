@@ -3,7 +3,7 @@
 
 use morecore_data::{BlockState, item_by_name};
 use morecore_protocol::packets::play::{FallingBlockAppearance, ItemStack, RemoveEntities, TeleportEntity};
-use morecore_types::{BlockPos, ChunkPos, ProtocolVersion};
+use morecore_types::{BlockPos, ChunkPos, GameMode, ProtocolVersion};
 use morecore_world::gravity::{GravityFlight, GravityIntent, GravityStep, is_concrete_powder};
 use rustc_hash::FxHashSet;
 
@@ -103,10 +103,11 @@ fn cell_clear(at: BlockPos, players: &[Player], mut other_flights: impl Iterator
             && y < cy + 1.0
     }
 
-    // Standing bounds are conservative for sneaking and other smaller poses.
+    // Standing bounds are conservative for collidable players, but a
+    // spectator has no collision and must not obstruct the shared world.
     !players
         .iter()
-        .any(|p| !p.removed && overlaps(at, p.pos, 0.3, 1.8))
+        .any(|p| !p.removed && p.game_mode != GameMode::Spectator && overlaps(at, p.pos, 0.3, 1.8))
         && !other_flights.any(|pos| overlaps(at, pos, f64::from(0.98_f32) * 0.5, f64::from(0.98_f32)))
 }
 
