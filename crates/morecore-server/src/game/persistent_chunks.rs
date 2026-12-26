@@ -153,6 +153,14 @@ fn save_scan_start(last: Option<RegionId>, len: usize) -> usize {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum OwnedSavedReadOutcome {
+    Pinned,
+    Missing,
+    Refused,
+}
+
 pub(super) struct PersistentChunks {
     io: StorageIo,
     pregen_only: bool,
@@ -171,6 +179,8 @@ pub(super) struct PersistentChunks {
     fixture_probe_ack: Option<(Ticket, Option<PlayerId>, ChunkPos, Dimension, bool)>,
     #[cfg(test)]
     owned_saved_pin: Option<(Ticket, ChunkPos, SimulationPin)>,
+    #[cfg(test)]
+    owned_saved_negative: Option<(Ticket, OwnedSavedReadOutcome)>,
     #[cfg(test)]
     native_fixture_slot: Option<(Ticket, ChunkPos, Option<Completion>)>,
     #[cfg(test)]
@@ -329,6 +339,8 @@ impl PersistentChunks {
             fixture_probe_ack: None,
             #[cfg(test)]
             owned_saved_pin: None,
+            #[cfg(test)]
+            owned_saved_negative: None,
             #[cfg(test)]
             native_fixture_slot: None,
             #[cfg(test)]
@@ -945,6 +957,13 @@ impl PersistentChunks {
             self.release_ready_owned_saved_pin(regions)?;
             return Ok(true);
         }
+        if self
+            .owned_saved_negative
+            .is_some_and(|(ready, _)| ready == ticket)
+        {
+            self.owned_saved_negative = None;
+            return Ok(true);
+        }
         let Some(Pending::OwnedSavedLoad { pos, claimed }) = self.pending.get_mut(&ticket) else {
             return Ok(false);
         };
@@ -971,15 +990,21 @@ impl PersistentChunks {
     }
 
     #[cfg(test)]
-    pub(super) fn owned_saved_read_state(&self, ticket: Ticket) -> Option<bool> {
-        if self.pending.contains_key(&ticket) {
-            return None;
+    pub(super) fn owned_saved_read_outcome(&mut self, ticket: Ticket) -> Option<OwnedSavedReadOutcome> {
+        if self
+            .owned_saved_pin
+            .as_ref()
+            .is_some_and(|(ready, _, _)| *ready == ticket)
+        {
+            return Some(OwnedSavedReadOutcome::Pinned);
         }
-        Some(
-            self.owned_saved_pin
-                .as_ref()
-                .is_some_and(|(ready, _, _)| *ready == ticket),
-        )
+        if self
+            .owned_saved_negative
+            .is_some_and(|(ready, _)| ready == ticket)
+        {
+            return self.owned_saved_negative.take().map(|(_, outcome)| outcome);
+        }
+        None
     }
 
     pub fn portal_load_failed(&self, pos: ChunkPos) -> bool {
@@ -1376,6 +1401,9 @@ impl PersistentChunks {
                         if matches!(fail.work, DiskWork::LoadChunk { pos: requested, dimension, .. }
                         if requested == pos && dimension == world.dimension) =>
                     {
+                        if claimed && !closing {
+                            self.owned_saved_negative = Some((work.ticket, OwnedSavedReadOutcome::Refused));
+                        }
                         return Ok(());
                     }
                     _ => return Err(io::Error::other("mismatched saved-only load completion")),
@@ -1395,7 +1423,11 @@ impl PersistentChunks {
                             .pin_simulation(pos)
                             .ok_or_else(|| io::Error::other("verified stored holder could not be pinned"))?;
                         self.owned_saved_pin = Some((work.ticket, pos, pin));
+                    } else {
+                        self.owned_saved_negative = Some((work.ticket, OwnedSavedReadOutcome::Refused));
                     }
+                } else {
+                    self.owned_saved_negative = Some((work.ticket, OwnedSavedReadOutcome::Missing));
                 }
             }
             Pending::Load(pos) | Pending::PortalLoad(pos) => {

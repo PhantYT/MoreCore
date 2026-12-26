@@ -591,15 +591,23 @@ struct RestoreJoin {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OwnedForcedResidency {
-    Registry(ChunkPos, level_io::ForcedChunksTicket),
-    Admitted(ChunkPos),
-    Read(storage_io::Ticket),
+    Registry(ChunkPos, level_io::ForcedChunksTicket, u64),
+    DrainTimedOutRegistry(level_io::ForcedChunksTicket),
+    Admitted(ChunkPos, u64),
+    Read(storage_io::Ticket, u64),
     Resident(storage_io::Ticket),
     Withdrawing(storage_io::Ticket, level_io::ForcedChunksTicket),
     WithdrawalRefused(storage_io::Ticket),
     Withdrawn,
+    Missing,
     Refused,
+    TimedOut,
 }
+
+#[cfg(test)]
+const OWNED_REGISTRY_WAIT_TICKS: u64 = 2048;
+#[cfg(test)]
+const OWNED_SAVED_WAIT_TICKS: u64 = 128;
 
 struct WorldRuntime {
     info: WorldInfo,
@@ -732,22 +740,44 @@ impl WorldRuntime {
             self.owned_forced_residency = Some(Refused);
             return;
         };
+        use persistent_chunks::OwnedSavedReadOutcome;
         let next = match state {
-            Registry(pos, ticket) => match level.take_forced_chunks(ticket) {
+            Registry(_, ticket, deadline) if tick >= deadline => DrainTimedOutRegistry(ticket),
+            Registry(pos, ticket, _) => match level.take_forced_chunks(ticket) {
                 Ok(None) => state,
-                Ok(Some(confirmed)) if confirmed == [pos] => Admitted(pos),
+                Ok(Some(confirmed)) if confirmed == [pos] => {
+                    Admitted(pos, tick.saturating_add(OWNED_SAVED_WAIT_TICKS))
+                }
                 _ => Refused,
             },
-            Admitted(pos) => match chunks.queue_owned_saved_read(&mut self.regions, &self.info, pos, tick) {
-                Ok(Some(ticket)) => Read(ticket),
+            // Cannot cancel a submitted durable replace. Its completion must
+            // still be consumed, but may never schedule terrain after expiry.
+            DrainTimedOutRegistry(ticket) => match level.take_forced_chunks(ticket) {
                 Ok(None) => state,
-                Err(_) => Refused,
+                _ => TimedOut,
             },
-            Read(ticket) => match chunks.owned_saved_read_state(ticket) {
+            Admitted(_, deadline) if tick >= deadline => TimedOut,
+            Admitted(pos, deadline) => {
+                match chunks.queue_owned_saved_read(&mut self.regions, &self.info, pos, tick) {
+                    Ok(Some(ticket)) => Read(ticket, deadline),
+                    Ok(None) => state,
+                    Err(_) => Refused,
+                }
+            }
+            Read(ticket, deadline) if tick >= deadline => {
+                match chunks.retire_owned_saved_read(&mut self.regions, ticket) {
+                    Ok(_) => TimedOut,
+                    Err(_) => Refused,
+                }
+            }
+            Read(ticket, _) => match chunks.owned_saved_read_outcome(ticket) {
                 None => state,
-                Some(true) => Resident(ticket),
-                Some(false) => Refused,
+                Some(OwnedSavedReadOutcome::Pinned) => Resident(ticket),
+                Some(OwnedSavedReadOutcome::Missing) => Missing,
+                Some(OwnedSavedReadOutcome::Refused) => Refused,
             },
+            // Withdrawal is a durable registry transaction for an already
+            // resident holder. Admission expiry never releases this token.
             Withdrawing(read, registry) => match level.take_forced_chunks(registry) {
                 Ok(None) => state,
                 Ok(Some(confirmed)) if confirmed.is_empty() => {
@@ -758,7 +788,7 @@ impl WorldRuntime {
                 }
                 _ => WithdrawalRefused(read),
             },
-            Resident(_) | WithdrawalRefused(_) | Withdrawn | Refused => state,
+            Resident(_) | WithdrawalRefused(_) | Withdrawn | Missing | Refused | TimedOut => state,
         };
         self.owned_forced_residency = Some(next);
     }
@@ -3187,7 +3217,11 @@ impl Game {
         let Some(ticket) = level.try_forced_chunks(level_io::ForcedChunksRequest::Replace(vec![pos]))? else {
             return Ok(false);
         };
-        world.owned_forced_residency = Some(OwnedForcedResidency::Registry(pos, ticket));
+        world.owned_forced_residency = Some(OwnedForcedResidency::Registry(
+            pos,
+            ticket,
+            self.tick.saturating_add(OWNED_REGISTRY_WAIT_TICKS),
+        ));
         Ok(true)
     }
 
@@ -5544,11 +5578,41 @@ mod tests {
         };
         let before = std::fs::read(&path).unwrap();
 
-        for (requested, expect_resident, unavailable_checkpoint, withdraw) in [
-            (present, true, false, false),
-            (present, true, false, true),
-            (missing, false, false, false),
-            (present, false, true, false),
+        for (requested, failure, unavailable_checkpoint, busy, unreadable_terrain, withdraw) in [
+            (present, None, false, false, false, false),
+            (present, None, false, false, false, true),
+            (
+                present,
+                Some(OwnedForcedResidency::Refused),
+                false,
+                false,
+                true,
+                false,
+            ),
+            (
+                missing,
+                Some(OwnedForcedResidency::Missing),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                missing,
+                Some(OwnedForcedResidency::TimedOut),
+                false,
+                true,
+                false,
+                false,
+            ),
+            (
+                present,
+                Some(OwnedForcedResidency::Refused),
+                true,
+                false,
+                false,
+                false,
+            ),
         ] {
             let (events_tx, events_rx) = crossbeam_channel::unbounded();
             let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
@@ -5574,49 +5638,110 @@ mod tests {
             if unavailable_checkpoint {
                 std::fs::rename(&level_path, &backup).unwrap();
             }
+            if unreadable_terrain {
+                std::fs::write(&path, b"truncated Anvil header").unwrap();
+            }
+            let independent = if busy {
+                let w = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                let (chunks, _) = w.storage.as_mut().unwrap();
+                let occupied = chunks
+                    .queue_owned_saved_read(&mut w.regions, &w.info, present, game.tick)
+                    .unwrap()
+                    .unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    game.tick_once(None);
+                    let w = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                    let (chunks, _) = w.storage.as_mut().unwrap();
+                    if chunks.owned_saved_read_outcome(occupied)
+                        == Some(persistent_chunks::OwnedSavedReadOutcome::Pinned)
+                    {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Some(occupied)
+            } else {
+                None
+            };
             assert!(game.arm_owned_forced_residency(requested).unwrap());
             assert!(!game.arm_owned_forced_residency(requested).unwrap());
 
             let deadline = Instant::now() + Duration::from_secs(3);
-            let mut saw_registry_ack = false;
+            let mut registry_ack = None;
             let mut saw_read = false;
             loop {
                 game.tick_once(None);
                 let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
                 let state = world.owned_forced_residency.unwrap();
-                if state == OwnedForcedResidency::Admitted(requested) {
+                if let OwnedForcedResidency::Admitted(pos, _) = state {
+                    assert_eq!(pos, requested);
                     assert!(!world.has_chunk(requested));
-                    saw_registry_ack = true;
+                    registry_ack.get_or_insert(game.tick);
                 }
-                if matches!(state, OwnedForcedResidency::Read(_)) {
-                    assert!(saw_registry_ack);
+                if matches!(state, OwnedForcedResidency::Read(..)) {
+                    assert!(registry_ack.is_some());
                     saw_read = true;
                 }
                 if matches!(
                     state,
-                    OwnedForcedResidency::Resident(_) | OwnedForcedResidency::Refused
+                    OwnedForcedResidency::Resident(_)
+                        | OwnedForcedResidency::Missing
+                        | OwnedForcedResidency::Refused
+                        | OwnedForcedResidency::TimedOut
                 ) {
-                    assert_eq!(
-                        matches!(state, OwnedForcedResidency::Resident(_)),
-                        expect_resident
-                    );
-                    assert_eq!(saw_read, !unavailable_checkpoint);
-                    assert_eq!(saw_registry_ack, !unavailable_checkpoint);
-                    if expect_resident {
+                    if let Some(expected) = failure {
+                        assert_eq!(state, expected);
+                    } else {
+                        assert!(matches!(state, OwnedForcedResidency::Resident(_)));
+                    }
+                    assert_eq!(saw_read, !unavailable_checkpoint && !busy);
+                    assert_eq!(registry_ack.is_some(), !unavailable_checkpoint);
+                    if busy {
+                        assert_eq!(game.tick, registry_ack.unwrap() + OWNED_SAVED_WAIT_TICKS);
+                        assert_eq!(world.storage.as_ref().unwrap().0.admitted_depth().0, 0);
+                        assert!(world.has_chunk(present));
+                        assert!(!world.has_chunk(requested));
+                    }
+                    if failure.is_none() {
                         let owner = world.regions.owner_of(SectionPos::of(present)).unwrap();
                         let region = world.regions.get(owner).unwrap();
                         assert!(region.players.is_empty() && region.chunks.is_writable(present));
                         assert_eq!(region.chunks.viewer_count(present), 0);
                         assert_eq!(region.chunks.block(marker), Some(stone));
-                    } else {
+                    } else if !busy {
                         assert!(world.regions.iter().all(|(_, region)| region.chunks.is_empty()));
                     }
                     break;
                 }
                 assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(1));
+                if !busy || registry_ack.is_none() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
-            if expect_resident {
+            if let Some(occupied) = independent {
+                let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                let (chunks, _) = world.storage.as_mut().unwrap();
+                assert!(
+                    chunks
+                        .retire_owned_saved_read(&mut world.regions, occupied)
+                        .unwrap()
+                );
+                assert!(
+                    !chunks
+                        .retire_owned_saved_read(&mut world.regions, occupied)
+                        .unwrap()
+                );
+                for _ in 0..3 {
+                    game.tick_once(None);
+                }
+                let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                assert_eq!(world.owned_forced_residency, Some(OwnedForcedResidency::TimedOut));
+                assert!(!world.has_chunk(requested));
+                assert_eq!(world.storage.as_ref().unwrap().0.admitted_depth().0, 0);
+            }
+            if failure.is_none() {
                 // Reach an actual unload pass with no viewer or edits. Then
                 // add one independent pin to the same holder. Withdrawing
                 // the registry entry must release only the tracked token.
@@ -5669,6 +5794,9 @@ mod tests {
             }
             if unavailable_checkpoint {
                 std::fs::rename(&backup, &level_path).unwrap();
+            }
+            if unreadable_terrain {
+                std::fs::write(&path, &before).unwrap();
             }
             events_tx.send(GameEvent::Shutdown).unwrap();
             assert_eq!(game.run().is_err(), unavailable_checkpoint);
