@@ -588,6 +588,16 @@ struct RestoreJoin {
     admitted: bool,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OwnedForcedResidency {
+    Registry(ChunkPos, level_io::ForcedChunksTicket),
+    Admitted(ChunkPos),
+    Read(storage_io::Ticket),
+    Resident,
+    Refused,
+}
+
 struct WorldRuntime {
     info: WorldInfo,
     imported_difficulty: Option<(u8, bool)>,
@@ -596,6 +606,8 @@ struct WorldRuntime {
     storage: Option<(PersistentChunks, LevelIo)>,
     #[cfg(test)]
     test_session_generation: Option<std::num::NonZeroU64>,
+    #[cfg(test)]
+    owned_forced_residency: Option<OwnedForcedResidency>,
     gravity: Option<Box<morecore_world::gravity::GravityQueue>>,
 }
 
@@ -691,6 +703,8 @@ impl WorldRuntime {
                 storage,
                 #[cfg(test)]
                 test_session_generation,
+                #[cfg(test)]
+                owned_forced_residency: None,
                 gravity: (config.gravity_integration && !config.persistent_world && !config.pregen_only)
                     .then(|| {
                         Box::new(
@@ -701,6 +715,39 @@ impl WorldRuntime {
             },
             profiles,
         ))
+    }
+
+    // Called at the terrain preparation barrier; normal ticks have no
+    // selected operation and never read or activate a registry on startup.
+    #[cfg(test)]
+    fn advance_owned_forced_residency(&mut self, tick: u64) {
+        use OwnedForcedResidency::*;
+        let Some(state) = self.owned_forced_residency else {
+            return;
+        };
+        let Some((chunks, level)) = &mut self.storage else {
+            self.owned_forced_residency = Some(Refused);
+            return;
+        };
+        let next = match state {
+            Registry(pos, ticket) => match level.take_forced_chunks(ticket) {
+                Ok(None) => state,
+                Ok(Some(confirmed)) if confirmed == [pos] => Admitted(pos),
+                _ => Refused,
+            },
+            Admitted(pos) => match chunks.queue_owned_saved_read(&mut self.regions, &self.info, pos, tick) {
+                Ok(Some(ticket)) => Read(ticket),
+                Ok(None) => state,
+                Err(_) => Refused,
+            },
+            Read(ticket) => match chunks.owned_saved_read_state(ticket) {
+                None => state,
+                Some(true) => Resident,
+                Some(false) => Refused,
+            },
+            Resident | Refused => state,
+        };
+        self.owned_forced_residency = Some(next);
     }
 
     fn note_gravity_change(&mut self, pos: BlockPos, at: u64) {
@@ -3104,6 +3151,33 @@ impl Game {
             )
     }
 
+    #[cfg(test)]
+    fn arm_owned_forced_residency(&mut self, pos: ChunkPos) -> std::io::Result<bool> {
+        if !self.config.bind.ip().is_loopback()
+            || self.config.proxy != crate::config::ProxyMode::None
+            || self.config.proxy_protocol.is_some()
+            || !self.config.persistent_world
+            || self.config.pregen_only
+            || self.config.multiworld
+        {
+            return Ok(false);
+        }
+        let world = self.worlds[Dimension::Overworld as usize]
+            .as_mut()
+            .expect("Overworld");
+        if world.owned_forced_residency.is_some() {
+            return Ok(false);
+        }
+        let Some((_, level)) = &mut world.storage else {
+            return Ok(false);
+        };
+        let Some(ticket) = level.try_forced_chunks(level_io::ForcedChunksRequest::Replace(vec![pos]))? else {
+            return Ok(false);
+        };
+        world.owned_forced_residency = Some(OwnedForcedResidency::Registry(pos, ticket));
+        Ok(true)
+    }
+
     fn tick_once(&mut self, mut timing: Option<&mut TickTiming>) {
         self.tick += 1;
         if self.config.experimental_weather && self.weather.expire(self.tick) {
@@ -3196,6 +3270,8 @@ impl Game {
         self.resolve_regions();
         TickTiming::advance(&mut timing, TickPhase::PrepareTerrain);
         for world in self.worlds.iter_mut().flatten() {
+            #[cfg(test)]
+            world.advance_owned_forced_residency(self.tick);
             if let Some((chunks, _)) = &mut world.storage {
                 if let Err(error) = chunks.before_tick(
                     &mut world.regions,
@@ -5393,6 +5469,144 @@ mod tests {
         assert!(!root.join("region").exists());
         events.send(GameEvent::Shutdown).unwrap();
         second.run().unwrap();
+    }
+
+    #[test]
+    fn loopback_owned_game_tick_resides_only_verified_saved_chunk() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+        use morecore_data::BlockState;
+
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-game-saved-residency-{:032x}",
+            rand::random::<u128>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let properties = Properties::parse("online-mode=false\nserver-ip=127.0.0.1\n");
+        let core: CoreFile = toml::from_str("[world]\npersistent = true").unwrap();
+        let config = Arc::new(ServerConfig::from_parts(&dir, &properties, &core).unwrap());
+        let flat = config.flat_for(Dimension::Overworld);
+        let present = ChunkPos::new(0, 0);
+        let missing = ChunkPos::new(1, 0);
+        let marker = BlockPos::new(0, 8, 0);
+        let stone = BlockState::default_of("stone").unwrap();
+        let open = || PersistentLevel::open(&dir, &flat, "MoreCore", config.game_mode).unwrap();
+        let path = {
+            let level = open();
+            let world = WorldInfo::flat_overworld(flat.clone());
+            let mut stored = world_disk::StoredChunk::new(world.flat_generator().generate(present));
+            assert_eq!(stored.edit_block(marker, stone), Some(BlockState::AIR));
+            level
+                .open_terrain_disk()
+                .unwrap()
+                .save_chunk(&mut stored)
+                .unwrap();
+            level.world_root().join("region/r.0.0.mca")
+        };
+        let before = std::fs::read(&path).unwrap();
+
+        for (requested, outcome, unavailable_checkpoint) in [
+            (present, OwnedForcedResidency::Resident, false),
+            (missing, OwnedForcedResidency::Refused, false),
+            (present, OwnedForcedResidency::Refused, true),
+        ] {
+            let (events_tx, events_rx) = crossbeam_channel::unbounded();
+            let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+            let net = NetShared::new(
+                Arc::clone(&config),
+                events_tx.clone(),
+                StatusStatic {
+                    motd: Text::literal("test"),
+                    max_players: 0,
+                    hide_online_players: true,
+                    favicon: None,
+                },
+                access,
+            )
+            .unwrap();
+            let (shutdown, _rx) = watch::channel(false);
+            let mut game = Game::new(Arc::clone(&config), Arc::new(net), events_rx, shutdown, &dir).unwrap();
+            game.tick_once(None);
+            let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+            assert!(world.regions.iter().all(|(_, region)| region.chunks.is_empty()));
+            let level_path = path.parent().unwrap().parent().unwrap().join("level.dat");
+            let backup = level_path.with_extension("test-hidden");
+            if unavailable_checkpoint {
+                std::fs::rename(&level_path, &backup).unwrap();
+            }
+            assert!(game.arm_owned_forced_residency(requested).unwrap());
+            assert!(!game.arm_owned_forced_residency(requested).unwrap());
+
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut saw_registry_ack = false;
+            let mut saw_read = false;
+            loop {
+                game.tick_once(None);
+                let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                let state = world.owned_forced_residency.unwrap();
+                if state == OwnedForcedResidency::Admitted(requested) {
+                    assert!(!world.has_chunk(requested));
+                    saw_registry_ack = true;
+                }
+                if matches!(state, OwnedForcedResidency::Read(_)) {
+                    assert!(saw_registry_ack);
+                    saw_read = true;
+                }
+                if matches!(
+                    state,
+                    OwnedForcedResidency::Resident | OwnedForcedResidency::Refused
+                ) {
+                    assert_eq!(state, outcome);
+                    assert_eq!(saw_read, !unavailable_checkpoint);
+                    assert_eq!(saw_registry_ack, !unavailable_checkpoint);
+                    if outcome == OwnedForcedResidency::Resident {
+                        let owner = world.regions.owner_of(SectionPos::of(present)).unwrap();
+                        let region = world.regions.get(owner).unwrap();
+                        assert!(region.players.is_empty() && region.chunks.is_writable(present));
+                        assert_eq!(region.chunks.viewer_count(present), 0);
+                        assert_eq!(region.chunks.block(marker), Some(stone));
+                    } else {
+                        assert!(world.regions.iter().all(|(_, region)| region.chunks.is_empty()));
+                    }
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if outcome == OwnedForcedResidency::Resident {
+                // Reach an actual unload pass with no viewer or edits. The
+                // ready ownership token stays in PersistentChunks until finish.
+                game.tick = 999;
+                game.tick_once(None);
+                assert!(
+                    game.worlds[Dimension::Overworld as usize]
+                        .as_ref()
+                        .unwrap()
+                        .has_chunk(present)
+                );
+            }
+            if unavailable_checkpoint {
+                std::fs::rename(&backup, &level_path).unwrap();
+            }
+            events_tx.send(GameEvent::Shutdown).unwrap();
+            assert_eq!(game.run().is_err(), unavailable_checkpoint);
+            assert_eq!(
+                open().forced_chunks().unwrap(),
+                [if unavailable_checkpoint {
+                    missing
+                } else {
+                    requested
+                }]
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -9993,6 +10207,7 @@ mod tests {
             lighting: LightEngine::new().unwrap(),
             storage: None,
             test_session_generation: None,
+            owned_forced_residency: None,
             gravity: None,
         };
         // At a section boundary the 3x3 window claims four distinct sections.

@@ -852,7 +852,7 @@ impl PersistentChunks {
     /// One owned lane, fed only by a consumed durable registry reply.
     /// No normal view/portal request can install a substitute for this read.
     #[cfg(test)]
-    fn queue_owned_saved_read(
+    pub(super) fn queue_owned_saved_read(
         &mut self,
         regions: &mut Regionizer<Region>,
         world: &WorldInfo,
@@ -968,6 +968,18 @@ impl PersistentChunks {
         } else {
             None
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn owned_saved_read_state(&self, ticket: Ticket) -> Option<bool> {
+        if self.pending.contains_key(&ticket) {
+            return None;
+        }
+        Some(
+            self.owned_saved_pin
+                .as_ref()
+                .is_some_and(|(ready, _, _)| *ready == ticket),
+        )
     }
 
     pub fn portal_load_failed(&self, pos: ChunkPos) -> bool {
