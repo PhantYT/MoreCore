@@ -570,6 +570,7 @@ struct OwnedTeleportIngress {
     requester: (PlayerId, u128),
     subject: (PlayerId, u128),
     destination: [f64; 3],
+    consume_tick: u64,
 }
 
 #[cfg(test)]
@@ -3246,6 +3247,13 @@ impl Game {
 
     fn tick_once(&mut self, mut timing: Option<&mut TickTiming>) {
         self.tick += 1;
+        #[cfg(test)]
+        if self
+            .owned_teleport_ingress
+            .is_some_and(|grant| self.tick > grant.consume_tick)
+        {
+            self.owned_teleport_ingress = None;
+        }
         if self.config.experimental_weather && self.weather.expire(self.tick) {
             self.send_overworld_weather();
         }
@@ -3542,10 +3550,14 @@ impl Game {
         let Some(subject) = self.owned_teleport_session(subject, false) else {
             return false;
         };
+        let Some(consume_tick) = self.tick.checked_add(1) else {
+            return false;
+        };
         self.owned_teleport_ingress = Some(OwnedTeleportIngress {
             requester,
             subject,
             destination,
+            consume_tick,
         });
         true
     }
@@ -3560,6 +3572,9 @@ impl Game {
         let Some(grant) = self.owned_teleport_ingress else {
             return;
         };
+        if grant.consume_tick != self.tick {
+            return;
+        }
         if grant.requester.0 != requester || grant.subject.0 != subject || grant.destination != destination {
             return;
         }
@@ -7069,6 +7084,14 @@ mod tests {
                 subject: mover,
                 destination: DESTINATION,
             };
+            assert!(game.arm_owned_teleport_ingress(sourcewatch, mover, DESTINATION));
+            game.tick_once(None); // No matching event was dequeued in the granted tick.
+            events_tx.send(request()).unwrap();
+            game.tick_once(None);
+            assert!(game.owned_teleport_ingress.is_none());
+            assert!(game.owned_teleport_fixture.is_none());
+            assert_eq!(game.index[&mover].1, source_owner);
+
             // The identical private event has no action until this matrix
             // explicitly authorizes its exact ordinary-access session pair.
             events_tx.send(request()).unwrap();
