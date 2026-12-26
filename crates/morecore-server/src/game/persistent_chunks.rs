@@ -3657,6 +3657,170 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), before);
     }
 
+    #[test]
+    fn owned_saved_read_and_arriving_player_share_one_holder() {
+        use super::super::{
+            Shared,
+            level_io::{ForcedChunksRequest, LevelIo},
+            persistent_level::PersistentLevel,
+            tracker,
+            world_disk::StoredChunk,
+        };
+        use crate::{
+            config::{ServerConfig, core::CoreFile, properties::Properties},
+            net::outbound::{ConnState, Outbound, PlayerConn},
+        };
+        use morecore_data::BlockState;
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_types::GameMode;
+        use std::sync::Arc;
+
+        let fixture = Fixture::new();
+        fs::create_dir(&fixture.0).unwrap();
+        let open = || {
+            PersistentLevel::open(
+                &fixture.0,
+                &Default::default(),
+                "Shared saved holder",
+                GameMode::Survival,
+            )
+            .unwrap()
+        };
+        let level = open();
+        let meta = level.metadata();
+        let mut disk = level.open_terrain_disk().unwrap();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let target = ChunkPos::new(0, 0);
+        let section = SectionPos::of(target);
+        let point = BlockPos::new(0, 8, 0);
+        let stone = BlockState::default_of("stone").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        let mut stored = StoredChunk::new(world.flat_generator().generate(target));
+        assert_eq!(stored.edit_block(point, stone), Some(BlockState::AIR));
+        disk.save_chunk(&mut stored).unwrap();
+
+        // The ordinary side's one neighboring miss is allowed to become a
+        // read-only air placeholder, but cannot create or save terrain.
+        let mut chunks = PersistentChunks::start_disk(disk, true).unwrap();
+        let mut writer = LevelIo::start(level).unwrap();
+        let replace = |writer: &mut LevelIo, positions: Vec<_>| {
+            let ticket = writer
+                .try_forced_chunks(ForcedChunksRequest::Replace(positions.clone()))
+                .unwrap()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(confirmed) = writer.take_forced_chunks(ticket).unwrap() {
+                    assert_eq!(confirmed, positions);
+                    return confirmed;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        };
+        let confirmed = replace(&mut writer, vec![target]);
+        let mut regions = Regionizer::<Region>::new(false);
+        let forced = chunks
+            .queue_owned_saved_read(&mut regions, &world, confirmed[0], 1)
+            .unwrap()
+            .unwrap();
+
+        let owner = regions.owner_of(section).unwrap();
+        let mut player = tracker::tests::player(1, [0.5, 9.0, 0.5], 2);
+        let (tx, mut output) = tokio::sync::mpsc::unbounded_channel();
+        player.conn = PlayerConn::new(tx, Arc::new(ConnState::new()), player.version, 1 << 20);
+        assert_eq!(player.view.next_pending(1).next(), Some(target));
+        regions.get_mut(owner).unwrap().add_player(player);
+        regions.resolve(2);
+        chunks
+            .queue_player_reads(&regions, &world, world.default_biome(), 1)
+            .unwrap();
+        assert_eq!(chunks.admitted_depth().0, 2);
+        assert!(
+            matches!(chunks.pending.get(&forced), Some(Pending::OwnedSavedLoad { pos, claimed: true }) if *pos == target)
+        );
+        let ordinary = chunks
+            .pending
+            .iter()
+            .find_map(|(&ticket, request)| match request {
+                Pending::Load(pos) => Some((ticket, *pos)),
+                _ => None,
+            })
+            .unwrap();
+        assert_ne!(ordinary.1, target);
+        assert!(chunks.loading.contains(&target));
+
+        let first = chunks.io.wait().unwrap();
+        assert_eq!(first.ticket, forced);
+        chunks
+            .apply_result(&mut regions, &world, 3, first, false)
+            .unwrap();
+        let pin = chunks.take_owned_saved_pin(forced).unwrap();
+        let current = regions.owner_of(section).unwrap();
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut config = ServerConfig::from_parts(&fixture.0, &props, &CoreFile::default()).unwrap();
+        config.persistent_world = true;
+        config.pregen_only = true;
+        let ctx = Shared {
+            config: &config,
+            world: &world,
+            tick: 3,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let region = regions.get_mut(current).unwrap();
+        assert_eq!(region.chunks.len(), 1);
+        assert_eq!(region.chunks.block(point), Some(stone));
+        region.tick(&ctx, 2, None, None);
+        assert!(region.players[0].view.sent.contains(&target));
+        assert_eq!(region.chunks.viewer_count(target), 1);
+        let frames = region.chunks.frames(target).unwrap();
+        let mut maps = vec![];
+        while let Ok(message) = output.try_recv() {
+            if let Outbound::Chunk(chunk) = message {
+                maps.push(chunk);
+            }
+        }
+        assert_eq!(maps.len(), 1);
+        assert!(Arc::ptr_eq(&maps[0], &frames));
+        assert_eq!(region.chunks.set_block(point, dirt), Some(stone));
+
+        let second = chunks.io.wait().unwrap();
+        assert_eq!(second.ticket, ordinary.0);
+        chunks
+            .apply_result(&mut regions, &world, 4, second, false)
+            .unwrap();
+        let region = regions.get_mut(current).unwrap();
+        assert_eq!(region.chunks.len(), 2);
+        assert!(!region.chunks.is_writable(ordinary.1));
+        assert_eq!(region.chunks.block(point), Some(dirt));
+        assert!(replace(&mut writer, vec![]).is_empty());
+        region.chunks.release_simulation(pin).unwrap();
+        assert_eq!(region.chunks.viewer_count(target), 1);
+
+        chunks.finish(&mut regions, &world, 5).unwrap();
+        writer.finish(meta).unwrap();
+        let level = open();
+        assert!(level.forced_chunks().unwrap().is_empty());
+        let mut disk = level.open_terrain_disk().unwrap();
+        let load = |disk: &mut WorldDisk, pos| {
+            disk.load_chunk(
+                pos,
+                world.dimension.min_y(),
+                world.dimension.height(),
+                world.default_biome(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            load(&mut disk, target).unwrap().chunk().block(0, point.y, 0),
+            dirt
+        );
+        assert!(load(&mut disk, ordinary.1).is_none());
+    }
+
     fn managed_holder_fixture(check_residency: bool) {
         use super::super::{
             level_io::{ForcedChunksRequest, LevelIo},
