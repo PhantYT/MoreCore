@@ -27,7 +27,9 @@ const woodContactFixture = process.env.MC_PLAIN_WOOD_PRESSURE_PLATES === '1'
 const blackstoneContactFixture = process.env.MC_PLAIN_BLACKSTONE_PRESSURE_PLATE === '1'
 const oakSlabContactFixture = process.env.MC_PLAIN_PLATE_OAK_SLAB === '1'
 const slabContactFixture = oakSlabContactFixture || process.env.MC_PLAIN_PLATE_STONE_SLAB === '1'
-const slabName = oakSlabContactFixture ? 'oak_slab' : 'stone_slab'
+const stairContactFixture = process.env.MC_PLAIN_PLATE_TOP_STAIRS === '1'
+const partialContactFixture = slabContactFixture || stairContactFixture
+const supportName = stairContactFixture ? 'oak_stairs' : oakSlabContactFixture ? 'oak_slab' : 'stone_slab'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-plates-'))
 const binary = process.env.MC_PLAIN_PLATES_BINARY
   ? resolve(process.env.MC_PLAIN_PLATES_BINARY)
@@ -200,7 +202,7 @@ async function check (server, actor, viewer, enabled) {
     await sendFence(state)
   }
 
-  const plate = new Vec3(Math.floor(x), slabContactFixture ? 5 : 4, 7)
+  const plate = new Vec3(Math.floor(x), partialContactFixture ? 5 : 4, 7)
   const lamp = plate.offset(1, 0, 0)
   const foot = [plate.x + 0.5, plate.y + 0.0625, plate.z + 0.5]
   const plateOn = expected => prop(plate, 'powered', expected)
@@ -497,19 +499,20 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: direct support restoration presses stationary occupant plate, then releases normally (flag ${enabled}).`)
     return
   }
-  if (slabContactFixture) {
+  if (partialContactFixture) {
     const floor = plate.offset(0, -1, 0)
     const side = floor.offset(1, 0, 0)
     await place('stone', 0, side)
-    const slab = new Item(actor.bot.registry.itemsByName[slabName].id, 1)
-    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(slab) })
+    const support = new Item(actor.bot.registry.itemsByName[supportName].id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(support) })
     select(2)
     actor.bot._client.write('block_place', {
       hand: 0, location: side, direction: 4, cursorX: 0, cursorY: 0.875, cursorZ: 0.5,
       insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
     })
-    await wait(() => both(state => block(state, floor)?.name === slabName) &&
-      prop(floor, 'type', 'top') && prop(floor, 'waterlogged', false), `actual dry top ${slabName} did not appear`)
+    await wait(() => both(state => block(state, floor)?.name === supportName) &&
+      prop(floor, stairContactFixture ? 'half' : 'type', 'top') && prop(floor, 'waterlogged', false),
+    `actual dry top ${supportName} did not appear`)
   }
   const wood = actor.version === '1.16.5' ? 'crimson' : actor.version === '1.21.4' ? 'cherry' : 'pale_oak'
   const plateName = woodContactFixture ? `${wood}_pressure_plate` :
@@ -545,11 +548,11 @@ async function check (server, actor, viewer, enabled) {
     await sendFence()
     console.log(`CONTROL ${actor.version}: actual grounded Survival step onto a polished blackstone plate; spectator was inert.`)
   }
-  if (slabContactFixture) {
+  if (partialContactFixture) {
     await sendFence()
-    console.log(`CONTROL ${actor.version}: actual grounded Survival step onto a real plate above the exact dry top ${slabName}; spectator was inert.`)
+    console.log(`CONTROL ${actor.version}: actual grounded Survival step onto a real plate above the exact dry top ${supportName}; spectator was inert.`)
   }
-  await wait(() => plateOn(true) && lampOn(true), 'supported Survival feet did not press and power lamp', (slabContactFixture || blackstoneContactFixture || woodContactFixture) ? 2500 : 700)
+  await wait(() => plateOn(true) && lampOn(true), 'supported Survival feet did not press and power lamp', (partialContactFixture || blackstoneContactFixture || woodContactFixture) ? 2500 : 700)
   await sleep(1150)
   assert.ok(plateOn(true) && lampOn(true), 'plate released while first occupant remained beyond a recheck')
 

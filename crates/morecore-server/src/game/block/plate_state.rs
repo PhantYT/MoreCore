@@ -45,7 +45,7 @@ pub(in crate::game) fn powered(state: BlockState) -> Option<bool> {
 }
 
 /// The conservative contact path accepts dry full blocks and registered
-/// slabs whose upper face covers the same ground height as a full block.
+/// slabs and stairs whose upper face covers the same ground height as a full block.
 pub(in crate::game) fn supports_contact(state: BlockState) -> bool {
     if !state.is_valid() {
         return false;
@@ -53,6 +53,11 @@ pub(in crate::game) fn supports_contact(state: BlockState) -> bool {
     if morecore_data::block_has_tag(state.block_id(), "slabs") {
         return state.get("waterlogged") == Some("false")
             && matches!(state.get("type"), Some("top" | "double"));
+    }
+    if state.block().name.ends_with("_stairs") {
+        // An upside-down stair has a complete collision top regardless of
+        // its corner shape, even though its scalar light opacity is low.
+        return state.get("waterlogged") == Some("false") && state.get("half") == Some("top");
     }
     let info = morecore_world::state::StateInfo::of(state.0);
     info.blocks_motion() && info.light_filter() == 15 && !info.has_fluid()
@@ -341,6 +346,36 @@ mod tests {
                         contact_above_support(p, state, p.y + 1),
                         supported.then_some(p.relative(Direction::Up)),
                         "{name} {half} wet={wet}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dry_upside_down_stairs_support_all_plate_contact_checks() {
+        let p = BlockPos::new(4, 5, 6);
+        for name in ["oak_stairs", "stone_brick_stairs"] {
+            for shape in [
+                "straight",
+                "inner_left",
+                "inner_right",
+                "outer_left",
+                "outer_right",
+            ] {
+                for (half, wet, expected) in [
+                    ("top", false, true),
+                    ("bottom", false, false),
+                    ("top", true, false),
+                ] {
+                    let state = BlockState::parse(&format!(
+                        "{name}[facing=north,half={half},shape={shape},waterlogged={wet}]"
+                    ))
+                    .unwrap();
+                    assert_eq!(supports_contact(state), expected);
+                    assert_eq!(
+                        contact_above_support(p, state, p.y + 1),
+                        expected.then_some(p.relative(Direction::Up))
                     );
                 }
             }
