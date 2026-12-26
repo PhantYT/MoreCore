@@ -5129,9 +5129,14 @@ fn copy_import_file_with_fence(
     if copied != revision.len {
         return Err(io::Error::other("source terrain file changed during import"));
     }
-    // The destination is still staged. Revalidate the source after the
-    // potentially slow storage fence before accepting this copy.
+    // Validate that the staged name still refers to the same flushed file
+    // before accepting the copy, as well as revalidating the stopped source.
+    let staged = ImportRegionRevision::from_handle(&output)?;
     fence(&output)?;
+    staged
+        .verify_handle(&output)
+        .and_then(|()| staged.verify_path(to))
+        .map_err(|error| io::Error::other(format!("staged terrain changed during import: {error}")))?;
     revision.verify_handle(&input)?;
     revision.verify_path(from)
 }
@@ -6534,6 +6539,35 @@ mod tests {
         let retry = f.0.join("fresh.mca");
         copy_import_file(&source, &retry, &fresh).unwrap();
         assert_eq!(fs::read(retry).unwrap(), b"new incompatible terrain");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_copy_rejects_staged_file_replaced_after_sync() {
+        let f = Fixture::new();
+        let source = f.0.join("r.0.0.mca");
+        let staged = f.0.join("staged.mca");
+        let replacement = f.0.join("replacement.mca");
+        let bytes = b"owned terrain";
+        fs::write(&source, bytes).unwrap();
+        let revision = ImportRegionRevision::capture(&source).unwrap();
+
+        let error = copy_import_file_with_fence(&source, &staged, &revision, |output| {
+            output.sync_all()?;
+            fs::write(&replacement, bytes)?;
+            File::options()
+                .write(true)
+                .open(&replacement)?
+                .set_modified(output.metadata()?.modified()?)?;
+            fs::rename(&replacement, &staged)
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("staged terrain changed"));
+        assert_eq!(fs::read(&staged).unwrap(), bytes);
+        revision.verify_path(&source).unwrap();
+        let retry = f.0.join("retry.mca");
+        copy_import_file(&source, &retry, &revision).unwrap();
+        assert_eq!(fs::read(retry).unwrap(), bytes);
     }
 
     #[test]
