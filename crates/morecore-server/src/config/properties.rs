@@ -78,7 +78,7 @@ impl Properties {
         };
         let mut lines = text.lines();
         while let Some(line) = lines.next() {
-            let trimmed = line.trim_start();
+            let trimmed = line.trim_start_matches(is_properties_space);
             if logical.is_empty()
                 && (trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!'))
             {
@@ -161,6 +161,11 @@ fn default_of(key: &str) -> &'static str {
     DEFAULTS.iter().find(|(k, _)| *k == key).map_or("", |(_, v)| v)
 }
 
+// Java properties syntax treats only space, tab and form feed as whitespace.
+fn is_properties_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\u{c}')
+}
+
 /// Splits `key=value`, `key:value` or `key value` at the first unescaped separator.
 fn split_entry(line: &str) -> (String, String) {
     let mut escaped = false;
@@ -171,10 +176,17 @@ fn split_entry(line: &str) -> (String, String) {
         }
         match c {
             '\\' => escaped = true,
-            '=' | ':' => return (line[..i].to_owned(), line[i + 1..].trim_start().to_owned()),
-            c if c.is_whitespace() => {
-                let rest = line[i..].trim_start();
-                let rest = rest.strip_prefix(['=', ':']).map_or(rest, str::trim_start);
+            '=' | ':' => {
+                return (
+                    line[..i].to_owned(),
+                    line[i + 1..].trim_start_matches(is_properties_space).to_owned(),
+                );
+            }
+            c if is_properties_space(c) => {
+                let rest = line[i..].trim_start_matches(is_properties_space);
+                let rest = rest
+                    .strip_prefix(['=', ':'])
+                    .map_or(rest, |value| value.trim_start_matches(is_properties_space));
                 return (line[..i].to_owned(), rest.to_owned());
             }
             _ => {}
@@ -274,6 +286,16 @@ mod tests {
         assert_eq!(modern, legacy);
         assert_eq!(legacy.get("motd"), Some(expected));
         assert_eq!(Properties::parse(&legacy.to_file_string()), modern);
+    }
+
+    #[test]
+    fn java_properties_only_consumes_ascii_format_whitespace() {
+        let config = Properties::parse(
+            "\t\u{c}motd \t= \u{c}\u{a0}hello\\\n\t\u{2003}world\n\u{a0}custom\u{2003}key: \u{85}value\n",
+        );
+        assert_eq!(config.get("motd"), Some("\u{a0}hello\u{2003}world"));
+        assert_eq!(config.get("\u{a0}custom\u{2003}key"), Some("\u{85}value"));
+        assert_eq!(Properties::parse(&config.to_file_string()), config);
     }
 
     #[test]
