@@ -56,7 +56,7 @@ pub(in crate::game) fn loses_lateral_wet_source(before: BlockState, after: Block
         && after.is_valid()
         && ((super::concrete_contact::free_source(before) && after.block().name == "stone")
             || (before.block().name == "frosted_ice" && after.is_air())
-            || (before.block().name == "stone_slab"
+            || (matches!(before.block().name, "stone_slab" | "oak_slab")
                 && before.get("waterlogged") == Some("true")
                 && matches!(before.get("type"), Some("top" | "bottom"))
                 && before.with("waterlogged", "false") == Some(after)))
@@ -103,6 +103,20 @@ mod tests {
             assert!(!loses_lateral_wet_source(wet, block("oak_slab")));
             assert!(!soil_known_dry(sand, [air, Some(wet), Some(dry), air]));
             assert!(soil_known_dry(sand, [air, Some(dry), Some(dry), air]));
+        }
+    }
+
+    #[test]
+    fn exact_oak_slab_water_only_transition_triggers_cane_dry_check() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for half in ["top", "bottom"] {
+            let wet = block(&format!("oak_slab[type={half},waterlogged=true]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let other = if half == "top" { "bottom" } else { "top" };
+            assert!(loses_lateral_wet_source(wet, dry));
+            assert!(!loses_lateral_wet_source(wet, dry.with("type", other).unwrap()));
+            assert!(!loses_lateral_wet_source(dry, wet));
+            assert!(!loses_lateral_wet_source(wet, BlockState::AIR));
         }
     }
 
