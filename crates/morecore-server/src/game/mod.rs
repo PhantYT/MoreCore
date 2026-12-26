@@ -3533,6 +3533,13 @@ impl Game {
             .then_some((id, player.profile.uuid))
     }
 
+    // Match the existing command-coordinate envelope before deriving chunk
+    // ownership. Float-to-integer saturation must not conceal an invalid target.
+    #[cfg(test)]
+    fn owned_handoff_destination_in_bounds([x, y, z]: [f64; 3]) -> bool {
+        x.abs() < 3.0e7 && y.abs() < 2.0e7 && z.abs() < 3.0e7
+    }
+
     /// The harness grants one exact local operator/subject pair and one target.
     /// No normal command or decoded packet can construct this intake.
     #[cfg(test)]
@@ -3547,7 +3554,7 @@ impl Game {
             || self.config.persistent_world
             || self.config.single_region
             || self.config.pregen_only
-            || !destination.iter().all(|coordinate| coordinate.is_finite())
+            || !Self::owned_handoff_destination_in_bounds(destination)
         {
             return false;
         }
@@ -3655,7 +3662,7 @@ impl Game {
             || self.config.single_region
             || (self.config.persistent_world
                 && (self.player_io.is_none() || !self.player_records.contains_key(&id)))
-            || !destination.iter().all(|coordinate| coordinate.is_finite())
+            || !Self::owned_handoff_destination_in_bounds(destination)
         {
             self.finish_owned_teleport_reply(requester, OwnedTeleportOutcome::Cancelled);
             return;
@@ -6686,6 +6693,19 @@ mod tests {
                 }
                 teleports
             };
+            // The same owned horizontal target section is available, but a
+            // finite out-of-envelope height must not retire the source player.
+            game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested {
+                id: 7,
+                destination: [destination[0], 2.0e7, destination[2]],
+                requester: None,
+            });
+            game.tick_once(None);
+            assert!(game.owned_teleport_fixture.is_none());
+            assert_eq!(owners(&game), [source]);
+            assert_eq!(game.index[&7].1, source);
+            assert!(positions().is_empty());
+
             game.owned_teleport_fixture = Some(OwnedTeleportFixture::Requested {
                 id: 7,
                 destination,
