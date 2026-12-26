@@ -144,6 +144,13 @@ fn ground_item_fall_cell(state: morecore_data::BlockState) -> FallCell {
             _ => FallCell::Unknown,
         };
     }
+    if matches!(state.block().name, "campfire" | "soul_campfire") {
+        return match (state.get("lit"), state.get("waterlogged")) {
+            (Some("false"), Some("false")) => FallCell::ExtinguishedCampfire,
+            (_, Some("true")) => FallCell::Fluid,
+            _ => FallCell::Unknown,
+        };
+    }
     if state.block().name == "soul_sand" {
         return FallCell::SoulSand;
     }
@@ -1426,6 +1433,44 @@ pub(super) mod tests {
                 super::ground_item_fall_cell(BlockState::parse(name).unwrap()),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn falling_items_land_on_dry_extinguished_campfires_at_exact_height() {
+        use morecore_data::BlockState;
+        use morecore_protocol::packets::play::ItemStack;
+
+        for name in ["campfire", "soul_campfire"] {
+            let state = |lit, wet| {
+                BlockState::parse(&format!(
+                    "{name}[facing=east,lit={lit},signal_fire=true,waterlogged={wet}]"
+                ))
+                .unwrap()
+            };
+            let dry = state(false, false);
+            assert_eq!(
+                super::ground_item_fall_cell(state(true, false)),
+                FallCell::Unknown
+            );
+            assert_eq!(super::ground_item_fall_cell(state(false, true)), FallCell::Fluid);
+            let stack = ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 1);
+            let mut item = GroundItem::new(1, 1, [0.5, 6.125, 0.5], stack, 0, -64, 319).unwrap();
+            item.enable_fall();
+            let probe = |p: morecore_types::BlockPos| match p.y {
+                4 => super::ground_item_fall_cell(dry),
+                3 => FallCell::FullSolid,
+                _ => FallCell::Air,
+            };
+            for _ in 0..20 {
+                if item.step_fall(probe) == FallStep::Rested {
+                    break;
+                }
+            }
+            assert_eq!(item.fall_snapshot(), ([0.5, 4.5625, 0.5], true));
+            assert_eq!(item.step_fall(probe), FallStep::Rested);
+            assert_eq!(item.step_fall(|_| FallCell::Air), FallStep::Moved);
+            assert_eq!(item.stack(), Some(stack));
         }
     }
 

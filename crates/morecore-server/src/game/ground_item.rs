@@ -28,6 +28,7 @@ pub(super) enum FallCell {
     FullSolid,
     LowerSlab,
     ClosedLowerTrapdoor,
+    ExtinguishedCampfire,
     WoolCarpet,
     SnowLayerHeight(u8),
     Bed,
@@ -172,6 +173,7 @@ impl GroundItem {
         let within_partial_cell = match occupied_cell {
             FallCell::LowerSlab => old_y >= f64::from(occupied) + 0.5 + FLOOR_CLEARANCE,
             FallCell::ClosedLowerTrapdoor => old_y >= f64::from(occupied) + 3.0 / 16.0 + FLOOR_CLEARANCE,
+            FallCell::ExtinguishedCampfire => old_y >= f64::from(occupied) + 7.0 / 16.0 + FLOOR_CLEARANCE,
             FallCell::WoolCarpet => old_y >= f64::from(occupied) + 1.0 / 16.0 + FLOOR_CLEARANCE,
             FallCell::SnowLayerHeight(height) => {
                 old_y >= f64::from(occupied) + f64::from(height) / 8.0 + FLOOR_CLEARANCE
@@ -201,6 +203,7 @@ impl GroundItem {
                 FallCell::FullSolid
                 | FallCell::LowerSlab
                 | FallCell::ClosedLowerTrapdoor
+                | FallCell::ExtinguishedCampfire
                 | FallCell::WoolCarpet
                 | FallCell::SnowLayerHeight(_)
                 | FallCell::Bed
@@ -209,6 +212,7 @@ impl GroundItem {
                     let top = match cell {
                         FallCell::LowerSlab => 0.5,
                         FallCell::ClosedLowerTrapdoor => 3.0 / 16.0,
+                        FallCell::ExtinguishedCampfire => 7.0 / 16.0,
                         FallCell::WoolCarpet => 1.0 / 16.0,
                         FallCell::Bed => 9.0 / 16.0,
                         FallCell::SnowLayerHeight(height) => f64::from(height) / 8.0,
